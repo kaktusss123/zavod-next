@@ -3,8 +3,8 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,12 +18,15 @@ const (
 	cancelDecision    = "cancel"
 )
 
+var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
+
 type pendingDialog struct {
-	requestID string
-	request   transport.IncomingRequest
-	turn      *activeTurn
-	decisions map[string]string
-	payload   map[string]any
+	requestID  string
+	toolCallID string
+	request    transport.IncomingRequest
+	turn       *activeTurn
+	decisions  map[string]string
+	payload    map[string]any
 
 	// These two fields are protected by Session.mu.
 	opened    bool
@@ -65,34 +68,146 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	s.mu.Lock()
+	closed := s.closed
+	if !closed {
+		if _, duplicate := s.dialogByRPC[req.IDKey]; duplicate {
+			dialogs := s.abortDuplicateRequestLocked()
+			s.mu.Unlock()
+			s.closeTransportAsync(tr)
+			for _, dlg := range dialogs {
+				s.cancelOpenedDialog(ctx, dlg)
+			}
+			return
+		}
+	}
+	s.mu.Unlock()
+
 	if req.Method != permissionMethod && req.Method != elicitationMethod {
+		if closed {
+			return
+		}
 		_, err := tr.RespondError(ctx, req.RawID, -32601, "Method not supported by this client", nil)
 		s.closeOnRefusalError(tr, err)
 		return
 	}
 
+	parsed := parseServerRequest(req.Method, req.Params)
 	pending := &pendingDialog{request: req}
-	dialog, nativeID, ok := buildDialog(pending)
+	var (
+		dialog                domain.Dialog
+		registered            bool
+		secretRefusal         bool
+		secretTurnID          string
+		secretRequestID       string
+		secretToolCallID      string
+		existingMarkTurnID    string
+		existingMarkToolID    string
+		uncertainSecretTarget []domain.SecretToolCallAddress
+		secretDialogs         []*pendingDialog
+	)
+	s.eventMu.Lock()
 	s.mu.Lock()
-	_, duplicate := s.dialogByRPC[req.IDKey]
-	if duplicate {
-		s.mu.Unlock()
-		return
-	}
+	closed = s.closed
 	turn := s.turn
-	if !ok || s.sink == nil || s.closed || turn == nil || turn.stopping ||
-		(nativeID != "" && nativeID != s.nativeID) {
-		s.mu.Unlock()
+	sessionID := s.nativeID
+	if s.sink != nil && parsed.matchesSession(sessionID) {
+		if req.Method == permissionMethod && parsed.toolCallID != "" {
+			var (
+				hasPermRawInput  bool
+				permRawInputHash [32]byte
+			)
+			if !parsed.toolCallInvalid && parsed.toolCall != nil {
+				if rawObj, ok := parsed.toolCall["rawInput"].(map[string]any); ok {
+					permRawInputHash, hasPermRawInput = fingerprintNonEmptyObjectMap(rawObj)
+				}
+			}
+			decision := s.classifyToolSignalLocked(acpToolSignalPermission, parsed.toolCallID, parsed.hasSecretMarker, turn, hasPermRawInput, permRawInputHash)
+			switch decision.action {
+			case acpActionExactExisting:
+				existingMarkTurnID = decision.existingTurnID
+				existingMarkToolID = parsed.toolCallID
+			case acpActionUncertain:
+				uncertainSecretTarget = decision.targets
+				secretDialogs = decision.cancelDialogs
+			case acpActionExactActive:
+				secretDialogs = decision.cancelDialogs
+				secretToolCallID = parsed.toolCallID
+				s.dialogSeq++
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			case acpActionAllow:
+				if turn != nil && !closed && !turn.stopping {
+					effectiveParsed := parsed
+					if decision.reusedStartProof {
+						effectiveParsed = parsed.withProvenStartToolCall(turn.tools[parsed.toolCallID])
+					}
+					var ok bool
+					dialog, ok = buildPermissionDialog(pending, turn.id, effectiveParsed)
+					if ok {
+						s.dialogSeq++
+						pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+						pending.turn = turn
+						if turn.dialogTools == nil {
+							turn.dialogTools = make(map[string]struct{})
+						}
+						turn.dialogTools[parsed.toolCallID] = struct{}{}
+						s.dialogs[pending.requestID] = pending
+						s.dialogByRPC[req.IDKey] = pending.requestID
+						registered = true
+					}
+				}
+			}
+		} else if turn != nil {
+			if parsed.isSecretForTools(turn.tools) {
+				s.dialogSeq++
+				secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+				secretTurnID = turn.id
+				secretRefusal = true
+			} else if !closed && !turn.stopping {
+				var ok bool
+				if req.Method == permissionMethod {
+					dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
+				} else {
+					dialog, ok = buildElicitationDialog(pending, parsed)
+				}
+				if ok {
+					s.dialogSeq++
+					pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
+					pending.turn = turn
+					s.dialogs[pending.requestID] = pending
+					s.dialogByRPC[req.IDKey] = pending.requestID
+					registered = true
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	switch {
+	case secretRefusal:
+		s.emitSecretRefusedDialog(ctx, secretTurnID, secretRequestID, secretToolCallID)
+	case existingMarkTurnID != "" && existingMarkToolID != "":
+		s.emitExistingSecretMark(ctx, "root", existingMarkTurnID, existingMarkToolID)
+	case len(uncertainSecretTarget) > 0:
+		s.emitUncertainSecretMark(ctx, uncertainSecretTarget)
+	}
+	s.eventMu.Unlock()
+	for _, dlg := range secretDialogs {
+		go s.cancelNativeDialog(dlg)
+	}
+	if !registered {
+		if closed {
+			return
+		}
+		if secretRefusal {
+			s.refuseDialog(pending)
+			return
+		}
 		_, err := tr.Respond(ctx, req.RawID, pending.refusal(), nil)
 		s.closeOnRefusalError(tr, err)
 		return
 	}
-	s.dialogSeq++
-	pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
-	pending.turn = turn
-	s.dialogs[pending.requestID] = pending
-	s.dialogByRPC[req.IDKey] = pending.requestID
-	s.mu.Unlock()
 
 	dialog.RequestID = pending.requestID
 	dialog.SessionID = s.spec.SessionID
@@ -101,112 +216,54 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	dialog.CreatedAt = time.Now().UTC()
 	if err := s.sink.OnDialogOpen(ctx, dialog); err != nil {
 		s.mu.Lock()
-		s.removeDialogLocked(pending)
+		pending.cancelled = true
 		s.mu.Unlock()
 		s.refuseDialog(pending)
 		return
 	}
+	// Wait for any in-flight secret mark emission under eventMu before
+	// cancelling the opened dialog in Store.
+	s.eventMu.Lock()
 	s.mu.Lock()
 	pending.opened = true
 	cancelled := pending.cancelled
 	s.mu.Unlock()
+	s.eventMu.Unlock()
 	if cancelled {
 		s.cancelOpenedDialog(ctx, pending)
 	}
 }
 
-func buildDialog(pending *pendingDialog) (domain.Dialog, string, bool) {
-	var dialog domain.Dialog
-	switch pending.request.Method {
-	case permissionMethod:
-		var params struct {
-			SessionID string         `json:"sessionId"`
-			ToolCall  map[string]any `json:"toolCall"`
-			Options   []struct {
-				ID   string `json:"optionId"`
-				Kind string `json:"kind"`
-				Name string `json:"name"`
-			} `json:"options"`
-		}
-		if json.Unmarshal(pending.request.Params, &params) != nil || params.SessionID == "" || len(params.Options) == 0 {
-			return dialog, "", false
-		}
-		pending.decisions = make(map[string]string, len(params.Options))
-		decisions := make([]string, 0, len(params.Options)+1)
-		ids := make(map[string]bool, len(params.Options))
-		for _, option := range params.Options {
-			if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
-				return dialog, "", false
-			}
-			ids[option.ID] = true
-			var decision string
-			switch option.Kind {
-			case "allow_once":
-				decision = "approved"
-			case "allow_always":
-				decision = "Always allow"
-			case "reject_once":
-				decision = "denied"
-			case "reject_always":
-				decision = "Always deny"
-			default:
-				return dialog, "", false
-			}
-			if decision == cancelDecision || pending.decisions[decision] != "" {
-				decision = option.ID
-				switch decision {
-				case "", cancelDecision, "approved", "approved_for_session", "denied", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
-					return dialog, "", false
-				}
-				if pending.decisions[decision] != "" {
-					return dialog, "", false
-				}
-			}
-			pending.decisions[decision] = option.ID
-			decisions = append(decisions, decision)
-		}
-		decisions = append(decisions, cancelDecision)
-		title, _ := params.ToolCall["title"].(string)
-		dialog.Kind = "confirm"
-		dialog.PayloadJSON, _ = json.Marshal(map[string]any{
-			"title": firstText(title, "Antigravity permission"), "toolCall": params.ToolCall,
-			"availableDecisions": decisions,
-		})
-		dialog.SchemaJSON, _ = json.Marshal(map[string]any{
-			"type": "object", "required": []string{"decision"},
-			"properties": map[string]any{"decision": map[string]any{"type": "string", "enum": decisions}},
-		})
-		return dialog, params.SessionID, true
-	case elicitationMethod:
-		if json.Unmarshal(pending.request.Params, &pending.payload) != nil || pending.payload == nil {
-			return dialog, "", false
-		}
-		payload := pending.payload
-		nativeID, validID := payload["sessionId"].(string)
-		if payload["sessionId"] != nil && !validID {
-			return dialog, "", false
-		}
-		if mode := payload["mode"]; mode != nil && mode != "form" {
-			return dialog, "", false
-		}
-		payload["mode"] = "form"
-		// ACP form requests can omit the MCP server name.
-		if payload["serverName"] == nil {
-			payload["serverName"] = "Antigravity"
-		}
-		if schema, ok := payload["requestedSchema"].(map[string]any); ok && schema["type"] == nil {
-			schema["type"] = "object"
-		}
-		if domain.ValidateMCPElicitationRequest(payload) != nil {
-			return dialog, "", false
-		}
-		dialog.Kind = domain.DialogKindMCPElicitation
-		dialog.PayloadJSON, _ = json.Marshal(payload)
-		dialog.SchemaJSON = json.RawMessage(`{"type":"object","required":["action"]}`)
-		return dialog, nativeID, true
-	default:
-		return dialog, "", false
+func (s *Session) emitSecretRefusedDialog(ctx context.Context, turnID, requestID, toolCallID string) {
+	if s.sink == nil {
+		return
 	}
+	now := time.Now().UTC()
+	raw, err := json.Marshal(domain.DialogEventPayload{
+		Kind: domain.StreamEventKindDialog,
+		Dialog: domain.Dialog{
+			RequestID:   requestID,
+			SessionID:   s.spec.SessionID,
+			StreamID:    s.spec.SessionID + ":root",
+			Kind:        "confirm",
+			SchemaJSON:  json.RawMessage(`{}`),
+			PayloadJSON: json.RawMessage(`{"isSecret":true}`),
+			State:       domain.DialogStateCancelled,
+			CreatedAt:   now,
+			ResolvedAt:  &now,
+		},
+	})
+	if err != nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:         "root",
+		TurnID:           turnID,
+		Kind:             domain.StreamEventKindDialog,
+		PayloadJSON:      raw,
+		CreatedAt:        now,
+		SecretToolCallID: toolCallID,
+	})
 }
 
 func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
@@ -216,6 +273,9 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	}
 	s.mu.Lock()
 	dlg := s.dialogs[requestID]
+	if dlg != nil && dlg.cancelled {
+		dlg = nil
+	}
 	s.mu.Unlock()
 	if dlg == nil {
 		return dialogNotFound()
@@ -251,7 +311,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	guard.WithWriteAttempt = func(write func()) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.dialogs[requestID] != dlg || dlg.turn.stopping {
+		if s.closed || s.dialogs[requestID] != dlg || dlg.cancelled || dlg.turn.stopping {
 			return domain.ErrLaunchSuperseded
 		}
 		if withAttempt != nil {
@@ -260,8 +320,16 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		write()
 		return nil
 	}
+	onComplete := guard.OnWriteComplete
+	guard.OnWriteComplete = func() {
+		dlg.answered = true
+		s.removeDialogLocked(dlg)
+		if onComplete != nil {
+			onComplete()
+		}
+	}
 	written, err := tr.RespondGuarded(ctx, dlg.request.RawID, result, guard)
-	if written {
+	if written && err != nil {
 		dlg.answered = true
 		s.mu.Lock()
 		s.removeDialogLocked(dlg)
@@ -273,20 +341,63 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 func (s *Session) removeDialogLocked(dlg *pendingDialog) {
 	if s.dialogs[dlg.requestID] == dlg {
 		delete(s.dialogs, dlg.requestID)
-		delete(s.dialogByRPC, dlg.request.IDKey)
+		if s.dialogByRPC[dlg.request.IDKey] == dlg.requestID {
+			delete(s.dialogByRPC, dlg.request.IDKey)
+		}
 	}
+}
+
+func (s *Session) abortDuplicateRequestLocked() []*pendingDialog {
+	if s.closeErr == nil {
+		s.closeErr = errAmbiguousServerRequestID
+	}
+	s.beginCloseLocked()
+	dialogs := make([]*pendingDialog, 0, len(s.dialogs))
+	for _, dlg := range s.dialogs {
+		dlg.cancelled = true
+		dialogs = append(dialogs, dlg)
+	}
+	clear(s.dialogs)
+	clear(s.dialogByRPC)
+	return dialogs
 }
 
 func (s *Session) removeTurnDialogsLocked(turn *activeTurn) []*pendingDialog {
 	var dialogs []*pendingDialog
 	for _, dlg := range s.dialogs {
-		if dlg.turn == turn {
+		if dlg.turn == turn && !dlg.cancelled {
 			dlg.cancelled = true
-			s.removeDialogLocked(dlg)
 			dialogs = append(dialogs, dlg)
 		}
 	}
 	return dialogs
+}
+
+func (s *Session) cancelToolDialogsLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
+	if turn == nil || s.turn != turn || toolCallID == "" || s.closed {
+		return nil
+	}
+	var dialogs []*pendingDialog
+	for _, dlg := range s.dialogs {
+		if dlg.turn == turn && dlg.request.Method == permissionMethod && dlg.toolCallID == toolCallID && !dlg.cancelled {
+			dlg.cancelled = true
+			dialogs = append(dialogs, dlg)
+		}
+	}
+	return dialogs
+}
+
+func (s *Session) markToolCallSecretLocked(turn *activeTurn, toolCallID string) []*pendingDialog {
+	if turn == nil || s.turn != turn || toolCallID == "" || turn.tools[toolCallID].secret {
+		return nil
+	}
+	prev := turn.tools[toolCallID]
+	turn.tools[toolCallID] = toolSnapshot{
+		secret:            true,
+		hasStartRawInput:  prev.hasStartRawInput,
+		startRawInputHash: prev.startRawInputHash,
+	}
+	return s.cancelToolDialogsLocked(turn, toolCallID)
 }
 
 func (s *Session) cancelNativeDialog(dlg *pendingDialog) {
@@ -321,8 +432,25 @@ func (s *Session) refuseDialog(dlg *pendingDialog) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.InterruptTimeout)
 	defer cancel()
-	written, err := tr.Respond(ctx, dlg.request.RawID, dlg.refusal(), nil)
-	dlg.answered = written
+	guard := domain.DeliveryGuard{
+		WithWriteAttempt: func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.closed {
+				return transport.ErrTransportClosed
+			}
+			write()
+			return nil
+		},
+		OnWriteComplete: func() {
+			dlg.answered = true
+			s.removeDialogLocked(dlg)
+		},
+	}
+	written, err := tr.RespondGuarded(ctx, dlg.request.RawID, dlg.refusal(), guard)
+	if written {
+		dlg.answered = true
+	}
 	s.closeOnRefusalError(tr, err)
 }
 
@@ -330,6 +458,10 @@ func (s *Session) closeOnRefusalError(tr *transport.JsonRpcStdioTransport, err e
 	if err == nil {
 		return
 	}
+	s.closeTransportAsync(tr)
+}
+
+func (s *Session) closeTransportAsync(tr *transport.JsonRpcStdioTransport) {
 	// The ACP agent may wait forever for a response it cannot receive.
 	// Close outside the read loop so it can finish draining stdout.
 	go func() {

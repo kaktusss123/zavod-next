@@ -525,6 +525,203 @@ func TestRevocationDetachesBothTunnelsBeforeAckFailureCanRollBack(t *testing.T) 
 	}
 }
 
+type blockingVerifyPeerStore struct {
+	domain.AuthPeerStore
+	onSecondVerify func()
+	verifyCalls    atomic.Int32
+}
+
+func (s *blockingVerifyPeerStore) VerifyPeerCredential(ctx context.Context, credentialHash string) (*domain.Peer, error) {
+	peer, err := s.AuthPeerStore.VerifyPeerCredential(ctx, credentialHash)
+	if s.verifyCalls.Add(1) == 2 && s.onSecondVerify != nil {
+		s.onSecondVerify()
+	}
+	return peer, err
+}
+
+func TestDisconnectPeerBindingSerializesWithHandshakeAndRevokeOrders(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		revokeBeforeVerify bool
+	}{
+		{name: "revoke_after_verify_before_register", revokeBeforeVerify: false},
+		{name: "revoke_before_verify", revokeBeforeVerify: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+
+			verifyEntered := make(chan struct{})
+			verifyRelease := make(chan struct{})
+			wrappedStore := &blockingVerifyPeerStore{AuthPeerStore: st}
+			if !tc.revokeBeforeVerify {
+				wrappedStore.onSecondVerify = func() {
+					close(verifyEntered)
+					<-verifyRelease
+				}
+			}
+
+			authSvc := auth.NewService(auth.Config{Store: wrappedStore})
+			_, token, err := authSvc.CreatePeerInvite(ctx, "Work Mac", 5*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const peerID = "work-mac"
+			_, cred, err := authSvc.JoinPeer(ctx, token, peerID, "Work Mac")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bindingID := domain.PeerBindingID(auth.HashToken(cred))
+
+			hub := NewHub(HubConfig{Auth: authSvc, WriteTimeout: time.Second})
+			t.Cleanup(func() { _ = hub.Close() })
+
+			served := make(chan struct{}, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer func() { served <- struct{}{} }()
+				hub.HandlePeerConnect(w, r)
+			}))
+			t.Cleanup(srv.Close)
+
+			wsURL := "ws" + srv.URL[len("http"):]
+			conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+				HTTPHeader: http.Header{"Authorization": []string{"Bearer " + cred}},
+			})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer func() { _ = conn.CloseNow() }()
+
+			if tc.revokeBeforeVerify {
+				if err := st.RevokePeer(ctx, peerID); err != nil {
+					t.Fatal(err)
+				}
+				hub.DisconnectPeerBinding(peerID, bindingID)
+			}
+
+			helloPayloadBytes, _ := marshalPayload(helloPayload{
+				NodeInfo: domain.NodeInfo{NodeID: peerID, NodeEpoch: "e1"},
+			})
+			rawHello, _ := json.Marshal(Envelope{Type: FrameHello, Payload: helloPayloadBytes})
+			if err := conn.Write(ctx, websocket.MessageText, rawHello); err != nil {
+				t.Fatalf("write hello: %v", err)
+			}
+			go func() {
+				for {
+					if _, _, err := conn.Read(ctx); err != nil {
+						return
+					}
+				}
+			}()
+
+			if !tc.revokeBeforeVerify {
+				select {
+				case <-verifyEntered:
+				case <-ctx.Done():
+					t.Fatal("timed out waiting for second VerifyPeerCredential")
+				}
+				if err := st.RevokePeer(ctx, peerID); err != nil {
+					t.Fatal(err)
+				}
+				disconnectDone := make(chan struct{})
+				go func() {
+					defer close(disconnectDone)
+					hub.DisconnectPeerBinding(peerID, bindingID)
+				}()
+				// Give DisconnectPeerBinding a moment to race against servePeerConn.
+				time.Sleep(30 * time.Millisecond)
+				close(verifyRelease)
+				select {
+				case <-disconnectDone:
+				case <-time.After(3 * time.Second):
+					t.Fatal("DisconnectPeerBinding hung")
+				}
+			}
+
+			// Peer handler must exit promptly and hub must not keep the revoked peer online.
+			select {
+			case <-served:
+			case <-time.After(3 * time.Second):
+				t.Fatal("servePeerConn did not exit after DisconnectPeerBinding")
+			}
+			if _, ok := hub.getPeer(peerID); ok {
+				t.Fatal("revoked peer remained registered in hub.peers")
+			}
+			if online := hub.OnlineNodeIDs(); len(online) != 0 {
+				t.Fatalf("revoked peer remained online: %+v", online)
+			}
+		})
+	}
+}
+
+type countingNodeInfoEngine struct {
+	domain.EngineService
+	nodeInfoCalls atomic.Int32
+}
+
+func (e *countingNodeInfoEngine) NodeInfo(context.Context) (domain.NodeInfo, error) {
+	e.nodeInfoCalls.Add(1)
+	return domain.NodeInfo{NodeID: "hub-local", NodeEpoch: "hub-e1"}, nil
+}
+
+func TestStoppedPeerConnRejectsIncomingResponderFramesWithoutWaiting(t *testing.T) {
+	eng := &countingNodeInfoEngine{}
+	hub := NewHub(HubConfig{Engine: eng, WriteTimeout: time.Second})
+	pc := newPeerConn(hub, "work-mac", "cred-1", nil, domain.NodeInfo{NodeID: "work-mac", NodeEpoch: "e1"})
+	pc.attachResponder(eng, true, false)
+
+	if !pc.stop() {
+		t.Fatal("expected first stop() to return true")
+	}
+
+	// Neither text RPC nor binary RPC frame may be accepted after stop().
+	rpcEnv := Envelope{Type: FrameRPCRequest, ID: "rpc-1", Method: MethodNodeInfo}
+	if handled := pc.responder.handleFrame(context.Background(), rpcEnv, &pc.responderWG); handled {
+		t.Fatal("stopped responder accepted text RPC frame")
+	}
+	pc.responder.handleBinaryRPC(context.Background(), rpcEnv, []byte("payload"), &pc.responderWG)
+	pc.responderWG.Wait()
+	if got := eng.nodeInfoCalls.Load(); got != 0 {
+		t.Fatalf("engine NodeInfo called %d times after stop, want 0", got)
+	}
+}
+
+func TestDisconnectPeerBindingPreservesReplacementBinding(t *testing.T) {
+	hub := NewHub(HubConfig{WriteTimeout: time.Second})
+	const peerID = "work-mac"
+	oldCred := "cred-old-binding"
+	newCred := "cred-new-binding"
+	oldBindingID := domain.PeerBindingID(auth.HashToken(oldCred))
+
+	oldPC := newPeerConn(hub, peerID, oldCred, nil, domain.NodeInfo{NodeID: peerID, NodeEpoch: "e1"})
+	newPC := newPeerConn(hub, peerID, newCred, nil, domain.NodeInfo{NodeID: peerID, NodeEpoch: "e2"})
+	newPC.handshaking = true
+	newPC.previous = oldPC
+	hub.peers[peerID] = newPC
+
+	// Revoking the old binding must stop oldPC, detach it from newPC.previous,
+	// and keep newPC registered and open.
+	hub.DisconnectPeerBinding(peerID, oldBindingID)
+	if !oldPC.isClosed() {
+		t.Fatal("expected old binding tunnel to be stopped")
+	}
+	if newPC.isClosed() {
+		t.Fatal("replacement binding tunnel was unexpectedly stopped")
+	}
+	hub.mu.RLock()
+	cur := hub.peers[peerID]
+	prev := cur.previous
+	hub.mu.RUnlock()
+	if cur != newPC || prev != nil {
+		t.Fatalf("unexpected peer slot after old-binding revoke: cur=%p prev=%p", cur, prev)
+	}
+}
+
 func TestReplacedTunnelCannotBroadcastOrOverwriteCachedEpoch(t *testing.T) {
 	hub := NewHub(HubConfig{})
 	old := newPeerConn(hub, "mac", "", nil, domain.NodeInfo{NodeEpoch: "e1"})
@@ -593,5 +790,61 @@ func TestReplacementWaitsForAcceptedShellRemoval(t *testing.T) {
 	old.handleIncoming(Envelope{Type: FrameShellDelta, Payload: json.RawMessage(`{"nodeEpoch":"e1","seq":12,"removedIds":["session"]}`)})
 	if len(entered) != 0 {
 		t.Fatal("replaced tunnel delivered a removal")
+	}
+}
+
+func TestListPeerNodesPreservesSupportsCommandIntakeWhenOffline(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	authSvc := auth.NewService(auth.Config{Store: st})
+	_, token, err := authSvc.CreatePeerInvite(ctx, "Work Mac", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := authSvc.JoinPeer(ctx, token, "inbound-peer", "Work Mac"); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := NewHub(HubConfig{
+		Auth: authSvc,
+		OutboundLister: func() []domain.NodeInfo {
+			return []domain.NodeInfo{{NodeID: "outbound-hub", Name: "Outbound Hub"}}
+		},
+	})
+	t.Cleanup(func() { _ = hub.Close() })
+
+	hub.mu.Lock()
+	hub.lastInfo["inbound-peer"] = domain.NodeInfo{
+		NodeID:                "inbound-peer",
+		NodeEpoch:             "e-in",
+		SupportsCommandIntake: true,
+	}
+	hub.lastInfo["outbound-hub"] = domain.NodeInfo{
+		NodeID:                "outbound-hub",
+		NodeEpoch:             "e-out",
+		SupportsCommandIntake: true,
+	}
+	hub.mu.Unlock()
+
+	nodes, err := hub.ListPeerNodes(ctx)
+	if err != nil {
+		t.Fatalf("ListPeerNodes: %v", err)
+	}
+	byID := make(map[string]domain.NodeInfo, len(nodes))
+	for _, n := range nodes {
+		byID[n.NodeID] = n
+	}
+	for _, id := range []string{"inbound-peer", "outbound-hub"} {
+		n, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing offline peer %q in %+v", id, nodes)
+		}
+		if n.State != domain.NodeStateOffline || !n.SupportsCommandIntake {
+			t.Fatalf("offline peer %q = %+v, want offline with SupportsCommandIntake=true", id, n)
+		}
 	}
 }

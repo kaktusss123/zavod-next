@@ -45,6 +45,7 @@ type outboundPeersFileData struct {
 
 // OutboundPeerStatus describes a configured outbound peer tunnel and its live state.
 type OutboundPeerStatus struct {
+	BindingID string `json:"bindingId,omitempty"`
 	ID        string `json:"id"`
 	PeerID    string `json:"peerId"`
 	HubNodeID string `json:"hubNodeId"`
@@ -107,6 +108,7 @@ type OutboundManager struct {
 	started   bool
 	closed    bool
 	entries   []*outboundEntry
+	commandWG sync.WaitGroup
 }
 
 // NewOutboundManager constructs an OutboundManager. Call Start to load saved peers and launch tunnels.
@@ -223,6 +225,10 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 // Connect redeems a one-time invite token on hubURL, persists the peer credential into peers.json,
 // starts the bidirectional tunnel immediately, and waits briefly for initial connection status.
 func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name string) (OutboundPeerStatus, error) {
+	return m.ConnectCommand(ctx, hubURL, token, name, "")
+}
+
+func (m *OutboundManager) ConnectCommand(ctx context.Context, hubURL, token, name, commandID string) (OutboundPeerStatus, error) {
 	cleanHub, err := validateHubHTTPURL(hubURL)
 	if err != nil {
 		return OutboundPeerStatus{}, err
@@ -254,6 +260,7 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 	}
 
 	cfg := OutboundPeerConfig{
+		ID:         commandID,
 		PeerID:     strings.TrimSpace(joinResp.PeerID),
 		HubNodeID:  strings.TrimSpace(joinResp.HubNodeID),
 		HubURL:     cleanHub,
@@ -267,73 +274,7 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 		return OutboundPeerStatus{}, err
 	}
 
-	m.opMu.Lock()
-	err = func() error {
-		defer m.opMu.Unlock()
-
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return context.Canceled
-		}
-		var replaced []*outboundEntry
-		var replacedHubIDs []string
-		kept := make([]*outboundEntry, 0, len(m.entries)+1)
-		for _, existing := range m.entries {
-			if matchesOutboundConfigLocked(existing, cfg) {
-				replaced = append(replaced, existing)
-				replacedHubIDs = append(replacedHubIDs, entryHubNodeIDLocked(existing))
-				continue
-			}
-			kept = append(kept, existing)
-		}
-		m.entries = kept
-		m.mu.Unlock()
-
-		for i, old := range replaced {
-			if old.cancel != nil {
-				old.cancel()
-				<-old.done
-			}
-			if m.hub != nil {
-				if oldID := replacedHubIDs[i]; oldID != "" && oldID != cfg.HubNodeID {
-					m.hub.DisconnectPeer(oldID)
-				}
-			}
-		}
-
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return context.Canceled
-		}
-		m.entries = append(m.entries, newEntry)
-		m.mu.Unlock()
-
-		if m.dataDir != "" {
-			if saveErr := m.persistCurrentConfigs(); saveErr != nil {
-				// Roll back the unstarted entry if persistence fails.
-				m.mu.Lock()
-				for i, e := range m.entries {
-					if e == newEntry {
-						m.entries = append(m.entries[:i], m.entries[i+1:]...)
-						break
-					}
-				}
-				m.mu.Unlock()
-				return saveErr
-			}
-		}
-
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return context.Canceled
-		}
-		m.launchEntryLocked(newEntry)
-		m.mu.Unlock()
-		return nil
-	}()
+	err = m.installOutboundEntry(newEntry, cfg)
 	if err != nil {
 		return OutboundPeerStatus{}, err
 	}
@@ -351,21 +292,108 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 	return statusForEntry(snapCfg, newEntry.client), nil
 }
 
+func (m *OutboundManager) installOutboundEntry(newEntry *outboundEntry, cfg OutboundPeerConfig) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.persistMu.Lock()
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		m.persistMu.Unlock()
+		return context.Canceled
+	}
+
+	var replaced []*outboundEntry
+	var replacedHubIDs []string
+	kept := make([]*outboundEntry, 0, len(m.entries)+1)
+	configs := make([]OutboundPeerConfig, 0, len(m.entries)+1)
+	for _, entry := range m.entries {
+		if matchesOutboundConfigLocked(entry, cfg) {
+			replaced = append(replaced, entry)
+			replacedHubIDs = append(replacedHubIDs, entryHubNodeIDLocked(entry))
+			continue
+		}
+		kept = append(kept, entry)
+		if !entry.ephemeral {
+			configs = append(configs, entry.persistedCfg)
+		}
+	}
+	kept = append(kept, newEntry)
+	if m.dataDir != "" {
+		if err := saveOutboundPeersFile(m.dataDir, append(configs, newEntry.persistedCfg)); err != nil {
+			m.mu.Unlock()
+			m.persistMu.Unlock()
+			return err
+		}
+	}
+	m.entries = kept
+	m.mu.Unlock()
+	m.persistMu.Unlock()
+
+	for index, old := range replaced {
+		if old.cancel != nil {
+			old.cancel()
+			<-old.done
+		}
+		if m.hub != nil {
+			if oldID := replacedHubIDs[index]; oldID != "" && oldID != cfg.HubNodeID {
+				m.hub.DisconnectPeer(oldID)
+			}
+		}
+	}
+	m.mu.Lock()
+	if !m.closed {
+		m.launchEntryLocked(newEntry)
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// RunAcceptedCommand makes accepted work independent of the HTTP request and
+// lets Close drain it before its store is closed.
+func (m *OutboundManager) RunAcceptedCommand(run func(context.Context)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.runCtx.Err() != nil {
+		return
+	}
+	m.commandWG.Add(1)
+	go func() {
+		defer m.commandWG.Done()
+		run(m.runCtx)
+	}()
+}
+
 // Disconnect stops an outbound peer client matching id (by entry id or hubNodeId),
 // detaches it from Hub, and removes it from persisted configuration.
-func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
+func (m *OutboundManager) Disconnect(ctx context.Context, id string) error {
+	return m.DisconnectBinding(ctx, id, "")
+}
+
+func (m *OutboundManager) DisconnectBinding(_ context.Context, id, bindingID string) error {
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if id == "" && bindingID == "" {
 		return fmt.Errorf("%w: peerId is required", domain.ErrBadRequest)
 	}
 
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
+	// File serialization goes before mutating the live list. An interrupted
+	// write therefore leaves both the old binding and its tunnel intact.
+	m.persistMu.Lock()
+	var saveLocked = true
+	defer func() {
+		if saveLocked {
+			m.persistMu.Unlock()
+		}
+	}()
 	m.mu.Lock()
 	idx := -1
 	for i, e := range m.entries {
-		if entryMatchesIDLocked(e, id) {
+		matchesID := id == "" || entryMatchesIDLocked(e, id)
+		matchesBinding := bindingID == "" || domain.PeerBindingID(auth.HashToken(e.cfg.Credential)) == bindingID
+		if matchesID && matchesBinding {
 			idx = i
 			break
 		}
@@ -377,8 +405,22 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 	target := m.entries[idx]
 	targetCfg := target.cfg
 	hubNodeID := entryHubNodeIDLocked(target)
+	if m.dataDir != "" && !target.ephemeral {
+		toPersist := make([]OutboundPeerConfig, 0, len(m.entries)-1)
+		for _, entry := range m.entries {
+			if entry != target && !entry.ephemeral {
+				toPersist = append(toPersist, entry.persistedCfg)
+			}
+		}
+		if err := saveOutboundPeersFile(m.dataDir, toPersist); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
 	m.entries = append(m.entries[:idx], m.entries[idx+1:]...)
 	m.mu.Unlock()
+	m.persistMu.Unlock()
+	saveLocked = false
 
 	if target.cancel != nil {
 		target.cancel()
@@ -389,12 +431,7 @@ func (m *OutboundManager) Disconnect(_ context.Context, id string) error {
 		m.hub.DisconnectPeer(hubNodeID)
 	}
 
-	if m.dataDir != "" {
-		if !target.ephemeral {
-			if err := m.persistCurrentConfigs(); err != nil {
-				return err
-			}
-		}
+	if m.dataDir != "" && !target.ephemeral {
 		m.removeMatchingLegacyConfig(targetCfg, hubNodeID)
 	}
 
@@ -423,6 +460,9 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 		}
 		name := ""
 		role := domain.NodeRoleHub
+		var supportsFirstSendRecovery bool
+		var supportsGuardedDelivery bool
+		var supportsGuardedResume bool
 		var caps []domain.Capabilities
 		if s.client != nil {
 			if ri := s.client.RemoteNodeInfo(); ri != nil {
@@ -432,6 +472,9 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				if ri.Role != "" {
 					role = ri.Role
 				}
+				supportsFirstSendRecovery = ri.SupportsFirstSendRecovery
+				supportsGuardedDelivery = ri.SupportsGuardedDelivery
+				supportsGuardedResume = ri.SupportsGuardedResume
 				if len(ri.Capabilities) > 0 {
 					caps = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}
@@ -450,11 +493,14 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 			caps = []domain.Capabilities{}
 		}
 		out = append(out, domain.NodeInfo{
-			NodeID:       hubNodeID,
-			Name:         name,
-			Role:         role,
-			State:        domain.NodeStateOffline,
-			Capabilities: caps,
+			NodeID:                    hubNodeID,
+			Name:                      name,
+			Role:                      role,
+			State:                     domain.NodeStateOffline,
+			SupportsFirstSendRecovery: supportsFirstSendRecovery,
+			SupportsGuardedDelivery:   supportsGuardedDelivery,
+			SupportsGuardedResume:     supportsGuardedResume,
+			Capabilities:              caps,
 		})
 	}
 	return out
@@ -480,6 +526,7 @@ func (m *OutboundManager) Close() error {
 			<-e.done
 		}
 	}
+	m.commandWG.Wait()
 	return nil
 }
 
@@ -618,6 +665,17 @@ func (m *OutboundManager) persistedConfigsLocked() []OutboundPeerConfig {
 	return out
 }
 
+// uncertainJoinError preserves the legacy HTTP error while recording that
+// the join may have committed before the response failed.
+type uncertainJoinError struct{ error }
+
+func (e uncertainJoinError) Unwrap() error { return e.error }
+
+func IsJoinOutcomeUncertain(err error) bool {
+	var uncertain uncertainJoinError
+	return errors.As(err, &uncertain)
+}
+
 func (m *OutboundManager) joinRemoteHub(ctx context.Context, cleanHub string, reqBody auth.PeerJoinRequest) (auth.PeerJoinResponse, error) {
 	rawReq, err := json.Marshal(reqBody)
 	if err != nil {
@@ -641,28 +699,32 @@ func (m *OutboundManager) joinRemoteHub(ctx context.Context, cleanHub string, re
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return auth.PeerJoinResponse{}, fmt.Errorf("%w: reach hub %s: %w", domain.ErrBadRequest, cleanHub, err)
+		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("%w: reach hub %s: %w", domain.ErrBadRequest, cleanHub, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return auth.PeerJoinResponse{}, fmt.Errorf("read join response: %w", err)
+		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("read join response: %w", err)}
 	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		msg := extractHTTPErrorMessage(respBytes)
 		if msg == "" {
 			msg = resp.Status
 		}
-		return auth.PeerJoinResponse{}, mapJoinHTTPError(resp.StatusCode, msg)
+		err := mapJoinHTTPError(resp.StatusCode, msg)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			err = uncertainJoinError{err}
+		}
+		return auth.PeerJoinResponse{}, err
 	}
 
 	var joinResp auth.PeerJoinResponse
 	if err := json.Unmarshal(respBytes, &joinResp); err != nil {
-		return auth.PeerJoinResponse{}, fmt.Errorf("decode join response: %w", err)
+		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("decode join response: %w", err)}
 	}
 	if strings.TrimSpace(joinResp.Credential) == "" || strings.TrimSpace(joinResp.PeerID) == "" {
-		return auth.PeerJoinResponse{}, fmt.Errorf("%w: hub returned incomplete peer credentials", domain.ErrBadRequest)
+		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("%w: hub returned incomplete peer credentials", domain.ErrBadRequest)}
 	}
 	return joinResp, nil
 }
@@ -772,17 +834,18 @@ func saveOutboundPeersFile(dataDir string, peers []OutboundPeerConfig) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp peers config: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp peers config: %w", err)
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+		return fmt.Errorf("sync temp peers config: %w", err)
 	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		return fmt.Errorf("rename peers config to %s: %w", target, err)
 	}
 	cleanup = false
-	if err := os.Chmod(target, 0o600); err != nil {
-		return fmt.Errorf("chmod %s: %w", target, err)
+	dir, err := os.Open(dataDir)
+	if err != nil {
+		return err
 	}
-	return nil
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 func statusForEntry(cfg OutboundPeerConfig, client *Client) OutboundPeerStatus {
@@ -813,6 +876,7 @@ func statusForEntry(cfg OutboundPeerConfig, client *Client) OutboundPeerStatus {
 		name = hubNodeID
 	}
 	return OutboundPeerStatus{
+		BindingID: domain.PeerBindingID(auth.HashToken(cfg.Credential)),
 		ID:        cfg.ID,
 		PeerID:    cfg.PeerID,
 		HubNodeID: hubNodeID,

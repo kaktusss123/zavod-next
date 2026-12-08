@@ -2,12 +2,58 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestDialogReplayBeforeExactHTTPDecoding(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	const sessionID = "sess-mcp"
+	const requestID = "mcp-request"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID: requestID, SessionID: sessionID, StreamID: "root", Kind: domain.DialogKindMCPElicitation,
+		SchemaJSON:  json.RawMessage(`{}`),
+		PayloadJSON: json.RawMessage(`{"serverName":"tracker","mode":"form","requestedSchema":{"type":"object","properties":{"count":{"type":"number"}}}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The old HTTP decoder rounded the number before marshalling and hashing the answer.
+	answer := json.RawMessage(`{"action":"accept","content":{"count":1}}`)
+	req := domain.BeginDialogAnswerReq{CommandID: "mcp-cmd", SessionID: sessionID, RequestID: requestID, AnswerJSON: answer, BodyHash: fmt.Sprintf("%x", sha256.Sum256(answer))}
+	lease, err := s.BeginDialogAnswer(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishDialogAnswer(ctx, lease, domain.DialogStateAnswered, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	req.AnswerJSON = json.RawMessage(`{"action":"accept","content":{"count":1.0}}`)
+	req.BodyHash = fmt.Sprintf("%x", sha256.Sum256(req.AnswerJSON))
+	replay, err := s.BeginDialogAnswer(ctx, req)
+	if err != nil || !replay.Replayed || replay.Attempt.AttemptID != lease.Attempt.AttemptID {
+		t.Fatalf("original response was not replayed: %+v, %v", replay, err)
+	}
+	req.ExactNumbers = true
+	if _, err = s.BeginDialogAnswer(ctx, req); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("exact mode matched a different legacy token: %v", err)
+	}
+	req.ExactNumbers = false
+	req.AnswerJSON = json.RawMessage(`{"action":"accept","content":{"count":2.0}}`)
+	req.BodyHash = fmt.Sprintf("%x", sha256.Sum256(req.AnswerJSON))
+	if _, err = s.BeginDialogAnswer(ctx, req); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("changed answer matched the legacy receipt: %v", err)
+	}
+}
 
 func TestBeginDialogAnswerIdempotencyConflictAndCancel(t *testing.T) {
 	t.Parallel()
@@ -61,7 +107,7 @@ func TestBeginDialogAnswerIdempotencyConflictAndCancel(t *testing.T) {
 	}
 
 	// Finish req-A -> answered.
-	if _, err := s.FinishDialogAnswer(ctx, "req-A", lease1.Attempt.AttemptID, domain.DialogStateAnswered, ""); err != nil {
+	if _, err := s.FinishDialogAnswer(ctx, lease1, domain.DialogStateAnswered, ""); err != nil {
 		t.Fatalf("FinishDialogAnswer: %v", err)
 	}
 

@@ -32,7 +32,9 @@
   }: Props = $props();
 </script>
 
-<div class="space-y-1.5 px-4 pt-2">
+{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || restarting || restartError}
+<div class="zavod-column-track pt-2">
+  <div class="zavod-column-shell space-y-1.5">
   {#if !nodeOnline}
     <div
       role="status"
@@ -51,18 +53,19 @@
   {#if hasUncertain}
     <div
       role="alert"
-      class="flex items-center justify-between gap-2 rounded-md border border-status-uncertain/35 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
+      data-testid="active-uncertain-banner"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-uncertain/35 bg-status-uncertain-soft px-3 py-2 text-xs text-status-uncertain"
     >
-      <div class="flex items-center gap-2">
-        <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-        <span>
-          Uncertain delivery detected in this session. Automatic silent retry is disabled — inspect the last command or retry explicitly with the preserved command ID.
+      <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
+        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+          При отправке возникла неопределённость. Сверьте последние отметки в ленте и очереди. Автоматического повтора нет.
         </span>
       </div>
       {#if onResync && nodeOnline}
-        <Button variant="ghost" size="xs" onclick={onResync}>
+        <Button variant="ghost" size="xs" data-testid="active-uncertain-resync-btn" onclick={onResync}>
           <RefreshCw class="h-3 w-3" />
-          Resync
+          Сверить
         </Button>
       {/if}
     </div>
@@ -75,43 +78,45 @@
     >
       <RefreshCw class="h-3.5 w-3.5 shrink-0 animate-spin" />
       <span>
-        Resyncing session snapshot{lastResyncReason ? ` (${lastResyncReason})` : ""}...
+        Сверяем снимок сессии{lastResyncReason ? ` (${lastResyncReason})` : ""}…
       </span>
     </div>
   {/if}
 
   {#if restartError}
     <div role="alert" class="rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-1.5 text-xs text-status-danger">
-      Could not restart session. {restartError}
+      Не удалось перезапустить процесс сессии. {restartError}
     </div>
   {/if}
 
   {#if sandboxRestartRequired || restarting}
     <div
       role="status"
-      class="flex items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
     >
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 flex-1 basis-52 items-center gap-2">
         <ShieldAlert class="h-3.5 w-3.5 shrink-0" />
         <span>
           {#if restarting}
-            Restarting the process with the current project roots.
+            Перезапускаем процесс сессии с текущими параметрами доступа…
           {:else}
-            The active process retains its previous write access until restarted.
+            Текущий процесс сохраняет прежний доступ на запись до перезапуска.
           {/if}
         </span>
       </div>
       <div class="flex items-center gap-1">
-        {#if onRestart}
-          <Button variant="warning" size="xs" onclick={onRestart} disabled={restarting}>
+        {#if onRestart && !restarting}
+          <Button variant="warning" size="xs" onclick={onRestart}>
             <RefreshCw class="h-3 w-3" />
-            Restart session
+            Перезапустить процесс
           </Button>
         {/if}
         {#if onOpenWorkspace}
-          <Button variant="ghost" size="xs" onclick={onOpenWorkspace}>Workspace</Button>
+          <Button variant="ghost" size="xs" onclick={onOpenWorkspace}>Проекты</Button>
         {/if}
       </div>
     </div>
   {/if}
+  </div>
 </div>
+{/if}

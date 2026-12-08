@@ -78,7 +78,11 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err != nil {
 		return header, 0, err
 	}
-	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq {
+	secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
+	if err != nil {
+		return header, 0, err
+	}
+	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq || secrets.requiresBaseline(afterSeq) {
 		afterSeq = 0
 	}
 	header = domain.SessionHistoryPage{
@@ -90,7 +94,9 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}
 
 	encoder := gob.NewEncoder(spool)
-	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, scanHistoryStream, func(items []domain.Stream) error {
+	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
+		return scanHistoryStream(rows, secrets)
+	}, func(items []domain.Stream) error {
 		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
 		return header, 0, err
@@ -100,7 +106,9 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}); err != nil {
 		return header, 0, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, scanHistoryDialog, func(items []domain.Dialog) error {
+	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
+		return scanHistoryDialog(rows, secrets)
+	}, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
 		return header, 0, err
@@ -145,14 +153,24 @@ func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send 
 }
 
 func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afterSeq, tip int64) (events []domain.StreamEvent, err error) {
-	rows, err := s.historyReaders.QueryContext(ctx, historyEventsSQL, sessionID, afterSeq, tip, historyPageRows)
+	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, historyEventsSQL, sessionID, afterSeq, tip, historyPageRows)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	size := 0
 	for rows.Next() {
-		event, err := scanHistoryEvent(rows)
+		event, err := scanHistoryEvent(rows, secrets)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +235,7 @@ const (
 		title, harness, model_id, status, started_at, finished_at FROM streams
 		WHERE session_id = ? ORDER BY started_at, id`
 	historyQueueSQL = `SELECT id, session_id, position, intake_command_id, version,
-		text, attachments_json, state, created_at, updated_at FROM queued_messages
+		text, attachments_json, secret_files_json, state, created_at, updated_at FROM queued_messages
 		WHERE session_id = ? ORDER BY position, created_at, id`
 	historyDialogsSQL = `SELECT request_id, session_id, stream_id, kind, schema_json, payload_json,
 		state, answer_json, created_at, resolved_at FROM dialogs
@@ -231,31 +249,35 @@ const (
 		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`
 )
 
-func scanHistoryStream(rows *sql.Rows) (domain.Stream, error) {
+func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.Stream, error) {
 	var r db.Stream
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.ParentStreamID, &r.ParentToolCallID, &r.Role,
 		&r.Title, &r.Harness, &r.ModelID, &r.Status, &r.StartedAt, &r.FinishedAt); err != nil {
 		return domain.Stream{}, err
 	}
-	return streamFromRow(r)
+	st, err := streamFromRow(r)
+	if err != nil {
+		return domain.Stream{}, err
+	}
+	return secrets.sanitizeStream(st), nil
 }
 
 func scanHistoryQueue(rows *sql.Rows) (domain.QueuedMessage, error) {
 	var r db.QueuedMessage
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.Position, &r.IntakeCommandID, &r.Version,
-		&r.Text, &r.AttachmentsJson, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Text, &r.AttachmentsJson, &r.SecretFilesJson, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return domain.QueuedMessage{}, err
 	}
 	return queuedMessageFromRow(r)
 }
 
-func scanHistoryDialog(rows *sql.Rows) (domain.Dialog, error) {
+func scanHistoryDialog(rows *sql.Rows, secrets secretProjectionState) (domain.Dialog, error) {
 	var r db.Dialog
 	if err := rows.Scan(&r.RequestID, &r.SessionID, &r.StreamID, &r.Kind, &r.SchemaJson, &r.PayloadJson,
 		&r.State, &r.AnswerJson, &r.CreatedAt, &r.ResolvedAt); err != nil {
 		return domain.Dialog{}, err
 	}
-	return dialogFromRow(r)
+	return dialogFromRow(r, secrets)
 }
 
 func scanHistoryProject(rows *sql.Rows) (domain.ProjectRef, error) {
@@ -266,10 +288,10 @@ func scanHistoryProject(rows *sql.Rows) (domain.ProjectRef, error) {
 	return projectFromRow(r)
 }
 
-func scanHistoryEvent(rows *sql.Rows) (domain.StreamEvent, error) {
+func scanHistoryEvent(rows *sql.Rows, secrets secretProjectionState) (domain.StreamEvent, error) {
 	var r db.StreamEvent
 	if err := rows.Scan(&r.Seq, &r.SessionID, &r.StreamID, &r.TurnID, &r.Kind, &r.PayloadJson, &r.CreatedAt); err != nil {
 		return domain.StreamEvent{}, err
 	}
-	return streamEventFromRow(r)
+	return streamEventFromRow(r, secrets)
 }

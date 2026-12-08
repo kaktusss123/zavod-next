@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../gen/client.js";
+import {
+  formatSafeDeliveryReason,
+  NO_AUTO_RETRY_NOTE,
+  RESTART_PROCESS_HINT,
+  resolveUserMessageDeliveryView,
+} from "../deliveryPresentation.js";
+import { isDeliveryConfirmedForTurnStart } from "../deliveryProjection.js";
 import { uuidv7 } from "../uuidv7.js";
-import { formatToolSummary, projectStreamTurns } from "../xray.js";
+import {
+  formatToolSummary,
+  isTurnActiveInFeed,
+  projectStreamTurns,
+} from "../xray.js";
 
 describe("projectStreamTurns (Inline X-Ray)", () => {
   it("shows each steer delivery on its own message after the shared turn completes", () => {
@@ -361,7 +372,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turn.status).toBe("completed");
   });
 
-  it("filters out delivery attempts finalized as not_sent so cancelled attempts do not create duplicate turns", () => {
+  it("keeps a not_sent attempt visible as an unstarted failed attempt alongside a later confirmed retry", () => {
     const events: StreamEvent[] = [
       // Attempt 1 cancelled before stdin write
       {
@@ -374,6 +385,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "Deploy release",
+          inputMode: "send",
+          commandId: "cmd-1",
           deliveryAttemptId: "att-cancelled",
           deliveryState: "dispatching",
         },
@@ -402,6 +415,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "Deploy release",
+          inputMode: "send",
+          commandId: "cmd-2",
           deliveryAttemptId: "att-ok",
           deliveryState: "dispatching",
         },
@@ -443,16 +458,39 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       },
     ];
 
-    const turns = projectStreamTurns(events, "root");
-    expect(turns).toHaveLength(1);
-    expect(turns[0].turnId).toBe("t-confirmed");
+    const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turns).toHaveLength(2);
+    expect(turns[0].turnId).toBe("t-cancelled");
+    expect(turns[0].status).toBeUndefined();
+    expect(turns[0].deliveryState).toBe("not_sent");
+    expect(isTurnActiveInFeed(turns[0], true, "running")).toBe(false);
     expect(turns[0].userMessages).toHaveLength(1);
-    expect(turns[0].userMessages[0].deliveryAttemptId).toBe("att-ok");
-    expect(turns[0].userMessages[0].deliveryState).toBe("delivered");
-    expect(turns[0].assistantMessages[0].text).toBe("Release deployed.");
+    expect(turns[0].userMessages[0]).toMatchObject({
+      id: "attempt-att-cancelled",
+      text: "Deploy release",
+      commandId: "cmd-1",
+      deliveryAttemptId: "att-cancelled",
+      deliveryState: "not_sent",
+      delivery: {
+        outcome: "not_sent",
+        isProblem: true,
+        errorCodes: ["launch_superseded"],
+      },
+    });
+
+    expect(turns[1].turnId).toBe("t-confirmed");
+    expect(turns[1].status).toBe("completed");
+    expect(turns[1].userMessages).toHaveLength(1);
+    expect(turns[1].userMessages[0]).toMatchObject({
+      id: "attempt-att-ok",
+      commandId: "cmd-2",
+      deliveryAttemptId: "att-ok",
+      deliveryState: "delivered",
+    });
+    expect(turns[1].assistantMessages[0].text).toBe("Release deployed.");
   });
 
-  it("drops only a not_sent steer attempt without hiding the confirmed turn or uncertain turns", () => {
+  it("keeps a not_sent steer attempt visible inside the active turn without finalizing the turn or hiding uncertain turns", () => {
     const events: StreamEvent[] = [
       {
         seq: 1,
@@ -464,6 +502,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "Start refactor",
+          inputMode: "send",
           deliveryAttemptId: "att-1",
           deliveryState: "delivered",
         },
@@ -478,6 +517,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "Cancelled steer",
+          inputMode: "steer",
           deliveryAttemptId: "att-steer-cancelled",
           deliveryState: "dispatching",
         },
@@ -504,6 +544,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "Uncertain turn",
+          inputMode: "send",
           deliveryAttemptId: "att-uncertain",
           deliveryState: "dispatching",
         },
@@ -522,17 +563,22 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       },
     ];
 
-    const turns = projectStreamTurns(events, "root");
+    const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
     expect(turns).toHaveLength(2);
     expect(turns[0].turnId).toBe("t-active");
-    expect(turns[0].userMessages.map((m) => m.text)).toEqual(["Start refactor"]);
+    expect(turns[0].status).toBeUndefined();
+    expect(turns[0].userMessages.map((m) => [m.text, m.deliveryState])).toEqual([
+      ["Start refactor", "delivered"],
+      ["Cancelled steer", "not_sent"],
+    ]);
     expect(turns[1].turnId).toBe("t-uncertain");
     expect(turns[1].status).toBeUndefined();
     expect(turns[1].deliveryState).toBe("uncertain");
     expect(turns[1].userMessages[0].deliveryState).toBe("uncertain");
+    expect(isTurnActiveInFeed(turns[1], true, "running")).toBe(false);
   });
 
-  it("projects exactly one confirmed turn for a queued not_sent -> retry -> delivered sequence", () => {
+  it("preserves both the not_sent queued attempt and the later delivered retry as distinct records", () => {
     const events: StreamEvent[] = [
       {
         seq: 1,
@@ -544,6 +590,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "queued B",
+          inputMode: "queue",
+          queueMessageId: "q-b",
           deliveryAttemptId: "att-1",
           deliveryState: "dispatching",
         },
@@ -595,6 +643,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
           kind: "message",
           role: "user",
           text: "queued B",
+          inputMode: "queue",
+          queueMessageId: "q-b",
           deliveryAttemptId: "att-2",
           deliveryState: "dispatching",
         },
@@ -661,19 +711,35 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       },
     ];
 
-    const turns = projectStreamTurns(events, "root");
-    expect(turns).toHaveLength(1);
-    const turn = turns[0];
-    expect(turn.turnId).toBe("t-2");
-    expect(turn.status).toBe("completed");
-    expect(turn.deliveryAttemptId).toBe("att-2");
-    expect(turn.deliveryState).toBe("delivered");
-    expect(turn.userMessages).toHaveLength(1);
-    expect(turn.userMessages[0].text).toBe("queued B");
-    expect(turn.userMessages[0].deliveryAttemptId).toBe("att-2");
-    expect(turn.userMessages[0].deliveryState).toBe("delivered");
-    expect(turn.assistantMessages).toHaveLength(1);
-    expect(turn.assistantMessages[0].text).toBe("reply B");
+    const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({
+      turnId: "t-1",
+      deliveryAttemptId: "att-1",
+      deliveryState: "not_sent",
+    });
+    expect(turns[0].status).toBeUndefined();
+    expect(turns[0].userMessages[0]).toMatchObject({
+      id: "attempt-att-1",
+      queueMessageId: "q-b",
+      deliveryState: "not_sent",
+    });
+
+    const confirmedTurn = turns[1];
+    expect(confirmedTurn.turnId).toBe("t-2");
+    expect(confirmedTurn.status).toBe("completed");
+    expect(confirmedTurn.deliveryAttemptId).toBe("att-2");
+    expect(confirmedTurn.deliveryState).toBe("delivered");
+    expect(confirmedTurn.userMessages).toHaveLength(1);
+    expect(confirmedTurn.userMessages[0]).toMatchObject({
+      id: "attempt-att-2",
+      text: "queued B",
+      queueMessageId: "q-b",
+      deliveryAttemptId: "att-2",
+      deliveryState: "delivered",
+    });
+    expect(confirmedTurn.assistantMessages).toHaveLength(1);
+    expect(confirmedTurn.assistantMessages[0].text).toBe("reply B");
   });
 
   it("projects single-step user -> tools -> assistant into [user_message, action_group, assistant_message]", () => {
@@ -1006,6 +1072,1349 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       kind: "user_message",
       message: { text: "Also check tests" },
     });
+  });
+
+  it("pins a waiting steer to the bottom of the turn and moves the same record to firstRegisteredSeq without breaking earlier action_group IDs", () => {
+    const baseEvents: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Inspect files",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "read_file",
+          category: "read",
+          status: "completed",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Also run unit tests",
+          inputMode: "steer",
+          commandId: "cmd-steer-1",
+          deliveryAttemptId: "att-steer-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-2",
+          name: "run_bash",
+          category: "bash",
+          status: "running",
+        },
+      },
+    ];
+
+    // While waiting: tc-1 and tc-2 sit ABOVE the steer in grp-2; steer sits once at bottom.
+    const [pendingTurn] = projectStreamTurns(baseEvents, "root", { sessionId: "s1" });
+    expect(pendingTurn.segments.map((s) => [s.kind, s.id])).toEqual([
+      ["user_message", "attempt-att-main"],
+      ["action_group", "grp-2"],
+      ["user_message", "attempt-att-steer-1"],
+    ]);
+    const pendingSteer = pendingTurn.userMessages[1];
+    expect(pendingSteer.commandId).toBe("cmd-steer-1");
+    expect(resolveUserMessageDeliveryView(pendingSteer, "started")).toMatchObject({
+      isPendingSteer: true,
+      bubbleVariant: "pending_steer",
+    });
+
+    // Once registered at seq 5 (and duplicated at seq 7), steer moves to seq 5 before tc-3 (seq 6),
+    // keeping its stable ID and preserving grp-2's ID for disclosure state.
+    const registeredEvents: StreamEvent[] = [
+      ...baseEvents,
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer-1",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-3",
+          name: "edit_file",
+          category: "edit",
+          status: "completed",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer-1",
+          deliveryEvidence: "registered",
+        },
+      },
+    ];
+
+    const [registeredTurn] = projectStreamTurns(registeredEvents, "root", { sessionId: "s1" });
+    expect(registeredTurn.segments.map((s) => [s.kind, s.id])).toEqual([
+      ["user_message", "attempt-att-main"],
+      ["action_group", "grp-2"],
+      ["user_message", "attempt-att-steer-1"],
+      ["action_group", "grp-6"],
+    ]);
+    const grp2 = registeredTurn.segments[1];
+    const grp6 = registeredTurn.segments[3];
+    expect(grp2.kind === "action_group" && grp2.actions.map((a) => a.id)).toEqual([
+      "tc-1",
+      "tc-2",
+    ]);
+    expect(grp6.kind === "action_group" && grp6.actions.map((a) => a.id)).toEqual([
+      "tc-3",
+    ]);
+    expect(registeredTurn.userMessages[1].delivery?.firstRegisteredSeq).toBe(5);
+    expect(
+      resolveUserMessageDeliveryView(registeredTurn.userMessages[1], "started"),
+    ).toMatchObject({
+      isPendingSteer: false,
+      showNotice: true,
+      boxed: false,
+      bubbleVariant: "normal",
+      headline: "Уточнение зарегистрировано в ходе",
+    });
+  });
+
+  it("never moves a primary send even when registered evidence arrives late after tool calls", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Initial prompt",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "read_file",
+          category: "read",
+          status: "completed",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-main",
+          deliveryEvidence: "registered",
+        },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.segments.map((s) => [s.kind, s.id])).toEqual([
+      ["user_message", "attempt-att-main"],
+      ["action_group", "grp-2"],
+    ]);
+  });
+
+  it("preserves left_pending, rejected, and uncertain evidence alongside a delivered receipt regardless of arrival order", () => {
+    for (const preciseEvidence of ["left_pending", "rejected", "uncertain"] as const) {
+      for (const deliveredFirst of [true, false]) {
+        const deliveryEvents: StreamEvent["payload"][] = deliveredFirst
+          ? [
+              { kind: "turn", status: "started", deliveryAttemptId: "att-s", deliveryState: "delivered" },
+              {
+                kind: "turn",
+                status: "started",
+                deliveryAttemptId: "att-s",
+                deliveryEvidence: preciseEvidence,
+                errorCode: "turn_ended",
+              },
+            ]
+          : [
+              {
+                kind: "turn",
+                status: "started",
+                deliveryAttemptId: "att-s",
+                deliveryEvidence: preciseEvidence,
+                errorCode: "turn_ended",
+              },
+              { kind: "turn", status: "started", deliveryAttemptId: "att-s", deliveryState: "delivered" },
+            ];
+
+        const events: StreamEvent[] = [
+          {
+            seq: 1,
+            sessionId: "s1",
+            streamId: "root",
+            turnId: "t1",
+            createdAt: "2026-01-01T00:00:01Z",
+            payload: {
+              kind: "message",
+              role: "user",
+              text: "Main",
+              inputMode: "send",
+              deliveryAttemptId: "att-main",
+              deliveryState: "delivered",
+            },
+          },
+          {
+            seq: 2,
+            sessionId: "s1",
+            streamId: "root",
+            turnId: "t1",
+            createdAt: "2026-01-01T00:00:02Z",
+            payload: {
+              kind: "message",
+              role: "user",
+              text: "Steer follow-up",
+              inputMode: "steer",
+              deliveryAttemptId: "att-s",
+              deliveryState: "dispatching",
+            },
+          },
+          ...deliveryEvents.map(
+            (payload, idx): StreamEvent => ({
+              seq: idx + 3,
+              sessionId: "s1",
+              streamId: "",
+              turnId: "t1",
+              createdAt: "2026-01-01T00:00:03Z",
+              payload,
+            }),
+          ),
+          {
+            seq: 5,
+            sessionId: "s1",
+            streamId: "root",
+            turnId: "t1",
+            createdAt: "2026-01-01T00:00:05Z",
+            payload: { kind: "turn", status: "completed" },
+          },
+        ];
+
+        const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+        const steer = turn.userMessages[1];
+        expect(steer.delivery?.outcome).toBe(preciseEvidence);
+        expect(steer.delivery?.hasConflict).toBe(false);
+        expect(steer.delivery?.isProblem).toBe(true);
+
+        const view = resolveUserMessageDeliveryView(steer, turn.status);
+        expect(view.showNotice).toBe(true);
+        expect(view.role).toBe("alert");
+        expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+        if (preciseEvidence === "left_pending") {
+          expect(view.details).toContain(RESTART_PROCESS_HINT);
+        } else {
+          expect(view.details).not.toContain(RESTART_PROCESS_HINT);
+        }
+      }
+    }
+  });
+
+  it("does not overwrite early registered/completed/failed with late written or acknowledged and distinguishes owner uncertainty from late facts", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Primary",
+          inputMode: "send",
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-1",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-1",
+          deliveryEvidence: "written",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-1",
+          deliveryEvidence: "acknowledged",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Owner uncertain steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-owner-unc",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "turn",
+          status: "uncertain",
+          deliveryAttemptId: "att-owner-unc",
+          deliveryState: "uncertain",
+          errorCode: "process_restarted",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-owner-unc",
+          deliveryEvidence: "registered",
+        },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.userMessages[0].delivery?.outcome).toBe("registered");
+
+    const ownerUnc = turn.userMessages[1];
+    expect(ownerUnc.delivery?.ownerUncertain).toBe(true);
+    expect(ownerUnc.delivery?.outcome).toBe("uncertain");
+    expect(ownerUnc.delivery?.lateEvidence).toEqual(["registered"]);
+    const view = resolveUserMessageDeliveryView(ownerUnc, "completed");
+    expect(view.headline).toBe("Позже в журнале отмечена регистрация в ходе");
+    expect(view.details).toContain("Квитанция отправки была неопределённой.");
+    expect(view.details).not.toContain(RESTART_PROCESS_HINT);
+  });
+
+  it("handles interrupted turn with written + delivered steer without claiming application or infinite waiting", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Run long task",
+          inputMode: "send",
+          deliveryAttemptId: "att-1",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Stop and switch",
+          inputMode: "steer",
+          deliveryAttemptId: "att-steer",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer",
+          deliveryEvidence: "written",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.status).toBe("interrupted");
+    const steer = turn.userMessages[1];
+    expect(steer.delivery?.outcome).toBe("written");
+    const view = resolveUserMessageDeliveryView(steer, turn.status);
+    expect(view.isPendingSteer).toBe(false);
+    expect(view.bubbleVariant).toBe("normal");
+    expect(view.headline).toBe("Уточнение передано, но место в ходе неизвестно");
+  });
+
+  it("keeps duplicate identical steer texts separate, ignores foreign session/stream/turn IDs, and flags contradictory facts", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Start",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Same steer text",
+          inputMode: "steer",
+          deliveryAttemptId: "att-s1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Same steer text",
+          inputMode: "steer",
+          deliveryAttemptId: "att-s2",
+          deliveryState: "dispatching",
+        },
+      },
+      // Foreign session event with matching attemptId must be ignored
+      {
+        seq: 4,
+        sessionId: "s-foreign",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-s1",
+          deliveryEvidence: "rejected",
+        },
+      },
+      // Foreign streamId event with matching attemptId must be ignored
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "sub-stream-1",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-s1",
+          deliveryEvidence: "rejected",
+        },
+      },
+      // Foreign turnId event with matching attemptId must be ignored
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-other",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-s1",
+          deliveryEvidence: "rejected",
+        },
+      },
+      // Contradictory facts on att-s2: not_sent + written
+      {
+        seq: 7,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:07Z",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-s2",
+          deliveryState: "not_sent",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:08Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-s2",
+          deliveryEvidence: "written",
+        },
+      },
+      // Duplicate seq 8 must be deduplicated
+      {
+        seq: 8,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:08Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-s2",
+          deliveryEvidence: "written",
+        },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.userMessages).toHaveLength(3);
+    expect(turn.userMessages[1]).toMatchObject({
+      id: "attempt-att-s1",
+      text: "Same steer text",
+      delivery: { outcome: "dispatching", isProblem: false },
+    });
+    expect(turn.userMessages[2]).toMatchObject({
+      id: "attempt-att-s2",
+      text: "Same steer text",
+      delivery: {
+        outcome: "not_sent",
+        hasConflict: true,
+        isProblem: true,
+      },
+    });
+    expect(turn.userMessages[2].delivery?.hasConflict).toBe(true);
+  });
+
+  it("keeps own-stream message when a foreign stream uses the same deliveryAttemptId in either order and ignores ambiguous empty-stream receipts", () => {
+    for (const foreignFirst of [true, false]) {
+      const foreignMsg: StreamEvent = {
+        seq: foreignFirst ? 1 : 2,
+        sessionId: "s1",
+        streamId: "sub-stream-1",
+        turnId: "t-sub",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Foreign stream prompt",
+          inputMode: "send",
+          deliveryAttemptId: "att-shared",
+          deliveryState: "dispatching",
+        },
+      };
+      const rootMsg: StreamEvent = {
+        seq: foreignFirst ? 2 : 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-root",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Root stream prompt",
+          inputMode: "steer",
+          deliveryAttemptId: "att-shared",
+          deliveryState: "dispatching",
+        },
+      };
+      const events: StreamEvent[] = [
+        foreignMsg,
+        rootMsg,
+        // Ambiguous legacy receipt without streamId and without turnId must NOT falsely confirm or register.
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: "",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-shared",
+            deliveryState: "delivered",
+            deliveryEvidence: "registered",
+          },
+        },
+        // Foreign stream receipt must be ignored for root.
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "sub-stream-1",
+          turnId: "t-sub",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-shared",
+            deliveryEvidence: "rejected",
+          },
+        },
+      ];
+
+      const rootTurns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(rootTurns).toHaveLength(1);
+      expect(rootTurns[0].userMessages).toHaveLength(1);
+      expect(rootTurns[0].userMessages[0]).toMatchObject({
+        text: "Root stream prompt",
+        deliveryAttemptId: "att-shared",
+        delivery: {
+          outcome: "dispatching",
+        },
+      });
+      expect(
+        rootTurns[0].userMessages[0].delivery?.firstRegisteredSeq,
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps two turns with the same deliveryAttemptId separate in either order and ignores ambiguous turnless receipts", () => {
+    for (const t1First of [true, false]) {
+      const turnA: StreamEvent = {
+        seq: t1First ? 1 : 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "First turn message",
+          inputMode: "steer",
+          deliveryAttemptId: "att-dup",
+          deliveryState: "dispatching",
+        },
+      };
+      const turnB: StreamEvent = {
+        seq: t1First ? 2 : 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Second turn message",
+          inputMode: "steer",
+          deliveryAttemptId: "att-dup",
+          deliveryState: "dispatching",
+        },
+      };
+      const events: StreamEvent[] = [
+        turnA,
+        turnB,
+        // Turnless receipt is ambiguous across t1 and t2 -> no false delivered/registered.
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: "root",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-dup",
+            deliveryState: "delivered",
+            deliveryEvidence: "registered",
+          },
+        },
+        // Turn-scoped receipt binds only to t2.
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t2",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-dup",
+            deliveryEvidence: "registered",
+          },
+        },
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(2);
+      const t1 = turns.find((t) => t.turnId === "t1")!;
+      const t2 = turns.find((t) => t.turnId === "t2")!;
+      expect(t1.userMessages[0].text).toBe("First turn message");
+      expect(t2.userMessages[0].text).toBe("Second turn message");
+      expect(t1.userMessages[0].id).not.toBe(t2.userMessages[0].id);
+      expect(t1.userMessages[0].delivery?.outcome).toBe("dispatching");
+      expect(t1.userMessages[0].delivery?.firstRegisteredSeq).toBeUndefined();
+      expect(t2.userMessages[0].delivery?.outcome).toBe("registered");
+      expect(t2.userMessages[0].delivery?.firstRegisteredSeq).toBe(4);
+    }
+  });
+
+  it("shows conditional restart hint for both restart_required codes even with earlier delivered, and hides raw/prototype codes", () => {
+    expect(formatSafeDeliveryReason("rpc_error_-32600")).toBeNull();
+    expect(formatSafeDeliveryReason("toString")).toBeNull();
+    expect(formatSafeDeliveryReason("constructor")).toBeNull();
+    expect(formatSafeDeliveryReason("__proto__")).toBeNull();
+    expect(formatSafeDeliveryReason("agy_prompt_waiting_dialog")).toBe(
+      "Исполнитель ждёт ответа на вопрос или разрешения.",
+    );
+
+    for (const code of [
+      "steer_left_pending_restart_required",
+      "steer_state_uncertain_restart_required",
+    ] as const) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Primary",
+            inputMode: "send",
+            deliveryAttemptId: "att-main",
+            deliveryState: "delivered",
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-main",
+            deliveryEvidence: "acknowledged",
+          },
+        },
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Steer check",
+            inputMode: "steer",
+            deliveryAttemptId: "att-steer",
+            deliveryState: "delivered",
+          },
+        },
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-steer",
+            deliveryEvidence:
+              code === "steer_left_pending_restart_required"
+                ? "left_pending"
+                : "uncertain",
+            errorCode: code,
+            errorMessage: "internal raw stderr should never appear",
+          },
+        },
+        {
+          seq: 5,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:05Z",
+          payload: { kind: "turn", status: "completed" },
+        },
+      ];
+
+      const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turn.status).toBe("completed");
+      // Primary send with acknowledged evidence renders cleanly without extra badge.
+      expect(
+        resolveUserMessageDeliveryView(turn.userMessages[0], turn.status),
+      ).toMatchObject({ showNotice: false });
+
+      const steerView = resolveUserMessageDeliveryView(
+        turn.userMessages[1],
+        turn.status,
+      );
+      expect(steerView.showNotice).toBe(true);
+      expect(steerView.role).toBe("alert");
+      expect(steerView.details).toContain(RESTART_PROCESS_HINT);
+      expect(steerView.details).toContain(NO_AUTO_RETRY_NOTE);
+      const renderedText = [steerView.headline ?? "", ...steerView.details].join(" ");
+      expect(renderedText).not.toContain(code);
+      expect(renderedText).not.toContain("internal raw stderr");
+    }
+  });
+
+  it("folds legacy user deltas without deliveryAttemptId into one projection in all dispatching/delivered/uncertain orders without merging unrelated attempts", () => {
+    const orders = [
+      ["dispatching", "uncertain"],
+      ["uncertain", "dispatching"],
+      ["delivered", "uncertain"],
+      ["uncertain", "delivered"],
+    ] as const;
+
+    for (const [firstState, secondState] of orders) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t-delta",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Part 1 ",
+            delta: true,
+            inputMode: "send",
+            deliveryState: firstState,
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t-delta",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Part 2",
+            delta: true,
+            inputMode: "send",
+            deliveryState: secondState,
+          },
+        },
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].userMessages).toHaveLength(1);
+      const msg = turns[0].userMessages[0];
+      expect(msg.text).toBe("Part 1 Part 2");
+      expect(msg.deliveryState).toBe("uncertain");
+      expect(msg.delivery).toMatchObject({
+        inputMode: "send",
+        receiptState: "uncertain",
+        ownerUncertain: true,
+        outcome: "uncertain",
+        isProblem: true,
+      });
+
+      const view = resolveUserMessageDeliveryView(msg, turns[0].status);
+      expect(view).toMatchObject({
+        showNotice: true,
+        boxed: true,
+        role: "alert",
+        tone: "uncertain",
+        bubbleVariant: "uncertain",
+        headline: "Неизвестно, дошло ли сообщение",
+      });
+      expect(isTurnActiveInFeed(turns[0], true, "running")).toBe(false);
+    }
+
+    // Unrelated legacy delta attempts (distinct commandId or inputMode) stay separate.
+    const unrelatedEvents: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-sep",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "First attempt",
+          delta: true,
+          inputMode: "send",
+          commandId: "cmd-a",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t-sep",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Second attempt",
+          delta: true,
+          inputMode: "send",
+          commandId: "cmd-b",
+          deliveryState: "uncertain",
+        },
+      },
+    ];
+    const [sepTurn] = projectStreamTurns(unrelatedEvents, "root", { sessionId: "s1" });
+    expect(sepTurn.userMessages).toHaveLength(2);
+    expect(sepTurn.userMessages[0]).toMatchObject({
+      text: "First attempt",
+      deliveryState: "delivered",
+      delivery: { outcome: "delivered", isProblem: false },
+    });
+    expect(sepTurn.userMessages[1]).toMatchObject({
+      text: "Second attempt",
+      deliveryState: "uncertain",
+      delivery: { outcome: "uncertain", isProblem: true },
+    });
+  });
+
+  it("merges compatible inline user deltas across an interleaved steer registration receipt without duplicating the message or uncertainty", () => {
+    for (const receiptStreamId of ["root", ""] as const) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Steer clarification",
+            inputMode: "steer",
+            deliveryAttemptId: "att-steer-1",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "part2",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: receiptStreamId,
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-steer-1",
+            deliveryEvidence: "registered",
+          },
+        },
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "part4",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "uncertain",
+          },
+        },
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      const turn = turns[0];
+      expect(turn.userMessages).toHaveLength(2);
+      expect(turn.segments.map((seg) => seg.id)).toEqual([
+        "msg-2",
+        "attempt-att-steer-1",
+      ]);
+
+      const inlineSeg = turn.segments[0];
+      expect(inlineSeg.kind).toBe("user_message");
+      if (inlineSeg.kind === "user_message") {
+        expect(inlineSeg.message).toMatchObject({
+          id: "msg-2",
+          text: "part2part4",
+          deliveryState: "uncertain",
+          delivery: {
+            inputMode: "send",
+            receiptState: "uncertain",
+            ownerUncertain: true,
+            outcome: "uncertain",
+            isProblem: true,
+          },
+        });
+      }
+
+      const steerSeg = turn.segments[1];
+      expect(steerSeg.kind).toBe("user_message");
+      if (steerSeg.kind === "user_message") {
+        expect(steerSeg.message).toMatchObject({
+          id: "attempt-att-steer-1",
+          text: "Steer clarification",
+          delivery: {
+            inputMode: "steer",
+            firstRegisteredSeq: 3,
+            outcome: "registered",
+            isProblem: false,
+          },
+        });
+      }
+
+      const uncertainMessages = turn.userMessages.filter(
+        (msg) => msg.delivery?.outcome === "uncertain",
+      );
+      expect(uncertainMessages).toHaveLength(1);
+    }
+  });
+
+  it("signals an honest conflict without guessing a turn, fabricating an owner receipt, or admitting a turn when a turnless attempt receives receipts with conflicting turnIds in either order", () => {
+    for (const firstTurnFirst of [true, false]) {
+      const receiptA: StreamEvent = {
+        seq: firstTurnFirst ? 2 : 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-ambig",
+          deliveryState: "delivered",
+        },
+      };
+      const receiptB: StreamEvent = {
+        seq: firstTurnFirst ? 3 : 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-ambig",
+          deliveryState: "delivered",
+        },
+      };
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Turnless prompt",
+            inputMode: "send",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "dispatching",
+          },
+        },
+        receiptA,
+        receiptB,
+      ];
+
+      const turns = projectStreamTurns(events, "root", { sessionId: "s1" });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].turnId).toBeUndefined();
+      const msg = turns[0].userMessages[0];
+      expect(msg).toMatchObject({
+        text: "Turnless prompt",
+        deliveryState: "dispatching",
+        delivery: {
+          outcome: "dispatching",
+          receiptState: "dispatching",
+          ownerUncertain: false,
+          hasConflict: true,
+          isProblem: true,
+          lateEvidence: [],
+        },
+      });
+      expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+      expect(isTurnActiveInFeed(turns[0], true, "running")).toBe(false);
+
+      const view = resolveUserMessageDeliveryView(msg, turns[0].status);
+      expect(view).toMatchObject({
+        showNotice: true,
+        boxed: true,
+        role: "alert",
+        tone: "uncertain",
+        bubbleVariant: "uncertain",
+        headline: "Противоречивые сведения о доставке",
+      });
+      expect(view.details).toContain("Сведения о доставке противоречат друг другу.");
+      expect(view.details).toContain("Проверьте журнал перед повторной отправкой.");
+      expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+    }
+  });
+
+  it("projects not_sent + rejected, conflicts, unknown/foreign codes, and uncertain + evidence orders accurately", () => {
+    type TurnPayload = Extract<StreamEvent["payload"], { kind: "turn" }>;
+    const mk = (
+      mode: "send" | "steer",
+      tail: ReadonlyArray<{ streamId?: string; payload: TurnPayload }>,
+    ): StreamEvent[] => [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Prompt",
+          inputMode: mode,
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        },
+      },
+      ...tail.map((item, idx): StreamEvent => ({
+        seq: idx + 2,
+        sessionId: "s1",
+        streamId: item.streamId ?? "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: item.payload,
+      })),
+    ];
+
+    const evOf = (deliveryEvidence: "written" | "acknowledged" | "registered" | "completed") => ({
+      payload: { kind: "turn", status: "started", deliveryAttemptId: "att-1", deliveryEvidence } as TurnPayload,
+    });
+    const rejEv = (errorCode?: string) => ({
+      payload: { kind: "turn", status: "failed", deliveryAttemptId: "att-1", deliveryEvidence: "rejected", errorCode } as TurnPayload,
+    });
+    const receiptEv = (deliveryState: "not_sent" | "uncertain", errorCode?: string) => ({
+      streamId: "",
+      payload: {
+        kind: "turn",
+        status: deliveryState === "not_sent" ? "failed" : "uncertain",
+        deliveryAttemptId: "att-1",
+        deliveryState,
+        errorCode,
+      } as TurnPayload,
+    });
+
+    for (const mode of ["send", "steer"] as const) {
+      for (const withWritten of [false, true]) {
+        for (const rejectedFirst of [false, true]) {
+          const pair = rejectedFirst
+            ? [rejEv("rpc_error_-32600"), receiptEv("not_sent")]
+            : [receiptEv("not_sent"), rejEv("rpc_error_-32600")];
+          const [turn] = projectStreamTurns(mk(mode, withWritten ? [evOf("written"), ...pair] : pair), "root", { sessionId: "s1" });
+          const msg = turn.userMessages[0];
+          expect(msg.delivery).toMatchObject({ outcome: "rejected", receiptState: "not_sent", ownerUncertain: false, hasConflict: false, isProblem: true });
+          expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+          if (mode === "send") expect(isTurnActiveInFeed(turn, true, "running")).toBe(false);
+          const view = resolveUserMessageDeliveryView(msg, turn.status);
+          expect(view).toMatchObject({ boxed: true, role: "alert", tone: "danger", bubbleVariant: "danger", headline: "Исполнитель отклонил сообщение" });
+          expect(view.details).toContain("Код отказа: rpc_error_-32600");
+          expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+          expect(view.details.join(" ")).not.toMatch(/противоречат|неопределённой|;/);
+        }
+      }
+    }
+
+    const assertCase = (
+      mode: "send" | "steer",
+      tail: ReadonlyArray<{ streamId?: string; payload: TurnPayload }>,
+      expected: { outcome: string; conflict?: boolean; headline: string; need?: readonly string[]; ban?: readonly string[] },
+    ) => {
+      const [turn] = projectStreamTurns(mk(mode, tail), "root", { sessionId: "s1" });
+      const msg = turn.userMessages[0];
+      expect(msg.delivery).toMatchObject({ outcome: expected.outcome, hasConflict: expected.conflict ?? false, isProblem: true });
+      expect(isDeliveryConfirmedForTurnStart(msg.delivery!)).toBe(false);
+      const view = resolveUserMessageDeliveryView(msg, turn.status);
+      expect(view.headline).toBe(expected.headline);
+      expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
+      const fullText = [view.headline ?? "", ...view.details].join(" ");
+      expect(fullText).not.toContain(";");
+      for (const line of expected.need ?? []) expect(view.details).toContain(line);
+      for (const line of expected.ban ?? []) expect(fullText).not.toContain(line);
+    };
+
+    assertCase("steer", [rejEv(), receiptEv("not_sent"), evOf("registered")], {
+      outcome: "rejected",
+      conflict: true,
+      headline: "Исполнитель отклонил сообщение",
+      need: ["При этом в журнале отмечена регистрация в ходе.", "Сведения о доставке противоречат друг другу."],
+    });
+    assertCase("send", [receiptEv("not_sent", "untrusted_payload_code")], {
+      outcome: "not_sent",
+      headline: "Сообщение не принято",
+      ban: ["untrusted_payload_code"],
+    });
+    assertCase("send", [rejEv("pi_command_rejected"), receiptEv("uncertain", "rpc_error_-32600")], {
+      outcome: "rejected",
+      headline: "Исполнитель отклонил сообщение",
+      need: ["Квитанция отправки была неопределённой."],
+      ban: ["pi_command_rejected", "rpc_error_-32600"],
+    });
+
+    for (const evidenceFirst of [false, true]) {
+      const order = <T, U>(ev: T, rec: U) => (evidenceFirst ? [ev, rec] : [rec, ev]);
+      assertCase("send", order(rejEv("rpc_error_-32600"), receiptEv("uncertain", "arbitrary_code")), {
+        outcome: "rejected",
+        headline: "Исполнитель отклонил сообщение",
+        need: ["Код отказа: rpc_error_-32600", "Квитанция отправки была неопределённой."],
+        ban: ["arbitrary_code", "Неизвестно, дошло ли"],
+      });
+      for (const row of [
+        { ev: "acknowledged" as const, mode: "send" as const, early: "Исполнитель подтвердил получение сообщения", late: "Позже исполнитель подтвердил получение сообщения", extra: ["Применение сообщения этим не доказано."] },
+        { ev: "registered" as const, mode: "steer" as const, early: "В журнале отмечена регистрация в ходе", late: "Позже в журнале отмечена регистрация в ходе", extra: [] },
+        { ev: "completed" as const, mode: "send" as const, early: "В журнале отмечено завершение обработки", late: "Позже в журнале отмечено завершение обработки", extra: [] },
+      ]) {
+        assertCase(row.mode, order(evOf(row.ev), receiptEv("uncertain")), {
+          outcome: "uncertain",
+          headline: evidenceFirst ? row.early : row.late,
+          need: ["Квитанция отправки была неопределённой.", ...row.extra],
+          ban: evidenceFirst ? ["Позже", "Неизвестно, дошло ли"] : ["Неизвестно, дошло ли"],
+        });
+      }
+    }
   });
 });
 

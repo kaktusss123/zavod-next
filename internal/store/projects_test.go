@@ -1,0 +1,208 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func TestAttachProjectDisambiguationAndConcurrencyInWriteTx(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	const sessionID = "sess-attach-concurrent"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID,
+		Title:     "Concurrent attach",
+		Harness:   "codex",
+		Projects: []domain.ProjectRef{
+			{Name: "repo", CanonicalPath: "/a/repo", Kind: domain.ProjectKindDir},
+		},
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	inputs := []domain.ProjectRef{
+		{Name: "repo", CanonicalPath: "/b/repo", Kind: domain.ProjectKindDir},
+		{Name: "repo", CanonicalPath: "/b/repo", Kind: domain.ProjectKindDir},
+		{Name: "repo", CanonicalPath: "/c/repo", Kind: domain.ProjectKindDir},
+	}
+	type attachResult struct {
+		path string
+		ref  domain.ProjectRef
+		ev   domain.StreamEvent
+		err  error
+	}
+	results := make([]attachResult, len(inputs))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, in := range inputs {
+		wg.Add(1)
+		go func(idx int, req domain.ProjectRef) {
+			defer wg.Done()
+			<-start
+			ref, ev, err := s.AttachProject(ctx, sessionID, req, false)
+			results[idx] = attachResult{path: req.CanonicalPath, ref: ref, ev: ev, err: err}
+		}(i, in)
+	}
+	close(start)
+	wg.Wait()
+
+	var (
+		bSuccess  int
+		bConflict int
+		cSuccess  int
+		byName    = map[string]string{"repo": "/a/repo"}
+	)
+	for _, r := range results {
+		if r.err != nil {
+			if r.path == "/b/repo" && errors.Is(r.err, domain.ErrConflict) {
+				bConflict++
+				continue
+			}
+			t.Fatalf("AttachProject(%q) unexpected err = %v", r.path, r.err)
+		}
+		switch r.path {
+		case "/b/repo":
+			bSuccess++
+		case "/c/repo":
+			cSuccess++
+		}
+		if r.ref.CanonicalPath != r.path {
+			t.Fatalf("AttachProject(%q) CanonicalPath = %q", r.path, r.ref.CanonicalPath)
+		}
+		if prev, dup := byName[r.ref.Name]; dup {
+			t.Fatalf("duplicate assigned project name %q for %q and %q", r.ref.Name, prev, r.path)
+		}
+		byName[r.ref.Name] = r.path
+
+		var payload domain.SessionEventPayload
+		if err := json.Unmarshal(r.ev.PayloadJSON, &payload); err != nil {
+			t.Fatalf("unmarshal attach event: %v", err)
+		}
+		if r.ev.Kind != domain.StreamEventKindSession ||
+			payload.Action != domain.SessionMutationProjectAttached ||
+			payload.ProjectName != r.ref.Name ||
+			payload.Project == nil ||
+			payload.Project.Name != r.ref.Name ||
+			payload.Project.CanonicalPath != r.path {
+			t.Fatalf("attach event mismatch for %q: ev=%+v payload=%+v", r.path, r.ev, payload)
+		}
+	}
+
+	if bSuccess != 1 || bConflict != 1 || cSuccess != 1 {
+		t.Fatalf("counts: bSuccess=%d bConflict=%d cSuccess=%d, want 1, 1, 1", bSuccess, bConflict, cSuccess)
+	}
+	for _, wantName := range []string{"repo", "repo-2", "repo-3"} {
+		if _, ok := byName[wantName]; !ok {
+			t.Fatalf("missing expected project name %q in %+v", wantName, byName)
+		}
+	}
+
+	stored, err := s.ListProjects(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if len(stored) != 3 {
+		t.Fatalf("ListProjects len = %d (%+v), want 3", len(stored), stored)
+	}
+	for _, p := range stored {
+		if byName[p.Name] != p.CanonicalPath {
+			t.Fatalf("stored project %q -> %q, want %q", p.Name, p.CanonicalPath, byName[p.Name])
+		}
+	}
+}
+
+func TestDetachProjectCommandByBindingIDPreventsStaleSameNameDetach(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatalf("NodeMeta: %v", err)
+	}
+	const (
+		sessionA = "sess-detach-binding-a"
+		sessionB = "sess-detach-binding-b"
+	)
+	for _, sid := range []string{sessionA, sessionB} {
+		if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+			SessionID: sid,
+			Title:     "Binding detach safety",
+			Harness:   "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", sid, err)
+		}
+	}
+
+	intakeFor := func(op domain.IntakeOperation, cmdID string) *domain.IntakeIdentity {
+		return &domain.IntakeIdentity{
+			Address: domain.IntakeAddress{
+				NodeID:    meta.NodeID,
+				NodeEpoch: meta.NodeEpoch,
+				CommandID: cmdID,
+			},
+			Operation:   op,
+			Fingerprint: "fp-" + cmdID,
+		}
+	}
+
+	first, _, err := s.AttachProjectCommand(ctx, sessionA, domain.ProjectRef{
+		Name: "repo", CanonicalPath: "/srv/a/repo", Kind: domain.ProjectKindRepo,
+	}, false, intakeFor(domain.IntakeAttachProject, "attach-1"))
+	if err != nil || first.BindingID == "" || first.Name != "repo" {
+		t.Fatalf("AttachProjectCommand(first) = (%+v, %v)", first, err)
+	}
+
+	if _, err := s.DetachProjectCommand(ctx, sessionA, first.BindingID, false, intakeFor(domain.IntakeDetachProject, "detach-1")); err != nil {
+		t.Fatalf("DetachProjectCommand(first): %v", err)
+	}
+
+	// Re-attach a different directory under the freed name "repo".
+	second, _, err := s.AttachProjectCommand(ctx, sessionA, domain.ProjectRef{
+		Name: "repo", CanonicalPath: "/srv/b/repo", Kind: domain.ProjectKindRepo,
+	}, false, intakeFor(domain.IntakeAttachProject, "attach-2"))
+	if err != nil || second.BindingID == "" || second.Name != "repo" || second.BindingID == first.BindingID {
+		t.Fatalf("AttachProjectCommand(second) = (%+v, %v), want fresh bindingId", second, err)
+	}
+
+	// A delayed detach referencing the old bindingId must fail and keep the new same-named project attached.
+	if _, err := s.DetachProjectCommand(ctx, sessionA, first.BindingID, false, intakeFor(domain.IntakeDetachProject, "detach-stale-1")); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("stale DetachProjectCommand(first.BindingID) err = %v, want ErrNotFound", err)
+	}
+	stored, err := s.ListProjects(ctx, sessionA)
+	if err != nil || len(stored) != 1 || stored[0].BindingID != second.BindingID || stored[0].CanonicalPath != "/srv/b/repo" {
+		t.Fatalf("projects after stale detach = (%+v, %v), want second binding intact", stored, err)
+	}
+
+	// Detaching and re-attaching the exact same canonical path mints a fresh bindingId,
+	// so a stale detach for the previous binding of that same path is also rejected.
+	if _, err := s.DetachProjectCommand(ctx, sessionA, second.BindingID, false, intakeFor(domain.IntakeDetachProject, "detach-2")); err != nil {
+		t.Fatalf("DetachProjectCommand(second): %v", err)
+	}
+	third, _, err := s.AttachProjectCommand(ctx, sessionA, domain.ProjectRef{
+		Name: "repo", CanonicalPath: "/srv/b/repo", Kind: domain.ProjectKindRepo,
+	}, false, intakeFor(domain.IntakeAttachProject, "attach-3"))
+	if err != nil || third.BindingID == "" || third.BindingID == second.BindingID {
+		t.Fatalf("AttachProjectCommand(third) = (%+v, %v), want fresh bindingId", third, err)
+	}
+	if _, err := s.DetachProjectCommand(ctx, sessionA, second.BindingID, false, intakeFor(domain.IntakeDetachProject, "detach-stale-2")); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("stale DetachProjectCommand(second.BindingID) err = %v, want ErrNotFound", err)
+	}
+
+	// Cross-session detach using sessionA's active bindingId must also be rejected.
+	if _, err := s.DetachProjectCommand(ctx, sessionB, third.BindingID, false, intakeFor(domain.IntakeDetachProject, "detach-cross-session")); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-session DetachProjectCommand err = %v, want ErrNotFound", err)
+	}
+	stored, err = s.ListProjects(ctx, sessionA)
+	if err != nil || len(stored) != 1 || stored[0].BindingID != third.BindingID {
+		t.Fatalf("projects after cross-session detach = (%+v, %v), want third binding intact", stored, err)
+	}
+}

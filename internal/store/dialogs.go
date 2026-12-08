@@ -3,13 +3,11 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,6 +46,44 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		payloadStr := normalizeJSONObject(d.PayloadJSON)
 		d.SchemaJSON = json.RawMessage(schemaStr)
 		d.PayloadJSON = json.RawMessage(payloadStr)
+		permTurnID, permToolCallID, hasPermKey := extractPermissionSchemaKey(d.SchemaJSON)
+		if hasPermKey {
+			if err := s.proveVolatileSecretAddressesTx(ctx, q, d.SessionID); err != nil {
+				return err
+			}
+		}
+
+		directSecret := hasDirectDialogSecretMarker(d.PayloadJSON, d.SchemaJSON, d.AnswerJSON)
+		var (
+			alreadyDurable bool
+			addrRedaction  secretRedaction
+		)
+		if hasPermKey {
+			var checkErr error
+			alreadyDurable, addrRedaction, checkErr = s.isToolCallAddressSecretTx(ctx, q, d.SessionID, d.StreamID, permTurnID, permToolCallID, nil)
+			if checkErr != nil {
+				return checkErr
+			}
+		}
+		var (
+			evTurnID    string
+			secretID    string
+			newlyMarked bool
+		)
+		redaction := addrRedaction
+		if directSecret {
+			redaction = secretRedactionExplicit
+		}
+		if redaction.isRedacted() {
+			d = redactDialogWithReason(d, redaction)
+			schemaStr = string(d.SchemaJSON)
+			payloadStr = string(d.PayloadJSON)
+			if directSecret && hasPermKey && !alreadyDurable {
+				evTurnID = permTurnID
+				secretID = permToolCallID
+				newlyMarked = true
+			}
+		}
 
 		var answerNull sql.NullString
 		if len(d.AnswerJSON) > 0 {
@@ -69,19 +105,30 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 			return mapSQLiteErr(err, "insert dialog")
 		}
 
+		nowStr := formatTime(now)
+		restored, err := restoreSessionFromArchiveTx(ctx, q, d.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		var evErr error
-		ev, evErr = s.appendEventTx(ctx, q, d.SessionID, d.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: d,
-		}, now)
+		ev, evErr = s.appendEventWithSecretMetaTx(ctx, q, d.SessionID, d.StreamID, evTurnID, domain.StreamEventKindDialog, domain.DialogEventPayload{
+			Kind:                domain.StreamEventKindDialog,
+			Dialog:              d,
+			RestoredFromArchive: restored,
+		}, now, secretID, -1)
 		if evErr != nil {
 			return evErr
 		}
+		ev.SecretMarkRecorded = newlyMarked
 
-		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: formatTime(now),
-			ID:        d.SessionID,
-		}), "touch session updated_at")
+		if !restored {
+			return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        d.SessionID,
+			}), "touch session updated_at")
+		}
+		return nil
 	})
 	return ev, err
 }
@@ -92,17 +139,27 @@ func (s *Store) BeginDialogAnswer(
 ) (domain.DialogAnswerLease, error) {
 	var lease domain.DialogAnswerLease
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		// Step 1: Always check command_receipts FIRST so retries never fail with false 409.
+	err := s.withIntakeTx(ctx, req.Intake, domain.IntakeRespond, func(q *db.Queries) error {
+		// Step 1: Always check command_receipts FIRST so retries in the owning session
+		// never fail with false 409, while never returning or probing receipts from another session.
 		if req.CommandID != "" {
-			receipt, err := lookupReceiptTx(ctx, q, req.CommandID, opRespondDialog, req.RequestID, req.BodyHash)
+			receipt, err := findReceiptTx(ctx, q, req.CommandID, opRespondDialog, req.RequestID)
 			if err != nil {
 				return err
 			}
-			if receipt != nil {
+			if receipt != nil && receipt.SessionID == req.SessionID {
+				exactMatch := receipt.BodyHash == req.BodyHash
+				if !exactMatch && (req.ExactNumbers || !matchesLegacyDialogHash(receipt.BodyHash, req.AnswerJSON)) {
+					return receiptConflict(req.CommandID)
+				}
 				dlg, att, err := s.dialogReceiptStateTx(ctx, q, receipt)
 				if err != nil {
 					return err
+				}
+				// Old HTTP clients used binary64 to encode MCP content. Exact
+				// permission choices can have a different native meaning.
+				if !exactMatch && dlg.Kind != domain.DialogKindMCPElicitation {
+					return receiptConflict(req.CommandID)
 				}
 				lease = domain.DialogAnswerLease{
 					Replayed: true,
@@ -124,21 +181,34 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "get dialog for answer")
 		}
-		existingDlg, err := dialogFromRow(existingRow)
+		existingRaw, err := parseDialogRow(existingRow)
 		if err != nil {
 			return err
+		}
+		existingRedaction, err := s.isDialogSecretTx(ctx, q, existingRaw.SessionID, existingRaw)
+		if err != nil {
+			return err
+		}
+		existingDlg := existingRaw
+		if existingRedaction.isRedacted() {
+			existingDlg = redactDialogWithReason(existingDlg, existingRedaction)
 		}
 		if existingDlg.State != domain.DialogStatePending {
 			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
 		}
-		if err := validateDialogAnswer(existingDlg, req.AnswerJSON); err != nil {
+		if err := validateDialogAnswer(existingDlg, req.AnswerJSON, req.ExactNumbers); err != nil {
 			return err
 		}
 
 		// Step 2: Atomic pending -> answering transition.
 		answerStr := string(bytes.TrimSpace(req.AnswerJSON))
+		answerSecret := domain.HasSecretMarkerJSON(req.AnswerJSON)
+		answerNull := sql.NullString{String: answerStr, Valid: true}
+		if existingRedaction.isRedacted() || answerSecret {
+			answerNull = sql.NullString{}
+		}
 		affected, err := q.MarkDialogAnswering(ctx, db.MarkDialogAnsweringParams{
-			AnswerJson: sql.NullString{String: answerStr, Valid: true},
+			AnswerJson: answerNull,
 			RequestID:  req.RequestID,
 			SessionID:  req.SessionID,
 		})
@@ -156,9 +226,14 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return mapSQLiteErr(err, "reload answering dialog")
 		}
-		dlg, err := dialogFromRow(dlgRow)
+		dlg, err := parseDialogRow(dlgRow)
 		if err != nil {
 			return err
+		}
+		if answerSecret || domain.HasSecretMarkerJSON(dlg.AnswerJSON) {
+			dlg = redactDialog(dlg)
+		} else if existingRedaction.isRedacted() {
+			dlg = redactDialogWithReason(dlg, existingRedaction)
 		}
 
 		now := s.now()
@@ -191,16 +266,24 @@ func (s *Store) BeginDialogAnswer(
 			CreatedAt:     now,
 		}
 
+		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+		if err != nil {
+			return err
+		}
+
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: dlg,
+			Kind:                domain.StreamEventKindDialog,
+			Dialog:              dlg,
+			CommandID:           req.CommandID,
+			DeliveryAttemptID:   attemptID,
+			RestoredFromArchive: restored,
 		}, now)
 		if err != nil {
 			return err
 		}
 
 		var receipt domain.CommandReceipt
-		if req.CommandID != "" {
+		if req.Intake == nil && req.CommandID != "" {
 			rawReceipt, err := json.Marshal(dialogAnswerReceiptPayload{
 				Dialog:  dlg,
 				Attempt: att,
@@ -230,11 +313,13 @@ func (s *Store) BeginDialogAnswer(
 			}
 		}
 
-		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-			UpdatedAt: nowStr,
-			ID:        req.SessionID,
-		}); err != nil {
-			return mapSQLiteErr(err, "touch session updated_at")
+		if !restored {
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+				UpdatedAt: nowStr,
+				ID:        req.SessionID,
+			}); err != nil {
+				return mapSQLiteErr(err, "touch session updated_at")
+			}
 		}
 
 		lease = domain.DialogAnswerLease{
@@ -245,22 +330,57 @@ func (s *Store) BeginDialogAnswer(
 			Event:    &ev,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{
+			SessionID: req.SessionID, ResultID: req.RequestID, State: domain.IntakeAccepted,
+			AttemptID: lease.Attempt.AttemptID, Seq: lease.Event.Seq, DeliveryState: domain.DeliveryStateDispatching,
+		}
 	})
 	return lease, err
 }
 
+func matchesLegacyDialogHash(bodyHash string, raw json.RawMessage) bool {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return false
+	}
+	encoded, err := json.Marshal(obj)
+	return err == nil && fmt.Sprintf("%x", sha256.Sum256(encoded)) == bodyHash
+}
+
 func (s *Store) FinishDialogAnswer(
 	ctx context.Context,
-	requestID, attemptID string,
+	lease domain.DialogAnswerLease,
 	state domain.DialogState,
 	errCode string,
 ) (domain.StreamEvent, error) {
+	requestID := lease.Dialog.RequestID
+	sessionID := lease.Dialog.SessionID
+	attemptID := lease.Attempt.AttemptID
+	commandID := lease.Receipt.CommandID
+	if lease.Replayed || requestID == "" || sessionID == "" || attemptID == "" {
+		return domain.StreamEvent{}, fmt.Errorf("%w: active dialog answer lease is required", domain.ErrBadRequest)
+	}
+	if lease.Attempt.SessionID != sessionID ||
+		lease.Attempt.SourceKind != domain.DeliverySourceDialog ||
+		lease.Attempt.SourceID != requestID {
+		return domain.StreamEvent{}, fmt.Errorf("%w: dialog answer attempt does not match lease", domain.ErrBadRequest)
+	}
+	if commandID != "" && (lease.Receipt.SessionID != sessionID ||
+		lease.Receipt.TargetID != requestID ||
+		lease.Receipt.Operation != opRespondDialog) {
+		return domain.StreamEvent{}, fmt.Errorf("%w: dialog answer receipt does not match lease", domain.ErrBadRequest)
+	}
+
 	var ev domain.StreamEvent
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		dlgRow, err := q.GetDialogByRequestID(ctx, requestID)
 		if err != nil {
 			return mapSQLiteErr(err, "get dialog for finish")
+		}
+		if dlgRow.SessionID != sessionID {
+			return fmt.Errorf("%w: dialog answer lease session mismatch", domain.ErrBadRequest)
 		}
 
 		now := s.now()
@@ -275,29 +395,29 @@ func (s *Store) FinishDialogAnswer(
 			return mapSQLiteErr(err, "update dialog resolved")
 		}
 
-		if attemptID != "" {
-			if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
-				State:      string(deliveryStateForDialog(state)),
-				ErrorCode:  errCode,
-				FinishedAt: nowNull,
-				AttemptID:  attemptID,
-			}); err != nil {
-				return mapSQLiteErr(err, "update dialog delivery attempt")
-			}
+		if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
+			State:      string(deliveryStateForDialog(state)),
+			ErrorCode:  errCode,
+			FinishedAt: nowNull,
+			AttemptID:  attemptID,
+		}); err != nil {
+			return mapSQLiteErr(err, "update dialog delivery attempt")
 		}
 
 		updatedRow, err := q.GetDialogByRequestID(ctx, requestID)
 		if err != nil {
 			return mapSQLiteErr(err, "reload finished dialog")
 		}
-		dlg, err := dialogFromRow(updatedRow)
+		dlg, err := s.dialogFromRowTx(ctx, q, updatedRow)
 		if err != nil {
 			return err
 		}
 
 		ev, err = s.appendEventTx(ctx, q, dlgRow.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
-			Kind:   domain.StreamEventKindDialog,
-			Dialog: dlg,
+			Kind:              domain.StreamEventKindDialog,
+			Dialog:            dlg,
+			CommandID:         commandID,
+			DeliveryAttemptID: attemptID,
 		}, now)
 		if err != nil {
 			return err
@@ -331,7 +451,7 @@ func (s *Store) cancelPendingDialogTx(ctx context.Context, q *db.Queries, sessio
 		return domain.StreamEvent{}, nil
 	}
 
-	dlg, err := dialogFromRow(dlgRow)
+	dlg, err := s.dialogFromRowTx(ctx, q, dlgRow)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}
@@ -384,18 +504,29 @@ func (s *Store) dialogReceiptStateTx(
 		return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("unmarshal dialog answer receipt: %w", err)
 	}
 
-	dlg := saved.Dialog
-	if dlg.RequestID != "" {
-		row, err := q.GetDialogByRequestID(ctx, dlg.RequestID)
+	var (
+		dlg    domain.Dialog
+		loaded bool
+	)
+	if saved.Dialog.RequestID != "" {
+		row, err := q.GetDialogByRequestID(ctx, saved.Dialog.RequestID)
 		if err == nil {
-			reloaded, convErr := dialogFromRow(row)
+			reloaded, convErr := s.dialogFromRowTx(ctx, q, row)
 			if convErr != nil {
 				return domain.Dialog{}, domain.DeliveryAttempt{}, convErr
 			}
 			dlg = reloaded
+			loaded = true
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return domain.Dialog{}, domain.DeliveryAttempt{}, fmt.Errorf("reload dialog for receipt: %w", err)
 		}
+	}
+	if !loaded {
+		redacted, err := s.redactDialogIfSecretTx(ctx, q, receipt.SessionID, saved.Dialog)
+		if err != nil {
+			return domain.Dialog{}, domain.DeliveryAttempt{}, err
+		}
+		dlg = redacted
 	}
 
 	att := saved.Attempt
@@ -415,7 +546,7 @@ func (s *Store) dialogReceiptStateTx(
 	return dlg, att, nil
 }
 
-func dialogFromRow(r db.Dialog) (domain.Dialog, error) {
+func parseDialogRow(r db.Dialog) (domain.Dialog, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.Dialog{}, fmt.Errorf("parse dialog created_at: %w", err)
@@ -442,6 +573,28 @@ func dialogFromRow(r db.Dialog) (domain.Dialog, error) {
 	}, nil
 }
 
+func dialogFromRow(r db.Dialog, secrets secretProjectionState) (domain.Dialog, error) {
+	d, err := parseDialogRow(r)
+	if err != nil {
+		return domain.Dialog{}, err
+	}
+	if redaction := secrets.dialogRedaction(0, d.StreamID, d.RequestID, d.PayloadJSON, d.SchemaJSON, d.AnswerJSON); redaction.isRedacted() {
+		return redactDialogWithReason(d, redaction), nil
+	}
+	return d, nil
+}
+
+func redactDialog(d domain.Dialog) domain.Dialog {
+	return redactDialogWithReason(d, secretRedactionExplicit)
+}
+
+func redactDialogWithReason(d domain.Dialog, redaction secretRedaction) domain.Dialog {
+	d.SchemaJSON = json.RawMessage(`{}`)
+	d.PayloadJSON = json.RawMessage(redaction.dialogPayload())
+	d.AnswerJSON = nil
+	return d
+}
+
 func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
 	switch state {
 	case domain.DialogStateAnswered:
@@ -453,244 +606,4 @@ func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
 	default:
 		return domain.DeliveryStateUncertain
 	}
-}
-
-func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
-	schema := decodeOptionalJSONObject(dlg.SchemaJSON)
-	payload := decodeOptionalJSONObject(dlg.PayloadJSON)
-	requiredFields := stringSliceField(schema, "required")
-	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
-
-	if (kind == "user_input" || slices.Contains(requiredFields, "answers")) && hasSecretUserInputQuestion(payload) {
-		return fmt.Errorf("user_input dialog with isSecret question cannot be answered in plaintext store: %w", domain.ErrForbidden)
-	}
-
-	trimmed := bytes.TrimSpace(rawAnswer)
-	if len(trimmed) == 0 {
-		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
-	}
-	var answer map[string]any
-	if err := json.Unmarshal(trimmed, &answer); err != nil || answer == nil {
-		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
-	}
-
-	// Older Codex sessions stored these requests as confirm dialogs.
-	if kind == domain.DialogKindMCPElicitation || (kind == "confirm" && payload["serverName"] != nil && payload["mode"] != nil) {
-		return domain.ValidateMCPElicitationAnswer(payload, answer)
-	}
-
-	for _, field := range requiredFields {
-		val, exists := answer[field]
-		if !exists || val == nil {
-			return fmt.Errorf("dialog answer missing required field %q: %w", field, domain.ErrBadRequest)
-		}
-	}
-
-	switch {
-	case kind == "user_input" || slices.Contains(requiredFields, "answers"):
-		_, err := domain.NormalizeQuestionAnswers(payload, answer)
-		return err
-	case kind == "permissions":
-		return validatePermissionsAnswer(answer, schema, payload)
-	case kind == "confirm" || kind == "approval" || strings.Contains(kind, "approval"):
-		return validateApprovalAnswer(answer, schema, payload)
-	default:
-		return nil
-	}
-}
-
-func hasSecretUserInputQuestion(payload map[string]any) bool {
-	if payload == nil {
-		return false
-	}
-	questions, ok := payload["questions"].([]any)
-	if !ok {
-		return false
-	}
-	for _, qItem := range questions {
-		qObj, ok := qItem.(map[string]any)
-		if !ok || qObj == nil {
-			continue
-		}
-		if isSecret, ok := qObj["isSecret"].(bool); ok && isSecret {
-			return true
-		}
-		if isSecret, ok := qObj["is_secret"].(bool); ok && isSecret {
-			return true
-		}
-	}
-	return false
-}
-
-func validatePermissionsAnswer(answer, schema, payload map[string]any) error {
-	permsRaw, ok := answer["permissions"]
-	if !ok {
-		return fmt.Errorf("permissions dialog answer requires permissions object: %w", domain.ErrBadRequest)
-	}
-	permsObj, ok := permsRaw.(map[string]any)
-	if !ok || permsObj == nil {
-		return fmt.Errorf("permissions dialog answer.permissions must be a JSON object: %w", domain.ErrBadRequest)
-	}
-
-	scopeRaw, ok := answer["scope"]
-	if !ok {
-		return fmt.Errorf("permissions dialog answer requires scope: %w", domain.ErrBadRequest)
-	}
-	scope, ok := scopeRaw.(string)
-	if !ok || strings.TrimSpace(scope) == "" {
-		return fmt.Errorf("permissions dialog answer.scope must be a non-empty string: %w", domain.ErrBadRequest)
-	}
-
-	if allowedScopes := schemaPropertyEnum(schema, "scope"); len(allowedScopes) > 0 {
-		if !matchesAnyJSONValue(scope, allowedScopes) {
-			return fmt.Errorf("permissions dialog answer.scope %q is not allowed: %w", scope, domain.ErrBadRequest)
-		}
-	} else if scope != "turn" && scope != "session" {
-		return fmt.Errorf("permissions dialog answer.scope must be \"turn\" or \"session\": %w", domain.ErrBadRequest)
-	}
-
-	requested, _ := payload["permissions"].(map[string]any)
-	return domain.ValidatePermissionGrant(permsObj, requested)
-}
-
-func validateApprovalAnswer(answer, schema, payload map[string]any) error {
-	decisionVal, ok := answer["decision"]
-	if !ok || decisionVal == nil {
-		return fmt.Errorf("approval dialog answer requires decision field: %w", domain.ErrBadRequest)
-	}
-	if s, ok := decisionVal.(string); ok && strings.TrimSpace(s) == "" {
-		return fmt.Errorf("approval dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
-	}
-
-	if avail, ok := payload["availableDecisions"].([]any); ok {
-		if !matchesApprovalDecision(decisionVal, avail) {
-			return fmt.Errorf("approval dialog decision is not in availableDecisions: %w", domain.ErrBadRequest)
-		}
-		return nil
-	}
-
-	if allowed := schemaPropertyEnum(schema, "decision"); len(allowed) > 0 {
-		if !matchesApprovalDecision(decisionVal, allowed) {
-			return fmt.Errorf("approval dialog decision is not in schema enum: %w", domain.ErrBadRequest)
-		}
-		return nil
-	}
-
-	switch v := decisionVal.(type) {
-	case string:
-		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("approval dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
-		}
-		return nil
-	case map[string]any:
-		if len(v) == 0 {
-			return fmt.Errorf("approval dialog answer.decision object must not be empty: %w", domain.ErrBadRequest)
-		}
-		if _, hasDenied := v["denied"]; hasDenied && !isLegacyDeniedDecision(v) {
-			return fmt.Errorf("approval dialog answer.decision legacy denied object is malformed: %w", domain.ErrBadRequest)
-		}
-		return nil
-	default:
-		return fmt.Errorf("approval dialog answer.decision must be a string or policy object: %w", domain.ErrBadRequest)
-	}
-}
-
-func matchesApprovalDecision(decisionVal any, allowed []any) bool {
-	if m, ok := decisionVal.(map[string]any); ok {
-		if _, hasDenied := m["denied"]; hasDenied {
-			if !isLegacyDeniedDecision(m) {
-				return false
-			}
-			for _, candidate := range allowed {
-				if reflect.DeepEqual(m, candidate) {
-					return true
-				}
-				if cs, ok := candidate.(string); ok && cs == "denied" {
-					return true
-				}
-				if cm, ok := candidate.(map[string]any); ok && isLegacyDeniedDecision(cm) {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return matchesAnyJSONValue(decisionVal, allowed)
-}
-
-func isLegacyDeniedDecision(m map[string]any) bool {
-	if len(m) != 1 {
-		return false
-	}
-	rawDenied, ok := m["denied"]
-	if !ok || rawDenied == nil {
-		return false
-	}
-	inner, ok := rawDenied.(map[string]any)
-	if !ok || len(inner) != 1 {
-		return false
-	}
-	rej, ok := inner["rejection"]
-	if !ok {
-		return false
-	}
-	_, ok = rej.(string)
-	return ok
-}
-
-func decodeOptionalJSONObject(raw json.RawMessage) map[string]any {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return nil
-	}
-	return obj
-}
-
-func stringSliceField(obj map[string]any, key string) []string {
-	if obj == nil {
-		return nil
-	}
-	raw, ok := obj[key].([]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		if s, ok := item.(string); ok && s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func schemaPropertyEnum(schema map[string]any, prop string) []any {
-	if schema == nil {
-		return nil
-	}
-	props, ok := schema["properties"].(map[string]any)
-	if !ok || props == nil {
-		return nil
-	}
-	propSchema, ok := props[prop].(map[string]any)
-	if !ok || propSchema == nil {
-		return nil
-	}
-	enumVals, ok := propSchema["enum"].([]any)
-	if !ok || len(enumVals) == 0 {
-		return nil
-	}
-	return enumVals
-}
-
-func matchesAnyJSONValue(val any, allowed []any) bool {
-	for _, candidate := range allowed {
-		if reflect.DeepEqual(val, candidate) {
-			return true
-		}
-	}
-	return false
 }

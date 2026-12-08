@@ -1,0 +1,78 @@
+<script lang="ts">
+  import { getExecutorAccentClass } from "../../lib/executors.js";
+  import {
+    formatExecutionModel,
+    type TurnSettingsTransition,
+  } from "../../lib/executionSettings.js";
+  import ExecutorIcon from "../ui/ExecutorIcon.svelte";
+  import Icon from "../ui/Icon.svelte";
+
+  interface Props {
+    transition: TurnSettingsTransition;
+  }
+
+  let { transition }: Props = $props();
+
+  const fromModel = $derived(
+    formatExecutionModel(transition.from) ?? transition.from.modelId,
+  );
+  const toModel = $derived(
+    formatExecutionModel(transition.to) ?? transition.to.modelId,
+  );
+  const fromAccentClass = $derived(
+    getExecutorAccentClass(transition.from.harness),
+  );
+  const toAccentClass = $derived(getExecutorAccentClass(transition.to.harness));
+  const accessibleLabel = $derived(
+    `Смена параметров: ${transition.from.harness} ${fromModel} · ${transition.from.thinkingLevel} → ${transition.to.harness} ${toModel} · ${transition.to.thinkingLevel}`,
+  );
+</script>
+
+<div
+  role="separator"
+  aria-label={accessibleLabel}
+  data-testid="turn-settings-divider"
+  class="flex w-full min-w-0 items-center gap-3 py-2 text-[13px] leading-[1.35] text-text-secondary"
+>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-subtle"></span>
+
+  <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center">
+    <span
+      data-transition-side="from"
+      class="inline-flex min-w-0 max-w-full items-center gap-1.5"
+    >
+      <span
+        role="img"
+        aria-label={transition.from.harness}
+        class="inline-flex shrink-0 items-center {fromAccentClass}"
+      >
+        <ExecutorIcon harness={transition.from.harness} size={17} />
+      </span>
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+        {fromModel} · {transition.from.thinkingLevel}
+      </span>
+    </span>
+
+    <span aria-hidden="true" class="inline-flex shrink-0 items-center text-text-muted">
+      <Icon name="arrow-right" size={13} strokeWidth={1.5} />
+    </span>
+
+    <span
+      data-transition-side="to"
+      class="inline-flex min-w-0 max-w-full items-center gap-1.5"
+    >
+      <span
+        role="img"
+        aria-label={transition.to.harness}
+        class="inline-flex shrink-0 items-center {toAccentClass}"
+      >
+        <ExecutorIcon harness={transition.to.harness} size={17} />
+      </span>
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+        {toModel} · {transition.to.thinkingLevel}
+      </span>
+    </span>
+  </span>
+
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-subtle"></span>
+</div>

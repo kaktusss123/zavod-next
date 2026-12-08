@@ -33,6 +33,134 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+      - $ref: '#/components/parameters/IntakeNodeEpoch'
+      - $ref: '#/components/parameters/IntakeCommandId'
+    post:
+      operationId: acceptCommand
+      summary: Accept one addressed command at its owning node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: getCommandReceipt
+      summary: Get the durable receipt and current outcome by command address
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+      - $ref: '#/components/parameters/IntakeNodeEpoch'
+      - $ref: '#/components/parameters/IntakeCommandId'
+    put:
+      operationId: acceptCommandUpload
+      summary: Accept a binary attachment under the same command address
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AttachmentId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          $ref: '#/components/responses/IntakeReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/nodes/{nodeId}/known-projects:
+    get:
+      operationId: listKnownProjects
+      summary: List known project paths recorded by the owning node without scanning the filesystem
+      description: |
+        Returns known project paths currently held in the owning node's persisted records without traversing the filesystem.
+        Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Known project paths currently recorded by the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnownProjectsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/creation-receipts/{commandId}:
+    get:
+      operationId: getCreationReceipt
+      summary: Look up an accepted session creation receipt by commandId
+      description: |
+        Returns the persisted session creation receipt for `commandId` within the target node's scope.
+        A `404 Not Found` response only means no receipt is recorded yet; it does not prove that an in-flight creation request will not be accepted later.
+        Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/CommandId'
+      responses:
+        '200':
+          description: Found session creation receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreationReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions:
     post:
       operationId: createSession
@@ -76,6 +204,16 @@ paths:
     patch:
       operationId: patchSession
       summary: Update session metadata (title, model, thinking level, permission mode, archive)
+      description: |
+        Updates session metadata (`title`, `modelId`, `thinkingLevel`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
+        `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
+        `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
+        Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+        Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
+        The owning node re-validates archive eligibility and live engine transitions on write; restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by archive block reasons.
+        Stale `guardedArchive.expectedRevision`, live/blocking session state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+        A successful `PATCH` that mutates archive state returns `Session.archiveRevision` as the exact revision for conditional undo within the same node/session pair and `nodeEpoch` (an epoch change requires resyncing first).
+        Clients issuing `guardedArchive` must treat the command as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
@@ -130,7 +268,10 @@ paths:
   /api/nodes/{nodeId}/sessions/{id}/input:
     post:
       operationId: submitInput
-      summary: Submit user input to a session (send, queue, or steer)
+      summary: Submit user input to a session (send, queue, or legacy unguarded steer)
+      description: |
+        Submits user input in `send`, `queue`, or legacy unguarded `steer` mode.
+        Guarded-steer addressing fields (`expectedTurnId` and `queuedMessage`, matched case-insensitively in JSON) are rejected with `400 Bad Request`; use `POST /api/nodes/{nodeId}/sessions/{id}/steer` for turn-guarded steer or atomic queued-message promotion.
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
@@ -158,6 +299,80 @@ paths:
           $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/steer:
+    post:
+      operationId: steerSession
+      summary: Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+      description: |
+        Delivers a steer to the exact active turn identified by `expectedTurnId`.
+        Accepts two mutually exclusive input forms: regular `text` and/or `attachments` (like `/input`), or `queuedMessage` (`{id, version}`) without `text` or `attachments` to atomically remove that exact pending version from the queue and deliver it as a steer.
+        Returns `409 Conflict` when no turn is active, the active turn does not match `expectedTurnId`, the queued message version/state is incompatible, or the `Idempotency-Key` conflicts with a different request.
+        Failure never starts a new turn, never falls back to queueing, and never unpauses the queue.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SteerSessionRequest'
+      responses:
+        '200':
+          description: Steer accepted (or idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitInputResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}:
+    get:
+      operationId: getInputReceipt
+      summary: Look up a direct-input acceptance receipt by commandId within a session
+      description: |
+        Returns the persisted direct-input receipt (excluding queued messages) for `commandId` within the target session's scope.
+        A `404 Not Found` response only means no matching direct-input receipt is recorded yet; it does not prove that an in-flight request will not be accepted later.
+        Finding an input receipt proves only that the input was accepted, not that it was delivered to the executor; inspect `deliveryState` so `not_sent`, `dispatching`, or `uncertain` is never mistaken for `delivered`.
+        Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/CommandId'
+      responses:
+        '200':
+          description: Found direct-input receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InputReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '502':
           $ref: '#/components/responses/PeerOutcomeUncertain'
         '503':
@@ -224,6 +439,71 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}:
+    patch:
+      operationId: updateQueuedMessageVersion
+      summary: Edit a queued message text only if its current version matches the expected version
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+        - $ref: '#/components/parameters/MessageVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateQueuedMessageRequest'
+      responses:
+        '200':
+          description: Updated queued message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuedMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    delete:
+      operationId: deleteQueuedMessageVersion
+      summary: Remove a queued message before dispatch only if its current version matches the expected version
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/MessageId'
+        - $ref: '#/components/parameters/MessageVersion'
+      responses:
+        '200':
+          description: Queued message deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/queue/resume:
     post:
       operationId: resumeQueue
@@ -242,6 +522,46 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded:
+    post:
+      operationId: resumeQueueGuarded
+      summary: Unpause the session input queue only when the session cursor is still current
+      description: |
+        Conditionally unpauses the session input queue and triggers dispatch using the session subscription cursor (`nodeEpoch`, `seq`) already applied by the caller.
+        Succeeds only when `nodeEpoch` matches the owning node's current epoch, `1 <= seq <= last_seq`, the session queue is still paused, no newer `session` or `queue` events exist for this session after `seq`, and the live session process does not require a restart.
+        Returns `400 Bad Request` when `nodeEpoch` or `seq` is missing/invalid or when the target peer node does not advertise `supportsGuardedResume`.
+        Returns `409 Conflict` when the cursor is stale, the queue is not paused, or the live session process requires a restart (`details.reason = "restart_required"`), without mutating session, queue, archive, or event state.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumeQueueGuardedRequest'
+      responses:
+        '200':
+          description: Queue resumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '502':
           $ref: '#/components/responses/PeerOutcomeUncertain'
         '503':
@@ -499,6 +819,31 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/secrets:
+    get:
+      operationId: listSecretFiles
+      summary: List active session-scoped secret file metadata (never returns bytes or paths)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Active secret file metadata for the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListSecretFilesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/uploads:
     post:
       operationId: uploadSessionFile
@@ -537,8 +882,101 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}:
+    get:
+      operationId: getSessionUpload
+      summary: Look up an authoritative attachment record by client attachmentId
+      description: |
+        Returns the authoritative `AttachmentRef` recorded for `attachmentId` within the target session.
+        Returns `404 Not Found` if no attachment with this ID is recorded for the session.
+        Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: Authoritative attachment metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentRef'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+    put:
+      operationId: putSessionUpload
+      summary: Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+      description: |
+        Idempotently saves an attachment into `<sessionDir>/uploads/` under the client-supplied UUID `attachmentId` using the same `multipart/form-data` format as `POST /api/nodes/{nodeId}/sessions/{id}/uploads`.
+        Returns `200 OK` with `AttachmentRef` both on initial save and on an identical idempotent replay.
+        Returns `409 Conflict` if `attachmentId` already exists in this session with different content or metadata.
+        Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters/payload are invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AttachmentId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Attachment saved (initial write or identical idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentRef'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
 components:
   parameters:
+    IntakeNodeEpoch:
+      name: nodeEpoch
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    IntakeCommandId:
+      name: commandId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     NodeId:
       name: nodeId
       in: path
@@ -563,11 +1001,36 @@ components:
       schema:
         type: string
         minLength: 1
+    MessageVersion:
+      name: version
+      in: path
+      required: true
+      description: Expected positive queued message version
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     RequestId:
       name: requestId
       in: path
       required: true
       description: Dialog request ID
+      schema:
+        type: string
+        minLength: 1
+    CommandId:
+      name: commandId
+      in: path
+      required: true
+      description: Client-generated intake command ID (Idempotency-Key)
+      schema:
+        type: string
+        minLength: 1
+    AttachmentId:
+      name: attachmentId
+      in: path
+      required: true
+      description: Client-generated attachment UUID
       schema:
         type: string
         minLength: 1
@@ -581,8 +1044,20 @@ components:
         minLength: 1
 
   responses:
+    IntakeReceipt:
+      description: Durable command receipt. A pending external outcome is reported as accepted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/CommandIntakeReceipt'
+    Error:
+      description: Request failed. Transport failures may leave the command outcome unknown.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     BadRequest:
-      description: Invalid request parameters or payload
+      description: Invalid request parameters, payload, or unsupported capability
       content:
         application/json:
           schema:
@@ -606,7 +1081,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Conflict:
-      description: Idempotency key body_hash mismatch or invalid state transition (e.g. dialog no longer pending)
+      description: Idempotency key body_hash mismatch, invalid state transition (e.g. dialog no longer pending), or archive precondition conflict (stale guardedArchive.expectedRevision, live/blocking state, or missing required guardedArchive.confirm)
       content:
         application/json:
           schema:
@@ -659,6 +1134,12 @@ components:
         details:
           type: object
           additionalProperties: true
+          description: |
+            Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
+            `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy),
+            `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode), or
+            `restart_required` (the live session process must be restarted before accepting new input or resuming the queue).
+            Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
 
     AckResponse:
       type: object
@@ -689,6 +1170,23 @@ components:
     DeliveryState:
       type: string
       enum: [dispatching, delivered, not_sent, uncertain]
+
+    DeliveryEvidence:
+      type: string
+      description: >-
+        Independent driver observation for a specific deliveryAttemptId recorded on a
+        compatible turn event (status=started, without deliveryState). Registered proves
+        registration only, not execution; left_pending must not attribute an unproved
+        remainder (use uncertain with a safe errorCode for an ambiguous group).
+      enum:
+        - written
+        - acknowledged
+        - registered
+        - rejected
+        - completed
+        - failed
+        - uncertain
+        - left_pending
 
     QueuedMessageState:
       type: string
@@ -735,6 +1233,20 @@ components:
           items:
             type: string
 
+    PermissionModeKind:
+      type: string
+      description: >-
+        Semantic classification of a harness permission mode. Only known modes
+        are classified; unknown modes are omitted from
+        `Capabilities.permissionModeKinds`.
+      enum:
+        - workspace_on_request
+        - workspace_untrusted
+        - unrestricted
+        - manual
+        - automatic
+        - plan
+
     Capabilities:
       type: object
       required:
@@ -767,6 +1279,14 @@ components:
           type: array
           items:
             type: string
+        permissionModeKinds:
+          type: object
+          description: >-
+            Optional mapping from exact mode names in `permissionModes` to known
+            semantic kinds. `permissionModes` remains authoritative for
+            availability; unknown modes are omitted.
+          additionalProperties:
+            $ref: '#/components/schemas/PermissionModeKind'
 
     NodeInfo:
       type: object
@@ -785,6 +1305,18 @@ components:
         lastSeenAt:
           type: string
           format: date-time
+        supportsCommandIntake:
+          type: boolean
+          description: The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node.
+        supportsFirstSendRecovery:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations.
+        supportsGuardedDelivery:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations.
+        supportsGuardedResume:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
         capabilities:
           type: array
           items:
@@ -800,6 +1332,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/NodeInfo'
+
+    KnownProjectsResponse:
+      type: object
+      description: Known project paths currently recorded by the owning node without filesystem traversal.
+      required: [paths]
+      properties:
+        paths:
+          type: array
+          items:
+            type: string
 
     # -------------------------------------------------------------------------
     # Core domain models (wire representation)
@@ -845,6 +1387,11 @@ components:
         archivedAt:
           type: string
           format: date-time
+        archiveRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
         createdAt:
           type: string
           format: date-time
@@ -852,8 +1399,59 @@ components:
           type: string
           format: date-time
 
+    ArchiveBlockReason:
+      type: string
+      description: Confirmed reason why archiving the session is currently blocked in the snapshot.
+      enum: [running, dialog, delivery, queue]
+
+    ArchivePolicy:
+      type: object
+      description: |
+        Snapshot-derived hint for archive eligibility and conditional archiving.
+        When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+        The owning node always re-validates archive eligibility on write, including live engine transitions.
+        Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+      required:
+        - revision
+        - requiresConfirmation
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
+        requiresConfirmation:
+          type: boolean
+          description: >-
+            True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived: true` cannot confirm warnings and therefore returns `409 Conflict` when `requiresConfirmation` is true.
+        blockedBy:
+          $ref: '#/components/schemas/ArchiveBlockReason'
+
+    SessionResultStatus:
+      type: string
+      description: Confirmed terminal status of the latest root turn preview; never inferred from `idle` session status.
+      enum: [completed, failed]
+
+    SessionResultPreview:
+      type: object
+      description: Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
+      required:
+        - turnId
+        - status
+        - text
+      properties:
+        turnId:
+          type: string
+          description: Identifier of the latest confirmed root turn.
+        status:
+          $ref: '#/components/schemas/SessionResultStatus'
+        text:
+          type: string
+          description: Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available.
+
     SessionSummary:
       type: object
+      description: Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
       required:
         - id
         - nodeId
@@ -890,6 +1488,23 @@ components:
         archivedAt:
           type: string
           format: date-time
+        archive:
+          $ref: '#/components/schemas/ArchivePolicy'
+        projectCount:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Number of projects attached to the session. Omission indicates unknown count (e.g. from older nodes) and is distinct from `0`.
+        firstProjectName:
+          type: string
+          description: Name of the first attached project, when present and known.
+        result:
+          $ref: '#/components/schemas/SessionResultPreview'
+        runningSubagentCount:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
         createdAt:
           type: string
           format: date-time
@@ -945,6 +1560,70 @@ components:
           type: string
           format: date-time
 
+    SecretFileSourceKind:
+      type: string
+      enum: [manual, tool_output]
+
+    SecretFile:
+      type: object
+      description: Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths.
+      required:
+        - id
+        - sessionId
+        - name
+        - sourceKind
+        - sizeBytes
+        - keepUntilDeleted
+        - createdAt
+      properties:
+        id:
+          type: string
+        sessionId:
+          type: string
+        name:
+          type: string
+        sourceKind:
+          $ref: '#/components/schemas/SecretFileSourceKind'
+        sourceRef:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        keepUntilDeleted:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    SecretFileRef:
+      type: object
+      description: Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history.
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sourceKind:
+          $ref: '#/components/schemas/SecretFileSourceKind'
+        sourceRef:
+          type: string
+
+    ListSecretFilesResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFile'
+
     QueuedMessage:
       type: object
       required:
@@ -976,6 +1655,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFileRef'
         state:
           $ref: '#/components/schemas/QueuedMessageState'
         createdAt:
@@ -1008,14 +1691,47 @@ components:
         schemaJson:
           type: object
           additionalProperties: true
+          description: >-
+            JSON Schema describing the expected answer payload. For verified
+            `confirm` permission dialogs, drivers may emit the specialized
+            `PermissionSchema` shape (an answer JSON Schema with root
+            `x-zavod-permission` metadata and `properties.decision.anyOf`
+            options carrying exact `const` values and `x-zavod-option`
+            semantics). Non-permission and unknown dialog schemas remain valid
+            arbitrary objects.
         payloadJson:
           type: object
           additionalProperties: true
+        schemaExactJson:
+          type: string
+          description: Exact JSON for a verified permission schema containing numeric tokens.
+        payloadExactJson:
+          type: string
+          description: Exact JSON for a permission payload containing numeric tokens.
         state:
           $ref: '#/components/schemas/DialogState'
         answerJson:
           type: object
           additionalProperties: true
+        permissionDecisionExactJson:
+          type: object
+          additionalProperties:
+            type: string
+          description: >-
+            Optional exact-JSON sidecar emitted for specialized
+            `PermissionSchema` dialogs. Maps a 0-based
+            `properties.decision.anyOf` branch index (decimal string) to the
+            exact canonical JSON of its `const` decision value, only for
+            branches containing a JSON number at any depth that uniquely match
+            both schema `const` and `payloadJson.availableDecisions` (when
+            present) by exact numeric token.
+        answerExactJson:
+          type: string
+          description: >-
+            Optional exact canonical JSON string of `answerJson` emitted for
+            specialized `PermissionSchema` dialogs whose recorded answer
+            contains a JSON number, enabling exact history correlation without
+            IEEE-754 precision loss.
         createdAt:
           type: string
           format: date-time
@@ -1023,10 +1739,114 @@ components:
           type: string
           format: date-time
 
+    PermissionOptionKind:
+      type: string
+      description: Semantic kind of a permission decision option in `PermissionSchema`.
+      enum:
+        - allow_once
+        - deny_once
+        - cancel
+        - allow_session
+        - allow_rule
+        - unknown
+
+    PermissionOptionMetadata:
+      type: object
+      description: Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`.
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/PermissionOptionKind'
+        optionId:
+          type: string
+        name:
+          type: string
+        nativeKind:
+          type: string
+        prefix:
+          type: array
+          description: Exact argument vector prefix for rule-scoped approvals; never space-joined.
+          items:
+            type: string
+
+    PermissionDecisionOption:
+      type: object
+      description: Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics.
+      required: [const, x-zavod-option]
+      properties:
+        const:
+          description: Exact decision value (string or arbitrary JSON object) expected in `answer.decision`.
+        x-zavod-option:
+          $ref: '#/components/schemas/PermissionOptionMetadata'
+
+    PermissionDecisionSchema:
+      type: object
+      description: JSON Schema for `answer.decision` using `anyOf` so identical option values remain valid.
+      required: [anyOf]
+      properties:
+        anyOf:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PermissionDecisionOption'
+
+    PermissionMetadata:
+      type: object
+      description: Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision.
+      properties:
+        command:
+          type: string
+        cwd:
+          type: string
+        reason:
+          type: string
+        summary:
+          type: string
+        turnId:
+          type: string
+          description: Local turn identifier associated with the permission prompt.
+        toolCallId:
+          type: string
+        answerMode:
+          $ref: '#/components/schemas/DialogAckMode'
+
+    PermissionSchema:
+      type: object
+      description: >-
+        Specialized `Dialog.schemaJson` shape emitted by drivers for verified
+        `confirm` permission dialogs. Valid answer JSON Schema with
+        `type: "object"`, `required: ["decision"]`, `properties.decision.anyOf`,
+        and root `x-zavod-permission`. Descriptive only; does not grant
+        authority.
+      required:
+        - type
+        - required
+        - properties
+        - x-zavod-permission
+      properties:
+        type:
+          type: string
+          enum: [object]
+        required:
+          type: array
+          items:
+            type: string
+        properties:
+          type: object
+          required: [decision]
+          properties:
+            decision:
+              $ref: '#/components/schemas/PermissionDecisionSchema'
+        x-zavod-permission:
+          $ref: '#/components/schemas/PermissionMetadata'
+
     ProjectRef:
       type: object
       required: [name, canonicalPath, kind, addedAt]
       properties:
+        bindingId:
+          type: string
+          description: Immutable ID of this particular session-project binding.
         name:
           type: string
         canonicalPath:
@@ -1042,6 +1862,477 @@ components:
     # -------------------------------------------------------------------------
     # REST request / response payloads
     # -------------------------------------------------------------------------
+    CommandRequest:
+      description: A typed mutation. Resolve target and guard values only at its owning node.
+      oneOf:
+        - $ref: '#/components/schemas/CreateSessionCommand'
+        - $ref: '#/components/schemas/PatchSessionCommand'
+        - $ref: '#/components/schemas/DeleteSessionCommand'
+        - $ref: '#/components/schemas/SubmitInputCommand'
+        - $ref: '#/components/schemas/SteerSessionCommand'
+        - $ref: '#/components/schemas/EditQueuedMessageCommand'
+        - $ref: '#/components/schemas/DeleteQueuedMessageCommand'
+        - $ref: '#/components/schemas/ResumeQueueCommand'
+        - $ref: '#/components/schemas/StopSessionCommand'
+        - $ref: '#/components/schemas/RestartSessionCommand'
+        - $ref: '#/components/schemas/RespondDialogCommand'
+        - $ref: '#/components/schemas/AttachProjectCommand'
+        - $ref: '#/components/schemas/DetachProjectCommand'
+        - $ref: '#/components/schemas/CreatePeerInviteCommand'
+        - $ref: '#/components/schemas/RevokePeerInviteCommand'
+        - $ref: '#/components/schemas/ConnectPeerCommand'
+        - $ref: '#/components/schemas/DisconnectPeerCommand'
+        - $ref: '#/components/schemas/CreateSecretFileCommand'
+        - $ref: '#/components/schemas/UpdateSecretFileCommand'
+        - $ref: '#/components/schemas/DeleteSecretFileCommand'
+      discriminator:
+        propertyName: operation
+        mapping:
+          create_session: '#/components/schemas/CreateSessionCommand'
+          patch_session: '#/components/schemas/PatchSessionCommand'
+          delete_session: '#/components/schemas/DeleteSessionCommand'
+          submit_input: '#/components/schemas/SubmitInputCommand'
+          steer_session: '#/components/schemas/SteerSessionCommand'
+          edit_queued_message: '#/components/schemas/EditQueuedMessageCommand'
+          delete_queued_message: '#/components/schemas/DeleteQueuedMessageCommand'
+          resume_queue: '#/components/schemas/ResumeQueueCommand'
+          stop_session: '#/components/schemas/StopSessionCommand'
+          restart_session: '#/components/schemas/RestartSessionCommand'
+          respond_dialog: '#/components/schemas/RespondDialogCommand'
+          attach_project: '#/components/schemas/AttachProjectCommand'
+          detach_project: '#/components/schemas/DetachProjectCommand'
+          create_peer_invite: '#/components/schemas/CreatePeerInviteCommand'
+          revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
+          connect_peer: '#/components/schemas/ConnectPeerCommand'
+          disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+          create_secret_file: '#/components/schemas/CreateSecretFileCommand'
+          update_secret_file: '#/components/schemas/UpdateSecretFileCommand'
+          delete_secret_file: '#/components/schemas/DeleteSecretFileCommand'
+
+    CreatePeerInviteCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_peer_invite]
+        body:
+          $ref: '#/components/schemas/CreatePeerInviteCommandBody'
+
+    RevokePeerInviteCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [revoke_peer_invite]
+        body:
+          $ref: '#/components/schemas/RevokePeerInviteCommandBody'
+
+    ConnectPeerCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [connect_peer]
+        body:
+          $ref: '#/components/schemas/ConnectPeerCommandBody'
+
+    DisconnectPeerCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [disconnect_peer]
+        body:
+          $ref: '#/components/schemas/DisconnectPeerCommandBody'
+
+    CreateSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_session]
+        body:
+          $ref: '#/components/schemas/CreateSessionRequest'
+
+    PatchSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [patch_session]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/PatchSessionRequest'
+
+    DeleteSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [delete_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    SubmitInputCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [submit_input]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SubmitInputRequest'
+
+    SteerSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [steer_session]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SteerSessionRequest'
+
+    EditQueuedMessageCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [edit_queued_message]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/EditCommandQueuedMessage'
+
+    DeleteQueuedMessageCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [delete_queued_message]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/SteerQueuedMessageRef'
+
+    ResumeQueueCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [resume_queue]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/ResumeQueueGuardedRequest'
+
+    StopSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [stop_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    RestartSessionCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId]
+      properties:
+        operation:
+          type: string
+          enum: [restart_session]
+        sessionId:
+          type: string
+          minLength: 1
+
+    RespondDialogCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [respond_dialog]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/RespondCommandDialog'
+
+    AttachProjectCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [attach_project]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/AttachProjectRequest'
+
+    DetachProjectCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [detach_project]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/DetachCommandProject'
+
+    CreateSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [create_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/CreateSecretFileCommandBody'
+
+    CreateSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        secretId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        value:
+          type: string
+          minLength: 1
+        keepUntilDeleted:
+          type: boolean
+
+    UpdateSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [update_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/UpdateSecretFileCommandBody'
+
+    UpdateSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [secretId, keepUntilDeleted]
+      properties:
+        secretId:
+          type: string
+          minLength: 1
+        keepUntilDeleted:
+          type: boolean
+
+    DeleteSecretFileCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation:
+          type: string
+          enum: [delete_secret_file]
+        sessionId:
+          type: string
+          minLength: 1
+        body:
+          $ref: '#/components/schemas/DeleteSecretFileCommandBody'
+
+    DeleteSecretFileCommandBody:
+      type: object
+      additionalProperties: false
+      required: [secretId]
+      properties:
+        secretId:
+          type: string
+          minLength: 1
+
+    EditCommandQueuedMessage:
+      type: object
+      required: [id, version, text]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        text:
+          type: string
+    RespondCommandDialog:
+      type: object
+      required: [requestId, answerJson]
+      properties:
+        requestId:
+          type: string
+          minLength: 1
+        answerJson:
+          type: string
+          description: Exact JSON of the answer object.
+    DetachCommandProject:
+      type: object
+      required: [bindingId]
+      properties:
+        bindingId:
+          type: string
+          minLength: 1
+    CreatePeerInviteCommandBody:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        ttlSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+    RevokePeerInviteCommandBody:
+      type: object
+      required: [inviteId]
+      properties:
+        inviteId:
+          type: string
+          minLength: 1
+    ConnectPeerCommandBody:
+      type: object
+      required: [hubUrl, token]
+      properties:
+        hubUrl:
+          type: string
+        token:
+          type: string
+          description: One-time invitation. It is never returned by receipt lookup.
+        name:
+          type: string
+    DisconnectPeerCommandBody:
+      type: object
+      required: [peerId, bindingId, direction]
+      properties:
+        peerId:
+          type: string
+          minLength: 1
+        bindingId:
+          type: string
+          minLength: 1
+        direction:
+          type: string
+          enum: [inbound, outbound]
+    PeerInviteIssue:
+      type: object
+      required: [id, name, token, expiresAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    CommandIntakeReceipt:
+      type: object
+      required: [nodeId, nodeEpoch, commandId, operation, state, replayed]
+      properties:
+        nodeId:
+          type: string
+        nodeEpoch:
+          type: string
+        commandId:
+          type: string
+          format: uuid
+        operation:
+          type: string
+        state:
+          type: string
+          enum: [accepted, applied, failed, uncertain]
+        replayed:
+          type: boolean
+        acceptedAt:
+          type: string
+          format: date-time
+        sessionId:
+          type: string
+        resultId:
+          type: string
+          description: ID of the resulting session, queue entry or attachment, when applicable.
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+        seq:
+          type: integer
+          format: int64
+        targetDeleted:
+          type: boolean
+        peerInvite:
+          $ref: '#/components/schemas/PeerInviteIssue'
+          description: Returned once by the local invitation-creation response, never by receipt lookup or replay.
+        reason:
+          type: string
+          description: Stable code. It does not include request data.
+
     CreateSessionRequest:
       type: object
       required: [harness]
@@ -1072,8 +2363,50 @@ components:
         session:
           $ref: '#/components/schemas/Session'
 
+    CreationReceipt:
+      type: object
+      description: Accepted session creation receipt found for a commandId within the target node's scope.
+      required: [sessionId]
+      properties:
+        sessionId:
+          type: string
+
+    GuardedArchiveAction:
+      type: string
+      description: Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
+      enum: [hide, restore]
+
+    GuardedArchive:
+      type: object
+      description: |
+        Conditional archive command verified against the owning node's latest committed session revision (`seq`).
+        Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
+        `confirm: true` is valid only when `action` is `hide`.
+        Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+      required:
+        - action
+        - expectedRevision
+      properties:
+        action:
+          $ref: '#/components/schemas/GuardedArchiveAction'
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Expected latest committed session revision (`seq >= 1`, since every created session already has a committed event). Scoped to the specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing first.
+        confirm:
+          type: boolean
+          description: Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`.
+
     PatchSessionRequest:
       type: object
+      description: |
+        Metadata and archive patch payload.
+        `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+        Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
+        Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+        Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+        Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
       properties:
         title:
           type: string
@@ -1085,6 +2418,10 @@ components:
           type: string
         archived:
           type: boolean
+          description: |
+            Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`.
+        guardedArchive:
+          $ref: '#/components/schemas/GuardedArchive'
 
     DeleteSessionResponse:
       type: object
@@ -1100,6 +2437,9 @@ components:
 
     SubmitInputRequest:
       type: object
+      description: |
+        Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+        Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
       required: [mode, text]
       properties:
         mode:
@@ -1110,6 +2450,49 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFileIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+
+    SteerQueuedMessageRef:
+      type: object
+      description: Exact pending queued message reference to atomically promote into the active turn.
+      required: [id, version]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+
+    SteerSessionRequest:
+      type: object
+      description: |
+        Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+        Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+        Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+      required: [expectedTurnId]
+      properties:
+        expectedTurnId:
+          type: string
+          minLength: 1
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentRef'
+        secretFileIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        queuedMessage:
+          $ref: '#/components/schemas/SteerQueuedMessageRef'
 
     SubmitInputResponse:
       type: object
@@ -1133,6 +2516,21 @@ components:
           type: integer
           format: int64
 
+    InputReceipt:
+      type: object
+      description: Direct-input receipt found for a commandId within the target session's scope (direct send/steer only, not queued messages). Presence of this receipt does not prove delivery to the executor; callers must check `deliveryState`.
+      required:
+        - sessionId
+        - deliveryAttemptId
+        - deliveryState
+      properties:
+        sessionId:
+          type: string
+        deliveryAttemptId:
+          type: string
+        deliveryState:
+          $ref: '#/components/schemas/DeliveryState'
+
     UpdateQueuedMessageRequest:
       type: object
       required: [text]
@@ -1140,13 +2538,41 @@ components:
         text:
           type: string
 
+    ResumeQueueGuardedRequest:
+      type: object
+      description: Session subscription cursor required to conditionally unpause the session input queue.
+      required: [nodeEpoch, seq]
+      properties:
+        nodeEpoch:
+          type: string
+          minLength: 1
+          description: Current `nodeEpoch` of the owning node from the applied session subscription.
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last applied event sequence number (`seq >= 1`) from the session subscription.
+
     RespondDialogRequest:
       type: object
-      required: [answer]
+      description: >-
+        Dialog answer payload. Provide either `answer` (a JSON object) or
+        `answerJson` (a string containing a single JSON object preserving exact
+        numeric tokens); the two fields are mutually exclusive.
       properties:
         answer:
           type: object
           additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+        answerJson:
+          type: string
+          minLength: 1
+          description: >-
+            Exact JSON object string for answers that must preserve numeric
+            tokens (such as `1.0` vs `1` or integers beyond IEEE-754 safe
+            range). Mutually exclusive with `answer`.
 
     RespondDialogResponse:
       type: object
@@ -1293,22 +2719,96 @@ components:
     # -------------------------------------------------------------------------
     # StreamEvent & 8-variant discriminated union (Inline X-Ray + session log)
     # -------------------------------------------------------------------------
+    ExecutionSettings:
+      type: object
+      description: >-
+        Optional execution settings snapshot (saved at intake, selected at
+        process launch, sent on the wire, or observed from the runtime).
+      properties:
+        harness:
+          type: string
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        permissionMode:
+          type: string
+        provider:
+          type: string
+
+    RuntimeSettingsScope:
+      type: string
+      description: Observation scope for `RuntimeSettings.observed`.
+      enum: [thread, session, response]
+
+    RuntimeSettings:
+      type: object
+      description: Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present.
+      properties:
+        launch:
+          $ref: '#/components/schemas/ExecutionSettings'
+          description: Settings chosen when launching the reusable harness process.
+        sent:
+          $ref: '#/components/schemas/ExecutionSettings'
+          description: Actual parameters sent on the wire for this turn, including defaults and any divergence from `launch`.
+        observed:
+          $ref: '#/components/schemas/ExecutionSettings'
+          description: Settings confirmed by the runtime within `scope`; emitted only together with `scope`.
+        scope:
+          $ref: '#/components/schemas/RuntimeSettingsScope'
+          description: Scope to which `observed` applies (`thread`, `session`, or `response`); emitted only together with `observed`.
+
+    TokenUsageScope:
+      type: string
+      description: Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+      enum: [request, turn, session]
+
     TokenUsage:
       type: object
+      description: >-
+        Confirmed token usage and/or context window occupancy. Optional numeric
+        fields omit unknown values so confirmed `0` is strictly distinguishable
+        from unknown. `contextUsed` and `contextLimit` are emitted only as a
+        consistent pair with a positive `contextLimit`.
       required: [inputTokens, outputTokens]
       properties:
         inputTokens:
           type: integer
           format: int64
+          minimum: 0
         outputTokens:
           type: integer
           format: int64
+          minimum: 0
         cacheReadTokens:
           type: integer
           format: int64
+          minimum: 0
         cacheWriteTokens:
           type: integer
           format: int64
+          minimum: 0
+        totalTokens:
+          type: integer
+          format: int64
+          minimum: 0
+        costUsd:
+          type: number
+          format: double
+          minimum: 0
+        costEstimated:
+          type: boolean
+          description: True when `costUsd` is a local/harness estimate rather than provider-billed cost.
+        contextUsed:
+          type: integer
+          format: int64
+          minimum: 0
+        contextLimit:
+          type: integer
+          format: int64
+          minimum: 1
+        usageScope:
+          $ref: '#/components/schemas/TokenUsageScope'
 
     StreamEvent:
       type: object
@@ -1339,6 +2839,7 @@ components:
         - $ref: '#/components/schemas/DialogEventPayload'
         - $ref: '#/components/schemas/QueueEventPayload'
         - $ref: '#/components/schemas/SessionEventPayload'
+        - $ref: '#/components/schemas/PlanEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -1350,6 +2851,12 @@ components:
           dialog: '#/components/schemas/DialogEventPayload'
           queue: '#/components/schemas/QueueEventPayload'
           session: '#/components/schemas/SessionEventPayload'
+          plan: '#/components/schemas/PlanEventPayload'
+
+    MessagePhase:
+      type: string
+      description: Optional structured phase of an assistant message when reported by the harness.
+      enum: [commentary, final_answer]
 
     MessageEventPayload:
       type: object
@@ -1363,16 +2870,40 @@ components:
           enum: [user, assistant]
         text:
           type: string
+        messageId:
+          type: string
+          description: Optional harness message/item identifier linking streaming deltas and the completed message.
+        phase:
+          $ref: '#/components/schemas/MessagePhase'
         delta:
           type: boolean
         attachments:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentRef'
+        secretFiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecretFileRef'
         deliveryAttemptId:
           type: string
         deliveryState:
           $ref: '#/components/schemas/DeliveryState'
+        inputMode:
+          $ref: '#/components/schemas/InputMode'
+          description: Optional intake mode recorded on the initial user message event for a delivery attempt.
+        commandId:
+          type: string
+          description: Optional intake command ID (or queued message intakeCommandId) recorded on the initial user message event for correlation.
+        queueMessageId:
+          type: string
+          description: Optional queued message ID recorded on the initial user message event when dispatched from the queue.
+        restoredFromArchive:
+          type: boolean
+          description: True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
+        savedSettings:
+          $ref: '#/components/schemas/ExecutionSettings'
+          description: Optional snapshot of execution settings saved in the user message intake transaction (notably for queued or steer messages).
 
     ThinkingEventPayload:
       type: object
@@ -1396,6 +2927,20 @@ components:
       type: string
       enum: [running, completed, failed]
 
+    ChildOutcome:
+      type: object
+      description: Structured outcome reported for a specific child stream recipient.
+      required: [childStreamId]
+      properties:
+        childStreamId:
+          type: string
+        status:
+          $ref: '#/components/schemas/StreamStatus'
+        reason:
+          type: string
+        message:
+          type: string
+
     ToolCallEventPayload:
       type: object
       required: [kind, toolCallId, name, status]
@@ -1411,6 +2956,13 @@ components:
           $ref: '#/components/schemas/ToolCallCategory'
         status:
           $ref: '#/components/schemas/ToolCallStatus'
+        statusReason:
+          type: string
+          description: Optional normalized reason refining a terminal status (for example `cancelled`, `declined`, or `interrupted`).
+        startedAt:
+          type: string
+          format: date-time
+          description: Confirmed execution start timestamp from the owning node or harness. Omitted when only an update/delta or journal observation was seen without confirmed start.
         cwd:
           type: string
         exitCode:
@@ -1431,10 +2983,21 @@ components:
           type: string
         childStreamId:
           type: string
+        childOutcomes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChildOutcome'
+        secretFile:
+          $ref: '#/components/schemas/SecretFileRef'
 
     TurnStatus:
       type: string
       enum: [started, completed, interrupted, failed, uncertain]
+
+    TurnOutcomeConfidence:
+      type: string
+      description: Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+      enum: [confirmed, observed]
 
     TurnEventPayload:
       type: object
@@ -1445,16 +3008,23 @@ components:
           enum: [turn]
         status:
           $ref: '#/components/schemas/TurnStatus'
+        outcomeConfidence:
+          $ref: '#/components/schemas/TurnOutcomeConfidence'
         deliveryAttemptId:
           type: string
         deliveryState:
           $ref: '#/components/schemas/DeliveryState'
+        deliveryEvidence:
+          $ref: '#/components/schemas/DeliveryEvidence'
         errorCode:
           type: string
         errorMessage:
           type: string
         usage:
           $ref: '#/components/schemas/TokenUsage'
+        runtimeSettings:
+          $ref: '#/components/schemas/RuntimeSettings'
+          description: Optional launch, wire-sent, and runtime-observed execution settings for this turn.
 
     StreamLifecycleEventPayload:
       type: object
@@ -1475,6 +3045,15 @@ components:
           enum: [dialog]
         dialog:
           $ref: '#/components/schemas/Dialog'
+        commandId:
+          type: string
+          description: Optional intake command ID linking the start and completion of a dialog answer across reloads. Older events may omit it.
+        deliveryAttemptId:
+          type: string
+          description: Optional delivery attempt ID linking the start and completion of a dialog answer across reloads. Older events may omit it.
+        restoredFromArchive:
+          type: boolean
+          description: True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
 
     QueueAction:
       type: string
@@ -1495,6 +3074,9 @@ components:
           $ref: '#/components/schemas/QueuedMessage'
         messageId:
           type: string
+        restoredFromArchive:
+          type: boolean
+          description: True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind.
 
     SessionMutationAction:
       type: string
@@ -1517,6 +3099,40 @@ components:
           type: string
         sandboxRestartRequired:
           type: boolean
+
+    PlanEntryStatus:
+      type: string
+      enum: [pending, in_progress, completed, cancelled]
+
+    PlanEntry:
+      type: object
+      required: [text, status]
+      properties:
+        text:
+          type: string
+        status:
+          $ref: '#/components/schemas/PlanEntryStatus'
+        stepId:
+          type: string
+        toolCallId:
+          type: string
+
+    PlanEventPayload:
+      type: object
+      description: Confirmed full replacement of a stream's structured plan entries, including an explicit empty array when cleared.
+      required: [kind, entries]
+      properties:
+        kind:
+          type: string
+          enum: [plan]
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanEntry'
+        explanation:
+          type: string
+        toolCallId:
+          type: string
 
     # -------------------------------------------------------------------------
     # WebSocket protocol frames (ARCHITECTURE.md §4)
@@ -1674,6 +3290,10 @@ components:
         seq:
           type: integer
           format: int64
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
         items:
           type: array
           items:
@@ -1734,6 +3354,10 @@ components:
         seq:
           type: integer
           format: int64
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
         state:
           $ref: '#/components/schemas/SessionSnapshotState'
 
@@ -1764,6 +3388,10 @@ components:
           format: int64
         done:
           type: boolean
+        serverTime:
+          type: string
+          format: date-time
+          description: Server UTC wall-clock timestamp when this history frame was encoded.
         session:
           $ref: '#/components/schemas/Session'
         streams:

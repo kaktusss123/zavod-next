@@ -1,0 +1,853 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  QueuedMessage,
+  Session,
+  SessionSummary,
+  Stream,
+  StreamEvent,
+  WSClientFrame,
+} from "../../gen/client.js";
+import type { ZavodApi } from "../../lib/api.js";
+import { projectStreamTurns } from "../../lib/xray.js";
+import { InspectorStore } from "../../stores/inspector.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
+import { ReadingStateStore } from "../../stores/readingState.svelte.js";
+import { SessionStore } from "../../stores/session.svelte.js";
+import FeedQueueNotices from "../feed/FeedQueueNotices.svelte";
+import FeedQueueRow from "../feed/FeedQueueRow.svelte";
+import SessionSecretFilesPanel from "../feed/SessionSecretFilesPanel.svelte";
+import StreamFeed from "../feed/StreamFeed.svelte";
+import TurnCard from "../feed/TurnCard.svelte";
+import RightInspector, { type InspectorTab } from "../inspector/RightInspector.svelte";
+import SessionCard from "../sidebar/SessionCard.svelte";
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "sess-1",
+    title: "Test session",
+    harness: "codex",
+    workspaceDir: "/tmp/sess-1",
+    status: "running",
+    queuePaused: false,
+    hasUncertain: false,
+    sandboxRestartRequired: false,
+    createdAt: "2026-12-08T10:00:00.000Z",
+    updatedAt: "2026-12-08T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeStream(overrides: Partial<Stream> = {}): Stream {
+  return {
+    id: "sess-1:root",
+    sessionId: "sess-1",
+    role: "root",
+    title: "root",
+    harness: "codex",
+    status: "running",
+    startedAt: "2026-12-08T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeEvent(
+  seq: number,
+  payload: StreamEvent["payload"],
+  overrides: Partial<StreamEvent> = {},
+): StreamEvent {
+  return {
+    seq,
+    sessionId: "sess-1",
+    streamId: "sess-1:root",
+    turnId: "turn-1",
+    createdAt: "2026-12-08T10:00:00.000Z",
+    payload,
+    ...overrides,
+  };
+}
+
+function createMockSessionStore(now: () => number = Date.now) {
+  const sent: WSClientFrame[] = [];
+  const transport = {
+    status: "connected",
+    send: vi.fn((frame: WSClientFrame) => {
+      sent.push(frame);
+      return true;
+    }),
+  };
+  const api = {
+    inspectWorkspace: vi.fn().mockResolvedValue({
+      sessionDir: "/tmp/sess-1",
+      projects: [],
+      sandboxRestartRequired: false,
+    }),
+    getLocalDiff: vi.fn().mockResolvedValue({ files: [], truncated: false }),
+    deleteSession: vi.fn().mockResolvedValue({ deleted: true }),
+  } as unknown as ZavodApi;
+  let subSeq = 0;
+  const store = new SessionStore(
+    transport,
+    api,
+    () => `sub-${++subSeq}`,
+    undefined,
+    undefined,
+    now,
+  );
+  return { store, transport, api, sent };
+}
+
+describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache", () => {
+  let target: HTMLDivElement;
+
+  beforeEach(() => {
+    target = document.createElement("div");
+    document.body.appendChild(target);
+  });
+
+  afterEach(() => {
+    target.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("surfaces tool error immediately alongside a sibling running tool and shows >=60s confirmed clock with server offset", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T10:01:05.000Z"));
+
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "tool_call",
+        toolCallId: "tc-fail",
+        name: "bash",
+        category: "bash",
+        status: "failed",
+        summary: "API_TOKEN=secret123 pytest",
+        error: "exit status 1",
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-run",
+        name: "bash",
+        category: "bash",
+        status: "running",
+        startedAt: "2026-12-08T10:00:00.000Z",
+        summary: "npm test",
+      }),
+    ];
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [makeStream()],
+        allEvents: events,
+        isActiveTurn: true,
+        serverTimeOffsetMs: 0,
+        defaultActionGroupExpanded: true,
+      },
+    });
+    flushSync();
+
+    // Both running spinner AND red error indicator are visible simultaneously!
+    expect(target.querySelector('[data-testid="action-group-running-indicator"]')).not.toBeNull();
+    expect(target.querySelector('[data-testid="action-group-error-indicator"]')).not.toBeNull();
+
+    // Active series shows >=60s confirmed elapsed clock (1:05) and red failed bar.
+    expect(target.querySelector('[data-testid="active-series-clock"]')?.textContent?.trim()).toBe("1:05");
+    expect(target.querySelector('[data-series-bar-id="tc-fail"]')?.getAttribute("data-series-bar-status")).toBe("failed");
+
+    // Secret in summary is redacted in rendered DOM (never leaks raw token).
+    expect(target.textContent).not.toContain("secret123");
+    expect(target.textContent).toContain("API_TOKEN=[REDACTED]");
+
+    unmount(comp);
+  });
+
+  it("renders unified plan in StreamFeed strip and RightInspector Work tab, enforces missing-target no-fallback in Agents, and renders Usage tab honestly", () => {
+    const { store, api } = createMockSessionStore();
+    const inspector = new InspectorStore(store, api);
+    const root = makeStream({ id: "sess-1:root", role: "root", status: "running" });
+    const subActive = makeStream({
+      id: "sess-1:sub-1",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "running",
+    });
+    const subDone = makeStream({
+      id: "sess-1:sub-2",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "completed",
+      finishedAt: "2026-12-08T10:02:00.000Z",
+    });
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "plan",
+        entries: [
+          { text: "Step one", status: "completed", stepId: "p1" },
+          { text: "Step two", status: "in_progress", stepId: "p2" },
+          { text: "Dropped step", status: "cancelled", stepId: "p3" },
+        ],
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-ghost",
+        name: "subagent",
+        status: "completed",
+        childOutcomes: [
+          {
+            childStreamId: "sess-1:missing-child",
+            status: "completed",
+            message: "**FAIL — schema mismatch**\nDetailed owner report",
+          },
+        ],
+      }),
+      makeEvent(4, {
+        kind: "turn",
+        status: "completed",
+        usage: {
+          inputTokens: 1200,
+          outputTokens: 300,
+          cacheReadTokens: 0,
+          contextUsed: 901,
+          contextLimit: 1000,
+          usageScope: "session",
+        },
+      }),
+      makeEvent(5, { kind: "message", role: "assistant", text: "**PASS — clean**", phase: "final_answer" }, { streamId: subDone.id, turnId: "ct-1" }),
+      makeEvent(6, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: subDone.id, turnId: "ct-1" }),
+    ];
+
+    const subId = store.open("node-1", "sess-1");
+    store.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "ep-1",
+      seq: 6,
+      serverTime: "2026-12-08T10:02:00.000Z",
+      state: {
+        session: makeSession(),
+        streams: [root, subActive, subDone],
+        events,
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    // 1. StreamFeed shows compact plan strip with closedCount = completed + cancelled = 2/3.
+    const feedTarget = document.createElement("div");
+    target.appendChild(feedTarget);
+    const feedComp = mount(StreamFeed, {
+      target: feedTarget,
+      props: {
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        streamId: root.id,
+        events: store.events,
+        streams: store.streams,
+        sessionStatus: "running",
+      },
+    });
+    flushSync();
+    expect(feedTarget.querySelector('[data-testid="feed-plan-counter"]')?.textContent?.trim()).toBe("2/3");
+    expect(feedTarget.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Step two");
+
+    // 2. RightInspector Work tab shows same 2/3 plan, ONLY confirmed-active subagent (1 of 2), and red 90.1% context bar.
+    let activeTab: InspectorTab = "workspace";
+    const inspTarget = document.createElement("div");
+    target.appendChild(inspTarget);
+    const inspComp = mount(RightInspector, {
+      target: inspTarget,
+      props: {
+        session: store,
+        inspector,
+        writeDisabledReason: null,
+        activeTab,
+        hasActiveSession: true,
+        onTabChange: (tab) => {
+          activeTab = tab;
+        },
+        onClose: () => {},
+      },
+    });
+    flushSync();
+
+    expect(inspTarget.querySelector('[data-testid="work-plan-counter"]')?.textContent?.trim()).toBe("2/3");
+    const runningRows = inspTarget.querySelectorAll('[data-testid="work-running-agent-row"]');
+    expect(runningRows).toHaveLength(1);
+    expect(runningRows[0].getAttribute("data-stream-id")).toBe("sess-1:sub-1");
+    expect(inspTarget.querySelector('[data-testid="work-context-percent"]')?.getAttribute("data-context-band")).toBe("danger");
+    expect(inspTarget.querySelector('[data-testid="work-context-percent"]')?.textContent?.trim()).toBe("90.1%");
+    expect(inspTarget.querySelector('[data-testid="work-footer-cost"]')).toBeNull(); // Unknown cost omitted!
+
+    // 3. Agents tab with missing explicit target NEVER falls back to sub-1; shows known owner outcome.
+    store.selectSubagent("sess-1:missing-child");
+    unmount(inspComp);
+    const agentsComp = mount(RightInspector, {
+      target: inspTarget,
+      props: {
+        session: store,
+        inspector,
+        writeDisabledReason: null,
+        activeTab: "subagent",
+        hasActiveSession: true,
+        onTabChange: () => {},
+        onClose: () => {},
+      },
+    });
+    flushSync();
+    expect(inspTarget.querySelector('[data-testid="subagent-unavailable"]')?.getAttribute("data-requested-stream-id")).toBe("sess-1:missing-child");
+    expect(inspTarget.querySelector('[data-testid="subagent-unavailable-badge"]')?.textContent?.trim()).toBe("FAIL");
+    expect(inspTarget.querySelector('[data-testid="subagent-unavailable-report"]')?.textContent).toContain("Detailed owner report");
+
+    // 4. Usage tab distinguishes confirmed 0 cacheReadTokens vs unknown costUsd.
+    unmount(agentsComp);
+    const usageComp = mount(RightInspector, {
+      target: inspTarget,
+      props: {
+        session: store,
+        inspector,
+        writeDisabledReason: null,
+        activeTab: "usage",
+        hasActiveSession: true,
+        onTabChange: () => {},
+        onClose: () => {},
+      },
+    });
+    flushSync();
+    expect(inspTarget.querySelector('[data-testid="usage-cache-read"]')?.textContent?.trim()).toBe("0");
+    expect(inspTarget.querySelector('[data-testid="usage-cost"]')?.textContent?.trim()).toBe("неизвестно");
+    expect(inspTarget.querySelector('[data-testid="usage-context-bar"]')?.getAttribute("data-context-band")).toBe("danger");
+
+    unmount(usageComp);
+    unmount(feedComp);
+    inspector.destroy();
+  });
+
+  it("caps SessionCard visual bars at 6 while keeping exact runningSubagentCount in aria-label", () => {
+    const item: SessionSummary = {
+      id: "sess-bg",
+      nodeId: "node-1",
+      title: "Background session",
+      harness: "codex",
+      status: "idle",
+      runningSubagentCount: 9,
+      queuedCount: 0,
+      queuePaused: false,
+      pendingDialogsCount: 0,
+      hasUncertain: false,
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const comp = mount(SessionCard, {
+      target,
+      props: {
+        item,
+        node: {
+          nodeId: "node-1",
+          name: "local",
+          role: "local",
+          state: "online",
+          capabilities: [],
+        },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: false,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+    flushSync();
+
+    const barsEl = target.querySelector('[data-testid="card-activity-bars"]');
+    expect(barsEl).not.toBeNull();
+    expect(barsEl!.querySelectorAll("span").length).toBe(6);
+    expect(barsEl!.getAttribute("data-activity-total")).toBe("9");
+    expect(barsEl!.getAttribute("aria-label")).toContain("9");
+
+    unmount(comp);
+  });
+
+  it("caches last 10 sessions in memory for offline read-only revisit and purges immediately on delete or epoch change", () => {
+    let clock = 1_700_000_000_000;
+    const { store } = createMockSessionStore(() => clock);
+
+    // Visit 11 sessions to verify bounded LRU cap of 10.
+    for (let i = 1; i <= 11; i += 1) {
+      clock += 1000;
+      const sid = `sess-${i}`;
+      const subId = store.open("node-1", sid);
+      store.handleFrame({
+        type: "session.snapshot",
+        subId,
+        nodeId: "node-1",
+        sessionId: sid,
+        nodeEpoch: "ep-1",
+        seq: 1,
+        serverTime: new Date(clock + 5000).toISOString(),
+        state: {
+          session: makeSession({ id: sid, title: `Title ${i}` }),
+          streams: [makeStream({ id: `${sid}:root`, sessionId: sid })],
+          events: [makeEvent(1, { kind: "message", role: "user", text: `hi ${i}` }, { sessionId: sid, streamId: `${sid}:root` })],
+          queue: [],
+          dialogs: [],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+    }
+
+    expect(store.serverTimeOffsetMs).toBe(5000);
+    expect(store.hasOfflineSnapshot("node-1", "sess-1")).toBe(false); // Evicted!
+    expect(store.hasOfflineSnapshot("node-1", "sess-2")).toBe(true);
+    expect(store.hasOfflineSnapshot("node-1", "sess-11")).toBe(true);
+
+    // Revisit sess-2 while node-1 is offline -> exposes read-only offlineSnapshot
+    // while keeping live `session` null so write/file/live permissions stay blocked!
+    const offlineSub = store.open("node-1", "sess-2");
+    store.handleFrame({
+      type: "session.subscription_error",
+      subId: offlineSub,
+      nodeId: "node-1",
+      sessionId: "sess-2",
+      code: "node_offline",
+    });
+    expect(store.session).toBeNull();
+    expect(store.offlineSnapshot?.session.id).toBe("sess-2");
+    expect(store.offlineSnapshot?.events).toHaveLength(1);
+    expect(store.isOfflineSnapshot).toBe(true);
+    expect(store.offlineSnapshotAt).not.toBeNull();
+    expect(store.snapshotAddressKey).toBeNull();
+    expect(store.subscriptionError).toBe("node_offline");
+
+    // Epoch change purges all cached snapshots for old epoch immediately (including active offline view).
+    store.handleFrame({
+      type: "node.status",
+      nodeId: "node-1",
+      state: "online",
+      nodeEpoch: "ep-2",
+    });
+    expect(store.hasOfflineSnapshot("node-1", "sess-2")).toBe(false);
+    expect(store.hasOfflineSnapshot("node-1", "sess-11")).toBe(false);
+    expect(store.offlineSnapshot).toBeNull();
+    expect(store.isOfflineSnapshot).toBe(false);
+
+    // Re-cache sess-9 and verify immediate purge on not_found (delete/revoke).
+    const sub9 = store.open("node-1", "sess-9");
+    store.handleFrame({
+      type: "session.snapshot",
+      subId: sub9,
+      nodeId: "node-1",
+      sessionId: "sess-9",
+      nodeEpoch: "ep-2",
+      seq: 1,
+      state: {
+        session: makeSession({ id: "sess-9" }),
+        streams: [makeStream({ id: "sess-9:root", sessionId: "sess-9" })],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    expect(store.hasOfflineSnapshot("node-1", "sess-9")).toBe(true);
+    store.handleFrame({
+      type: "session.subscription_error",
+      subId: sub9,
+      nodeId: "node-1",
+      sessionId: "sess-9",
+      code: "not_found",
+    });
+    expect(store.hasOfflineSnapshot("node-1", "sess-9")).toBe(false);
+  });
+
+  it("shows clipboard copy error visibly on queue-promote-copy and queue-copy-btn", async () => {
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+
+    const noticesTarget = document.createElement("div");
+    target.appendChild(noticesTarget);
+    const noticesComp = mount(FeedQueueNotices, {
+      target: noticesTarget,
+      props: {
+        orphanedEdits: [],
+        promotes: [
+          {
+            commandId: "cmd-p1",
+            nodeId: "node-1",
+            sessionId: "sess-1",
+            expectedTurnId: "t1",
+            msgId: "q1",
+            version: 1,
+            text: "promote me",
+            status: "rejected",
+            error: "rejected",
+            deliveryAttemptId: null,
+            restartRequired: false,
+            attemptSeq: 1,
+          },
+        ],
+        deleting: {},
+        activeRootTurnId: "t1",
+        canWrite: true,
+        writeDisabledReason: null,
+        resyncing: false,
+        restartAvailability: { allowed: true },
+        restarting: false,
+        onReconcileSession: () => {},
+        onDismissEdit: () => {},
+        onReplayPromote: () => {},
+        onDismissPromote: () => {},
+        onDismissDeleteError: () => {},
+      },
+    });
+    flushSync();
+
+    noticesTarget.querySelector<HTMLButtonElement>('[data-testid="queue-promote-copy"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(noticesTarget.querySelector('[data-testid="queue-promote-copy"]')?.textContent).toContain("Ошибка копирования");
+
+    const rowTarget = document.createElement("div");
+    target.appendChild(rowTarget);
+    const blockedMsg: QueuedMessage = {
+      id: "q-blocked",
+      sessionId: "sess-1",
+      position: 1,
+      intakeCommandId: "cmd-q-blocked",
+      version: 1,
+      text: "blocked text",
+      state: "blocked",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const rowComp = mount(FeedQueueRow, {
+      target: rowTarget,
+      props: {
+        addressKey: "node-1\u0000sess-1",
+        activeRootTurnId: null,
+        message: blockedMsg,
+        canWrite: true,
+        writeDisabledReason: null,
+        canPromote: false,
+        onStartEdit: () => {},
+        onChangeEditText: () => {},
+        onSaveEdit: () => {},
+        onCancelEdit: () => {},
+        onRebaseEdit: () => {},
+        onDelete: () => {},
+        onPromote: () => {},
+      },
+    });
+    flushSync();
+
+    rowTarget.querySelector<HTMLButtonElement>('[data-testid="queue-copy-btn"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(rowTarget.querySelector('[data-testid="queue-copy-btn"]')?.textContent).toContain("Ошибка копирования");
+
+    unmount(noticesComp);
+    unmount(rowComp);
+  });
+
+  it("projects and renders safe secretFiles chips in user messages, queue rows, and captured tool calls", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "message",
+        role: "user",
+        text: "",
+        deliveryAttemptId: "att-sec-1",
+        deliveryState: "delivered",
+        secretFiles: [{ id: "sec-user-1", name: "prod-api-token", sourceKind: "manual" }],
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-sec-cap",
+        name: "bash",
+        category: "bash",
+        status: "completed",
+        summary: "printenv",
+        secretFile: { id: "sec-tool-1", name: "captured-env-output", sourceKind: "tool_output" },
+      }),
+      makeEvent(4, { kind: "turn", status: "completed" }),
+    ];
+
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].userMessages[0].secretFiles).toEqual([
+      { id: "sec-user-1", name: "prod-api-token", sourceKind: "manual" },
+    ]);
+    const toolAct = turns[0].actions[0];
+    expect(toolAct.kind).toBe("tool_call");
+    if (toolAct.kind === "tool_call") {
+      expect(toolAct.secretFile).toEqual({
+        id: "sec-tool-1",
+        name: "captured-env-output",
+        sourceKind: "tool_output",
+      });
+    }
+
+    const turnComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [makeStream()],
+        allEvents: events,
+        defaultActionGroupExpanded: true,
+      },
+    });
+    flushSync();
+
+    const userSecretChip = target.querySelector('[data-testid="user-message-secret-chip"]');
+    expect(userSecretChip?.textContent?.trim()).toBe("prod-api-token");
+    expect(userSecretChip?.getAttribute("data-secret-id")).toBe("sec-user-1");
+
+    const toolSecretChip = target.querySelector('[data-testid="tool-secret-file-chip"]');
+    expect(toolSecretChip?.textContent).toContain("captured-env-output");
+    expect(toolSecretChip?.getAttribute("data-secret-id")).toBe("sec-tool-1");
+
+    const queueTarget = document.createElement("div");
+    target.appendChild(queueTarget);
+    const secretOnlyQueued: QueuedMessage = {
+      id: "q-sec-1",
+      sessionId: "sess-1",
+      position: 1,
+      intakeCommandId: "cmd-q-sec",
+      version: 1,
+      text: "",
+      secretFiles: [{ id: "sec-q-1", name: "deploy-key", sourceKind: "manual" }],
+      state: "queued",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const queueComp = mount(FeedQueueRow, {
+      target: queueTarget,
+      props: {
+        addressKey: "node-1\u0000sess-1",
+        activeRootTurnId: null,
+        message: secretOnlyQueued,
+        canWrite: true,
+        writeDisabledReason: null,
+        canPromote: false,
+        onStartEdit: () => {},
+        onChangeEditText: () => {},
+        onSaveEdit: () => {},
+        onCancelEdit: () => {},
+        onRebaseEdit: () => {},
+        onDelete: () => {},
+        onPromote: () => {},
+      },
+    });
+    flushSync();
+
+    const queueChip = queueTarget.querySelector('[data-testid="queue-item-secret-chip"]');
+    expect(queueChip?.textContent?.trim()).toBe("deploy-key");
+    expect(queueChip?.getAttribute("data-secret-id")).toBe("sec-q-1");
+
+    unmount(turnComp);
+    unmount(queueComp);
+  });
+
+  it("preserves pending (secretId, commandId) across failed retries in SessionSecretFilesPanel until edited or cancelled", async () => {
+    const attempts: Array<{ secretId: string; commandId: string; name: string }> = [];
+    let shouldSucceed = false;
+    const panelComp = mount(SessionSecretFilesPanel, {
+      target,
+      props: {
+        open: true,
+        items: [],
+        selectedIds: [],
+        loading: false,
+        saving: false,
+        busyId: null,
+        error: null,
+        canWrite: true,
+        onClose: () => {},
+        onRefresh: () => {},
+        onCreate: async (params) => {
+          attempts.push({
+            secretId: params.secretId,
+            commandId: params.commandId,
+            name: params.name,
+          });
+          return shouldSucceed;
+        },
+        onToggleSelect: () => {},
+        onToggleKeepUntilDeleted: () => {},
+        onDelete: () => {},
+      },
+    });
+    flushSync();
+
+    // Open add form and fill credentials.
+    const addBtn = Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.textContent?.includes("Добавить секрет"),
+    )!;
+    addBtn.click();
+    flushSync();
+
+    const nameInput = target.querySelector<HTMLInputElement>('[data-testid="secret-name-input"]')!;
+    const valueInput = target.querySelector<HTMLInputElement>('[data-testid="secret-value-input"]')!;
+    nameInput.value = "prod-token";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    valueInput.value = "super-secret-value";
+    valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+
+    const form = target.querySelector<HTMLFormElement>('[data-testid="add-secret-file-form"]')!;
+    // First submit fails (uncertain / network error).
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    // Second submit retries idempotently with identical (secretId, commandId).
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].secretId).toBe(attempts[0].secretId);
+    expect(attempts[1].commandId).toBe(attempts[0].commandId);
+
+    // Editing input invalidates pending IDs so next submit allocates fresh ones.
+    nameInput.value = "prod-token-v2";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    shouldSucceed = true;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    flushSync();
+
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2].secretId).not.toBe(attempts[0].secretId);
+    expect(attempts[2].commandId).not.toBe(attempts[0].commandId);
+
+    unmount(panelComp);
+  });
+
+  it("preserves explicit TurnCard action-group expand/collapse choices when defaultActionGroupExpanded changes", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "tool_call",
+        toolCallId: "tc-1",
+        name: "read",
+        category: "read",
+        status: "completed",
+      }),
+      makeEvent(3, { kind: "message", role: "assistant", text: "mid" }),
+      makeEvent(4, {
+        kind: "tool_call",
+        toolCallId: "tc-2",
+        name: "bash",
+        category: "bash",
+        status: "completed",
+      }),
+      makeEvent(5, { kind: "turn", status: "completed" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const readingState = new ReadingStateStore();
+    const addr = { nodeId: "node-1", sessionId: "sess-1", streamId: "sess-1:root" };
+    const prefs = new PreferencesStore({ storage: null });
+
+    // Mount with default collapsed (false), explicitly expand group 0, leave group 1 at default.
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+        readingState,
+        streamAddress: addr,
+        get defaultActionGroupExpanded() {
+          return prefs.actionGroupDefault === "expanded";
+        },
+      },
+    });
+    flushSync();
+
+    const toggles = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[data-action-group-toggle="true"]'));
+    expect(toggles()).toHaveLength(2);
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    // Explicitly open group 0.
+    toggles()[0].click();
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    // Switch default to expanded -> group 0 MUST stay expanded (not inverted!), group 1 opens.
+    prefs.setActionGroupDefault("expanded");
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("true");
+
+    // Explicitly collapse group 0, then switch default back to collapsed -> group 0 MUST stay collapsed!
+    toggles()[0].click();
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+
+    prefs.setActionGroupDefault("collapsed");
+    flushSync();
+    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(toggles()[1].getAttribute("aria-expanded")).toBe("false");
+
+    unmount(comp);
+
+    // Also verify standalone TurnCard (without ReadingStateStore) preserves explicit local overrides.
+    const localTarget = document.createElement("div");
+    target.appendChild(localTarget);
+    const localComp = mount(TurnCard, {
+      target: localTarget,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+        get defaultActionGroupExpanded() {
+          return prefs.actionGroupDefault === "expanded";
+        },
+      },
+    });
+    flushSync();
+
+    const localToggles = () =>
+      Array.from(localTarget.querySelectorAll<HTMLButtonElement>('[data-action-group-toggle="true"]'));
+    localToggles()[0].click();
+    flushSync();
+    expect(localToggles()[0].getAttribute("aria-expanded")).toBe("true");
+    prefs.setActionGroupDefault("expanded");
+    flushSync();
+    expect(localToggles()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(localToggles()[1].getAttribute("aria-expanded")).toBe("true");
+
+    unmount(localComp);
+    prefs.destroy();
+  });
+});

@@ -1135,6 +1135,15 @@ func TestQueueDispatchPublishesUserMessageAndPassesTurnID(t *testing.T) {
 			}
 			defer sub.Close()
 
+			store.mu.Lock()
+			store.readEventsAfterErr = context.Canceled
+			store.mu.Unlock()
+			defer func() {
+				store.mu.Lock()
+				store.readEventsAfterErr = nil
+				store.mu.Unlock()
+			}()
+
 			emitTurnCompleted(t, activeSink, sess.ID)
 
 			var dispatchedInput domain.TurnInput

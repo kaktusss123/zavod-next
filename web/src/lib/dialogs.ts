@@ -20,6 +20,14 @@ export interface UserInputQuestion {
 export const SECRET_INPUT_BLOCKED_MESSAGE =
   "Secret questions require a protected input surface";
 
+export const CRASH_RECOVERY_REDACTION_REASON = "crash_recovery_uncertain";
+export const CRASH_RECOVERY_REDACTED_DIALOG_LABEL =
+  "Данные скрыты после аварийного завершения запуска";
+export const ADDRESS_ATTRIBUTION_REDACTION_REASON =
+  "address_attribution_uncertain";
+export const ADDRESS_ATTRIBUTION_REDACTED_DIALOG_LABEL =
+  "Данные скрыты: протокол не подтверждает принадлежность секретного сигнала ходу";
+
 export interface UserInputDialogSpec {
   questions: UserInputQuestion[];
   secretBlocked: boolean;
@@ -32,9 +40,9 @@ export interface UserInputDraftValue {
   useOther?: boolean;
 }
 
-export interface UserInputAnswer {
+export type UserInputAnswer = {
   answers: Record<string, { answers: string[] }>;
-}
+};
 
 export interface PermissionsRequest {
   permissions: Record<string, unknown>;
@@ -43,10 +51,10 @@ export interface PermissionsRequest {
 
 export type PermissionsDecisionAction = "allow_turn" | "allow_session" | "deny";
 
-export interface PermissionsAnswer {
+export type PermissionsAnswer = {
   permissions: Record<string, unknown>;
   scope: "turn" | "session";
-}
+};
 
 export type ConfirmDecisionValue = string | Record<string, unknown>;
 
@@ -58,12 +66,22 @@ export interface ConfirmDecisionOption {
   value: ConfirmDecisionValue;
 }
 
-export interface ConfirmAnswer {
+export type ConfirmAnswer = {
   decision: ConfirmDecisionValue;
-}
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | null | undefined,
+  key: string,
+): T | undefined {
+  if (!record || !Object.hasOwn(record, key)) {
+    return undefined;
+  }
+  return record[key];
 }
 
 function cloneJson<T>(value: T): T {
@@ -155,6 +173,9 @@ export function extractDialogPrompt(dialog: Dialog): string {
 }
 
 export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
+  if (!isRecord(dialog.payloadJson)) {
+    return [];
+  }
   const rawQuestions = dialog.payloadJson["questions"];
   if (!Array.isArray(rawQuestions)) {
     return [];
@@ -201,7 +222,7 @@ export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
       question,
       options,
       isOther: Boolean(item["isOther"]),
-      isSecret: Boolean(item["isSecret"]),
+      isSecret: hasSecretFlag(item),
     });
   }
 
@@ -214,9 +235,18 @@ export function hasSecretUserInputQuestion(
   return questions.some((q) => q.isSecret);
 }
 
+function hasSecretFlag(record: Record<string, unknown>): boolean {
+  return Boolean(record["isSecret"]) || Boolean(record["is_secret"]);
+}
+
 export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
   const questions = extractUserInputQuestions(dialog);
-  const secretBlocked = hasSecretUserInputQuestion(questions);
+  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
+  const rawQuestions = payload?.["questions"];
+  const secretBlocked =
+    hasSecretUserInputQuestion(questions) ||
+    Boolean(payload && hasSecretFlag(payload)) ||
+    Boolean(isRecord(rawQuestions) && hasSecretFlag(rawQuestions));
   return {
     questions,
     secretBlocked,
@@ -227,8 +257,21 @@ export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
 export function isUserInputSecretBlocked(dialog: Dialog): boolean {
   return (
     classifyDialog(dialog) === "user_input" &&
-    hasSecretUserInputQuestion(extractUserInputQuestions(dialog))
+    inspectUserInputDialog(dialog).secretBlocked
   );
+}
+
+export function resolveSecretDialogRedactionLabel(dialog: Dialog): string | null {
+  const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
+  if (!payload) return null;
+  const reason = getOwnRecordValue(payload, "redactionReason");
+  if (reason === CRASH_RECOVERY_REDACTION_REASON) {
+    return CRASH_RECOVERY_REDACTED_DIALOG_LABEL;
+  }
+  if (reason === ADDRESS_ATTRIBUTION_REDACTION_REASON) {
+    return ADDRESS_ATTRIBUTION_REDACTED_DIALOG_LABEL;
+  }
+  return null;
 }
 
 export function resolveUserInputQuestionValue(
@@ -261,7 +304,7 @@ export function validateUserInputAnswers(
     return "No questions found in dialog payload. Switch to JSON mode to respond.";
   }
   for (const q of questions) {
-    const value = resolveUserInputQuestionValue(q, values[q.id]);
+    const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));
     if (value.trim().length === 0) {
       return `Please answer "${q.header ?? q.question}".`;
     }
@@ -276,13 +319,12 @@ export function buildUserInputAnswer(
   if (hasSecretUserInputQuestion(questions)) {
     throw new Error(SECRET_INPUT_BLOCKED_MESSAGE);
   }
-  const answers: Record<string, { answers: string[] }> = {};
-  for (const q of questions) {
-    const value = resolveUserInputQuestionValue(q, values[q.id]);
-    answers[q.id] = {
-      answers: value.length > 0 ? [value] : [],
-    };
-  }
+  const answers: Record<string, { answers: string[] }> = Object.fromEntries(
+    questions.map((q): [string, { answers: string[] }] => {
+      const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));
+      return [q.id, { answers: value.length > 0 ? [value] : [] }];
+    }),
+  );
   return { answers };
 }
 
@@ -506,15 +548,15 @@ export function buildDefaultRawDialogAnswer(dialog: Dialog): Record<string, unkn
       if (spec.secretBlocked) {
         return {};
       }
-      return buildUserInputAnswer(spec.questions, {}) as unknown as Record<string, unknown>;
+      return buildUserInputAnswer(spec.questions, {});
     }
     case "permissions": {
       const req = extractPermissionsRequest(dialog);
-      return buildPermissionsAnswer(req.permissions, "allow_turn") as unknown as Record<string, unknown>;
+      return buildPermissionsAnswer(req.permissions, "allow_turn");
     }
     case "confirm": {
       const decisions = extractConfirmDecisions(dialog);
-      return decisions[0] ? buildConfirmAnswer(decisions[0].value) as unknown as Record<string, unknown> : {};
+      return decisions[0] ? buildConfirmAnswer(decisions[0].value) : {};
     }
     case "mcp_elicitation":
       return { action: "decline" };

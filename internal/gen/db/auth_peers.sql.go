@@ -62,6 +62,17 @@ func (q *Queries) GetActivePeerByCredentialHash(ctx context.Context, credentialH
 	return i, err
 }
 
+const getPeerCredentialHashByID = `-- name: GetPeerCredentialHashByID :one
+SELECT credential_hash FROM peers WHERE peer_id = ?
+`
+
+func (q *Queries) GetPeerCredentialHashByID(ctx context.Context, peerID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getPeerCredentialHashByID, peerID)
+	var credential_hash string
+	err := row.Scan(&credential_hash)
+	return credential_hash, err
+}
+
 const getPeerInviteByTokenHash = `-- name: GetPeerInviteByTokenHash :one
 SELECT id, name, token_hash, expires_at, created_at, consumed_at
 FROM peer_invites
@@ -83,16 +94,17 @@ func (q *Queries) GetPeerInviteByTokenHash(ctx context.Context, tokenHash string
 }
 
 const insertAuthSession = `-- name: InsertAuthSession :exec
-INSERT INTO auth_sessions (id, label, token_hash, created_at, last_used_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, NULL)
+INSERT INTO auth_sessions (id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns)
+VALUES (?, ?, ?, ?, ?, NULL, ?)
 `
 
 type InsertAuthSessionParams struct {
-	ID         string
-	Label      string
-	TokenHash  string
-	CreatedAt  string
-	LastUsedAt string
+	ID                  string
+	Label               string
+	TokenHash           string
+	CreatedAt           string
+	LastUsedAt          string
+	ExchangeExpiresAtNs sql.NullInt64
 }
 
 func (q *Queries) InsertAuthSession(ctx context.Context, arg InsertAuthSessionParams) error {
@@ -102,6 +114,7 @@ func (q *Queries) InsertAuthSession(ctx context.Context, arg InsertAuthSessionPa
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.LastUsedAt,
+		arg.ExchangeExpiresAtNs,
 	)
 	return err
 }
@@ -215,6 +228,59 @@ func (q *Queries) PeerExists(ctx context.Context, peerID string) (int64, error) 
 	return exists_flag, err
 }
 
+const peerInviteExists = `-- name: PeerInviteExists :one
+SELECT count(*) FROM peer_invites WHERE id = ?
+`
+
+func (q *Queries) PeerInviteExists(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, peerInviteExists, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const redeemAuthLink = `-- name: RedeemAuthLink :one
+UPDATE auth_sessions
+SET token_hash = ?,
+    exchange_expires_at_ns = NULL,
+    last_used_at = ?
+WHERE id = ?
+  AND token_hash = ?
+  AND revoked_at IS NULL
+  AND exchange_expires_at_ns IS NOT NULL
+  AND exchange_expires_at_ns > ?
+RETURNING id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns
+`
+
+type RedeemAuthLinkParams struct {
+	TokenHash           string
+	LastUsedAt          string
+	ID                  string
+	TokenHash_2         string
+	ExchangeExpiresAtNs sql.NullInt64
+}
+
+func (q *Queries) RedeemAuthLink(ctx context.Context, arg RedeemAuthLinkParams) (AuthSession, error) {
+	row := q.db.QueryRowContext(ctx, redeemAuthLink,
+		arg.TokenHash,
+		arg.LastUsedAt,
+		arg.ID,
+		arg.TokenHash_2,
+		arg.ExchangeExpiresAtNs,
+	)
+	var i AuthSession
+	err := row.Scan(
+		&i.ID,
+		&i.Label,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+		&i.ExchangeExpiresAtNs,
+	)
+	return i, err
+}
+
 const revokeAuthSessionByID = `-- name: RevokeAuthSessionByID :execrows
 UPDATE auth_sessions
 SET revoked_at = ?
@@ -253,11 +319,29 @@ func (q *Queries) RevokePeerByID(ctx context.Context, arg RevokePeerByIDParams) 
 	return result.RowsAffected()
 }
 
+const revokePeerInviteByID = `-- name: RevokePeerInviteByID :execrows
+UPDATE peer_invites SET consumed_at = ?
+WHERE id = ? AND consumed_at IS NULL
+`
+
+type RevokePeerInviteByIDParams struct {
+	ConsumedAt sql.NullString
+	ID         string
+}
+
+func (q *Queries) RevokePeerInviteByID(ctx context.Context, arg RevokePeerInviteByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokePeerInviteByID, arg.ConsumedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const touchAuthSessionByTokenHash = `-- name: TouchAuthSessionByTokenHash :one
 UPDATE auth_sessions
 SET last_used_at = ?
-WHERE token_hash = ? AND revoked_at IS NULL
-RETURNING id, label, token_hash, created_at, last_used_at, revoked_at
+WHERE token_hash = ? AND revoked_at IS NULL AND exchange_expires_at_ns IS NULL
+RETURNING id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns
 `
 
 type TouchAuthSessionByTokenHashParams struct {
@@ -275,6 +359,7 @@ func (q *Queries) TouchAuthSessionByTokenHash(ctx context.Context, arg TouchAuth
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.ExchangeExpiresAtNs,
 	)
 	return i, err
 }

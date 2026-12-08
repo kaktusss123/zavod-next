@@ -18,6 +18,10 @@ func (s *Store) CreatePeerInvite(
 	name, tokenHash string,
 	expiresAt time.Time,
 ) (domain.PeerInvite, error) {
+	return s.CreatePeerInviteCommand(ctx, name, tokenHash, expiresAt, nil)
+}
+
+func (s *Store) CreatePeerInviteCommand(ctx context.Context, name, tokenHash string, expiresAt time.Time, identity *domain.IntakeIdentity) (domain.PeerInvite, error) {
 	now := s.now()
 	inv := domain.PeerInvite{
 		ID:        uuid.NewString(),
@@ -27,7 +31,7 @@ func (s *Store) CreatePeerInvite(
 		CreatedAt: now,
 	}
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, identity, domain.IntakeInvite, func(q *db.Queries) error {
 		return mapSQLiteErr(q.InsertPeerInvite(ctx, db.InsertPeerInviteParams{
 			ID:        inv.ID,
 			Name:      inv.Name,
@@ -35,6 +39,8 @@ func (s *Store) CreatePeerInvite(
 			ExpiresAt: formatTime(inv.ExpiresAt),
 			CreatedAt: formatTime(inv.CreatedAt),
 		}), "insert peer invite")
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{ResultID: inv.ID}
 	})
 	return inv, err
 }
@@ -177,7 +183,20 @@ func (s *Store) ListPeers(ctx context.Context) ([]domain.Peer, error) {
 }
 
 func (s *Store) RevokePeer(ctx context.Context, peerID string) error {
-	return s.withWriterTx(ctx, func(q *db.Queries) error {
+	return s.RevokePeerBindingCommand(ctx, peerID, "", nil)
+}
+
+func (s *Store) RevokePeerBindingCommand(ctx context.Context, peerID, bindingID string, identity *domain.IntakeIdentity) error {
+	return s.withIntakeTx(ctx, identity, domain.IntakeDisconnect, func(q *db.Queries) error {
+		if identity != nil {
+			hash, err := q.GetPeerCredentialHashByID(ctx, peerID)
+			if err != nil {
+				return mapSQLiteErr(err, "find inbound peer binding")
+			}
+			if domain.PeerBindingID(hash) != bindingID {
+				return fmt.Errorf("%w: inbound peer binding changed", domain.ErrConflict)
+			}
+		}
 		affected, err := q.RevokePeerByID(ctx, db.RevokePeerByIDParams{
 			RevokedAt: sql.NullString{String: formatTime(s.now()), Valid: true},
 			PeerID:    peerID,
@@ -196,6 +215,8 @@ func (s *Store) RevokePeer(ctx context.Context, peerID string) error {
 			return fmt.Errorf("revoke peer %q: %w", peerID, domain.ErrNotFound)
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{ResultID: bindingID}
 	})
 }
 
@@ -211,14 +232,83 @@ func (s *Store) CreateAuthSession(ctx context.Context, label, tokenHash string) 
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		return mapSQLiteErr(q.InsertAuthSession(ctx, db.InsertAuthSessionParams{
-			ID:         sess.ID,
-			Label:      sess.Label,
-			TokenHash:  sess.TokenHash,
-			CreatedAt:  formatTime(sess.CreatedAt),
-			LastUsedAt: formatTime(sess.LastUsedAt),
+			ID:                  sess.ID,
+			Label:               sess.Label,
+			TokenHash:           sess.TokenHash,
+			CreatedAt:           formatTime(sess.CreatedAt),
+			LastUsedAt:          formatTime(sess.LastUsedAt),
+			ExchangeExpiresAtNs: sql.NullInt64{},
 		}), "insert auth session")
 	})
 	return sess, err
+}
+
+func (s *Store) CreateAuthLink(
+	ctx context.Context,
+	label, pendingHash string,
+	ttl time.Duration,
+) (domain.AuthSession, error) {
+	if pendingHash == "" || ttl <= 0 {
+		return domain.AuthSession{}, fmt.Errorf("%w: pending hash and positive ttl are required", domain.ErrBadRequest)
+	}
+	var sess domain.AuthSession
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		now := s.now()
+		exp := now.Add(ttl).UTC()
+		sess = domain.AuthSession{
+			ID:                uuid.NewString(),
+			Label:             label,
+			TokenHash:         pendingHash,
+			CreatedAt:         now,
+			LastUsedAt:        now,
+			ExchangeExpiresAt: &exp,
+		}
+		return mapSQLiteErr(q.InsertAuthSession(ctx, db.InsertAuthSessionParams{
+			ID:                  sess.ID,
+			Label:               sess.Label,
+			TokenHash:           sess.TokenHash,
+			CreatedAt:           formatTime(sess.CreatedAt),
+			LastUsedAt:          formatTime(sess.LastUsedAt),
+			ExchangeExpiresAtNs: sql.NullInt64{Int64: exp.UnixNano(), Valid: true},
+		}), "insert auth link")
+	})
+	return sess, err
+}
+
+func (s *Store) RedeemAuthLink(
+	ctx context.Context,
+	sessionID, pendingHash, newTokenHash string,
+) (*domain.AuthSession, error) {
+	if sessionID == "" || pendingHash == "" || newTokenHash == "" {
+		return nil, fmt.Errorf("redeem auth link: %w", domain.ErrUnauthorized)
+	}
+
+	var out *domain.AuthSession
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		// Sample Store server time inside the acquired writer transaction so a caller
+		// waiting on the SQLite writer lock cannot slip past the expiry boundary.
+		now := s.now()
+		row, err := q.RedeemAuthLink(ctx, db.RedeemAuthLinkParams{
+			TokenHash:           newTokenHash,
+			LastUsedAt:          formatTime(now),
+			ID:                  sessionID,
+			TokenHash_2:         pendingHash,
+			ExchangeExpiresAtNs: sql.NullInt64{Int64: now.UnixNano(), Valid: true},
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("redeem auth link: %w", domain.ErrUnauthorized)
+			}
+			return fmt.Errorf("redeem auth link: %w", err)
+		}
+		sess, err := authSessionFromRow(row)
+		if err != nil {
+			return err
+		}
+		out = &sess
+		return nil
+	})
+	return out, err
 }
 
 func (s *Store) TouchAuthSession(
@@ -307,12 +397,65 @@ func authSessionFromRow(r db.AuthSession) (domain.AuthSession, error) {
 	if err != nil {
 		return domain.AuthSession{}, fmt.Errorf("parse auth_session revoked_at: %w", err)
 	}
+	var exchangeExpiresAt *time.Time
+	if r.ExchangeExpiresAtNs.Valid {
+		t := time.Unix(0, r.ExchangeExpiresAtNs.Int64).UTC()
+		exchangeExpiresAt = &t
+	}
 	return domain.AuthSession{
-		ID:         r.ID,
-		Label:      r.Label,
-		TokenHash:  r.TokenHash,
-		CreatedAt:  createdAt,
-		LastUsedAt: lastUsedAt,
-		RevokedAt:  revokedAt,
+		ID:                r.ID,
+		Label:             r.Label,
+		TokenHash:         r.TokenHash,
+		CreatedAt:         createdAt,
+		LastUsedAt:        lastUsedAt,
+		RevokedAt:         revokedAt,
+		ExchangeExpiresAt: exchangeExpiresAt,
 	}, nil
+}
+
+func (s *Store) RevokePeerInviteCommand(ctx context.Context, inviteID string, identity *domain.IntakeIdentity) error {
+	return s.withIntakeTx(ctx, identity, domain.IntakeRevokeInvite, func(q *db.Queries) error {
+		affected, err := q.RevokePeerInviteByID(ctx, db.RevokePeerInviteByIDParams{
+			ID: inviteID, ConsumedAt: sql.NullString{String: formatTime(s.now()), Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("revoke peer invite: %w", err)
+		}
+		if affected != 0 {
+			return nil
+		}
+		exists, err := q.PeerInviteExists(ctx, inviteID)
+		if err != nil {
+			return fmt.Errorf("check peer invite: %w", err)
+		}
+		if exists == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{ResultID: inviteID}
+	})
+}
+
+func (s *Store) BeginPeerIntake(ctx context.Context, identity domain.IntakeIdentity, targetID string) error {
+	return s.withIntakeTx(ctx, &identity, identity.Operation, func(*db.Queries) error {
+		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{ResultID: targetID, State: domain.IntakeAccepted}
+	})
+}
+
+func (s *Store) PendingPeerIntake(ctx context.Context) ([]domain.PendingIntake, error) {
+	rows, err := db.New(s.readers).ListPendingPeerCommands(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list pending peer commands: %w", err)
+	}
+	result := make([]domain.PendingIntake, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, domain.PendingIntake{
+			Address:   domain.IntakeAddress{NodeID: row.NodeID, NodeEpoch: row.NodeEpoch, CommandID: row.CommandID},
+			Operation: domain.IntakeOperation(row.Operation), ResultID: row.ResultID, WritePossible: row.WritePossible != 0,
+		})
+	}
+	return result, nil
 }

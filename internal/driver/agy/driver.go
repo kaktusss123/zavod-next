@@ -35,6 +35,11 @@ func New(cfg Config) *Driver {
 
 func (*Driver) Name() string { return HarnessName }
 
+// NeedsPriorRootToolCallHistory reports that ACP lacks turnId on tool_call_update
+// and session/request_permission frames, so resuming an existing native session
+// requires seeding prior root-stream toolCallId history into LaunchSpec.
+func (*Driver) NeedsPriorRootToolCallHistory() bool { return true }
+
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
 	return domain.Capabilities{
@@ -45,6 +50,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		SupportsSubagents:    d.cfg.EnableJournalObserver == nil || *d.cfg.EnableJournalObserver,
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
 		PermissionModes:      cat.modes,
+		PermissionModeKinds:  permissionModeKinds(cat.modes),
 		Models:               cat.models,
 	}, nil
 }
@@ -204,10 +210,13 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 		return fmt.Errorf("agy %s returned an invalid sessionId", method)
 	}
 
+	opts := metadata.options()
+	initialObserved := observedFromOptions(opts, metadata.Models.CurrentModelID, metadata.Modes.CurrentModeID)
 	s.mu.Lock()
 	s.nativeID = nativeID
+	s.observed = initialObserved
 	s.mu.Unlock()
-	model, err := s.applyInitialOptions(ctx, tr, metadata)
+	model, err := s.applyInitialOptions(ctx, tr, metadata, opts)
 	if err != nil {
 		return err
 	}
@@ -221,15 +230,25 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	})
 }
 
-func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpcStdioTransport, m sessionMetadata) (string, error) {
-	opts := m.options()
+func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpcStdioTransport, m sessionMetadata, opts sessionOptions) (string, error) {
 	nativeID := s.NativeSessionID()
-	setConfig := func(id, fallbackID, value string, result *sessionMetadata) error {
+	setConfig := func(id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {
 		if id == "" {
 			id = fallbackID
 		}
+		beforeSeq := s.observedVersion()
+		var updated sessionMetadata
 		params := map[string]string{"sessionId": nativeID, "configId": id, "value": value}
-		return call(ctx, tr, "session/set_config_option", params, result)
+		if err := call(ctx, tr, "session/set_config_option", params, &updated); err != nil {
+			return sessionOptions{}, err
+		}
+		updatedOpts := updated.options()
+		if current := updatedOpts.valueFor(target); current != "" && current != value {
+			return sessionOptions{}, fmt.Errorf("agy did not apply %s %q", label, value)
+		}
+		returned, hasSnapshot := observedFromMetadata(updated, updatedOpts)
+		s.reconcileObservedSetter(beforeSeq, returned, hasSnapshot, target, value)
+		return updatedOpts, nil
 	}
 
 	model, thought := opts.model.CurrentValue, opts.thought.CurrentValue
@@ -247,28 +266,19 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 	if requested := s.spec.ModelID; requested != "" && model != requested {
-		var updated sessionMetadata
-		if err := setConfig(opts.model.ID, "model", requested, &updated); err != nil {
+		updatedOpts, err := setConfig(opts.model.ID, "model", requested, setterTargetModel, "model")
+		if err != nil {
 			return "", err
 		}
-		modelOption := updated.options().model
-		if modelOption.CurrentValue != "" && modelOption.CurrentValue != requested {
-			return "", fmt.Errorf("agy did not apply model %q", requested)
-		}
 		model = requested
-		thoughtOption := updated.options().thought
-		thought = thoughtOption.CurrentValue
-		if thoughtOption.ID != "" {
-			opts.thought.ID = thoughtOption.ID
+		thought = updatedOpts.thought.CurrentValue
+		if updatedOpts.thought.ID != "" {
+			opts.thought.ID = updatedOpts.thought.ID
 		}
 	}
 	if requested := s.spec.ThinkingLevel; requested != "" && thought != requested {
-		var updated sessionMetadata
-		if err := setConfig(opts.thought.ID, "thought_level", requested, &updated); err != nil {
+		if _, err := setConfig(opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level"); err != nil {
 			return "", err
-		}
-		if current := updated.options().thought.CurrentValue; current != "" && current != requested {
-			return "", fmt.Errorf("agy did not apply thought level %q", requested)
 		}
 	}
 
@@ -278,18 +288,14 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 	}
 	if requested := s.spec.PermissionMode; requested != "" && mode != requested {
 		if len(m.Modes.AvailableModes) > 0 || opts.mode.ID == "" {
+			beforeSeq := s.observedVersion()
 			params := map[string]string{"sessionId": nativeID, "modeId": requested}
 			if err := call(ctx, tr, "session/set_mode", params, nil); err != nil {
 				return "", err
 			}
-		} else {
-			var updated sessionMetadata
-			if err := setConfig(opts.mode.ID, "mode", requested, &updated); err != nil {
-				return "", err
-			}
-			if current := updated.options().mode.CurrentValue; current != "" && current != requested {
-				return "", fmt.Errorf("agy did not apply permission mode %q", requested)
-			}
+			s.reconcileObservedSetter(beforeSeq, nil, false, setterTargetMode, requested)
+		} else if _, err := setConfig(opts.mode.ID, "mode", requested, setterTargetMode, "permission mode"); err != nil {
+			return "", err
 		}
 	}
 	return model, nil

@@ -1,126 +1,168 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
-  import {
-    FolderGit2,
-    GitCompareArrows,
-    Maximize2,
-    Minimize2,
-    Network,
-    PanelRightClose,
-  } from "lucide-svelte";
+  import type { InspectorStore } from "../../stores/inspector.svelte.js";
+  import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
-  import ChangesTab from "./ChangesTab.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
+  import ChangesTab, { type OpenDiffFileRequest } from "./ChangesTab.svelte";
   import SubagentTab from "./SubagentTab.svelte";
+  import UsageTab from "./UsageTab.svelte";
   import WorkspaceTab from "./WorkspaceTab.svelte";
 
-  export type InspectorTab = "workspace" | "changes" | "subagent";
+  export type InspectorTab = "workspace" | "changes" | "subagent" | "usage";
 
   interface Props {
     session: SessionStore;
-    nodeOnline: boolean;
+    inspector: InspectorStore;
+    readingState?: ReadingStateStore;
+    writeDisabledReason: string | null;
     activeTab: InspectorTab;
-    expanded: boolean;
+    asSheet?: boolean;
+    hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
-    onToggleExpand: () => void;
+    onOpenDiffFile?: (request: OpenDiffFileRequest) => void;
     onClose: () => void;
+    closeButtonEl?: HTMLButtonElement | null;
   }
 
   let {
     session,
-    nodeOnline,
+    inspector,
+    readingState,
+    writeDisabledReason,
     activeTab,
-    expanded,
+    asSheet = false,
+    hasActiveSession,
     onTabChange,
-    onToggleExpand,
+    onOpenDiffFile,
     onClose,
+    closeButtonEl = $bindable(null),
   }: Props = $props();
 
   let subagentCount = $derived(session.subagentStreams.length);
 </script>
 
 <aside
-  class="flex h-full shrink-0 flex-col border-l border-border-subtle bg-bg-panel transition-[width] duration-150 {expanded
-    ? 'w-[560px]'
-    : 'w-[348px] xl:w-[360px]'}"
+  id="zavod-details"
+  aria-label="Session details"
+  class="flex h-full w-full flex-col bg-bg-panel text-text-primary"
 >
-  <Tabs.Root
-    value={activeTab}
-    onValueChange={(v) => onTabChange(v as InspectorTab)}
-    class="flex h-full flex-col"
-  >
-    <div class="flex items-center justify-between gap-1 border-b border-border-subtle px-1.5 py-1.5 xl:px-2">
-      <Tabs.List class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-        <Tabs.Trigger
-          value="workspace"
-          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
-        >
-          <FolderGit2 class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
-          Workspace
-          {#if session.sandboxRestartRequired}
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning"></span>
-          {/if}
-        </Tabs.Trigger>
+  <!-- 50px header matching desktop/sheet reference: close button at right: 6px, top: 10px -->
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between border-b border-border-subtle pr-[6px] pl-3.5">
+    <h2 class="text-[14px] font-medium text-text-primary">Session details</h2>
 
-        <Tabs.Trigger
-          value="changes"
-          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
-        >
-          <GitCompareArrows class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
-          Changes
-        </Tabs.Trigger>
+    <Tooltip text="Hide session details" placement="left">
+      <button
+        bind:this={closeButtonEl}
+        type="button"
+        onclick={onClose}
+        aria-label="Hide session details"
+        aria-expanded="true"
+        aria-controls="zavod-details"
+        data-testid="details-close-btn"
+        class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {asSheet
+          ? 'h-11 w-11'
+          : 'h-7 w-7'}"
+      >
+        {#if asSheet}
+          <Icon name="x" size={16} />
+        {:else}
+          <Icon name="panel-right-close" size={16} />
+        {/if}
+      </button>
+    </Tooltip>
+  </div>
 
-        <Tabs.Trigger
-          value="subagent"
-          class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] whitespace-nowrap text-text-muted transition-colors cursor-pointer data-[state=active]:bg-bg-active data-[state=active]:text-text-primary data-[state=active]:font-medium hover:text-text-secondary"
-        >
-          <Network class="h-3 w-3 shrink-0 xl:h-3.5 xl:w-3.5" />
-          Subagent
-          {#if subagentCount > 0}
-            <Badge tone="neutral" class="px-1! text-[10px]!">{subagentCount}</Badge>
-          {/if}
-        </Tabs.Trigger>
-      </Tabs.List>
+  {#if hasActiveSession}
+    <Tabs.Root
+      value={activeTab}
+      onValueChange={(v) => onTabChange(v as InspectorTab)}
+      class="flex min-h-0 flex-1 flex-col"
+    >
+      <div class="border-b border-border-subtle">
+        <Tabs.List class="flex items-center gap-3 overflow-x-auto px-3.5 sm:gap-4">
+          <Tabs.Trigger
+            value="workspace"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+          >
+            <Icon name="folder" size={13} />
+            Workspace
+            {#if session.sandboxRestartRequired}
+              <span
+                aria-label="Restart required"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning"
+              ></span>
+            {/if}
+          </Tabs.Trigger>
 
-      <div class="flex shrink-0 items-center gap-0.5">
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onToggleExpand}
-          title={expanded ? "Restore width" : "Expand inspector"}
-          aria-label={expanded ? "Restore width" : "Expand inspector"}
-        >
-          {#if expanded}
-            <Minimize2 class="h-3.5 w-3.5" />
-          {:else}
-            <Maximize2 class="h-3.5 w-3.5" />
-          {/if}
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onClose}
-          title="Collapse inspector"
-          aria-label="Collapse inspector"
-        >
-          <PanelRightClose class="h-3.5 w-3.5" />
-        </Button>
+          <Tabs.Trigger
+            value="changes"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+          >
+            <Icon name="diff" size={13} />
+            Changes
+          </Tabs.Trigger>
+
+          <Tabs.Trigger
+            value="subagent"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+          >
+            <Icon name="list-tree" size={13} />
+            Agents
+            {#if subagentCount > 0}
+              <Badge tone="neutral" class="px-1! text-[10px]!">{subagentCount}</Badge>
+            {/if}
+          </Tabs.Trigger>
+
+          <Tabs.Trigger
+            value="usage"
+            class="relative inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+          >
+            <Icon name="clock" size={13} />
+            Usage
+          </Tabs.Trigger>
+        </Tabs.List>
       </div>
+
+      <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
+        <WorkspaceTab
+          {session}
+          {inspector}
+          {writeDisabledReason}
+          active={activeTab === "workspace"}
+          onInspectSubagent={(id) => {
+            session.selectSubagent(id);
+            onTabChange("subagent");
+          }}
+          onOpenUsage={() => onTabChange("usage")}
+        />
+      </Tabs.Content>
+
+      <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
+        <ChangesTab
+          {session}
+          {inspector}
+          active={activeTab === "changes"}
+          onOpenFile={onOpenDiffFile}
+        />
+      </Tabs.Content>
+
+      <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
+        <SubagentTab {session} {readingState} />
+      </Tabs.Content>
+
+      <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">
+        <UsageTab {session} />
+      </Tabs.Content>
+    </Tabs.Root>
+  {:else}
+    <div
+      data-testid="details-empty-state"
+      class="px-3.5 py-4 text-sm leading-relaxed text-text-secondary"
+    >
+      Здесь появятся план, файлы и исполнители новой сессии.
     </div>
-
-    <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
-      <WorkspaceTab {session} {nodeOnline} active={activeTab === "workspace"} />
-    </Tabs.Content>
-
-    <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
-      <ChangesTab {session} active={activeTab === "changes"} />
-    </Tabs.Content>
-
-    <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
-      <SubagentTab {session} />
-    </Tabs.Content>
-  </Tabs.Root>
+  {/if}
 </aside>

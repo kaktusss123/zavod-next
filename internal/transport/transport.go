@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -57,6 +58,15 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	localNodeIDFn := func(ctx context.Context) (string, error) {
+		if metaProvider, ok := cfg.Engine.(interface {
+			NodeMeta(context.Context) (domain.NodeMeta, error)
+		}); ok {
+			meta, err := metaProvider.NodeMeta(ctx)
+			if err != nil {
+				return "", err
+			}
+			return meta.NodeID, nil
+		}
 		info, err := cfg.Engine.NodeInfo(ctx)
 		if err != nil {
 			return "", err
@@ -101,9 +111,12 @@ func NewServer(cfg Config) (*Server, error) {
 		Logger:         logger,
 	})
 
+	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
+	pHandlers.intake, _ = cfg.AuthStore.(domain.PeerIntakeStore)
 	restSrv, err := httpapi.NewServer(httpapi.ServerConfig{
 		Engine:         cfg.Engine,
 		Peers:          peerHub,
+		PeerCommands:   pHandlers,
 		MaxUploadBytes: cfg.MaxUploadBytes,
 	})
 	if err != nil {
@@ -122,15 +135,16 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	authHandlers := auth.NewHandlers(authSvc, localHubInfoFn)
-	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 
 	r := chi.NewRouter()
+	r.Use(noStoreAPI)
 
 	// Unauthenticated / credential-specific transport endpoints:
 	r.Get("/api/peer/connect", peerHub.HandlePeerConnect)
 	r.Post("/api/peer/join", authHandlers.HandlePeerJoin)
 	r.Get("/api/auth/redeem", authHandlers.HandleRedeem)
 	r.Post("/api/auth/redeem", authHandlers.HandleRedeem)
+	r.Post("/api/auth/exchange", authHandlers.HandleExchange)
 	r.Post("/api/auth/logout", authHandlers.HandleLogout)
 	r.Get("/api/auth/status", authHandlers.HandleStatus)
 
@@ -157,6 +171,15 @@ func NewServer(cfg Config) (*Server, error) {
 		WS:           wsHandler,
 		peerHandlers: pHandlers,
 	}, nil
+}
+
+func noStoreAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // SetOutboundManager wires an OutboundManager into the server's peer management HTTP endpoints

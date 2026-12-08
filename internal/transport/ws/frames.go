@@ -2,11 +2,21 @@ package ws
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
+
+func resolveServerTime(t *time.Time) *time.Time {
+	if t != nil && !t.IsZero() {
+		utc := t.UTC()
+		return &utc
+	}
+	now := time.Now().UTC()
+	return &now
+}
 
 func encodeShellSnapshot(snap domain.ShellSnapshot) ([]byte, error) {
 	items := make([]api.SessionSummary, 0, len(snap.Items))
@@ -18,11 +28,12 @@ func encodeShellSnapshot(snap domain.ShellSnapshot) ([]byte, error) {
 	}
 	var frame api.WSServerFrame
 	if err := frame.FromShellSnapshotFrame(api.ShellSnapshotFrame{
-		Type:      api.ShellSnapshotFrameTypeShellSnapshot,
-		NodeId:    snap.NodeID,
-		NodeEpoch: snap.NodeEpoch,
-		Seq:       snap.Seq,
-		Items:     items,
+		Type:       api.ShellSnapshotFrameTypeShellSnapshot,
+		NodeId:     snap.NodeID,
+		NodeEpoch:  snap.NodeEpoch,
+		Seq:        snap.Seq,
+		ServerTime: resolveServerTime(snap.ServerTime),
+		Items:      items,
 	}); err != nil {
 		return nil, err
 	}
@@ -80,13 +91,14 @@ func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([
 	// The concrete frame already has its discriminator. Routing through the
 	// generated union would merge it back into the full history as JSON.
 	return json.Marshal(api.SessionSnapshotFrame{
-		Type:      api.SessionSnapshotFrameTypeSessionSnapshot,
-		SubId:     subID,
-		NodeId:    nodeID,
-		SessionId: snap.Session.ID,
-		NodeEpoch: snap.NodeEpoch,
-		Seq:       snap.Seq,
-		State:     state,
+		Type:       api.SessionSnapshotFrameTypeSessionSnapshot,
+		SubId:      subID,
+		NodeId:     nodeID,
+		SessionId:  snap.Session.ID,
+		NodeEpoch:  snap.NodeEpoch,
+		Seq:        snap.Seq,
+		ServerTime: resolveServerTime(snap.ServerTime),
+		State:      state,
 	})
 }
 

@@ -1,316 +1,647 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
+  import type { SessionSummary } from "../../gen/client.js";
   import {
-    AlertTriangle,
-    ListOrdered,
-    MessageSquareWarning,
-    Network,
-    PanelLeftClose,
-    Pause,
-    Plus,
-    Search,
-    Server,
-    Wifi,
-    WifiOff,
-  } from "lucide-svelte";
-  import type { Schemas, SessionSummary } from "../../gen/client.js";
+    isDisabledControl,
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "../../lib/focus.js";
+  import { computeSidebarSignals } from "../../lib/sessionList.js";
+  import {
+    captureSidebarFocusRecovery,
+    hasUsableSidebarFocus,
+    restoreSidebarFocus,
+    type SidebarFocusRecovery,
+  } from "../../lib/sidebarFocus.js";
+  import {
+    buildSidebarSessionLists,
+    filterSidebarSessions,
+    findDetachedArchiveErrors,
+  } from "../../lib/sidebarListView.js";
+  import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
   import type { WSStore } from "../../stores/ws.svelte.js";
-  import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
-  import StatusBadge from "../ui/StatusBadge.svelte";
-
-  type StatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
+  import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
+  import ArchiveErrorBannerList from "./ArchiveErrorBannerList.svelte";
+  import ArchiveSection from "./ArchiveSection.svelte";
+  import NodeSwitcher from "./NodeSwitcher.svelte";
+  import SessionCardList from "./SessionCardList.svelte";
+  import SidebarFilterBar from "./SidebarFilterBar.svelte";
+  import SidebarNodesFooter from "./SidebarNodesFooter.svelte";
+  import UndoToast from "./UndoToast.svelte";
 
   interface Props {
     ws: WSStore;
     shell: ShellStore;
     session: SessionStore;
-    onOpenCreate: () => void;
-    onOpenPeers?: () => void;
+    archive: ArchiveStore;
+    isPhone?: boolean;
+    onOpenCreate: (triggerEl?: HTMLElement | null) => void;
+    onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
+    onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
+    onUndoArchive?: () => void;
+    onDismissUndoToast?: () => void;
+    collapseButtonEl?: HTMLButtonElement | null;
+    createButtonEl?: HTMLButtonElement | null;
+    peersButtonEl?: HTMLButtonElement | null;
+    settingsButtonEl?: HTMLButtonElement | null;
   }
 
   let {
     ws,
     shell,
     session,
+    archive,
+    isPhone = false,
     onOpenCreate,
     onOpenPeers,
+    onOpenSettings,
     onSelectSession,
     onCollapse,
+    onUndoArchive,
+    onDismissUndoToast,
+    collapseButtonEl = $bindable(null),
+    createButtonEl = $bindable(null),
+    peersButtonEl = $bindable(null),
+    settingsButtonEl = $bindable(null),
   }: Props = $props();
 
-  let searchQuery = $state("");
-  let statusFilter = $state<StatusFilter>("all");
-  let selectedNodeFilter = $state<string>("all");
+  let sidebarEl = $state<HTMLElement | null>(null);
+  let mainScrollEl = $state<HTMLDivElement | null>(null);
+  let searchButtonEl = $state<HTMLButtonElement | null>(null);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let restoringMainScroll = false;
+  let mainScrollRestoreSeq = 0;
+  let capturedFocusRecovery: SidebarFocusRecovery | null = null;
+  let focusRecoveryNonce = $state(0);
 
-  const filterOptions: { value: StatusFilter; label: string }[] = [
-    { value: "all", label: "All" },
-    { value: "running", label: "Running" },
-    { value: "waiting_input", label: "Waiting" },
-    { value: "interrupted", label: "Interrupted" },
-    { value: "error", label: "Error" },
-    { value: "uncertain", label: "Uncertain" },
-  ];
-
-  function matchesFilter(item: SessionSummary): boolean {
-    if (statusFilter === "uncertain") {
-      if (!item.hasUncertain) return false;
-    } else if (statusFilter !== "all" && item.status !== statusFilter) {
-      return false;
-    }
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.harness.toLowerCase().includes(q) ||
-      item.id.toLowerCase().includes(q)
-    );
-  }
-
-  let visibleNodes = $derived(
-    selectedNodeFilter === "all"
-      ? shell.nodeList
-      : shell.nodeList.filter((n) => n.nodeId === selectedNodeFilter),
+  const wsConnected = $derived(ws.status === "connected");
+  const signals = $derived(
+    computeSidebarSignals(
+      shell.nodeList,
+      shell.sessionsByNode,
+      ws.status,
+      shell.nodeSummarySynced,
+    ),
   );
 
-  function shortEpoch(epoch?: string): string {
-    if (!epoch) return "—";
-    return epoch.length > 8 ? epoch.slice(0, 8) : epoch;
+  // Reset node filter to "all" if the previously selected node disappeared.
+  $effect(() => {
+    if (
+      archive.selectedNodeFilter !== "all" &&
+      !shell.nodes[archive.selectedNodeFilter]
+    ) {
+      archive.selectedNodeFilter = "all";
+    }
+  });
+
+  const sessionLists = $derived(
+    buildSidebarSessionLists(
+      shell.nodeList,
+      shell.sessionsByNode,
+      archive.selectedNodeFilter,
+    ),
+  );
+  const activeSessions = $derived(sessionLists.activeSessions);
+  const archivedSessions = $derived(sessionLists.archivedSessions);
+
+  const isGlobalFiltering = $derived(
+    archive.searchQuery.trim().length > 0 || archive.statusFilter !== "all",
+  );
+  const isArchiveFullscreen = $derived(
+    !isGlobalFiltering &&
+      archive.archiveOpen &&
+      archive.archiveExpanded &&
+      archivedSessions.length > 0,
+  );
+  const filteredLists = $derived(
+    isGlobalFiltering
+      ? filterSidebarSessions(
+          activeSessions,
+          archivedSessions,
+          shell.nodes,
+          archive.searchQuery,
+          archive.statusFilter,
+        )
+      : null,
+  );
+  const filteredActiveSessions = $derived(
+    filteredLists ? filteredLists.filteredActiveSessions : activeSessions,
+  );
+  const filteredArchivedSessions = $derived(
+    filteredLists ? filteredLists.filteredArchivedSessions : archivedSessions,
+  );
+  const detachedArchiveErrors = $derived.by(() => {
+    const errors = archive.errorList;
+    if (errors.length === 0) return [];
+    return findDetachedArchiveErrors({
+      archiveErrors: errors,
+      isGlobalFiltering,
+      activeSessions,
+      archivedSessions,
+      filteredActiveSessions,
+      filteredArchivedSessions,
+      nodesById: shell.nodes,
+      archiveOpen: archive.archiveOpen,
+      archiveExpanded: archive.archiveExpanded,
+      archiveQuery: archive.archiveQuery,
+      archiveVisibleLimit: archive.archiveVisibleLimit,
+      archiveFilterVisibleLimit: archive.archiveFilterVisibleLimit,
+    });
+  });
+
+  const openSessionLoaded = $derived(
+    Boolean(
+      session.session &&
+        session.activeNodeId &&
+        session.activeSessionId === session.session.id,
+    ),
+  );
+  const openSessionStreams = $derived(
+    openSessionLoaded ? session.streams : null,
+  );
+  const openSessionProjects = $derived(
+    openSessionLoaded ? session.projects : null,
+  );
+
+  let staleNowMs = $state(Date.now());
+  $effect(() => {
+    if (
+      wsConnected &&
+      signals.offlineNodeCount === 0 &&
+      signals.awaitingSyncNodeCount === 0
+    ) {
+      return;
+    }
+    staleNowMs = Date.now();
+    const timer = setInterval(() => {
+      staleNowMs = Date.now();
+    }, 30_000);
+    return () => clearInterval(timer);
+  });
+
+  let prevNodeFilter: string | null = null;
+  let prevHasArchived = false;
+
+  function trackSidebarFocusDeps(): void {
+    void activeSessions;
+    void archivedSessions;
+    void filteredActiveSessions;
+    void filteredArchivedSessions;
+    void isGlobalFiltering;
+    void isArchiveFullscreen;
+    void archive.archiveOpen;
+    void archive.archiveExpanded;
+    void archive.archiveQuery;
+    void archive.inFlightByKey;
+    void archive.reconcilingByKey;
+    void focusRecoveryNonce;
+  }
+
+  function getHeaderFallback(): HTMLElement | null {
+    for (const el of [collapseButtonEl, searchButtonEl, createButtonEl]) {
+      if (isUsableFocusTarget(el) && !isDisabledControl(el)) return el;
+    }
+    return null;
+  }
+
+  // Clear stale fullscreen archive state when the archive empties (without losing
+  // fullscreen across node-filter round-trips) and snapshot list focus before DOM updates.
+  $effect.pre(() => {
+    trackSidebarFocusDeps();
+    const nodeFilter = archive.selectedNodeFilter;
+    const hasArchived = archivedSessions.length > 0;
+    const sameNodeFilter = prevNodeFilter !== null && nodeFilter === prevNodeFilter;
+    const archiveDisappeared = prevHasArchived && !hasArchived;
+
+    prevNodeFilter = nodeFilter;
+    prevHasArchived = hasArchived;
+
+    if (
+      archive.archiveExpanded &&
+      !hasArchived &&
+      (signals.archived === 0 || (sameNodeFilter && archiveDisappeared))
+    ) {
+      archive.archiveExpanded = false;
+    }
+
+    if (!capturedFocusRecovery) {
+      capturedFocusRecovery = captureSidebarFocusRecovery(sidebarEl);
+    }
+  });
+
+  // Unified post-DOM focus recovery if a focused sidebar list card or archive control
+  // unmounted or became disabled. Never steals usable focus (e.g. Composer or modals).
+  $effect(() => {
+    trackSidebarFocusDeps();
+    const recovery = capturedFocusRecovery;
+    capturedFocusRecovery = null;
+    if (!recovery || hasUsableSidebarFocus()) return;
+    restoreSidebarFocus(sidebarEl, recovery, {
+      isGlobalFiltering,
+      isArchiveFiltering: archive.archiveQuery.trim().length > 0,
+      searchInputEl,
+      searchButtonEl,
+      headerFallbackEl: getHeaderFallback(),
+    });
+  });
+
+  // Restore normal main-list scroll position on remount, archive collapse, or global filter exit.
+  $effect(() => {
+    const el = mainScrollEl;
+    const filtering = isGlobalFiltering;
+    const fullscreenArchive = isArchiveFullscreen;
+    if (!el || filtering || fullscreenArchive) return;
+    const targetTop = Math.max(0, untrack(() => archive.mainScrollTop));
+    const seq = ++mainScrollRestoreSeq;
+    restoringMainScroll = true;
+    el.scrollTop = targetTop;
+    void tick().then(() => {
+      if (seq !== mainScrollRestoreSeq) return;
+      if (mainScrollEl === el && !isGlobalFiltering && !isArchiveFullscreen) {
+        el.scrollTop = targetTop;
+      }
+      restoringMainScroll = false;
+    });
+  });
+
+  function captureActionFocus(
+    triggerEl: HTMLElement | null,
+    skipArchiveSectionFallback = false,
+  ): void {
+    if (
+      triggerEl &&
+      (document.activeElement === triggerEl ||
+        triggerEl.contains(document.activeElement))
+    ) {
+      capturedFocusRecovery = captureSidebarFocusRecovery(
+        sidebarEl,
+        true,
+        skipArchiveSectionFallback,
+      );
+      focusRecoveryNonce += 1;
+    }
+  }
+
+  function handleArchiveItem(
+    item: SessionSummary,
+    triggerEl: HTMLElement | null,
+  ): void {
+    if (!isGlobalFiltering && archivedSessions.length === 0 && archive.archiveExpanded) {
+      archive.archiveExpanded = false;
+    }
+    captureActionFocus(triggerEl);
+    void archive.requestArchive(item);
+  }
+
+  function handleRestoreItem(
+    item: SessionSummary,
+    triggerEl: HTMLElement | null,
+  ): void {
+    captureActionFocus(triggerEl, archivedSessions.length <= 1);
+    void archive.requestRestore(item);
+  }
+
+  function handleToggleSearch(): void {
+    if (archive.searchOpen && !isGlobalFiltering) {
+      archive.searchOpen = false;
+      return;
+    }
+    archive.searchOpen = true;
+    void tick().then(() => {
+      searchInputEl?.focus();
+      searchInputEl?.select();
+    });
+  }
+
+  function applyGlobalFilterChange(
+    nextQuery: string,
+    nextStatus: ArchiveStore["statusFilter"],
+  ): void {
+    const wasFiltering = isGlobalFiltering;
+    const nextFiltering = nextQuery.trim().length > 0 || nextStatus !== "all";
+    if (!wasFiltering && nextFiltering && mainScrollEl) {
+      archive.mainScrollTop = mainScrollEl.scrollTop;
+      mainScrollEl.scrollTop = 0;
+    }
+    archive.searchOpen = true;
+    archive.searchQuery = nextQuery;
+    archive.statusFilter = nextStatus;
+  }
+
+  function updateGlobalQuery(next: string): void {
+    applyGlobalFilterChange(next, archive.statusFilter);
+  }
+
+  function updateStatusFilter(next: ArchiveStore["statusFilter"]): void {
+    applyGlobalFilterChange(archive.searchQuery, next);
+  }
+
+  function clearGlobalFilter(): void {
+    archive.searchOpen = true;
+    restoreFocusWithoutTooltip(searchInputEl ?? searchButtonEl);
+    archive.searchQuery = "";
+    archive.statusFilter = "all";
+  }
+
+  function closeGlobalSearch(): void {
+    restoreFocusWithoutTooltip(searchButtonEl ?? collapseButtonEl);
+    archive.searchOpen = false;
+  }
+
+  function handleArchiveCollapseFocusRecover(
+    toggleEl: HTMLButtonElement | null,
+  ): void {
+    void tick().then(() => {
+      if (!isUsableFocusTarget(document.activeElement)) {
+        restoreFocusWithoutTooltip(toggleEl ?? collapseButtonEl);
+      }
+    });
   }
 </script>
 
-<aside class="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-bg-panel xl:w-72">
-  <!-- Brand + Connection + New Session -->
-  <div class="flex items-center justify-between gap-1.5 border-b border-border-subtle px-3 py-2.5">
-    <div class="flex min-w-0 items-center gap-2">
-      <span class="font-mono text-xs font-semibold tracking-wider text-text-primary">
-        ZAVOD
-      </span>
-      <span
-        title="WebSocket: {ws.status}"
-        class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium {ws.status === 'connected'
-          ? 'bg-status-online-soft text-status-online'
-          : ws.status === 'reconnecting' || ws.status === 'connecting'
-            ? 'bg-status-warning-soft text-status-warning'
-            : 'bg-status-danger-soft text-status-danger'}"
-      >
-        {#if ws.status === "connected"}
-          <Wifi class="h-2.5 w-2.5" />
-          live
-        {:else if ws.status === "reconnecting" || ws.status === "connecting"}
-          <Wifi class="h-2.5 w-2.5 animate-pulse" />
-          sync
-        {:else}
-          <WifiOff class="h-2.5 w-2.5" />
-          down
-        {/if}
-      </span>
-    </div>
+{#snippet cardList(items: readonly SessionSummary[])}
+  <SessionCardList
+    {items}
+    nodesById={shell.nodes}
+    localNodeId={shell.localNodeId}
+    activeNodeId={session.activeNodeId}
+    activeSessionId={session.activeSessionId}
+    {openSessionStreams}
+    {openSessionProjects}
+    nodeLastSyncedAt={shell.nodeLastSyncedAt}
+    nodeSummarySynced={shell.nodeSummarySynced}
+    nowMs={staleNowMs}
+    {wsConnected}
+    {isPhone}
+    {archive}
+    onSelect={onSelectSession}
+    onArchive={handleArchiveItem}
+    onRestore={handleRestoreItem}
+  />
+{/snippet}
 
-    <div class="flex shrink-0 items-center gap-1">
-      {#if onOpenPeers}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onOpenPeers}
-          title="Nodes & Peers"
-          aria-label="Nodes & Peers"
-        >
-          <Network class="h-3.5 w-3.5" />
-        </Button>
-      {/if}
-      <Button variant="primary" size="xs" onclick={onOpenCreate} title="Create new session">
-        <Plus class="h-3.5 w-3.5" />
-        New
-      </Button>
+<aside
+  bind:this={sidebarEl}
+  id="zavod-sidebar"
+  aria-label="Sessions sidebar"
+  class="relative flex h-full w-full flex-col bg-bg-panel text-text-primary"
+>
+  <!-- 50px header matching desktop reference: collapse + brand on left, search + new on right -->
+  <div
+    class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
+      ? 'gap-1 px-1.5'
+      : 'gap-2 pr-2 pl-[10px]'}"
+  >
+    <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
       {#if onCollapse}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="w-6 px-0!"
-          onclick={onCollapse}
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
-        >
-          <PanelLeftClose class="h-3.5 w-3.5" />
-        </Button>
+        <Tooltip text="Hide sessions sidebar" placement="bottom">
+          <button
+            bind:this={collapseButtonEl}
+            type="button"
+            onclick={onCollapse}
+            aria-label="Hide sessions sidebar"
+            aria-expanded="true"
+            aria-controls="zavod-sidebar"
+            data-testid="sidebar-collapse-btn"
+            class="zavod-sidebar-collapse-btn inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7'}"
+          >
+            <Icon name="panel-left-close" size={16} />
+          </button>
+        </Tooltip>
       {/if}
-    </div>
-  </div>
 
-  <!-- Search & Filters -->
-  <div class="space-y-2 border-b border-border-subtle px-3 py-2.5">
-    <div class="relative">
-      <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
-      <input
-        type="text"
-        bind:value={searchQuery}
-        placeholder="Filter sessions..."
-        aria-label="Filter sessions"
-        class="w-full rounded-md border border-border-default bg-bg-surface py-1.5 pr-2.5 pl-8 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-      />
-    </div>
-
-    <div class="grid grid-cols-3 gap-1">
-      {#each filterOptions as opt (opt.value)}
-        <button
-          type="button"
-          onclick={() => (statusFilter = opt.value)}
-          class="truncate rounded px-1.5 py-1 text-center text-[11px] leading-none transition-colors cursor-pointer {statusFilter === opt.value
-            ? 'bg-bg-active text-text-primary font-medium'
-            : 'bg-bg-surface/50 text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
-        >
-          {opt.label}
-        </button>
-      {/each}
-    </div>
-
-    {#if shell.nodeList.length > 1}
-      <div class="flex items-center gap-1 overflow-x-auto pt-0.5">
-        <button
-          type="button"
-          onclick={() => (selectedNodeFilter = "all")}
-          class="rounded border px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer {selectedNodeFilter === 'all'
-            ? 'border-accent/40 bg-accent-soft text-accent'
-            : 'border-border-subtle bg-bg-surface text-text-muted hover:text-text-secondary'}"
-        >
-          All nodes ({shell.nodeList.length})
-        </button>
-        {#each shell.nodeList as node (node.nodeId)}
+      {#if !isPhone}
+        <Tooltip text="Новая сессия" placement="bottom">
           <button
             type="button"
-            onclick={() => (selectedNodeFilter = node.nodeId)}
-            class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer {selectedNodeFilter === node.nodeId
-              ? 'border-accent/40 bg-accent-soft text-accent'
-              : 'border-border-subtle bg-bg-surface text-text-muted hover:text-text-secondary'}"
+            onclick={(e) => onOpenCreate(e.currentTarget)}
+            aria-label="Новая сессия"
+            data-testid="sidebar-brand-home-btn"
+            class="min-w-0 truncate rounded-md px-1 py-0.5 text-[12px] font-semibold tracking-[0.22em] text-text-primary uppercase transition-colors hover:bg-bg-hover cursor-pointer"
           >
-            <span
-              class="h-1.5 w-1.5 rounded-full {node.state === 'online'
-                ? 'bg-status-online'
-                : 'bg-status-danger'}"
-            ></span>
-            {node.name}
+            ZAVOD
           </button>
-        {/each}
-      </div>
-    {/if}
+        </Tooltip>
+      {/if}
+    </div>
+
+    <div class="flex shrink-0 items-center {isPhone ? 'gap-0' : 'gap-0.5'}">
+      <Tooltip text="Filter sessions" placement="bottom">
+        <button
+          bind:this={searchButtonEl}
+          type="button"
+          onclick={handleToggleSearch}
+          aria-label="Filter sessions"
+          aria-expanded={archive.searchOpen || isGlobalFiltering}
+          data-testid="sidebar-search-btn"
+          class="inline-flex items-center justify-center rounded-md transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {archive.searchOpen ||
+          isGlobalFiltering
+            ? 'bg-bg-hover text-text-primary'
+            : 'text-text-secondary'} {isPhone ? 'h-11 w-11' : 'h-7 w-7'}"
+        >
+          <Icon name="search" size={16} />
+        </button>
+      </Tooltip>
+
+      <Tooltip text="New task session" placement="bottom">
+        <button
+          bind:this={createButtonEl}
+          type="button"
+          onclick={(e) => onOpenCreate(e.currentTarget)}
+          aria-label="New task session"
+          data-testid="sidebar-new-session-btn"
+          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : 'h-7 w-7'}"
+        >
+          <Icon name="plus" size={17} />
+        </button>
+      </Tooltip>
+    </div>
   </div>
 
-  <!-- Nodes & Sessions Tree -->
-  <div class="flex-1 overflow-y-auto px-2 py-2">
-    {#if shell.error}
-      <div class="mx-1 mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[11px] text-status-danger">
-        {shell.error}
-      </div>
-    {/if}
+  <div
+    data-testid="sidebar-body"
+    class="zavod-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden"
+  >
+    <!-- In-place expandable node switcher + offline node banners -->
+    <NodeSwitcher
+      nodes={shell.nodeList}
+      localNodeId={shell.localNodeId}
+      selectedNodeFilter={archive.selectedNodeFilter}
+      open={archive.nodeMenuOpen}
+      {signals}
+      {isPhone}
+      shellCursor={shell.shellCursor}
+      nodeLastSyncedAt={shell.nodeLastSyncedAt}
+      nodeSummarySynced={shell.nodeSummarySynced}
+      nowMs={staleNowMs}
+      onSelectNode={(nodeId) => (archive.selectedNodeFilter = nodeId)}
+      onToggleOpen={(next) =>
+        (archive.nodeMenuOpen = next ?? !archive.nodeMenuOpen)}
+      {onOpenPeers}
+    />
 
-    {#if visibleNodes.length === 0}
-      <div class="px-3 py-8 text-center text-xs text-text-muted">
-        {shell.loadingNodes ? "Loading nodes..." : "No nodes discovered yet."}
-      </div>
-    {:else}
-      <div class="space-y-4">
-        {#each visibleNodes as node (node.nodeId)}
-          {@const rawSessions = shell.sessionsByNode[node.nodeId] ?? []}
-          {@const filtered = rawSessions.filter(matchesFilter)}
-          {@const cursor = shell.shellCursor[node.nodeId]}
-          <div>
-            <div class="flex items-center justify-between gap-2 px-1.5 pb-1.5">
-              <div class="flex min-w-0 items-center gap-1.5">
-                <Server class="h-3.5 w-3.5 shrink-0 text-text-muted" />
-                <span class="truncate text-xs font-medium text-text-secondary">
-                  {node.name}
-                </span>
-                <span
-                  class="h-1.5 w-1.5 shrink-0 rounded-full {node.state === 'online'
-                    ? 'bg-status-online'
-                    : 'bg-status-danger'}"
-                  title={node.state}
-                ></span>
-              </div>
+  {#if archive.searchOpen || isGlobalFiltering}
+    <SidebarFilterBar
+      bind:inputEl={searchInputEl}
+      query={archive.searchQuery}
+      statusFilter={archive.statusFilter}
+      isFiltering={isGlobalFiltering}
+      {isPhone}
+      onQueryChange={updateGlobalQuery}
+      onStatusChange={updateStatusFilter}
+      onClear={clearGlobalFilter}
+      onClose={closeGlobalSearch}
+    />
+  {/if}
 
-              <div class="flex shrink-0 items-center gap-1">
-                {#if node.state === "offline"}
-                  <Badge tone="danger">offline</Badge>
-                {:else}
-                  <Badge
-                    tone="neutral"
-                    mono
-                    title="nodeEpoch: {node.nodeEpoch ?? cursor?.nodeEpoch ?? '—'} · seq: {cursor?.seq ?? 0}"
-                  >
-                    {shortEpoch(node.nodeEpoch ?? cursor?.nodeEpoch)}
-                  </Badge>
-                {/if}
-              </div>
-            </div>
+  <!-- Main sessions list (unified scroll during global search; hidden when archive is fullscreen) -->
+  {#if !isArchiveFullscreen}
+    <div
+      bind:this={mainScrollEl}
+      data-testid="sidebar-main-list"
+      onscroll={() => {
+        if (mainScrollEl && !isGlobalFiltering && !restoringMainScroll) {
+          archive.mainScrollTop = mainScrollEl.scrollTop;
+        }
+      }}
+      class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2 pt-[6px] pb-2"
+    >
+      {#if shell.error}
+        <div class="mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[11px] text-status-danger">
+          {shell.error}
+        </div>
+      {/if}
 
-            {#if filtered.length === 0}
-              <div class="px-2 py-2 text-[11px] text-text-faint">
-                {rawSessions.length === 0 ? "No sessions on this node" : "No matching sessions"}
-              </div>
-            {:else}
-              <div class="space-y-1">
-                {#each filtered as item (item.id)}
-                  {@const active =
-                    session.activeNodeId === node.nodeId &&
-                    session.activeSessionId === item.id}
-                  <button
-                    type="button"
-                    onclick={() => onSelectSession(node.nodeId, item.id)}
-                    class="w-full rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer {active
-                      ? 'border-border-strong bg-bg-active'
-                      : 'border-transparent bg-transparent hover:border-border-subtle hover:bg-bg-hover'}"
-                  >
-                    <div class="flex items-start justify-between gap-2">
-                      <span class="line-clamp-1 text-xs font-medium text-text-primary">
-                        {item.title || item.id}
-                      </span>
-                      <StatusBadge status={item.status} compact />
-                    </div>
-
-                    <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <Badge tone="neutral" mono>{item.harness}</Badge>
-                      <StatusBadge status={item.status} />
-
-                      {#if item.hasUncertain}
-                        <Badge tone="uncertain" title="Uncertain delivery state">
-                          <AlertTriangle class="h-2.5 w-2.5" />
-                          uncertain
-                        </Badge>
-                      {/if}
-
-                      {#if item.pendingDialogsCount > 0}
-                        <Badge tone="waiting" title="{item.pendingDialogsCount} pending dialog(s)">
-                          <MessageSquareWarning class="h-2.5 w-2.5" />
-                          {item.pendingDialogsCount}
-                        </Badge>
-                      {/if}
-
-                      {#if item.queuedCount > 0}
-                        <Badge
-                          tone={item.queuePaused ? "warning" : "neutral"}
-                          title="{item.queuedCount} queued message(s){item.queuePaused ? ' (paused)' : ''}"
-                        >
-                          {#if item.queuePaused}
-                            <Pause class="h-2.5 w-2.5" />
-                          {:else}
-                            <ListOrdered class="h-2.5 w-2.5" />
-                          {/if}
-                          {item.queuedCount}
-                        </Badge>
-                      {/if}
-                    </div>
-                  </button>
-                {/each}
-              </div>
-            {/if}
+      {#if shell.nodeList.length === 0}
+        <div class="px-3 py-8 text-center text-xs text-text-muted">
+          {shell.loadingNodes ? "Загрузка узлов..." : "Узлы ещё не обнаружены."}
+        </div>
+      {:else if isGlobalFiltering}
+        {#if filteredActiveSessions.length === 0 && filteredArchivedSessions.length === 0}
+          <div
+            data-testid="sidebar-empty-filter"
+            class="px-3 py-8 text-center text-xs text-text-muted"
+          >
+            Ничего не найдено
           </div>
-        {/each}
-      </div>
-    {/if}
+        {:else}
+          {@render cardList(filteredActiveSessions)}
+
+          {#if filteredArchivedSessions.length > 0}
+            <div class="mt-3 border-t border-border-subtle pt-2">
+              <div class="px-1.5 pb-1 text-[10px] font-medium tracking-wide text-text-muted uppercase">
+                В архиве ({filteredArchivedSessions.length})
+              </div>
+              {@render cardList(filteredArchivedSessions)}
+            </div>
+          {/if}
+        {/if}
+      {:else if activeSessions.length === 0}
+        <div class="px-3 py-8 text-center text-xs text-text-muted">
+          Активных задач нет
+        </div>
+      {:else}
+        {@render cardList(activeSessions)}
+      {/if}
+    </div>
+  {/if}
+
+  <!-- In-flow Undo notification and detached archive errors above bottom groups so they never overlap archive or footer actions -->
+  {#if archive.undoToast}
+    <div
+      data-testid="sidebar-undo-slot"
+      class="shrink-0 px-2 pb-1.5"
+    >
+      <UndoToast
+        toast={archive.undoToast}
+        {isPhone}
+        onUndo={() =>
+          onUndoArchive ? onUndoArchive() : void archive.executeUndo()}
+        onDismiss={() =>
+          onDismissUndoToast
+            ? onDismissUndoToast()
+            : archive.dismissUndoToast()}
+        onHoverChange={(hovered, owner) => archive.setUndoHover(hovered, owner)}
+        onFocusChange={(focused, owner) => archive.setUndoFocus(focused, owner)}
+      />
+    </div>
+  {/if}
+
+  <ArchiveErrorBannerList
+    errors={detachedArchiveErrors}
+    {shell}
+    {archive}
+    {isPhone}
+    slotTestId="sidebar-archive-errors"
+    class="shrink-0 max-h-[30dvh] overflow-y-auto overscroll-contain px-2 pb-1.5"
+  />
+
+  <!-- Collapsible Archive group at bottom (hidden during unified global search) -->
+  {#if !isGlobalFiltering}
+    <ArchiveSection
+      items={archivedSessions}
+      nodesById={shell.nodes}
+      localNodeId={shell.localNodeId}
+      activeNodeId={session.activeNodeId}
+      activeSessionId={session.activeSessionId}
+      {openSessionStreams}
+      {openSessionProjects}
+      nodeLastSyncedAt={shell.nodeLastSyncedAt}
+      nodeSummarySynced={shell.nodeSummarySynced}
+      nowMs={staleNowMs}
+      {wsConnected}
+      {isPhone}
+      {archive}
+      onSelect={onSelectSession}
+      onArchive={handleArchiveItem}
+      onRestore={handleRestoreItem}
+      onCollapseFocusRecover={handleArchiveCollapseFocusRecover}
+    />
+  {/if}
   </div>
+
+  <!-- Bottom Nodes & connection status footer (replaces header clutter) -->
+  <SidebarNodesFooter
+    wsStatus={ws.status}
+    nodes={shell.nodeList}
+    localNodeId={shell.localNodeId}
+    shellCursor={shell.shellCursor}
+    offlineNodeCount={signals.offlineNodeCount}
+    {isPhone}
+    {onOpenPeers}
+    {onOpenSettings}
+    bind:peersButtonEl
+    bind:settingsButtonEl
+  />
 </aside>
+
+<style>
+  button.zavod-sidebar-collapse-btn:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: -2px;
+  }
+
+  @media (max-height: 500px) {
+    .zavod-sidebar-header {
+      height: 44px;
+    }
+    .zavod-sidebar-body {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .zavod-sidebar-main-list {
+      min-height: 72px;
+      padding-top: 4px;
+      padding-bottom: 4px;
+    }
+  }
+</style>

@@ -10,7 +10,21 @@ DELETE FROM session_projects
 WHERE session_id = ? AND name = ?;
 
 -- name: ListSessionProjects :many
-SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
+SELECT name, canonical_path, kind, agent_kit_task_ref, added_at, binding_id
 FROM session_projects
 WHERE session_id = ?
 ORDER BY added_at ASC, name ASC;
+
+-- name: ListProjectPaths :many
+SELECT DISTINCT sp.canonical_path
+FROM session_projects sp
+JOIN sessions s ON s.id = sp.session_id
+WHERE s.deleted_at IS NULL
+  AND sp.canonical_path <> ''
+ORDER BY sp.canonical_path ASC;
+
+-- name: GetProjectBindingID :one
+SELECT binding_id FROM session_projects WHERE session_id = ? AND name = ?;
+
+-- name: GetProjectNameByBinding :one
+SELECT name FROM session_projects WHERE session_id = ? AND binding_id = ?;

@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -62,21 +64,11 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		if e.workspace == nil {
 			return domain.CreateSessionResult{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 		}
-		seen := make(map[string]struct{}, len(cmd.Projects))
-		for _, p := range cmd.Projects {
-			seen[p.CanonicalPath] = struct{}{}
+		projects, err := e.resolveCreateProjects(cmd.Projects, cmd.ProjectPaths)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
 		}
-		for _, rawPath := range cmd.ProjectPaths {
-			ref, err := e.workspace.CanonicalizeProject(rawPath)
-			if err != nil {
-				return domain.CreateSessionResult{}, err
-			}
-			if _, dup := seen[ref.CanonicalPath]; dup {
-				continue
-			}
-			seen[ref.CanonicalPath] = struct{}{}
-			cmd.Projects = append(cmd.Projects, ref)
-		}
+		cmd.Projects = projects
 	}
 
 	if cmd.WorkspaceDir == "" && e.workspace != nil {
@@ -104,9 +96,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt.mu.Unlock()
 
 		if res.Event != nil {
-			finCtx, cancelFin := newFinalizationContext()
-			e.publishSessionAndShell(finCtx, *res.Event, &res.Session)
-			cancelFin()
+			e.publishSessionAndShell(*res.Event)
 		}
 	}
 	e.commitPublishMu.Unlock()
@@ -116,23 +106,118 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	return res, nil
 }
 
+// resolveCreateProjects canonicalizes and deduplicates rawPaths against existing
+// projects, then disambiguates colliding logical names on newly added refs with
+// deterministic numeric suffixes while preserving order and non-colliding names.
+func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []string) ([]domain.ProjectRef, error) {
+	seenPaths := make(map[string]struct{}, len(existing)+len(rawPaths))
+	for _, p := range existing {
+		seenPaths[p.CanonicalPath] = struct{}{}
+	}
+
+	newRefs := make([]domain.ProjectRef, 0, len(rawPaths))
+	for _, rawPath := range rawPaths {
+		ref, err := e.workspace.CanonicalizeProject(rawPath)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("%w: project directory does not exist", domain.ErrBadRequest)
+			}
+			return nil, err
+		}
+		if _, dup := seenPaths[ref.CanonicalPath]; dup {
+			continue
+		}
+		seenPaths[ref.CanonicalPath] = struct{}{}
+		newRefs = append(newRefs, ref)
+	}
+	if len(newRefs) == 0 {
+		return existing, nil
+	}
+
+	taken := make(map[string]struct{}, len(existing)+len(newRefs))
+	reserved := make(map[string]struct{}, len(newRefs))
+	for _, p := range existing {
+		taken[p.Name] = struct{}{}
+	}
+	for _, ref := range newRefs {
+		reserved[ref.Name] = struct{}{}
+	}
+
+	out := make([]domain.ProjectRef, 0, len(existing)+len(newRefs))
+	out = append(out, existing...)
+	for _, ref := range newRefs {
+		ref.Name = domain.PickFreeProjectName(ref.Name, taken, reserved)
+		taken[ref.Name] = struct{}{}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+func (e *Engine) LookupCreateReceipt(ctx context.Context, commandID string) (string, error) {
+	if strings.TrimSpace(commandID) == "" {
+		return "", fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
+	}
+	return e.store.LookupCreateReceipt(ctx, commandID)
+}
+
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {
-	if cmd.SessionID == "" {
-		return domain.Session{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, err
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
+
+	if cmd.IsArchiveHide() {
+		if reason, blocked := e.liveArchiveBlockReasonLocked(cmd.SessionID); blocked {
+			return domain.Session{}, fmt.Errorf("%w: session cannot be archived while %s", domain.ErrConflict, reason)
+		}
+	}
 
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
 		return domain.Session{}, err
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
-	e.publishSessionAndShell(ctx, ev, &sess)
+	e.publishSessionAndShell(ev)
 	return sess, nil
 }
 
+// liveArchiveBlockReasonLocked inspects in-memory session runtime state for live work
+// that must block archiving even before the first store write commits.
+// Caller must hold commitPublishMu. An idle attached process is not a blocker.
+func (e *Engine) liveArchiveBlockReasonLocked(sessionID string) (domain.ArchiveBlockReason, bool) {
+	e.sessionsMu.Lock()
+	rt := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if rt == nil {
+		return "", false
+	}
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var reason domain.ArchiveBlockReason
+	switch {
+	case rt.deleted:
+		// Let Store.PatchSession return domain.ErrNotFound.
+	case len(rt.openDialogs) > 0:
+		reason = domain.ArchiveBlockReasonDialog
+	case rt.turnActive || rt.launching || rt.stopping || rt.stopDone != nil ||
+		rt.restarting || rt.unconfirmedExit ||
+		(rt.activeLaunchID > 0 && rt.driverSession == nil) ||
+		len(rt.runningSubagents) > 0 ||
+		rt.status == domain.SessionStatusRunning ||
+		rt.status == domain.SessionStatusStopping ||
+		rt.status == domain.SessionStatusWaitingInput:
+		reason = domain.ArchiveBlockReasonRunning
+	}
+	return reason, reason != ""
+}
+
 func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
+	return e.deleteSession(ctx, sessionID, nil)
+}
+
+func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) error {
 	if sessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -142,8 +227,41 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 		e.commitPublishMu.Unlock()
 		return domain.ErrLaunchSuperseded
 	}
-	res, err := e.store.DeleteSession(ctx, sessionID)
+
+	// Close write eligibility before the SQLite delete transaction so no concurrent
+	// driver write can race past deletion.
+	var (
+		preRT       *sessionRuntime
+		wasDeleted  bool
+		wasStopping bool
+	)
+	e.sessionsMu.Lock()
+	if rt := e.sessions[sessionID]; rt != nil {
+		preRT = rt
+		rt.lockWriteState()
+		wasDeleted, wasStopping = rt.deleted, rt.stopping
+		rt.deleted = true
+		rt.stopping = true
+		rt.stopGen++
+		rt.unlockWriteState()
+	}
+	e.sessionsMu.Unlock()
+
+	var res domain.DeleteResult
+	var err error
+	if intake == nil {
+		res, err = e.store.DeleteSession(ctx, sessionID)
+	} else {
+		res, err = e.intakeCommands.DeleteSessionCommand(ctx, sessionID, intake)
+	}
 	if err != nil {
+		if preRT != nil {
+			preRT.lockWriteState()
+			preRT.deleted = wasDeleted
+			preRT.stopping = wasStopping
+			preRT.stopGen--
+			preRT.unlockWriteState()
+		}
 		e.commitPublishMu.Unlock()
 		return err
 	}
@@ -186,16 +304,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
-		finCtx, cancelFin := newFinalizationContext()
-		if meta, mErr := e.nodeMeta(finCtx); mErr == nil {
-			e.broker.PublishShell(domain.ShellDelta{
-				NodeID:     meta.NodeID,
-				NodeEpoch:  meta.NodeEpoch,
-				Seq:        res.Seq,
-				RemovedIDs: []string{sessionID},
-			})
-		}
-		cancelFin()
+		e.publishShellRemoval(sessionID, res.Seq)
 	}
 	if ds != nil {
 		e.wg.Add(1)
@@ -206,6 +315,7 @@ func (e *Engine) DeleteSession(ctx context.Context, sessionID string) error {
 	}
 
 	e.commitPublishMu.Unlock()
+	e.unlinkSessionSecretFiles(res.SecretStorageNames)
 	return nil
 }
 

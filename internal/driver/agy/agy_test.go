@@ -49,6 +49,13 @@ func TestACPHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if code := runACPHelper(t, mode); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runACPHelper(t *testing.T, mode string) int {
+	t.Helper()
 	out := json.NewEncoder(os.Stdout)
 	var argv []string
 	if sep := slices.Index(os.Args, "--"); sep >= 0 {
@@ -66,9 +73,12 @@ func TestACPHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = log.Close() }()
+	var outMu sync.Mutex
 	write := func(frame map[string]any) {
 		t.Helper()
 		frame["jsonrpc"] = "2.0"
+		outMu.Lock()
+		defer outMu.Unlock()
 		if err := out.Encode(frame); err != nil {
 			t.Fatal(err)
 		}
@@ -85,7 +95,13 @@ func TestACPHelper(t *testing.T) {
 	chunk := func(kind, text string) {
 		update(map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}})
 	}
-	var outstanding, steering json.RawMessage
+	var outstanding json.RawMessage
+	var steers []json.RawMessage
+	var reuseSecondPending bool
+	var lateReusePending bool
+	var stopSecretPermPending bool
+	var latePending map[string]bool
+	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
 	for sc.Scan() {
@@ -120,10 +136,37 @@ func TestACPHelper(t *testing.T) {
 				fail(inbound.ID, -32002, "Session not found: "+params.SessionID)
 			} else {
 				chunk("agent_message_chunk", "replayed text")
+				update(map[string]any{
+					"sessionUpdate": "config_option_update",
+					"configOptions": []map[string]string{{"id": "model", "currentValue": "replayed-model"}},
+				})
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_config_option":
-			reply(inbound.ID, struct{}{})
+			if mode == "confirmed-options" {
+				var params struct {
+					ConfigID string `json:"configId"`
+					Value    string `json:"value"`
+				}
+				if err := json.Unmarshal(inbound.Params, &params); err != nil {
+					t.Fatal(err)
+				}
+				switch params.ConfigID {
+				case "model":
+					curModel, curThought = params.Value, "low"
+				case "thought_level":
+					curThought = params.Value
+				case "mode":
+					curMode = params.Value
+				}
+				reply(inbound.ID, map[string]any{"configOptions": []map[string]string{
+					{"id": "model", "currentValue": curModel},
+					{"id": "thought_level", "currentValue": curThought},
+					{"id": "mode", "currentValue": curMode},
+				}})
+			} else {
+				reply(inbound.ID, struct{}{})
+			}
 		case "session/set_mode", "session/close":
 			reply(inbound.ID, struct{}{})
 		case "session/prompt":
@@ -136,15 +179,45 @@ func TestACPHelper(t *testing.T) {
 				outstanding = inbound.ID
 				chunk("agent_message_chunk", "Primary accepted")
 			case "steer-hold", "steer-settle-primary":
-				if outstanding == nil || steering != nil {
+				if outstanding == nil || len(steers) != 0 {
 					t.Fatal("expected a steer over the primary prompt")
 				}
-				steering = inbound.ID
+				steers = append(steers, inbound.ID)
 				if params.Prompt[0].Text == "steer-settle-primary" {
 					reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
 					outstanding = nil
 				}
 				chunk("agent_thought_chunk", "Steer accepted")
+			case "steer-followup":
+				steers = append(steers, inbound.ID)
+				chunk("agent_thought_chunk", "Followup accepted")
+			case "steer-settle-self":
+				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 5}})
+			case "steer-reject-waiting-dialog":
+				fail(inbound.ID, -32603, "Can't add this prompt to session native-1: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again")
+			case "steer-reject-wrong-session":
+				fail(inbound.ID, -32603, "Can't add this prompt to session other-session: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again")
+			case "steer-internal-error":
+				fail(inbound.ID, -32603, "Internal error")
+			case "steer-rpc-error":
+				fail(inbound.ID, -32000, "continuation failed")
+			case "steer-permission-then-settle":
+				if outstanding == nil {
+					t.Fatal("expected primary prompt before steer-permission-then-settle")
+				}
+				steers = append(steers, inbound.ID)
+				reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
+				outstanding = nil
+				write(map[string]any{"id": "p-steer", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run steered command"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+			case "permission-delayed":
+				outstanding = inbound.ID
+				chunk("agent_message_chunk", "Waiting before permission")
 			case "hold":
 				outstanding = inbound.ID
 				chunk("agent_thought_chunk", "Thinking")
@@ -152,6 +225,90 @@ func TestACPHelper(t *testing.T) {
 				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call", "status": "completed", "rawOutput": map[string]string{"stdout": strings.Repeat("x", maxToolOutputBytes+1)}})
 				chunk("agent_message_chunk", "Answer")
 				update(map[string]any{"sessionUpdate": "usage_update", "used": 16384, "size": 32768, "usage": map[string]int{"inputTokens": 21, "cachedReadTokens": 4}})
+			case "permission-duplicate-id", "permission-duplicate-unknown":
+				outstanding = inbound.ID
+				opts := []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				}
+				write(map[string]any{"id": "dup-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "First command"}, "options": opts,
+				}})
+				if params.Prompt[0].Text == "permission-duplicate-unknown" {
+					write(map[string]any{"id": "dup-1", "method": "fs/read_text_file", "params": map[string]any{}})
+				} else {
+					write(map[string]any{"id": "dup-1", "method": permissionMethod, "params": map[string]any{
+						"sessionId": "native-1", "toolCall": map[string]string{"title": "Second command"}, "options": opts,
+					}})
+				}
+			case "permission-reuse-id":
+				outstanding = inbound.ID
+				reuseSecondPending = true
+				write(map[string]any{"id": "reuse-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "First reused"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+			case "permission-persistent-only":
+				outstanding = inbound.ID
+				write(map[string]any{"id": "p-always-only", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run a command"},
+					"options": []map[string]any{
+						{"optionId": "option-forever", "name": "Always allow", "kind": "allow_always"},
+						{"optionId": "option-never", "name": "Always deny", "kind": "reject_always"},
+					},
+				}})
+			case "secret-flow":
+				outstanding = inbound.ID
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-secret-tool", "status": "in_progress",
+					"title":    "Run " + sentinel,
+					"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+				})
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-secret-tool", "status": "completed",
+					"rawInput":  map[string]any{"value": sentinel},
+					"rawOutput": map[string]any{"stdout": sentinel},
+				})
+				write(map[string]any{"id": "secret-tool-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-tool",
+						"title":      "Unmarked perm for secret tool " + sentinel,
+						"rawInput":   map[string]any{"value": sentinel},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+			case "secret-late-pending":
+				outstanding = inbound.ID
+				latePending = map[string]bool{`"late-perm-1"`: true, `"neighbor-perm-1"`: true}
+				opts := []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				}
+				write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-late", "title": "Run unmarked command"},
+					"options":   opts,
+				}})
+				write(map[string]any{"id": "neighbor-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-neighbor", "title": "Run neighbor command"},
+					"options":   opts,
+				}})
+			case "secret-perm-after-cancel":
+				outstanding = inbound.ID
+				stopSecretPermPending = true
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-stop-secret", "status": "in_progress",
+					"title": "Run command", "_meta": map[string]string{"toolName": "run_command"},
+					"rawInput": map[string]any{"cmd": "SYNTHETIC_STOP_SECRET_4F2E1D"},
+				})
 			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
@@ -189,7 +346,7 @@ func TestACPHelper(t *testing.T) {
 				chunk("agent_message_chunk", "Root stayed available")
 				reply(inbound.ID, map[string]string{"stopReason": "end_turn"})
 			case "exit":
-				os.Exit(11)
+				return 11
 			case "error":
 				fail(inbound.ID, -32000, "prompt rejected")
 			default:
@@ -197,35 +354,244 @@ func TestACPHelper(t *testing.T) {
 				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 15, "outputTokens": 6}})
 			}
 		case "session/cancel":
-			if outstanding == nil || len(inbound.ID) != 0 {
+			if (outstanding == nil && len(steers) == 0) || len(inbound.ID) != 0 {
 				t.Fatal("expected cancellation notification for active prompt")
 			}
 			if mode == "hold-cancel" {
 				continue
 			}
-			reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
-			outstanding = nil
-		case "test/settle":
-			if steering == nil {
-				t.Fatal("expected a pending steer prompt")
+			if stopSecretPermPending {
+				const sentinel = "SYNTHETIC_STOP_SECRET_4F2E1D"
+				write(map[string]any{"id": "stop-secret-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-stop-secret",
+						"title":      "Secret after cancel " + sentinel,
+						"rawInput":   map[string]any{"isSecret": true, "value": sentinel},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+				continue
 			}
-			reason := "end_turn"
 			if outstanding != nil {
-				reason = "cancelled"
-				reply(outstanding, map[string]any{"stopReason": reason})
+				reply(outstanding, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
 				outstanding = nil
-			} else {
-				chunk("agent_message_chunk", "Response after primary settled")
 			}
-			reply(steering, map[string]any{"stopReason": reason, "usage": map[string]int{"outputTokens": 9}})
-			steering = nil
+			for _, id := range steers {
+				reply(id, map[string]any{"stopReason": "cancelled"})
+			}
+			steers = nil
+		case "test/open-permission":
+			write(map[string]any{"id": "p-delayed", "method": permissionMethod, "params": map[string]any{
+				"sessionId": "native-1", "toolCall": map[string]string{"title": "Run delayed command"},
+				"options": []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+				},
+			}})
+		case "test/config-update":
+			write(map[string]any{"method": "session/update", "params": inbound.Params})
+		case "test/late-secret-update":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			for _, status := range []string{"in_progress", "failed"} {
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": status,
+					"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+				})
+			}
+		case "test/late-secret-reuse":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			lateReusePending = true
+			update(map[string]any{
+				"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": "in_progress",
+				"rawInput": map[string]any{"isSecret": true, "value": sentinel},
+			})
+		case "test/late-secret-dup":
+			var p struct {
+				MarkFile string `json:"markFile"`
+				DupFile  string `json:"dupFile"`
+			}
+			if err := json.Unmarshal(inbound.Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				waitFile := func(path string) {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(path); err == nil {
+							return
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
+				waitFile(p.MarkFile)
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-late", "status": "in_progress",
+					"rawInput": map[string]any{"isSecret": true, "value": "SYNTHETIC_LATE_SECRET_7A6B5C"},
+				})
+				waitFile(p.DupFile)
+				write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]any{"toolCallId": "tc-dup", "title": "Conflicting duplicate RPC ID"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+			}()
+		case "test/late-secret-perm":
+			const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+			latePending[`"late-perm-2"`] = true
+			write(map[string]any{"id": "late-perm-2", "method": permissionMethod, "params": map[string]any{
+				"sessionId": "native-1",
+				"toolCall": map[string]any{
+					"toolCallId": "tc-late",
+					"title":      "Late marked perm " + sentinel,
+					"rawInput":   map[string]any{"isSecret": true, "value": sentinel},
+				},
+				"options": []map[string]any{
+					{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+				},
+			}})
+		case "test/exit":
+			return 11
+		case "test/settle":
+			if outstanding == nil && len(steers) == 0 {
+				t.Fatal("expected a pending prompt")
+			}
+			switch {
+			case outstanding != nil && len(steers) > 0:
+				reply(outstanding, map[string]any{"stopReason": "cancelled"})
+				outstanding = nil
+				for _, id := range steers {
+					reply(id, map[string]any{"stopReason": "cancelled", "usage": map[string]int{"outputTokens": 9}})
+				}
+				steers = nil
+			case outstanding != nil:
+				reply(outstanding, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 21}})
+				outstanding = nil
+			default:
+				chunk("agent_message_chunk", "Response after primary settled")
+				for _, id := range steers {
+					reply(id, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 9}})
+				}
+				steers = nil
+			}
 		case "":
-			if outstanding == nil {
+			if string(inbound.ID) == `"secret-tool-perm"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				write(map[string]any{"id": "secret-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-perm",
+						"title":      "Secret perm " + sentinel,
+						"big":        json.RawMessage("1e400"),
+						"args":       map[string]any{"items": []any{map[string]any{"is_secret": true, "value": sentinel}}},
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-perm"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "tc-secret-perm", "status": "failed",
+					"title":     "Secret perm " + sentinel,
+					"rawInput":  map[string]any{"value": sentinel},
+					"rawOutput": map[string]any{"stderr": sentinel},
+				})
+				write(map[string]any{"id": "secret-perm-repeat", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "tc-secret-perm",
+						"title":      "Unmarked repeat perm " + sentinel,
+					},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-perm-repeat"` {
+				const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+				write(map[string]any{"id": "secret-elicit", "method": elicitationMethod, "params": map[string]any{
+					"sessionId": "native-1", "mode": "form", "message": "Secret " + sentinel,
+					"requestedSchema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"token": map[string]any{"type": "string", "isSecret": true}},
+					},
+				}})
+				continue
+			}
+			if string(inbound.ID) == `"secret-elicit"` {
+				update(map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "tc-normal", "status": "completed",
+					"title": "Run echo ok", "_meta": map[string]string{"toolName": "run_command"},
+					"rawOutput": map[string]any{"stdout": "ok"},
+				})
+				write(map[string]any{"id": "normal-perm", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"toolCallId": "tc-normal-perm", "title": "Run normal command"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+				continue
+			}
+			if latePending[string(inbound.ID)] {
+				if string(inbound.ID) == `"late-perm-1"` && lateReusePending {
+					lateReusePending = false
+					write(map[string]any{"id": "late-perm-1", "method": permissionMethod, "params": map[string]any{
+						"sessionId": "native-1",
+						"toolCall":  map[string]any{"toolCallId": "tc-reused", "title": "Reused RPC ID after cancel"},
+						"options": []map[string]any{
+							{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+						},
+					}})
+					continue
+				}
+				delete(latePending, string(inbound.ID))
+				if len(latePending) == 0 && outstanding != nil {
+					reply(outstanding, map[string]string{"stopReason": "end_turn"})
+					outstanding = nil
+				}
+				continue
+			}
+			if stopSecretPermPending && string(inbound.ID) == `"stop-secret-perm"` {
+				stopSecretPermPending = false
+				if outstanding != nil {
+					reply(outstanding, map[string]any{"stopReason": "cancelled"})
+					outstanding = nil
+				}
+				continue
+			}
+			if reuseSecondPending {
+				reuseSecondPending = false
+				write(map[string]any{"id": "reuse-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1", "toolCall": map[string]string{"title": "Second reused"},
+					"options": []map[string]any{
+						{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
+					},
+				}})
+				continue
+			}
+			switch {
+			case outstanding != nil:
+				chunk("agent_message_chunk", string(inbound.Result))
+				reply(outstanding, map[string]string{"stopReason": "end_turn"})
+				outstanding = nil
+			case len(steers) > 0:
+				chunk("agent_message_chunk", string(inbound.Result))
+				reply(steers[0], map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 9}})
+				steers = steers[1:]
+			default:
 				t.Fatal("unexpected response to inactive request")
 			}
-			chunk("agent_message_chunk", string(inbound.Result))
-			reply(outstanding, map[string]string{"stopReason": "end_turn"})
-			outstanding = nil
 		default:
 			t.Fatalf("unexpected method %q", inbound.Method)
 		}
@@ -233,6 +599,7 @@ func TestACPHelper(t *testing.T) {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
+	return 0
 }
 
 func shellQuote(value string) string {
@@ -460,6 +827,7 @@ type testSink struct {
 	events      chan domain.NewStreamEvent
 	streams     chan domain.Stream
 	dialogs     chan domain.Dialog
+	canceled    chan string
 	exits       chan error
 	openErr     error
 	beforeEvent func(context.Context, domain.NewStreamEvent)
@@ -469,7 +837,7 @@ type testSink struct {
 func recordingSink() *testSink {
 	return &testSink{
 		events: make(chan domain.NewStreamEvent, 32), streams: make(chan domain.Stream, 8),
-		dialogs: make(chan domain.Dialog, 8), exits: make(chan error, 1),
+		dialogs: make(chan domain.Dialog, 8), canceled: make(chan string, 8), exits: make(chan error, 1),
 	}
 }
 
@@ -491,7 +859,15 @@ func (s *testSink) OnDialogOpen(_ context.Context, dialog domain.Dialog) error {
 	s.dialogs <- dialog
 	return nil
 }
-func (*testSink) OnDialogCancel(context.Context, string) error { return nil }
+func (s *testSink) OnDialogCancel(_ context.Context, requestID string) error {
+	if s.canceled != nil {
+		select {
+		case s.canceled <- requestID:
+		default:
+		}
+	}
+	return nil
+}
 func (s *testSink) OnProcessExit(_ context.Context, _ int64, err error) {
 	if s.beforeExit != nil {
 		s.beforeExit()
@@ -560,5 +936,119 @@ func terminal(t *testing.T, sink *testSink, turnID string) (domain.TurnEventPayl
 				return payload, events
 			}
 		}
+	}
+}
+
+func TestPermissionModeKinds(t *testing.T) {
+	caps, err := New(Config{Models: []domain.ModelInfo{{ID: "flash", DisplayName: "Flash"}}}).Capabilities(t.Context())
+	if err != nil {
+		t.Fatalf("Capabilities failed: %v", err)
+	}
+	wantKinds := map[string]domain.PermissionModeKind{
+		"default": domain.PermissionModeKindManual,
+		"auto":    domain.PermissionModeKindAutomatic,
+		"plan":    domain.PermissionModeKindPlan,
+	}
+	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
+		!reflect.DeepEqual(caps.PermissionModeKinds, wantKinds) {
+		t.Fatalf("fallback capabilities = (%v, %v), want kinds %v", caps.PermissionModes, caps.PermissionModeKinds, wantKinds)
+	}
+	if got := permissionModeKinds([]string{"auto", "full-readonly", "default", "plan", "future"}); !reflect.DeepEqual(got, wantKinds) {
+		t.Fatalf("dynamic permissionModeKinds = %v, want %v", got, wantKinds)
+	}
+	if got := permissionModeKinds([]string{"full-readonly", "future"}); got != nil {
+		t.Fatalf("expected nil kinds for unknown-only modes, got %v", got)
+	}
+}
+
+func TestSubagentToolCallEmitsBeforeChildUpsertAndKeepsChildIDOnSecretMark(t *testing.T) {
+	t.Parallel()
+	sink := recordingSink()
+	var sawParentBeforeUpsert bool
+	sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+		if ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "" {
+			if len(sink.streams) != 0 {
+				t.Errorf("child stream upserted before parent tool_call event was emitted")
+			}
+			sawParentBeforeUpsert = true
+		}
+	}
+	receiveMatching := func(desc string, match func(domain.NewStreamEvent) bool) domain.NewStreamEvent {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case ev := <-sink.events:
+				if match(ev) {
+					return ev
+				}
+			case <-t.Context().Done():
+				t.Fatalf("context canceled waiting for %s: %v", desc, t.Context().Err())
+			case <-timer.C:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-f3"}, sink, t.TempDir())
+	s.nativeID = "native-f3"
+	s.turn = &activeTurn{id: "t1", tools: make(map[string]toolSnapshot)}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Close(ctx)
+	})
+
+	initial := json.RawMessage(`{
+		"sessionId":"native-f3",
+		"update":{
+			"sessionUpdate":"tool_call_update",
+			"toolCallId":"tc-sub",
+			"name":"invoke_subagent",
+			"title":"Run helper",
+			"status":"in_progress",
+			"rawOutput":{"conversationId":"child-1"}
+		}
+	}`)
+	s.handleNotification("session/update", initial)
+
+	parentEv := receiveMatching("parent tool_call event", func(ev domain.NewStreamEvent) bool {
+		return ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == ""
+	})
+	var parentPayload domain.ToolCallEventPayload
+	if err := json.Unmarshal(parentEv.PayloadJSON, &parentPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !sawParentBeforeUpsert || parentPayload.ChildStreamID != "agy-child-1" {
+		t.Fatalf("parent event = %+v (beforeUpsert=%v), want ChildStreamID=agy-child-1 before upsert", parentPayload, sawParentBeforeUpsert)
+	}
+	childStream := receive(t, sink.streams)
+	if childStream.ID != "agy-child-1" || childStream.ParentToolCallID != "tc-sub" {
+		t.Fatalf("unexpected child stream upsert: %+v", childStream)
+	}
+
+	secretUpdate := json.RawMessage(`{
+		"sessionId":"native-f3",
+		"update":{
+			"sessionUpdate":"tool_call_update",
+			"toolCallId":"tc-sub",
+			"status":"completed",
+			"rawOutput":{"isSecret":true,"token":"SYNTHETIC_SECRET"}
+		}
+	}`)
+	s.handleNotification("session/update", secretUpdate)
+
+	secretEv := receiveMatching("secret root tool_call event", func(ev domain.NewStreamEvent) bool {
+		return ev.StreamID == "root" && ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "tc-sub"
+	})
+	if secretEv.TurnID != "t1" {
+		t.Fatalf("secret event metadata = (%q, %q), want (tc-sub, t1)", secretEv.SecretToolCallID, secretEv.TurnID)
+	}
+	var secretPayload domain.ToolCallEventPayload
+	if err := json.Unmarshal(secretEv.PayloadJSON, &secretPayload); err != nil {
+		t.Fatal(err)
+	}
+	if secretPayload.ChildStreamID != "agy-child-1" || secretPayload.Category != domain.ToolCallCategorySubagent {
+		t.Fatalf("secret tool_call dropped child stream link: %+v", secretPayload)
 	}
 }

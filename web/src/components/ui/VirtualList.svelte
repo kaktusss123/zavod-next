@@ -15,8 +15,14 @@
     getItemKey?: (item: T, index: number) => string | number;
     overscan?: number;
     followBottom?: boolean;
+    initialPinnedToBottom?: boolean;
     class?: string;
     contentClass?: string;
+    onPinnedChange?: (pinned: boolean) => void;
+    onScrollElementChange?: (el: HTMLDivElement | null) => void;
+    onVisibleItemsChange?: () => void;
+    onLayoutChange?: () => void;
+    onUserScroll?: () => void;
     row: Snippet<[T, number]>;
   }
 
@@ -26,23 +32,51 @@
     getItemKey = (_item: T, index: number) => index,
     overscan = 6,
     followBottom = false,
+    initialPinnedToBottom = true,
     class: className = "",
     contentClass = "",
+    onPinnedChange,
+    onScrollElementChange,
+    onVisibleItemsChange,
+    onLayoutChange,
+    onUserScroll,
     row,
   }: Props = $props();
 
   let scrollElement = $state<HTMLDivElement | null>(null);
   let virtualItems = $state.raw<VirtualItem[]>([]);
   let totalSize = $state(0);
-  let pinnedToBottom = $state(true);
+  let pinnedToBottom = $state(untrack(() => initialPinnedToBottom));
+
+  // Virtualizer updates in an effect after `items` changes, so during the
+  // transitional render a virtual item's index can temporarily point to a
+  // shifted or removed row; scan by strict key match only on mismatch.
+  function resolveItemIndex(vItem: VirtualItem): number {
+    const direct = items[vItem.index];
+    if (direct !== undefined && getItemKey(direct, vItem.index) === vItem.key) {
+      return vItem.index;
+    }
+    return items.findIndex((item, idx) => getItemKey(item, idx) === vItem.key);
+  }
 
   let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
   let prevTotalSize = 0;
   let prevItemsLength = 0;
   let jumpingToBottom = false;
+  let restoring = false;
+  let programmaticScroll = false;
   let lastScrollTop = 0;
+  let lastClientWidth = 0;
+  let lastClientHeight = 0;
   let jumpTimer: ReturnType<typeof setTimeout> | null = null;
   let followRafId: number | null = null;
+  let lastVisibleKeysSig = "";
+
+  function updatePinned(next: boolean): void {
+    if (pinnedToBottom === next) return;
+    pinnedToBottom = next;
+    onPinnedChange?.(next);
+  }
 
   function clearJumpTimer(): void {
     if (jumpTimer !== null) {
@@ -76,8 +110,13 @@
     } else {
       jumpingToBottom = false;
       clearJumpTimer();
-      el.scrollTop = targetTop;
-      lastScrollTop = el.scrollTop;
+      programmaticScroll = true;
+      try {
+        el.scrollTop = targetTop;
+        lastScrollTop = el.scrollTop;
+      } finally {
+        programmaticScroll = false;
+      }
     }
   }
 
@@ -85,39 +124,134 @@
     const el = scrollElement;
     if (!el || !followBottom) return;
     const currentTop = el.scrollTop;
+    if (restoring || programmaticScroll) {
+      lastScrollTop = currentTop;
+      return;
+    }
+    const widthChanged =
+      lastClientWidth > 0 && el.clientWidth !== lastClientWidth;
+    const heightChanged =
+      lastClientHeight > 0 && el.clientHeight !== lastClientHeight;
+    if (widthChanged || heightChanged) {
+      lastClientWidth = el.clientWidth;
+      lastClientHeight = el.clientHeight;
+      lastScrollTop = currentTop;
+      onLayoutChange?.();
+      return;
+    }
+    // Ignore trailing native scroll events that report the exact scrollTop
+    // already applied programmatically (or layout growth without user motion).
+    if (Math.abs(currentTop - lastScrollTop) < 0.5) {
+      return;
+    }
     const contentHeight = Math.max(el.scrollHeight, totalSize);
     const distanceFromBottom = contentHeight - currentTop - el.clientHeight;
     if (jumpingToBottom) {
       if (distanceFromBottom <= 64) {
         jumpingToBottom = false;
         clearJumpTimer();
-        pinnedToBottom = true;
+        updatePinned(true);
       } else if (currentTop < lastScrollTop - 1) {
         jumpingToBottom = false;
         clearJumpTimer();
-        pinnedToBottom = false;
+        updatePinned(false);
       }
       lastScrollTop = currentTop;
+      onUserScroll?.();
       return;
     }
     if (pinnedToBottom) {
       if (currentTop < lastScrollTop - 1 && distanceFromBottom > 64) {
-        pinnedToBottom = false;
+        updatePinned(false);
       }
     } else if (distanceFromBottom <= 64) {
-      pinnedToBottom = true;
+      updatePinned(true);
     }
     lastScrollTop = currentTop;
+    onUserScroll?.();
   }
 
   function handleJumpToBottom(): void {
-    pinnedToBottom = true;
+    restoring = false;
+    updatePinned(true);
     scrollToBottom(true);
   }
 
   function syncSnapshot(instance: Virtualizer<HTMLDivElement, HTMLElement>): void {
-    virtualItems = instance.getVirtualItems();
+    const nextItems = instance.getVirtualItems();
+    virtualItems = nextItems;
     totalSize = instance.getTotalSize();
+    const sig = nextItems.map((item) => item.key).join("\u0000");
+    if (sig !== lastVisibleKeysSig) {
+      lastVisibleKeysSig = sig;
+      onVisibleItemsChange?.();
+    }
+    onLayoutChange?.();
+  }
+
+  export function getScrollElement(): HTMLDivElement | null {
+    return scrollElement;
+  }
+
+  export function isPinnedToBottom(): boolean {
+    return pinnedToBottom;
+  }
+
+  export function setPinnedToBottom(next: boolean): void {
+    updatePinned(next);
+  }
+
+  export function setRestoring(active: boolean): void {
+    restoring = active;
+    if (active) {
+      jumpingToBottom = false;
+      clearJumpTimer();
+      clearFollowRaf();
+    }
+  }
+
+  export function scrollToIndex(
+    index: number,
+    options?: { align?: "auto" | "start" | "center" | "end" },
+  ): void {
+    const inst = virtualizer;
+    const el = scrollElement;
+    if (!inst || !el) return;
+    programmaticScroll = true;
+    try {
+      inst.scrollToIndex(index, {
+        align: options?.align ?? "start",
+        behavior: "auto",
+      });
+      lastClientWidth = el.clientWidth;
+      lastClientHeight = el.clientHeight;
+      lastScrollTop = el.scrollTop;
+      el.dispatchEvent(new Event("scroll"));
+    } finally {
+      programmaticScroll = false;
+    }
+    inst._willUpdate();
+    syncSnapshot(inst);
+  }
+
+  export function setProgrammaticScrollTop(top: number): void {
+    const el = scrollElement;
+    if (!el) return;
+    programmaticScroll = true;
+    try {
+      el.scrollTop = Math.max(0, top);
+      lastClientWidth = el.clientWidth;
+      lastClientHeight = el.clientHeight;
+      lastScrollTop = el.scrollTop;
+      el.dispatchEvent(new Event("scroll"));
+    } finally {
+      programmaticScroll = false;
+    }
+    const inst = virtualizer;
+    if (inst) {
+      inst._willUpdate();
+      syncSnapshot(inst);
+    }
   }
 
   function measureItemElement(
@@ -132,6 +266,20 @@
     if (rectHeight > 0) return rectHeight;
     return element.offsetHeight;
   }
+
+  $effect(() => {
+    onScrollElementChange?.(scrollElement);
+  });
+
+  $effect(() => {
+    const el = scrollElement;
+    if (!el) return;
+    if (items.length > 0) {
+      el.tabIndex = 0;
+    } else {
+      el.removeAttribute("tabindex");
+    }
+  });
 
   $effect(() => {
     const el = scrollElement;
@@ -162,6 +310,21 @@
       });
 
       virtualizer = instance;
+      lastClientWidth = el.clientWidth;
+      lastClientHeight = el.clientHeight;
+      let sizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== "undefined") {
+        sizeObserver = new ResizeObserver(() => {
+          const width = el.clientWidth;
+          const height = el.clientHeight;
+          if (width !== lastClientWidth || height !== lastClientHeight) {
+            lastClientWidth = width;
+            lastClientHeight = height;
+            onLayoutChange?.();
+          }
+        });
+        sizeObserver.observe(el);
+      }
       const cleanup = instance._didMount();
       instance._willUpdate();
       syncSnapshot(instance);
@@ -169,6 +332,7 @@
       return () => {
         clearJumpTimer();
         clearFollowRaf();
+        sizeObserver?.disconnect();
         cleanup();
         if (virtualizer === instance) {
           virtualizer = null;
@@ -213,12 +377,12 @@
     prevTotalSize = size;
     prevItemsLength = count;
 
-    if (!enabled || !el) return;
+    if (!enabled || !el || restoring) return;
 
     if (!pinned) {
       const contentHeight = Math.max(el.scrollHeight, size);
       if (contentHeight <= el.clientHeight + 2) {
-        pinnedToBottom = true;
+        updatePinned(true);
         lastScrollTop = el.scrollTop;
       }
       return;
@@ -234,7 +398,7 @@
       clearFollowRaf();
       followRafId = requestAnimationFrame(() => {
         followRafId = null;
-        if (followBottom && pinnedToBottom) {
+        if (followBottom && pinnedToBottom && !restoring) {
           scrollToBottom(false);
         }
       });
@@ -275,22 +439,23 @@
   <div
     bind:this={scrollElement}
     onscroll={handleScroll}
-    class="h-full overflow-y-auto {className}"
+    class="virtual-scroll-region h-full overflow-y-auto {className}"
   >
     <div
       class="relative w-full {contentClass}"
       style="height: {totalSize}px;"
     >
       {#each virtualItems as vItem (vItem.key)}
-        {@const item = items[vItem.index]}
+        {@const resolvedIndex = resolveItemIndex(vItem)}
+        {@const item = resolvedIndex >= 0 ? items[resolvedIndex] : undefined}
         {#if item !== undefined}
           <div
-            data-index={vItem.index}
-            use:measureRow={{ index: vItem.index, instance: virtualizer }}
+            data-index={resolvedIndex}
+            use:measureRow={{ index: resolvedIndex, instance: virtualizer }}
             class="absolute top-0 left-0 w-full"
             style="transform: translateY({vItem.start}px);"
           >
-            {@render row(item, vItem.index)}
+            {@render row(item, resolvedIndex)}
           </div>
         {/if}
       {/each}
@@ -301,11 +466,18 @@
     <button
       type="button"
       onclick={handleJumpToBottom}
-      aria-label="Jump to bottom"
+      aria-label="К свежему тексту"
       class="absolute right-5 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-panel/95 px-3 py-1.5 text-xs font-medium text-text-primary shadow-md backdrop-blur transition-colors hover:border-border-strong hover:bg-bg-hover cursor-pointer"
     >
       <ArrowDown class="h-3.5 w-3.5" />
-      <span>Jump to bottom</span>
+      <span>К свежему тексту</span>
     </button>
   {/if}
 </div>
+
+<style>
+  .virtual-scroll-region:focus-visible {
+    outline: 1px solid var(--zavod-focus-ring);
+    outline-offset: -1px;
+  }
+</style>

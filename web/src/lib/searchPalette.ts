@@ -1,0 +1,440 @@
+import type { NodeInfo, ProjectRef, SessionSummary } from "../gen/client.js";
+import { isArchivedGroupItem } from "./archivePolicy.js";
+import type { DiffFile } from "./diffFiles.js";
+import { searchSessionTurns } from "./sessionSearch.js";
+import {
+  findSettingsMatches,
+  type SettingsSectionId,
+} from "./settingsCatalog.js";
+import { sessionAddressKey } from "./sessionList.js";
+import type { XRayTurn } from "./xray.js";
+
+export interface PaletteActiveSessionContext {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly rootStreamId: string | null;
+  readonly rootTurns: readonly XRayTurn[];
+  readonly projects: readonly ProjectRef[];
+  readonly diffFiles: readonly DiffFile[];
+}
+
+export interface SearchPaletteInput {
+  readonly query: string;
+  readonly nodeFilter: string;
+  readonly nodes: readonly NodeInfo[];
+  readonly sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>;
+  readonly wsConnected: boolean;
+  readonly nodeSummarySynced: Readonly<Record<string, boolean>>;
+  readonly recentSessionKeys: readonly string[];
+  readonly activeSession?: PaletteActiveSessionContext | null;
+}
+
+export interface PalettePhraseJump {
+  readonly query: string;
+  readonly matchKey: string;
+  readonly includeTools: boolean;
+  readonly snippet: string;
+}
+
+export type PaletteItem =
+  | {
+      readonly id: string;
+      readonly kind: "session";
+      readonly nodeId: string;
+      readonly sessionId: string;
+      readonly title: string;
+      readonly nodeLabel: string;
+      readonly projectLabel: string | null;
+      readonly matchReason: string | null;
+      readonly archived: boolean;
+      readonly offline: boolean;
+      readonly disambiguator: string | null;
+      readonly phraseJump: PalettePhraseJump | null;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "file";
+      readonly nodeId: string;
+      readonly sessionId: string;
+      readonly projectName: string;
+      readonly bindingId: string | null;
+      readonly canonicalPath: string;
+      readonly addedAt: string | null;
+      readonly relativePath: string;
+      readonly fullPath: string;
+      readonly oldPath: string | null;
+      readonly status: DiffFile["status"] | null;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "setting";
+      readonly sectionId: SettingsSectionId;
+      readonly fieldId: string;
+      readonly label: string;
+      readonly description: string;
+      readonly scopeLabel: string;
+    };
+
+export interface SearchPaletteResult {
+  readonly items: readonly PaletteItem[];
+  readonly offlineNodes: readonly NodeInfo[];
+  readonly awaitingSyncNodes: readonly NodeInfo[];
+  readonly activeNodeFilterName: string | null;
+  readonly scopeNotice: string;
+  readonly isEmptyQuery: boolean;
+}
+
+const MAX_RECENT_SESSIONS = 10;
+const MAX_SESSION_RESULTS = 24;
+const MAX_FILE_RESULTS = 12;
+
+function shortId(id: string): string {
+  return id.length > 8 ? id.slice(-8) : id;
+}
+
+function projectDisplayName(path: string | undefined): string | null {
+  if (!path) return null;
+  const trimmed = path.replace(/\/+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 ? trimmed.slice(slash + 1) || trimmed : trimmed;
+}
+
+function countDuplicateNodeNames(nodes: readonly NodeInfo[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const node of nodes) {
+    const key = node.name.trim().toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const dupes = new Set<string>();
+  for (const [key, count] of counts) {
+    if (count > 1) dupes.add(key);
+  }
+  return dupes;
+}
+
+/**
+ * Builds the global Cmd/Ctrl+K palette result list strictly from currently
+ * authorized in-memory data: session summaries (active + archived), loaded
+ * messages/tool outputs of the active session, known diff paths for currently
+ * attached projects, and real supported settings from SETTINGS_CATALOG.
+ */
+export function buildSearchPaletteResults(
+  input: SearchPaletteInput,
+): SearchPaletteResult {
+  const trimmed = input.query.trim();
+  const needle = trimmed.toLowerCase();
+  const isEmptyQuery = needle.length === 0;
+  const nodeById = new Map<string, NodeInfo>();
+  for (const node of input.nodes) {
+    nodeById.set(node.nodeId, node);
+  }
+  const duplicateNodeNames = countDuplicateNodeNames(input.nodes);
+
+  const offlineNodes = input.nodes.filter((n) => n.state === "offline");
+  const awaitingSyncNodes = input.wsConnected
+    ? input.nodes.filter(
+        (n) => n.state === "online" && !input.nodeSummarySynced[n.nodeId],
+      )
+    : [];
+
+  const activeFilterNode =
+    input.nodeFilter !== "all" ? nodeById.get(input.nodeFilter) : undefined;
+  const activeNodeFilterName = activeFilterNode
+    ? duplicateNodeNames.has(activeFilterNode.name.trim().toLowerCase())
+      ? `${activeFilterNode.name} (${shortId(activeFilterNode.nodeId)})`
+      : activeFilterNode.name
+    : null;
+
+  // Gather candidate sessions (one row per (nodeId, sessionId)).
+  const seenAddresses = new Set<string>();
+  const allSessions: SessionSummary[] = [];
+  for (const [nodeId, list] of Object.entries(input.sessionsByNode)) {
+    if (input.nodeFilter !== "all" && nodeId !== input.nodeFilter) continue;
+    for (const summary of list) {
+      const addr = sessionAddressKey(summary.nodeId, summary.id);
+      if (seenAddresses.has(addr)) continue;
+      seenAddresses.add(addr);
+      allSessions.push(summary);
+    }
+  }
+
+  // Count duplicate titles to surface disambiguators when needed.
+  const titleCounts = new Map<string, number>();
+  for (const s of allSessions) {
+    const t = (s.title?.trim() || s.id).toLowerCase();
+    titleCounts.set(t, (titleCounts.get(t) ?? 0) + 1);
+  }
+
+  const recentRank = new Map<string, number>();
+  input.recentSessionKeys.forEach((key, idx) => {
+    if (!recentRank.has(key)) recentRank.set(key, idx);
+  });
+
+  // Pre-search open session turns if active session matches nodeFilter.
+  let activeMessageMatch: {
+    readonly matchKey: string;
+    readonly includeTools: boolean;
+    readonly snippet: string;
+  } | null = null;
+  if (
+    !isEmptyQuery &&
+    input.activeSession &&
+    (input.nodeFilter === "all" || input.activeSession.nodeId === input.nodeFilter)
+  ) {
+    const messageMatches = searchSessionTurns(input.activeSession.rootTurns, trimmed, {
+      includeTools: false,
+    });
+    if (messageMatches.length > 0) {
+      const first = messageMatches[0]!;
+      activeMessageMatch = {
+        matchKey: first.key,
+        includeTools: false,
+        snippet: first.snippet,
+      };
+    } else {
+      const toolMatches = searchSessionTurns(input.activeSession.rootTurns, trimmed, {
+        includeTools: true,
+      });
+      if (toolMatches.length > 0) {
+        const first = toolMatches[0]!;
+        activeMessageMatch = {
+          matchKey: first.key,
+          includeTools: true,
+          snippet: first.snippet,
+        };
+      }
+    }
+  }
+
+  interface RankedSession {
+    readonly tier: number;
+    readonly recentOrder: number;
+    readonly updatedAtMs: number;
+    readonly item: Extract<PaletteItem, { kind: "session" }>;
+  }
+
+  const rankedSessions: RankedSession[] = [];
+
+  for (const summary of allSessions) {
+    const addr = sessionAddressKey(summary.nodeId, summary.id);
+    const node = nodeById.get(summary.nodeId);
+    const rawNodeName = node?.name ?? summary.nodeId;
+    const nodeLabel = duplicateNodeNames.has(rawNodeName.trim().toLowerCase())
+      ? `${rawNodeName} · ${shortId(summary.nodeId)}`
+      : rawNodeName;
+    const title = summary.title?.trim() || summary.id;
+    const projectName = projectDisplayName(summary.firstProjectName);
+    const extraProjects = Math.max(0, (summary.projectCount ?? 0) - 1);
+    const projectLabel = projectName
+      ? extraProjects > 0
+        ? `${projectName} +${extraProjects}`
+        : projectName
+      : null;
+    const archived = isArchivedGroupItem(summary);
+    const offline = !input.wsConnected || node?.state === "offline";
+    const isActive = Boolean(
+      input.activeSession &&
+        input.activeSession.nodeId === summary.nodeId &&
+        input.activeSession.sessionId === summary.id,
+    );
+    const duplicateTitle = (titleCounts.get(title.toLowerCase()) ?? 0) > 1;
+    const disambiguator = duplicateTitle
+      ? summary.firstProjectName
+        ? `${summary.firstProjectName} · ${shortId(summary.id)}`
+        : shortId(summary.id)
+      : null;
+    const updatedAtMs = Date.parse(summary.updatedAt) || 0;
+    const recentOrder = recentRank.get(addr) ?? Number.MAX_SAFE_INTEGER;
+
+    if (isEmptyQuery) {
+      rankedSessions.push({
+        tier: recentOrder < Number.MAX_SAFE_INTEGER ? 0 : 1,
+        recentOrder,
+        updatedAtMs,
+        item: {
+          id: `session:${addr}`,
+          kind: "session",
+          nodeId: summary.nodeId,
+          sessionId: summary.id,
+          title,
+          nodeLabel,
+          projectLabel,
+          matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
+          archived,
+          offline,
+          disambiguator,
+          phraseJump: null,
+        },
+      });
+      continue;
+    }
+
+    let tier = -1;
+    let matchReason: string | null = null;
+    let phraseJump: PalettePhraseJump | null = null;
+
+    if (title.toLowerCase().includes(needle)) {
+      tier = 0;
+      matchReason = "Название";
+    }
+    if (isActive && activeMessageMatch) {
+      phraseJump = {
+        query: trimmed,
+        matchKey: activeMessageMatch.matchKey,
+        includeTools: activeMessageMatch.includeTools,
+        snippet: activeMessageMatch.snippet,
+      };
+      if (tier < 0) {
+        tier = 1;
+        matchReason = activeMessageMatch.includeTools
+          ? `Вывод: ${activeMessageMatch.snippet}`
+          : `Сообщение: ${activeMessageMatch.snippet}`;
+      }
+    }
+    if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
+      tier = 2;
+      matchReason = `Проект: ${projectName ?? summary.firstProjectName}`;
+    }
+    if (
+      tier < 0 &&
+      isActive &&
+      input.activeSession?.projects.some(
+        (p) =>
+          p.name.toLowerCase().includes(needle) ||
+          p.canonicalPath.toLowerCase().includes(needle),
+      )
+    ) {
+      tier = 2;
+      matchReason = "Подключённый проект";
+    }
+    if (tier < 0 && summary.result?.text?.toLowerCase().includes(needle)) {
+      tier = 2;
+      matchReason = "Итог задачи";
+    }
+    if (
+      tier < 0 &&
+      (summary.id.toLowerCase().includes(needle) ||
+        summary.harness.toLowerCase().includes(needle) ||
+        rawNodeName.toLowerCase().includes(needle))
+    ) {
+      tier = 3;
+      matchReason = summary.id.toLowerCase().includes(needle)
+        ? `ID: ${shortId(summary.id)}`
+        : rawNodeName.toLowerCase().includes(needle)
+          ? `Узел: ${rawNodeName}`
+          : `Среда: ${summary.harness}`;
+    }
+
+    if (tier >= 0) {
+      rankedSessions.push({
+        tier,
+        recentOrder,
+        updatedAtMs,
+        item: {
+          id: `session:${addr}`,
+          kind: "session",
+          nodeId: summary.nodeId,
+          sessionId: summary.id,
+          title,
+          nodeLabel,
+          projectLabel,
+          matchReason,
+          archived,
+          offline,
+          disambiguator,
+          phraseJump,
+        },
+      });
+    }
+  }
+
+  rankedSessions.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.recentOrder !== b.recentOrder) return a.recentOrder - b.recentOrder;
+    return b.updatedAtMs - a.updatedAtMs;
+  });
+
+  const sessionLimit = isEmptyQuery ? MAX_RECENT_SESSIONS : MAX_SESSION_RESULTS;
+  const items: PaletteItem[] = rankedSessions
+    .slice(0, sessionLimit)
+    .map((entry) => entry.item);
+
+  // Known diff/project file paths for the active session (strictly attached projects only).
+  if (
+    !isEmptyQuery &&
+    input.activeSession &&
+    (input.nodeFilter === "all" || input.activeSession.nodeId === input.nodeFilter)
+  ) {
+    const projectByName = new Map<string, ProjectRef>();
+    for (const proj of input.activeSession.projects) {
+      projectByName.set(proj.name, proj);
+    }
+    const seenFiles = new Set<string>();
+    let addedFiles = 0;
+    for (const file of input.activeSession.diffFiles) {
+      if (addedFiles >= MAX_FILE_RESULTS) break;
+      if (file.status === "deleted") continue;
+      const proj = projectByName.get(file.projectName);
+      if (!proj) continue;
+      const matches =
+        file.path.toLowerCase().includes(needle) ||
+        (file.oldPath?.toLowerCase().includes(needle) ?? false) ||
+        file.projectName.toLowerCase().includes(needle);
+      if (!matches) continue;
+      const cleanRoot = proj.canonicalPath.replace(/\/+$/, "");
+      const fullPath = `${cleanRoot}/${file.path}`;
+      const dedupeKey = `${proj.bindingId ?? cleanRoot}\u0000${file.path}`;
+      if (seenFiles.has(dedupeKey)) continue;
+      seenFiles.add(dedupeKey);
+      items.push({
+        id: `file:${dedupeKey}`,
+        kind: "file",
+        nodeId: input.activeSession.nodeId,
+        sessionId: input.activeSession.sessionId,
+        projectName: proj.name,
+        bindingId: proj.bindingId ?? null,
+        canonicalPath: cleanRoot,
+        addedAt: proj.addedAt ?? null,
+        relativePath: file.path,
+        fullPath,
+        oldPath: file.oldPath ?? null,
+        status: file.status,
+      });
+      addedFiles += 1;
+    }
+  }
+
+  // Settings catalog entries always appear below sessions and files.
+  const settingMatches = findSettingsMatches(trimmed, Boolean(input.activeSession));
+  for (const field of settingMatches) {
+    items.push({
+      id: `setting:${field.id}`,
+      kind: "setting",
+      sectionId: field.sectionId,
+      fieldId: field.id,
+      label: field.label,
+      description: field.description,
+      scopeLabel: field.scopeLabel,
+    });
+  }
+
+  const scopeParts: string[] = [
+    "Охват: загруженные сводки (включая архив), открытая история, известные пути изменений и настройки.",
+  ];
+  if (!input.wsConnected) {
+    scopeParts.push("Нет связи с сервером — показаны локально известные данные.");
+  } else if (offlineNodes.length > 0) {
+    scopeParts.push(`Недоступно узлов: ${offlineNodes.length}.`);
+  } else if (awaitingSyncNodes.length > 0) {
+    scopeParts.push(`Ожидают сверки узлов: ${awaitingSyncNodes.length}.`);
+  }
+
+  return {
+    items,
+    offlineNodes,
+    awaitingSyncNodes,
+    activeNodeFilterName,
+    scopeNotice: scopeParts.join(" "),
+    isEmptyQuery,
+  };
+}

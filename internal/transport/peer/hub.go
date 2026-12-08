@@ -244,6 +244,10 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 		}
 		if prev, ok := cached[p.PeerID]; ok {
 			info.NodeEpoch = prev.NodeEpoch
+			info.SupportsCommandIntake = prev.SupportsCommandIntake
+			info.SupportsFirstSendRecovery = prev.SupportsFirstSendRecovery
+			info.SupportsGuardedDelivery = prev.SupportsGuardedDelivery
+			info.SupportsGuardedResume = prev.SupportsGuardedResume
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
 			}
@@ -289,6 +293,18 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				if len(prev.Capabilities) > 0 && len(info.Capabilities) == 0 {
 					info.Capabilities = prev.Capabilities
 				}
+				if prev.SupportsCommandIntake {
+					info.SupportsCommandIntake = true
+				}
+				if prev.SupportsFirstSendRecovery {
+					info.SupportsFirstSendRecovery = true
+				}
+				if prev.SupportsGuardedDelivery {
+					info.SupportsGuardedDelivery = true
+				}
+				if prev.SupportsGuardedResume {
+					info.SupportsGuardedResume = true
+				}
 			}
 			if info.Role == "" {
 				info.Role = domain.NodeRoleHub
@@ -316,6 +332,48 @@ func (h *Hub) DisconnectPeer(peerID string) {
 
 	if pc != nil {
 		h.broadcastPeerEvent(pc, HubEvent{Type: HubEventPeerOffline, NodeID: peerID})
+	}
+	for _, tunnel := range stopped {
+		go tunnel.finishClose(websocket.StatusPolicyViolation, "peer revoked")
+	}
+}
+
+// DisconnectPeerBinding closes only a tunnel authenticated by the revoked
+// credential, even if the same peer ID has already been paired again.
+func (h *Hub) DisconnectPeerBinding(peerID, bindingID string) {
+	h.revokeMu.Lock()
+	h.mu.Lock()
+	current := h.peers[peerID]
+	var stopped []*peerConn
+	var offline *peerConn
+	if current != nil {
+		prev := current.previous
+		prevMatches := prev != nil && !prev.outbound && domain.PeerBindingID(auth.HashToken(prev.cred)) == bindingID
+		currMatches := !current.outbound && domain.PeerBindingID(auth.HashToken(current.cred)) == bindingID
+		if prevMatches {
+			current.previous = nil
+			if prev.stop() {
+				stopped = append(stopped, prev)
+			}
+		}
+		if currMatches {
+			if current.previous != nil && !current.previous.isClosed() {
+				h.peers[peerID] = current.previous
+				current.previous = nil
+			} else {
+				delete(h.peers, peerID)
+				offline = current
+			}
+			if current.stop() {
+				stopped = append(stopped, current)
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.revokeMu.Unlock()
+
+	if offline != nil {
+		h.broadcastPeerEvent(offline, HubEvent{Type: HubEventPeerOffline, NodeID: peerID})
 	}
 	for _, tunnel := range stopped {
 		go tunnel.finishClose(websocket.StatusPolicyViolation, "peer revoked")
@@ -554,20 +612,6 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
 	<-pingDone
 	pc.responderWG.Wait()
-}
-
-// ServeOutboundConn attaches an authenticated, bidirectional outbound WebSocket tunnel
-// into this Hub so local clients can invoke RPCs and subscribe to shell/session streams
-// on the remote Hub while simultaneously serving local engine requests over the same socket.
-func (h *Hub) ServeOutboundConn(
-	ctx context.Context,
-	conn *websocket.Conn,
-	remoteInfo domain.NodeInfo,
-	binaryFrames bool,
-	historyPages bool,
-	onReady func(),
-) error {
-	return h.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, historyPages, h.engine, onReady)
 }
 
 func (h *Hub) serveOutboundConn(

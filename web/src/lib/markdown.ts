@@ -3,6 +3,52 @@ import DOMPurify, {
   type DOMPurify as DOMPurifyInstance,
 } from "dompurify";
 import { Marked, type Tokens } from "marked";
+import type { ProjectRef } from "../gen/client.js";
+
+export type ParsedMarkdownHref =
+  | { readonly kind: "external"; readonly href: string }
+  | { readonly kind: "mailto"; readonly href: string }
+  | { readonly kind: "anchor"; readonly hash: string }
+  | {
+      readonly kind: "file";
+      readonly rawHref: string;
+      readonly path: string;
+      readonly line: number | null;
+      readonly column: number | null;
+      readonly isAbsolute: boolean;
+    }
+  | { readonly kind: "unsafe" };
+
+export interface FileLinkCandidate {
+  readonly rootKind: "project" | "session";
+  readonly projectName: string | null;
+  readonly bindingId: string | null;
+  readonly canonicalPath: string;
+  readonly addedAt: string | null;
+  readonly fullPath: string;
+  readonly relativePath: string;
+  readonly line: number | null;
+}
+
+export type FileLinkResolution =
+  | { readonly status: "resolved"; readonly candidate: FileLinkCandidate }
+  | { readonly status: "ambiguous"; readonly candidates: readonly FileLinkCandidate[] }
+  | { readonly status: "outside_roots"; readonly path: string }
+  | { readonly status: "unavailable"; readonly reason: string };
+
+const DOUBLE_ENCODED_TRAVERSAL_RE = /%25(?:2e|2f|5c|00)/i;
+const HASH_LINE_RE = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i;
+const TRAILING_LINE_COL_RE = /:(\d+)(?::(\d+))?$/;
+const FILE_WITH_LINE_ONLY_RE = /^[^/:\\]+\.[^/:\\]+:\d+(?::\d+)?$/;
+const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 function normalizeHref(href: string): string {
   let start = 0;
@@ -12,35 +58,280 @@ function normalizeHref(href: string): string {
   return href.slice(start, end).replace(/[\t\n\r]/g, "");
 }
 
-function isSafeExternalUrl(href: string): boolean {
-  const normalized = normalizeHref(href);
-  if (!normalized) return false;
+function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+function decodeOnceStrict(raw: string): string | null {
+  if (DOUBLE_ENCODED_TRAVERSAL_RE.test(raw)) return null;
   try {
-    const parsed = new URL(normalized);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    const decoded = decodeURIComponent(raw);
+    if (hasControlChars(decoded)) return null;
+    // Reject inputs that still contain encoded dots/slashes/nulls after one decode.
+    if (/%(?:2e|2f|5c|00)/i.test(decoded)) return null;
+    return decoded;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function isAllowedHref(href: string): boolean {
-  const normalized = normalizeHref(href);
-  if (!normalized) return false;
-  if (normalized.startsWith("#")) return true;
-  // Reject protocol-relative URLs (//host, /\host, \/host, \\host).
-  if (/^[/\\]{2}/.test(normalized)) return false;
-  if (normalized.startsWith("/")) return true;
-  try {
-    const parsed = new URL(normalized);
-    return (
-      parsed.protocol === "http:" ||
-      parsed.protocol === "https:" ||
-      parsed.protocol === "mailto:"
-    );
-  } catch {
-    // Reject protocol-like schemes (e.g. javascript:, data:, vbscript:)
-    return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized);
+function hasUnsafePathSegments(decodedPath: string): boolean {
+  if (!decodedPath || decodedPath.includes("\\")) return true;
+  if (decodedPath.startsWith("//")) return true;
+  const segments = decodedPath.split("/");
+  for (const seg of segments) {
+    if (seg === "..") return true;
   }
+  return false;
+}
+
+function normalizePosixPath(path: string, isAbsolute: boolean): string {
+  const parts = path.split("/").filter((seg) => seg.length > 0 && seg !== ".");
+  return isAbsolute ? `/${parts.join("/")}` : parts.join("/");
+}
+
+/**
+ * Classifies a Markdown link href into an external URL, mailto, in-page anchor,
+ * safe workspace file link (with optional positive line/column), or unsafe href.
+ * Rejects dangerous schemes, protocol-relative/UNC paths, double encoding, and
+ * `..` path traversal while preserving spaces, Unicode, and colons in filenames.
+ */
+export function classifyMarkdownHref(href: string): ParsedMarkdownHref {
+  const normalized = normalizeHref(href);
+  if (!normalized || hasControlChars(normalized)) {
+    return { kind: "unsafe" };
+  }
+  if (normalized.startsWith("#")) {
+    return { kind: "anchor", hash: normalized };
+  }
+  // Reject protocol-relative and UNC/network paths (//host, /\host, \/host, \\host).
+  if (/^[/\\]{2}/.test(normalized) || normalized.includes("\\")) {
+    return { kind: "unsafe" };
+  }
+
+  if (SCHEME_PREFIX_RE.test(normalized)) {
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return { kind: "external", href: normalized };
+      }
+      if (parsed.protocol === "mailto:") {
+        return { kind: "mailto", href: normalized };
+      }
+    } catch {
+      // Fall through to check whether this is a single-segment filename with `:line`.
+    }
+    if (!FILE_WITH_LINE_ONLY_RE.test(normalized)) {
+      return { kind: "unsafe" };
+    }
+  }
+
+  // Split optional `#fragment` before decoding so `%23` stays inside the filename.
+  const hashIdx = normalized.indexOf("#");
+  const rawWithoutHash = hashIdx >= 0 ? normalized.slice(0, hashIdx) : normalized;
+  const rawHash = hashIdx >= 0 ? normalized.slice(hashIdx) : "";
+
+  // Drop query strings from file paths if present, rejecting unsafe encoded chars.
+  const queryIdx = rawWithoutHash.indexOf("?");
+  const rawPathPart = queryIdx >= 0 ? rawWithoutHash.slice(0, queryIdx) : rawWithoutHash;
+  if (!rawPathPart) {
+    return { kind: "unsafe" };
+  }
+
+  const decoded = decodeOnceStrict(rawPathPart);
+  if (decoded === null || hasUnsafePathSegments(decoded)) {
+    return { kind: "unsafe" };
+  }
+
+  let filePath = decoded;
+  let line: number | null = null;
+  let column: number | null = null;
+
+  if (rawHash) {
+    const hashLine = HASH_LINE_RE.exec(rawHash);
+    if (hashLine) {
+      line = parsePositiveInt(hashLine[1]);
+      column = parsePositiveInt(hashLine[2]);
+    }
+  }
+
+  if (line === null) {
+    const lineColMatch = TRAILING_LINE_COL_RE.exec(filePath);
+    if (lineColMatch) {
+      const candidateLine = parsePositiveInt(lineColMatch[1]);
+      const candidateCol = parsePositiveInt(lineColMatch[2]);
+      const basePath = filePath.slice(0, lineColMatch.index);
+      if (candidateLine !== null && basePath.length > 0 && !basePath.endsWith("/")) {
+        filePath = basePath;
+        line = candidateLine;
+        column = candidateCol;
+      }
+    }
+  }
+
+  const isAbsolute = filePath.startsWith("/");
+  const cleanPath = normalizePosixPath(filePath, isAbsolute);
+  if (!cleanPath || cleanPath === "/") {
+    return { kind: "unsafe" };
+  }
+
+  return {
+    kind: "file",
+    rawHref: normalized,
+    path: cleanPath,
+    line,
+    column,
+    isAbsolute,
+  };
+}
+
+function stripTrailingSlash(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+function pathWithinRoot(absPath: string, rootPath: string): string | null {
+  const cleanRoot = stripTrailingSlash(rootPath);
+  if (absPath === cleanRoot) return "";
+  if (absPath.startsWith(`${cleanRoot}/`)) {
+    return absPath.slice(cleanRoot.length + 1);
+  }
+  return null;
+}
+
+/**
+ * Resolves a parsed Markdown file link strictly against currently attached
+ * projects and the session workspace directory. Never falls back to an
+ * unapproved root; returns explicit candidates when a relative path is
+ * ambiguous across multiple allowed roots.
+ */
+export function resolveMarkdownFileTarget(
+  parsed: Extract<ParsedMarkdownHref, { kind: "file" }>,
+  projects: readonly ProjectRef[],
+  sessionWorkspaceDir: string | null | undefined,
+): FileLinkResolution {
+  const cleanSessionDir = sessionWorkspaceDir
+    ? stripTrailingSlash(sessionWorkspaceDir)
+    : null;
+
+  if (parsed.isAbsolute) {
+    // Match the narrowest (longest canonicalPath) authorized root.
+    let best: FileLinkCandidate | null = null;
+    for (const proj of projects) {
+      const rel = pathWithinRoot(parsed.path, proj.canonicalPath);
+      if (rel === null || rel === "") continue;
+      const rootLen = stripTrailingSlash(proj.canonicalPath).length;
+      if (!best || rootLen > stripTrailingSlash(best.canonicalPath).length) {
+        best = {
+          rootKind: "project",
+          projectName: proj.name,
+          bindingId: proj.bindingId ?? null,
+          canonicalPath: stripTrailingSlash(proj.canonicalPath),
+          addedAt: proj.addedAt ?? null,
+          fullPath: `${stripTrailingSlash(proj.canonicalPath)}/${rel}`,
+          relativePath: rel,
+          line: parsed.line,
+        };
+      }
+    }
+    if (cleanSessionDir) {
+      const rel = pathWithinRoot(parsed.path, cleanSessionDir);
+      if (
+        rel !== null &&
+        rel !== "" &&
+        (!best || cleanSessionDir.length > stripTrailingSlash(best.canonicalPath).length)
+      ) {
+        best = {
+          rootKind: "session",
+          projectName: null,
+          bindingId: null,
+          canonicalPath: cleanSessionDir,
+          addedAt: null,
+          fullPath: `${cleanSessionDir}/${rel}`,
+          relativePath: rel,
+          line: parsed.line,
+        };
+      }
+    }
+    if (best) {
+      return { status: "resolved", candidate: best };
+    }
+    return { status: "outside_roots", path: parsed.path };
+  }
+
+  // Relative path: check explicit `<projectName>/<subpath>` prefix first.
+  const firstSlash = parsed.path.indexOf("/");
+  if (firstSlash > 0) {
+    const prefix = parsed.path.slice(0, firstSlash);
+    const rest = parsed.path.slice(firstSlash + 1);
+    if (rest) {
+      const matchingProjects = projects.filter((p) => p.name === prefix);
+      if (matchingProjects.length === 1) {
+        const proj = matchingProjects[0]!;
+        const root = stripTrailingSlash(proj.canonicalPath);
+        return {
+          status: "resolved",
+          candidate: {
+            rootKind: "project",
+            projectName: proj.name,
+            bindingId: proj.bindingId ?? null,
+            canonicalPath: root,
+            addedAt: proj.addedAt ?? null,
+            fullPath: `${root}/${rest}`,
+            relativePath: rest,
+            line: parsed.line,
+          },
+        };
+      }
+    }
+  }
+
+  const candidates: FileLinkCandidate[] = [];
+  for (const proj of projects) {
+    const root = stripTrailingSlash(proj.canonicalPath);
+    candidates.push({
+      rootKind: "project",
+      projectName: proj.name,
+      bindingId: proj.bindingId ?? null,
+      canonicalPath: root,
+      addedAt: proj.addedAt ?? null,
+      fullPath: `${root}/${parsed.path}`,
+      relativePath: parsed.path,
+      line: parsed.line,
+    });
+  }
+  if (cleanSessionDir) {
+    candidates.push({
+      rootKind: "session",
+      projectName: null,
+      bindingId: null,
+      canonicalPath: cleanSessionDir,
+      addedAt: null,
+      fullPath: `${cleanSessionDir}/${parsed.path}`,
+      relativePath: parsed.path,
+      line: parsed.line,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      status: "unavailable",
+      reason: "Нет подключённых корней для открытия файла.",
+    };
+  }
+  if (candidates.length === 1) {
+    return { status: "resolved", candidate: candidates[0]! };
+  }
+  return { status: "ambiguous", candidates };
+}
+
+function isSafeExternalUrl(href: string): boolean {
+  return classifyMarkdownHref(href).kind === "external";
+}
+
+function isAllowedHref(href: string): boolean {
+  return classifyMarkdownHref(href).kind !== "unsafe";
 }
 
 function escapeHtml(value: string): string {
@@ -59,14 +350,21 @@ const markdownParser = new Marked({
   renderer: {
     link(this, { href, title, tokens }: Tokens.Link): string {
       const label = this.parser.parseInline(tokens);
-      if (!href || !isAllowedHref(href)) {
+      if (!href) return label;
+      const classified = classifyMarkdownHref(href);
+      if (classified.kind === "unsafe") {
         return label;
       }
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-      const externalAttrs = isSafeExternalUrl(href)
-        ? ' target="_blank" rel="noopener noreferrer"'
-        : "";
-      return `<a href="${escapeHtml(href)}"${titleAttr}${externalAttrs}>${label}</a>`;
+      const externalAttrs =
+        classified.kind === "external"
+          ? ' target="_blank" rel="noopener noreferrer"'
+          : "";
+      const fileAttr =
+        classified.kind === "file"
+          ? ` data-zavod-file-href="${escapeHtml(classified.rawHref)}"`
+          : "";
+      return `<a href="${escapeHtml(href)}"${titleAttr}${externalAttrs}${fileAttr}>${label}</a>`;
     },
   },
 });
@@ -85,12 +383,20 @@ function getPurifier(): DOMPurifyInstance | null {
           node.removeAttribute("href");
           node.removeAttribute("target");
           node.removeAttribute("rel");
+          node.removeAttribute("data-zavod-file-href");
         } else if (isSafeExternalUrl(href)) {
           node.setAttribute("target", "_blank");
           node.setAttribute("rel", "noopener noreferrer");
+          node.removeAttribute("data-zavod-file-href");
         } else {
           node.removeAttribute("target");
           node.removeAttribute("rel");
+          const classified = classifyMarkdownHref(href);
+          if (classified.kind === "file") {
+            node.setAttribute("data-zavod-file-href", classified.rawHref);
+          } else {
+            node.removeAttribute("data-zavod-file-href");
+          }
         }
       }
     });
@@ -101,6 +407,7 @@ function getPurifier(): DOMPurifyInstance | null {
 
 const SANITIZE_CONFIG: DOMPurifyConfig = {
   USE_PROFILES: { html: true },
+  ADD_ATTR: ["data-zavod-file-href"],
   FORBID_TAGS: ["style", "iframe", "object", "embed", "form", "script"],
   FORBID_ATTR: ["style"],
 };
@@ -108,6 +415,7 @@ const SANITIZE_CONFIG: DOMPurifyConfig = {
 /**
  * Renders GFM Markdown into sanitized HTML safe for injection into the DOM.
  * External http(s) links always open in a new tab with rel="noopener noreferrer".
+ * Safe workspace file links are marked with `data-zavod-file-href`.
  */
 export function renderMarkdown(source: string): string {
   if (!source) return "";

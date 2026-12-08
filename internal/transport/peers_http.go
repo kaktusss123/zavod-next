@@ -24,6 +24,7 @@ type peerLocalNodeView struct {
 }
 
 type inboundPeerView struct {
+	BindingID  string     `json:"bindingId,omitempty"`
 	PeerID     string     `json:"peerId"`
 	Name       string     `json:"name"`
 	Online     bool       `json:"online"`
@@ -46,6 +47,7 @@ type peerHandlers struct {
 	engine       domain.EngineService
 	authSvc      *auth.Service
 	hasAuthStore bool
+	intake       domain.PeerIntakeStore
 	hub          *peer.Hub
 	outbound     atomic.Pointer[peer.OutboundManager]
 }
@@ -106,6 +108,7 @@ func (h *peerHandlers) HandleListPeers(w http.ResponseWriter, r *http.Request) {
 				lastSeen = &t
 			}
 			inbound = append(inbound, inboundPeerView{
+				BindingID:  domain.PeerBindingID(p.CredentialHash),
 				PeerID:     p.PeerID,
 				Name:       name,
 				Online:     online,

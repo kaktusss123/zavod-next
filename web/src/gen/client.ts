@@ -21,6 +21,9 @@ export type FileContent = Schemas["FileContent"];
 
 export type StreamEvent = Schemas["StreamEvent"];
 export type StreamEventPayload = Schemas["StreamEventPayload"];
+export type ExecutionSettings = Schemas["ExecutionSettings"];
+export type RuntimeSettings = Schemas["RuntimeSettings"];
+export type RuntimeSettingsScope = Schemas["RuntimeSettingsScope"];
 export type MessageEventPayload = Schemas["MessageEventPayload"];
 export type ThinkingEventPayload = Schemas["ThinkingEventPayload"];
 export type ToolCallEventPayload = Schemas["ToolCallEventPayload"];
@@ -31,6 +34,7 @@ export type QueueEventPayload = Schemas["QueueEventPayload"];
 export type SessionEventPayload = Schemas["SessionEventPayload"];
 
 export type NodeCursor = Schemas["NodeCursor"];
+export type ResumeQueueGuardedRequest = Schemas["ResumeQueueGuardedRequest"];
 export type SessionSnapshotState = Schemas["SessionSnapshotState"];
 export type ResyncReason = Schemas["ResyncReason"];
 export type WSClientFrame = Schemas["WSClientFrame"];

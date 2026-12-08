@@ -11,8 +11,11 @@ import type {
 } from "../../gen/client.js";
 import { createApiClient } from "../../gen/client.js";
 import { ApiError, createZavodApi, type ZavodApi } from "../../lib/api.js";
+import { CommandIntake } from "../../lib/commandIntake.svelte.js";
+import { getAcceptedAttachments } from "../../lib/sessionUploads.js";
 import { createAppStores } from "../app.svelte.js";
 import { ComposerStore } from "../composer.svelte.js";
+import { DialogStore } from "../dialogs.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
 
@@ -89,19 +92,37 @@ function createFakeTransport() {
   };
 }
 
+function createTestIntake(
+  nodeId = "work-mac",
+  nodeEpoch = "e1",
+): CommandIntake {
+  return new CommandIntake(
+    (id) =>
+      id === nodeId
+        ? { nodeId, name: nodeId, role: "hub", state: "online", nodeEpoch, capabilities: [] }
+        : undefined,
+    undefined,
+    (id) => id === nodeId,
+  );
+}
+
 function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
   const unimplemented = async () => {
     throw new Error("Unexpected API call");
   };
   return {
     listNodes: unimplemented,
+    listKnownProjects: unimplemented,
+    getSessionUpload: unimplemented,
+    putSessionUpload: unimplemented,
     createSession: unimplemented,
     patchSession: unimplemented,
     deleteSession: unimplemented,
     submitInput: unimplemented,
-    updateQueuedMessage: unimplemented,
-    deleteQueuedMessage: unimplemented,
-    resumeQueue: unimplemented,
+    steerSession: unimplemented,
+    updateQueuedMessageVersion: unimplemented,
+    deleteQueuedMessageVersion: unimplemented,
+    resumeQueueGuarded: unimplemented,
     stopSession: unimplemented,
     restartSession: unimplemented,
     respondDialog: unimplemented,
@@ -110,7 +131,6 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
     inspectWorkspace: unimplemented,
     getLocalDiff: unimplemented,
     readSessionFile: unimplemented,
-    uploadSessionFile: unimplemented,
     listPeers: unimplemented,
     createPeerInvite: unimplemented,
     connectPeer: unimplemented,
@@ -124,22 +144,40 @@ describe("Session HTTP responses during navigation", () => {
     "keeps the active view and input target when a PATCH finishes (reopened A: %s)",
     async (reopenA) => {
       let finishPatch!: (response: Response) => void;
+      let patchCommandId = "cmd-patch";
       const patchResponse = new Promise<Response>((resolve) => {
         finishPatch = resolve;
       });
-      const fetch = vi.fn(async (request: Request): Promise<Response> => {
-        if (request.method === "PATCH") return patchResponse;
+      const envelopes: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        envelopes.push({ url, body });
+        const commandId = url.split("/").pop() ?? "cmd";
+        if (body.operation === "patch_session") {
+          patchCommandId = commandId;
+          return patchResponse;
+        }
         return Response.json({
-          commandId: request.headers.get("Idempotency-Key"),
-          mode: "send",
-          accepted: true,
+          nodeId: "work-mac",
+          nodeEpoch: "e1",
+          commandId,
+          sessionId: String(body.sessionId ?? ""),
+          operation: "submit_input",
+          state: "applied",
           replayed: false,
+          deliveryAttemptId: "att-1",
           deliveryState: "delivered",
-          seq: 30,
         });
       });
+      const intake = createTestIntake();
       const app = createAppStores({
-        api: createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+        api: createZavodApi(
+          createApiClient({ baseUrl: "https://hub.example", fetch: fetch as unknown as typeof globalThis.fetch }),
+          "https://hub.example",
+          fetch as unknown as typeof globalThis.fetch,
+          intake,
+        ),
       });
       const { session, composer } = app;
       const nodeId = "work-mac";
@@ -161,7 +199,17 @@ describe("Session HTTP responses during navigation", () => {
         if (reopenA) {
           open("sess-A", "Newer A", 25);
         }
-        finishPatch(Response.json(makeSession("sess-A", "Delayed A")));
+        finishPatch(
+          Response.json({
+            nodeId: "work-mac",
+            nodeEpoch: "e1",
+            commandId: patchCommandId,
+            sessionId: "sess-A",
+            operation: "patch_session",
+            state: "applied",
+            replayed: false,
+          }),
+        );
         await patch;
 
         if (reopenA) {
@@ -174,13 +222,17 @@ describe("Session HTTP responses during navigation", () => {
         expect(session.session).not.toBeNull();
         await composer.submitInput(session.activeNodeId!, session.session!.id);
 
-        const [patchRequest, inputRequest] = fetch.mock.calls.map(([request]) => request);
-        expect(patchRequest.method).toBe("PATCH");
-        expect(new URL(patchRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-A");
-        expect(await patchRequest.json()).toEqual({ title: "Delayed A" });
-        expect(inputRequest.method).toBe("POST");
-        expect(new URL(inputRequest.url).pathname).toBe("/api/nodes/work-mac/sessions/sess-B/input");
-        expect(await inputRequest.json()).toEqual({ mode: "send", text: "Send from B" });
+        expect(envelopes).toHaveLength(2);
+        expect(envelopes[0].body).toEqual({
+          operation: "patch_session",
+          sessionId: "sess-A",
+          body: { title: "Delayed A" },
+        });
+        expect(envelopes[1].body).toEqual({
+          operation: "submit_input",
+          sessionId: "sess-B",
+          body: { mode: "send", text: "Send from B" },
+        });
         expect(session.session?.title).toBe("Current B");
         expect(composer.getDraft(nodeId, "sess-A").text).toBe("Keep draft A");
         expect(composer.getDraft(nodeId, "sess-B").text).toBe("");
@@ -234,14 +286,14 @@ describe("Session HTTP responses during navigation", () => {
     expect(session.activeNodeId).toBeNull();
     expect(deleteSession).toHaveBeenLastCalledWith("node-B", "shared-id");
   });
-  it.each([null, "Restart timed out"])(
+  it.each([null, "Restart rejected"])(
     "settles the restart after selecting the current session again (error: %s)",
     async (error) => {
       let finishRestart!: () => void;
       const restartSession = vi.fn<ZavodApi["restartSession"]>()
         .mockImplementationOnce(() => new Promise((resolve, reject) => {
           finishRestart = () => {
-            if (error) reject(new Error(error));
+            if (error) reject(new ApiError(400, "bad_request", error));
             else resolve({ ok: true });
           };
         }))
@@ -266,13 +318,11 @@ describe("Session HTTP responses during navigation", () => {
   );
 
   it.each([
-    ["node-B", "shared-id", false],
-    ["node-A", "sess-B", false],
-    ["node-A", "shared-id", true],
-  ])("isolates a stale restart from the next attempt in %s/%s (reopened: %s)", async (
+    ["node-B", "shared-id"],
+    ["node-A", "sess-B"],
+  ])("isolates a stale restart from another session address %s/%s", async (
     nextNodeId,
     nextSessionId,
-    reopen,
   ) => {
     let rejectOldRestart!: (error: Error) => void;
     let finishNewRestart!: (response: Schemas["AckResponse"]) => void;
@@ -290,7 +340,6 @@ describe("Session HTTP responses during navigation", () => {
     await session.restart();
     expect(restartSession).toHaveBeenCalledTimes(1);
 
-    if (reopen) session.open("node-A", "sess-B");
     session.open(nextNodeId, nextSessionId);
     const newRestart = session.restart();
     rejectOldRestart(new Error("old restart failed"));
@@ -305,6 +354,31 @@ describe("Session HTTP responses during navigation", () => {
       ["node-A", "shared-id"],
       [nextNodeId, nextSessionId],
     ]);
+  });
+
+  it("keeps in-flight restart addressed across A -> B -> A without starting a duplicate restart", async () => {
+    let finishRestart!: (response: Schemas["AckResponse"]) => void;
+    const restartSession = vi.fn<ZavodApi["restartSession"]>(
+      () => new Promise((resolve) => {
+        finishRestart = resolve;
+      }),
+    );
+    const session = new SessionStore(createFakeTransport(), createMockApi({ restartSession }));
+    session.open("node-A", "shared-id");
+    const pending = session.restart();
+    expect(session.restarting).toBe(true);
+
+    session.open("node-A", "sess-B");
+    expect(session.restarting).toBe(false);
+
+    session.open("node-A", "shared-id");
+    expect(session.restarting).toBe(true);
+    await session.restart();
+    expect(restartSession).toHaveBeenCalledTimes(1);
+
+    finishRestart({ ok: true });
+    await pending;
+    expect(session.restarting).toBe(false);
   });
 
 });
@@ -559,6 +633,115 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
   });
 
+  it("tracks per-node summary reconciliation independently across reconnect, voluntary subscribe, REST catalog, deltas, tunnel drop, and epoch change", async () => {
+    const transport = createFakeTransport();
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({
+      localNodeId: "mac",
+      nodes: [
+        { nodeId: "mac", name: "Mac", role: "local", state: "online", nodeEpoch: "mac-e1", capabilities: [] },
+        { nodeId: "vm", name: "VM", role: "node", state: "online", nodeEpoch: "vm-e1", capabilities: [] },
+      ],
+    });
+    const shell = new ShellStore(transport, createMockApi({ listNodes }));
+
+    // Initial REST catalog does not mark nodes as reconciled
+    await shell.loadNodes();
+    expect(shell.isNodeSummarySynced("mac")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    // Snapshots reconcile each node independently
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "mac",
+      nodeEpoch: "mac-e1",
+      seq: 10,
+      items: [makeSessionSummary("mac", "mac-1", "Mac Task")],
+    });
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 20,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Voluntary subscribe() on a live socket does NOT reset synced nodes
+    expect(shell.subscribe()).toBe(true);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // New WS connection resets sync flags while keeping cached items & cursors
+    shell.handleConnectionOpen();
+    expect(shell.isNodeSummarySynced("mac")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.sessionsByNode["vm"]).toHaveLength(1);
+    expect(shell.shellCursor["vm"]).toEqual({ nodeEpoch: "vm-e1", seq: 20 });
+
+    // Local snapshot reconciles only mac; REST catalog, node.status online, and stray delta do not reconcile vm
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "mac",
+      nodeEpoch: "mac-e1",
+      seq: 11,
+      items: [makeSessionSummary("mac", "mac-1", "Mac Task")],
+    });
+    await shell.loadNodes();
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "vm",
+      state: "online",
+      nodeEpoch: "vm-e1",
+    });
+    shell.handleFrame({
+      type: "shell.delta",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 21,
+      upserts: [makeSessionSummary("vm", "vm-2", "Stray Delta Task")],
+      removedIds: [],
+    });
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.sessionsByNode["vm"].map((s) => s.id)).toEqual(["vm-1"]);
+    expect(shell.shellCursor["vm"].seq).toBe(20);
+
+    // VM snapshot restores vm
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 22,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task Fresh")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Tunnel drop + node.status online before snapshot invalidates ONLY vm
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "offline", nodeEpoch: "vm-e1" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e1" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "vm",
+      nodeEpoch: "vm-e1",
+      seq: 23,
+      items: [makeSessionSummary("vm", "vm-1", "VM Task Recovered")],
+    });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+
+    // Epoch change on online node invalidates ONLY that node until new epoch snapshot
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e2" });
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("mac")).toBe(true);
+  });
+
   it("session.resync_required(reason='node_reconnected') resubscribes active session automatically without reload", () => {
     const transport = createFakeTransport();
     let seqId = 0;
@@ -716,6 +899,160 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       { type: "session.history_ack", subId: secondId, index: 0 },
     ]);
   });
+
+  it("clears stale events, dialogs and streams immediately on seq_gap or a baseSeq=0 baseline", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const composer = new ComposerStore(createZavodApi());
+    const nodeId = "work-mac";
+    const createdAt = "2026-01-01T00:00:00Z";
+    const makeEv = (sessionId: string, seq: number, text: string): StreamEvent => ({
+      seq,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      createdAt,
+      payload: { kind: "message", role: "assistant", text },
+    });
+    const makeDlg = (sessionId: string, requestId: string) => ({
+      requestId,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      kind: "confirm",
+      schemaJson: {},
+      payloadJson: { command: "secret-cmd", availableDecisions: ["accept"] },
+      state: "pending" as const,
+      createdAt,
+    });
+
+    // Seed neighbor session cursor to verify isolation.
+    const neighborSub = session.open(nodeId, "sess-neighbor");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: neighborSub,
+      nodeId,
+      sessionId: "sess-neighbor",
+      nodeEpoch: "epoch-1",
+      seq: 7,
+      state: makeSnapshotState("sess-neighbor", [makeEv("sess-neighbor", 7, "neighbor")]),
+    });
+
+    // Open target session with events, a pending dialog, and a local composer draft.
+    const sub1 = session.open(nodeId, "sess-target");
+    composer.setDraftText(nodeId, "sess-target", "Keep my unsent draft");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      state: {
+        ...makeSnapshotState("sess-target", [makeEv("sess-target", 10, "before-mark")]),
+        dialogs: [makeDlg("sess-target", "dlg-1")],
+        streams: [
+          makeRootStream("sess-target"),
+          { ...makeRootStream("sess-target"), id: "child", role: "subagent", title: "stale child title" },
+        ],
+      },
+    });
+
+    // Normal backpressure keeps existing events/dialogs and reuses cursor.
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "backpressure",
+    });
+    expect(session.events).toHaveLength(1);
+    expect(session.dialogs).toHaveLength(1);
+    expect(session.streams).toHaveLength(2);
+    expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 10 });
+    const subAfterBackpressure = session.activeSubId!;
+
+    // seq_gap clears stale events, dialogs, and cursor immediately even if the next snapshot fails or lags.
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: subAfterBackpressure,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "seq_gap",
+    });
+    expect(session.resyncing).toBe(true);
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+    expect(session.streams).toEqual([]);
+    expect(session.getCursor(nodeId, "sess-target")).toBeUndefined();
+    expect(composer.getDraft(nodeId, "sess-target").text).toBe("Keep my unsent draft");
+    expect(session.getCursor(nodeId, "sess-neighbor")).toEqual({ nodeEpoch: "epoch-1", seq: 7 });
+
+    // Subscription error before replacement snapshot leaves stale events/dialogs cleared.
+    const subAfterGap = session.activeSubId!;
+    session.handleFrame({
+      type: "session.subscription_error",
+      subId: subAfterGap,
+      nodeId,
+      sessionId: "sess-target",
+      code: "internal_error",
+    });
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+
+    // Fresh snapshot restores state, then a forced baseSeq=0 history baseline after a prior cursor also clears immediately before done.
+    const subAfterRetry = session.resubscribe(true)!;
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subAfterRetry,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      seq: 20,
+      state: {
+        ...makeSnapshotState("sess-target", [makeEv("sess-target", 20, "stale-before-baseline")]),
+        dialogs: [makeDlg("sess-target", "dlg-2")],
+      },
+    });
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: subAfterRetry,
+      nodeId,
+      sessionId: "sess-target",
+      reason: "node_reconnected",
+    });
+    const subBaseline = session.activeSubId!;
+    session.handleFrame({
+      type: "session.history",
+      subId: subBaseline,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 25,
+      index: 0,
+      done: false,
+      session: makeSession("sess-target"),
+    });
+    expect(session.events).toEqual([]);
+    expect(session.dialogs).toEqual([]);
+    expect(session.getCursor(nodeId, "sess-target")).toBeUndefined();
+    expect(composer.getDraft(nodeId, "sess-target").text).toBe("Keep my unsent draft");
+
+    session.handleFrame({
+      type: "session.history",
+      subId: subBaseline,
+      nodeId,
+      sessionId: "sess-target",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 25,
+      index: 1,
+      done: true,
+      events: [makeEv("sess-target", 25, "redacted-fresh")],
+    });
+    expect(session.events.map((e) => e.seq)).toEqual([25]);
+    expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 25 });
+  });
 });
 
 describe("ComposerStore idempotency & dialog addressing", () => {
@@ -740,7 +1077,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
           accepted: true,
           replayed: true,
           deliveryState: "delivered",
-          seq: 12,
         };
       },
     );
@@ -810,50 +1146,48 @@ describe("ComposerStore idempotency & dialog addressing", () => {
           accepted: true,
           replayed: true,
           deliveryState: "delivered",
-          seq: 25,
         };
       },
     );
 
     let generatedCount = 0;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_nodeId, _sessionId, attachmentId, file) => ({
+        id: attachmentId,
+        name: file.name,
+        relativePath: `uploads/${file.name}`,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        createdAt: "2026-01-01T00:00:00Z",
+      }),
+    );
     const composer = new ComposerStore(
-      createMockApi({ submitInput: submitInputMock }),
+      createMockApi({ submitInput: submitInputMock, putSessionUpload }),
       () => `01960000-0000-7000-8000-00000000000${++generatedCount}`,
     );
 
-    const attOriginal = {
-      id: "att-1",
-      name: "plan.md",
-      relativePath: "uploads/plan.md",
-      mimeType: "text/markdown",
-      sizeBytes: 120,
-      createdAt: "2026-01-01T00:00:00Z",
-    };
-    const attEdited = {
-      id: "att-2",
-      name: "other.txt",
-      relativePath: "uploads/other.txt",
-      mimeType: "text/plain",
-      sizeBytes: 42,
-      createdAt: "2026-01-01T00:00:01Z",
-    };
+    const fileOriginal = new File(["plan"], "plan.md", { type: "text/markdown" });
+    const fileEdited = new File(["other"], "other.txt", { type: "text/plain" });
 
     composer.setDraftText("work-mac", "sess-1", "Original prompt");
-    composer.setDraftMode("work-mac", "sess-1", "send");
-    composer.addAttachment("work-mac", "sess-1", attOriginal);
+    await composer.uploadFiles("work-mac", "sess-1", [fileOriginal]);
+    const attOriginal = getAcceptedAttachments(
+      composer.getDraft("work-mac", "sess-1").uploads,
+    )[0];
 
-    const firstResult = await composer.submitInput("work-mac", "sess-1");
+    const firstResult = await composer.submitInput("work-mac", "sess-1", "send");
     expect(firstResult).toBeNull();
 
-    // User edits text, changes mode (send -> queue), and swaps attachments before clicking Retry (same ID)
+    // User edits text and swaps attachments before clicking Retry (same ID)
     composer.setDraftText("work-mac", "sess-1", "Edited follow-up prompt");
-    composer.setDraftMode("work-mac", "sess-1", "queue");
-    composer.removeAttachment("work-mac", "sess-1", "att-1");
-    composer.addAttachment("work-mac", "sess-1", attEdited);
+    composer.removeUpload("work-mac", "sess-1", attOriginal.id);
+    await composer.uploadFiles("work-mac", "sess-1", [fileEdited]);
 
     const pendingBeforeRetry = composer.getDraft("work-mac", "sess-1").pendingSubmission;
-    expect(pendingBeforeRetry).toEqual({
-      commandId: "01960000-0000-7000-8000-000000000001",
+    expect(pendingBeforeRetry).toMatchObject({
+      commandId: "01960000-0000-7000-8000-000000000002",
+      nodeId: "work-mac",
+      sessionId: "sess-1",
       mode: "send",
       text: "Original prompt",
       attachments: [attOriginal],
@@ -861,19 +1195,19 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     const retryResult = await composer.retryInput("work-mac", "sess-1");
     expect(retryResult).not.toBeNull();
-    expect(generatedCount).toBe(1);
+    expect(generatedCount).toBe(3);
     expect(sentCalls).toEqual([
       {
-        commandId: "01960000-0000-7000-8000-000000000001",
+        commandId: "01960000-0000-7000-8000-000000000002",
         mode: "send",
         text: "Original prompt",
-        attachmentIds: ["att-1"],
+        attachmentIds: [attOriginal.id],
       },
       {
-        commandId: "01960000-0000-7000-8000-000000000001",
+        commandId: "01960000-0000-7000-8000-000000000002",
         mode: "send",
         text: "Original prompt",
-        attachmentIds: ["att-1"],
+        attachmentIds: [attOriginal.id],
       },
     ]);
 
@@ -882,8 +1216,9 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(afterRetry.pendingSubmission).toBeNull();
     expect(afterRetry.outcomeUncertain).toBe(false);
     expect(afterRetry.text).toBe("Edited follow-up prompt");
-    expect(afterRetry.mode).toBe("queue");
-    expect(afterRetry.attachments.map((a) => a.id)).toEqual(["att-2"]);
+    expect(getAcceptedAttachments(afterRetry.uploads).map((a) => a.id)).toEqual([
+      "01960000-0000-7000-8000-000000000003",
+    ]);
   });
 
   it("holds an edited draft until A is confirmed and keeps each uncertain command ID", async () => {
@@ -899,7 +1234,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
         }
         return {
           commandId, mode: body.mode, accepted: true, replayed: true,
-          deliveryState: "delivered", seq: 42,
+          deliveryState: "delivered",
         };
       },
     );
@@ -915,8 +1250,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
 
     composer.setDraftText("work-mac", "sess-3", "Draft B");
-    composer.setDraftMode("work-mac", "sess-3", "queue");
-    expect(await composer.submitInput("work-mac", "sess-3")).toBeNull();
+    expect(await composer.submitInput("work-mac", "sess-3", "queue")).toBeNull();
     expect(calls).toHaveLength(1);
     expect(generatedCount).toBe(1);
 
@@ -926,10 +1260,9 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draft().pendingSubmission?.commandId).toBe("cmd-1");
     expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-1");
     expect(draft().text).toBe("Draft B");
-    expect(draft().mode).toBe("queue");
     expect(draft().pendingSubmission).toBeNull();
 
-    await composer.submitInput("work-mac", "sess-3");
+    await composer.submitInput("work-mac", "sess-3", "queue");
     expect(draft().pendingSubmission?.commandId).toBe("cmd-2");
     expect((await composer.retryInput("work-mac", "sess-3"))?.commandId).toBe("cmd-2");
     expect(calls).toEqual([
@@ -946,7 +1279,7 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       .mockRejectedValueOnce(new Error("socket hang up"))
       .mockResolvedValueOnce({
         commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
-        deliveryState: "delivered", seq: 30,
+        deliveryState: "delivered",
       });
     let count = 0;
     const composer = new ComposerStore(
@@ -968,18 +1301,31 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
   it("shows the server's request limit and accepts the corrected draft", async () => {
     const message = "payload too large: message and attachments exceed the Codex request size limit; shorten the message or remove attachments";
-    const fetch = vi.fn<(request: Request) => Promise<Response>>()
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(Response.json(
         { code: "payload_too_large", message },
         { status: 413 },
       ))
       .mockResolvedValueOnce(Response.json({
-        commandId: "cmd-2", mode: "send", accepted: true, replayed: false,
-        deliveryState: "delivered", seq: 42,
+        nodeId: "work-mac",
+        nodeEpoch: "e1",
+        commandId: "cmd-2",
+        sessionId: "sess-1",
+        operation: "submit_input",
+        state: "applied",
+        replayed: false,
+        deliveryAttemptId: "att-2",
+        deliveryState: "delivered",
       }));
     let count = 0;
+    const intake = createTestIntake();
     const composer = new ComposerStore(
-      createZavodApi(createApiClient({ baseUrl: "https://hub.example", fetch })),
+      createZavodApi(
+        createApiClient({ baseUrl: "https://hub.example", fetch: fetch as unknown as typeof globalThis.fetch }),
+        "https://hub.example",
+        fetch as unknown as typeof globalThis.fetch,
+        intake,
+      ),
       () => `cmd-${++count}`,
     );
 
@@ -995,9 +1341,13 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     composer.setDraftText("work-mac", "sess-1", "Shorter draft");
     expect((await composer.submitInput("work-mac", "sess-1"))?.commandId).toBe("cmd-2");
-    const correctedRequest = fetch.mock.calls[1][0];
-    expect(correctedRequest.headers.get("Idempotency-Key")).toBe("cmd-2");
-    expect(await correctedRequest.json()).toEqual({ mode: "send", text: "Shorter draft" });
+    const [correctedUrl, correctedInit] = fetch.mock.calls[1];
+    expect(String(correctedUrl)).toContain("/api/nodes/work-mac/commands/e1/cmd-2");
+    expect(JSON.parse(String(correctedInit?.body))).toEqual({
+      operation: "submit_input",
+      sessionId: "sess-1",
+      body: { mode: "send", text: "Shorter draft" },
+    });
     expect(composer.getDraft("work-mac", "sess-1").error).toBeNull();
   });
 
@@ -1008,7 +1358,6 @@ describe("ComposerStore idempotency & dialog addressing", () => {
         mode: body.mode,
         accepted: true,
         replayed: false,
-        seq: 15,
       }),
     );
     const composer = new ComposerStore(createMockApi({ submitInput }));
@@ -1025,25 +1374,263 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     const cleared = composer.getDraft("work-mac", "sess-1");
     expect(cleared.text).toBe("");
-    expect(cleared.mode).toBe("send");
+    expect(cleared.pendingSubmission).toBeNull();
   });
 
   it("preserves the server's image size limit on upload", async () => {
     const message = "payload too large: image attachments are limited to 3000000 bytes";
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json(
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(
       { code: "payload_too_large", message },
       { status: 413 },
-    ))));
-    try {
-      const composer = new ComposerStore(createZavodApi());
-      const file = new File(["image"], "example.png", { type: "image/png" });
-      await expect(composer.uploadAttachment("work-mac", "sess-1", file)).rejects.toMatchObject({
-        status: 413, code: "payload_too_large", message,
+    )));
+    const intake = createTestIntake();
+    const composer = new ComposerStore(
+      createZavodApi(undefined, "", fetchMock as unknown as typeof globalThis.fetch, intake),
+    );
+    const file = new File(["image"], "example.png", { type: "image/png" });
+    await composer.uploadFiles("work-mac", "sess-1", [file]);
+    const draft = composer.getDraft("work-mac", "sess-1");
+    expect(draft.uploads).toHaveLength(1);
+    expect(draft.uploads[0]).toMatchObject({
+      status: "failed",
+      ref: null,
+    });
+    expect(draft.uploads[0].error).toContain("Файл превышает допустимый размер");
+    expect(draft.uploads[0].error).toContain(message);
+    expect(getAcceptedAttachments(draft.uploads)).toEqual([]);
+  });
+
+  it("preserves draft across guarded steer rejection, late edits, address switch, and uncertain retry", async () => {
+    type SubmitRes = Awaited<ReturnType<ZavodApi["steerSession"]>>;
+    let resolveLate!: (res: SubmitRes) => void;
+    const calls: Array<{
+      sessionId: string;
+      commandId: string;
+      expectedTurnId: string;
+      text: string;
+    }> = [];
+    const steerSession = vi
+      .fn<ZavodApi["steerSession"]>()
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
+        throw new ApiError(409, "conflict", "Steer rejected");
+      })
+      .mockImplementationOnce(
+        (_n, s, commandId, body) =>
+          new Promise<SubmitRes>((resolve) => {
+            calls.push({
+              sessionId: s,
+              commandId,
+              expectedTurnId: body.expectedTurnId,
+              text: body.text ?? "",
+            });
+            resolveLate = resolve;
+          }),
+      )
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
+        throw new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped");
+      })
+      .mockImplementationOnce(async (_n, s, commandId, body) => {
+        calls.push({
+          sessionId: s,
+          commandId,
+          expectedTurnId: body.expectedTurnId,
+          text: body.text ?? "",
+        });
+        return {
+          commandId,
+          mode: "steer",
+          accepted: true,
+          replayed: true,
+          deliveryState: "delivered",
+        };
       });
-      expect(composer.getDraft("work-mac", "sess-1").attachments).toEqual([]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, id, file) => ({
+        id,
+        name: file.name,
+        relativePath: `uploads/${file.name}`,
+        mimeType: file.type || "text/plain",
+        sizeBytes: file.size,
+        createdAt: "2026-01-01T00:00:00Z",
+      }),
+    );
+    let seq = 0;
+    const composer = new ComposerStore(
+      createMockApi({ steerSession, putSessionUpload }),
+      () => `cmd-${++seq}`,
+    );
+
+    // 1. Server rejection on guarded steer keeps draft intact
+    composer.setDraftText("work-mac", "sess-A", "First steer");
+    expect(
+      await composer.submitInput("work-mac", "sess-A", "steer", {
+        expectedTurnId: "turn-1",
+      }),
+    ).toBeNull();
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      text: "First steer",
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+
+    // 2. Late success on guarded steer preserves edits, new uploads, and other session drafts
+    composer.setDraftText("work-mac", "sess-B", "Other session draft");
+    const lateSubmit = composer.submitInput("work-mac", "sess-A", "steer", {
+      expectedTurnId: "turn-1",
+    });
+    composer.setDraftText("work-mac", "sess-A", "Next message");
+    await composer.uploadFiles(
+      "work-mac",
+      "sess-A",
+      [new File(["x"], "f.txt", { type: "text/plain" })],
+    );
+    resolveLate({
+      commandId: "cmd-2",
+      mode: "steer",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await lateSubmit;
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      text: "Next message",
+      pendingSubmission: null,
+    });
+    expect(composer.getDraft("work-mac", "sess-A").uploads).toHaveLength(1);
+    expect(composer.getDraft("work-mac", "sess-B").text).toBe("Other session draft");
+
+    // 3. Uncertain guarded steer blocks queue submit and retries with original mode, turnId & ID
+    expect(
+      await composer.submitInput("work-mac", "sess-A", "steer", {
+        expectedTurnId: "turn-2",
+      }),
+    ).toBeNull();
+    const uncertain = composer.getDraft("work-mac", "sess-A");
+    expect(uncertain.outcomeUncertain).toBe(true);
+    expect(uncertain.pendingSubmission).toMatchObject({
+      commandId: "cmd-4",
+      mode: "steer",
+      expectedTurnId: "turn-2",
+      text: "Next message",
+    });
+    expect(await composer.submitInput("work-mac", "sess-A", "queue")).toBeNull();
+    expect(calls).toHaveLength(3);
+
+    const retried = await composer.retryInput("work-mac", "sess-A");
+    expect(retried).toMatchObject({ commandId: "cmd-4", mode: "steer", replayed: true });
+    expect(composer.getDraft("work-mac", "sess-A")).toMatchObject({
+      text: "",
+      uploads: [],
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+    expect(calls[3]).toEqual({
+      sessionId: "sess-A",
+      commandId: "cmd-4",
+      expectedTurnId: "turn-2",
+      text: "Next message",
+    });
+  });
+
+  it("drops late upload and submit responses after session deletion and preserves new uploads on late submit confirmation", async () => {
+    let resolveSubmit!: (res: Awaited<ReturnType<ZavodApi["submitInput"]>>) => void;
+    let rejectUpload!: (err: unknown) => void;
+    let resolveNewUpload!: (res: Schemas["AttachmentRef"]) => void;
+
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectUpload = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewUpload = resolve;
+          }),
+      );
+
+    let seq = 0;
+    const composer = new ComposerStore(
+      createMockApi({ submitInput, putSessionUpload }),
+      () => `id-${++seq}`,
+    );
+
+    composer.setDraftText("work-mac", "sess-del", "About to be deleted");
+    composer.setDraftText("work-mac", "sess-keep", "Keep me");
+    const pendingSubmit = composer.submitInput("work-mac", "sess-del");
+    const pendingUpload = composer.uploadFiles(
+      "work-mac",
+      "sess-del",
+      [new File(["x"], "late.txt", { type: "text/plain" })],
+    );
+
+    composer.clearSessions("work-mac", ["sess-del"]);
+    resolveSubmit({
+      commandId: "id-1",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    rejectUpload(new ApiError(502, "peer_outcome_uncertain", "Tunnel dropped"));
+    await Promise.all([pendingSubmit, pendingUpload]);
+
+    expect("work-mac\u0000sess-del" in composer.sessionDrafts).toBe(false);
+    expect(composer.getDraft("work-mac", "sess-keep").text).toBe("Keep me");
+
+    // Late confirmation of an earlier submit must not wipe a newly started upload
+    const submitKeep = composer.submitInput("work-mac", "sess-keep");
+    const uploadKeep = composer.uploadFiles(
+      "work-mac",
+      "sess-keep",
+      [new File(["new"], "next.txt", { type: "text/plain" })],
+    );
+    resolveSubmit({
+      commandId: "id-3",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    await submitKeep;
+
+    expect(composer.getDraft("work-mac", "sess-keep").uploads).toHaveLength(1);
+    expect(composer.getDraft("work-mac", "sess-keep").uploads[0].status).toBe("uploading");
+
+    const uploadId = composer.getDraft("work-mac", "sess-keep").uploads[0].localId;
+    resolveNewUpload({
+      id: uploadId,
+      name: "next.txt",
+      relativePath: "uploads/next.txt",
+      mimeType: "text/plain",
+      sizeBytes: 3,
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    await uploadKeep;
+    expect(getAcceptedAttachments(composer.getDraft("work-mac", "sess-keep").uploads)).toHaveLength(
+      1,
+    );
   });
 
   it("answering dialog requestId-A does NOT touch simultaneously open requestId-B", async () => {
@@ -1059,23 +1646,25 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       },
     );
 
-    const composer = new ComposerStore(
+    const dialogs = new DialogStore(
       createMockApi({ respondDialog: respondDialogMock }),
     );
 
     // Populate drafts for two simultaneous dialogs on the same session
-    composer.setDialogAnswer("work-mac", "sess-1", "requestId-A", {
-      approved: true,
-    });
-    composer.setDialogAnswer("work-mac", "sess-1", "requestId-B", {
-      value: "keep-my-draft-B",
-    });
+    dialogs.setRawDraft("work-mac", "sess-1", "requestId-A", '{"approved":true}');
+    dialogs.setRawDraft(
+      "work-mac",
+      "sess-1",
+      "requestId-B",
+      '{"value":"keep-my-draft-B"}',
+    );
 
     // Submit only requestId-A
-    const resA = await composer.submitDialogAnswer(
+    const resA = await dialogs.submitDialogAnswer(
       "work-mac",
       "sess-1",
       "requestId-A",
+      { approved: true },
     );
 
     expect(resA?.requestId).toBe("requestId-A");
@@ -1083,52 +1672,24 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(respondDialogMock).toHaveBeenCalledTimes(1);
     expect(respondDialogMock.mock.calls[0][2]).toBe("requestId-A");
 
-    // Draft A is resolved; Draft B is completely untouched
-    const draftA = composer.getDialogDraft("work-mac", "sess-1", "requestId-A");
-    const draftB = composer.getDialogDraft("work-mac", "sess-1", "requestId-B");
-    expect(draftA.resolved).toBe(true);
-    expect(draftB.resolved).toBe(false);
-    expect(draftB.submitting).toBe(false);
-    expect(draftB.answer).toEqual({ value: "keep-my-draft-B" });
+    // Accepted dialog A stays tracked until authoritative WS reconciliation;
+    // its draft is cleared while dialog B stays completely untouched.
+    const opA = dialogs.getOperation("work-mac", "sess-1", "requestId-A");
+    expect(opA?.kind).toBe("accepted");
+    if (opA?.kind === "accepted") {
+      expect(opA.attempt.requestId).toBe("requestId-A");
+      expect(opA.attempt.commandId).toBe(resA?.commandId);
+      expect(opA.attempt.answer).toEqual({ approved: true });
+    }
+    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-A")).toEqual({});
+    expect(dialogs.getOperation("work-mac", "sess-1", "requestId-B")).toBeNull();
+    expect(dialogs.getEdit("work-mac", "sess-1", "requestId-B").rawText).toBe(
+      '{"value":"keep-my-draft-B"}',
+    );
   });
 });
 
 describe("Pilot session recovery", () => {
-  it("preserves the create target, body and key across uncertain and offline responses", async () => {
-    const created = { commandId: "create-1", created: false, session: makeSession("recovered") };
-    const createSession = vi.fn<ZavodApi["createSession"]>()
-      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost result"))
-      .mockRejectedValueOnce(new ApiError(503, "node_offline", "Node is offline"))
-      .mockResolvedValue(created);
-    const generateId = vi.fn(() => "create-1");
-    const composer = new ComposerStore(createMockApi({ createSession }), generateId);
-    const request = { harness: "codex", title: "Original", projectPaths: ["/original"] };
-    await expect(composer.createSession("office", request)).rejects.toMatchObject({
-      code: "peer_outcome_uncertain",
-    });
-
-    expect(composer.creationUncertain).toBe(true);
-    request.title = "Edited";
-    request.projectPaths[0] = "/replaced";
-    expect(composer.createSession("home", request)).toBeNull();
-
-    await expect(composer.retryCreateSession()).rejects.toMatchObject({ code: "node_offline" });
-    expect(composer.creationUncertain).toBe(true);
-    await expect(composer.retryCreateSession()).resolves.toEqual({
-      nodeId: "office",
-      sessionId: "recovered",
-    });
-    expect(composer.pendingCreationNodeId).toBeNull();
-    expect(generateId).toHaveBeenCalledTimes(1);
-    expect(createSession.mock.calls).toEqual(
-      Array.from({ length: 3 }, () => [
-        "office",
-        "create-1",
-        { harness: "codex", title: "Original", projectPaths: ["/original"] },
-      ]),
-    );
-  });
-
   it("finishes loading on an addressed failure and recovers on the original subscription", () => {
     const transport = createFakeTransport();
     const session = new SessionStore(transport);
@@ -1216,6 +1777,46 @@ describe("Pilot session recovery", () => {
     await reconnected;
     expect(shell.getNode("office")).toBeUndefined();
     expect(shell.shellCursor.office).toBeUndefined();
+  });
+
+  it("does not roll back live WS epoch or clear nodeSummarySynced when REST catalog returns a stale epoch", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    let remoteEpoch = "vm-e1";
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(async (): Promise<Catalog> => ({
+      localNodeId: "mac",
+      nodes: [
+        { nodeId: "mac", name: "Mac", role: "local", state: "online", nodeEpoch: "mac-e1", capabilities: [] },
+        { nodeId: "vm", name: "VM Renamed", role: "node", state: "online", nodeEpoch: remoteEpoch, supportsCommandIntake: true, capabilities: [] },
+      ],
+    }));
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "vm", nodeEpoch: "vm-e1", seq: 10, items: [] });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(true);
+
+    // WS reports a newer epoch while REST still returns stale vm-e1.
+    shell.handleFrame({ type: "node.status", nodeId: "vm", state: "online", nodeEpoch: "vm-e2" });
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(shell.getNode("vm")).toMatchObject({ name: "VM Renamed", state: "online", nodeEpoch: "vm-e2", supportsCommandIntake: true });
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(false);
+    expect(shell.isNodeSummarySynced("vm")).toBe(false);
+
+    // New epoch snapshot reconciles summary; another stale REST refresh must NOT clear nodeSummarySynced.
+    shell.handleFrame({ type: "shell.snapshot", nodeId: "vm", nodeEpoch: "vm-e2", seq: 1, items: [] });
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    await shell.loadNodes();
+    expect(shell.getNode("vm")?.nodeEpoch).toBe("vm-e2");
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(false);
+
+    // Once REST catches up to vm-e2, catalog confirmation succeeds without disturbing sync state.
+    remoteEpoch = "vm-e2";
+    await shell.loadNodes();
+    expect(shell.isNodeSummarySynced("vm")).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("vm")).toBe(true);
   });
 
   it("tracks workspaceRevision on terminal turns, terminal tool calls, and project mutations", () => {

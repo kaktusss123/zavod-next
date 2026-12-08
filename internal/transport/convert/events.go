@@ -3,6 +3,7 @@ package convert
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -36,6 +37,83 @@ func StreamEventToAPI(ev domain.StreamEvent) (api.StreamEvent, error) {
 	}, nil
 }
 
+func executionSettingsToAPI(s *domain.ExecutionSettings) *api.ExecutionSettings {
+	if s == nil || *s == (domain.ExecutionSettings{}) {
+		return nil
+	}
+	return &api.ExecutionSettings{
+		Harness:        strPtr(s.Harness),
+		ModelId:        strPtr(s.ModelID),
+		ThinkingLevel:  strPtr(s.ThinkingLevel),
+		PermissionMode: strPtr(s.PermissionMode),
+		Provider:       strPtr(s.Provider),
+	}
+}
+
+func runtimeSettingsToAPI(r *domain.RuntimeSettings) *api.RuntimeSettings {
+	if r == nil {
+		return nil
+	}
+	launch := executionSettingsToAPI(r.Launch)
+	sent := executionSettingsToAPI(r.Sent)
+	var observed *api.ExecutionSettings
+	var scope *api.RuntimeSettingsScope
+	if s := api.RuntimeSettingsScope(r.Scope); s.Valid() {
+		if obs := executionSettingsToAPI(r.Observed); obs != nil {
+			observed = obs
+			scope = &s
+		}
+	}
+	if launch == nil && sent == nil && observed == nil {
+		return nil
+	}
+	return &api.RuntimeSettings{
+		Launch:   launch,
+		Sent:     sent,
+		Observed: observed,
+		Scope:    scope,
+	}
+}
+
+func nonNegInt64Ptr(v *int64) *int64 {
+	if v == nil || *v < 0 {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func tokenUsageToAPI(in *domain.TokenUsage) *api.TokenUsage {
+	if in == nil {
+		return nil
+	}
+	out := api.TokenUsage{
+		InputTokens:      max(in.InputTokens, 0),
+		OutputTokens:     max(in.OutputTokens, 0),
+		CacheReadTokens:  nonNegInt64Ptr(in.CacheReadTokens),
+		CacheWriteTokens: nonNegInt64Ptr(in.CacheWriteTokens),
+		TotalTokens:      nonNegInt64Ptr(in.TotalTokens),
+	}
+	if in.CostUSD != nil && *in.CostUSD >= 0 && !math.IsNaN(*in.CostUSD) && !math.IsInf(*in.CostUSD, 0) {
+		c := *in.CostUSD
+		out.CostUsd = &c
+		if in.CostEstimated != nil {
+			est := *in.CostEstimated
+			out.CostEstimated = &est
+		}
+	}
+	if in.ContextUsed != nil && in.ContextLimit != nil && *in.ContextUsed >= 0 && *in.ContextLimit > 0 {
+		used := *in.ContextUsed
+		limit := *in.ContextLimit
+		out.ContextUsed = &used
+		out.ContextLimit = &limit
+	}
+	if scope := api.TokenUsageScope(in.UsageScope); scope.Valid() {
+		out.UsageScope = &scope
+	}
+	return &out
+}
+
 func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage) (api.StreamEventPayload, error) {
 	var out api.StreamEventPayload
 	switch kind {
@@ -49,16 +127,33 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.DeliveryState(p.DeliveryState)
 			delState = &v
 		}
+		var inputMode *api.InputMode
+		if p.InputMode != "" {
+			v := api.InputMode(p.InputMode)
+			inputMode = &v
+		}
+		var phase *api.MessagePhase
+		if ph := api.MessagePhase(p.Phase); ph.Valid() {
+			phase = &ph
+		}
 		// The payload already has its discriminator. Avoid parsing large
 		// message text again just to merge the same "kind" field into it.
 		encoded, err := json.Marshal(api.MessageEventPayload{
-			Kind:              api.MessageEventPayloadKindMessage,
-			Role:              api.MessageEventPayloadRole(p.Role),
-			Text:              p.Text,
-			Delta:             boolPtr(p.Delta),
-			Attachments:       AttachmentRefsToAPI(p.Attachments),
-			DeliveryAttemptId: strPtr(p.DeliveryAttemptID),
-			DeliveryState:     delState,
+			Kind:                api.MessageEventPayloadKindMessage,
+			Role:                api.MessageEventPayloadRole(p.Role),
+			Text:                p.Text,
+			MessageId:           strPtr(p.MessageID),
+			Phase:               phase,
+			Delta:               boolPtr(p.Delta),
+			Attachments:         AttachmentRefsToAPI(p.Attachments),
+			SecretFiles:         SecretFileRefsToAPI(p.SecretFiles),
+			DeliveryAttemptId:   strPtr(p.DeliveryAttemptID),
+			DeliveryState:       delState,
+			InputMode:           inputMode,
+			CommandId:           strPtr(p.CommandID),
+			QueueMessageId:      strPtr(p.QueueMessageID),
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
+			SavedSettings:       executionSettingsToAPI(p.SavedSettings),
 		})
 		if err != nil {
 			return out, err
@@ -89,12 +184,38 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.ToolCallCategory(p.Category)
 			cat = &v
 		}
+		var childOutcomes []api.ChildOutcome
+		if len(p.ChildOutcomes) > 0 {
+			childOutcomes = make([]api.ChildOutcome, 0, len(p.ChildOutcomes))
+			for _, co := range p.ChildOutcomes {
+				if co.ChildStreamID == "" {
+					continue
+				}
+				var st *api.StreamStatus
+				if s := api.StreamStatus(co.Status); s.Valid() {
+					st = &s
+				}
+				childOutcomes = append(childOutcomes, api.ChildOutcome{
+					ChildStreamId: co.ChildStreamID,
+					Status:        st,
+					Reason:        strPtr(co.Reason),
+					Message:       strPtr(co.Message),
+				})
+			}
+		}
+		var secretFile *api.SecretFileRef
+		if p.SecretFile != nil {
+			sf := SecretFileRefToAPI(*p.SecretFile)
+			secretFile = &sf
+		}
 		err := out.FromToolCallEventPayload(api.ToolCallEventPayload{
 			Kind:            api.ToolCallEventPayloadKindToolCall,
 			ToolCallId:      p.ToolCallID,
 			Name:            p.Name,
 			Category:        cat,
 			Status:          api.ToolCallStatus(p.Status),
+			StatusReason:    strPtr(p.StatusReason),
+			StartedAt:       p.StartedAt,
 			Cwd:             strPtr(p.Cwd),
 			ExitCode:        intToInt32Ptr(p.ExitCode),
 			LineCount:       intToInt32Ptr(p.LineCount),
@@ -104,6 +225,8 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			OutputTruncated: boolPtr(p.OutputTruncated),
 			Error:           strPtr(p.Error),
 			ChildStreamId:   strPtr(p.ChildStreamID),
+			ChildOutcomes:   childOutcomes,
+			SecretFile:      secretFile,
 		})
 		return out, err
 
@@ -117,30 +240,26 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			v := api.DeliveryState(p.DeliveryState)
 			delState = &v
 		}
-		var usage *api.TokenUsage
-		if p.Usage != nil {
-			u := api.TokenUsage{
-				InputTokens:  p.Usage.InputTokens,
-				OutputTokens: p.Usage.OutputTokens,
-			}
-			if p.Usage.CacheReadTokens > 0 {
-				v := p.Usage.CacheReadTokens
-				u.CacheReadTokens = &v
-			}
-			if p.Usage.CacheWriteTokens > 0 {
-				v := p.Usage.CacheWriteTokens
-				u.CacheWriteTokens = &v
-			}
-			usage = &u
+		var delEvidence *api.DeliveryEvidence
+		if p.DeliveryEvidence != "" {
+			v := api.DeliveryEvidence(p.DeliveryEvidence)
+			delEvidence = &v
+		}
+		var outcomeConfidence *api.TurnOutcomeConfidence
+		if c := api.TurnOutcomeConfidence(p.OutcomeConfidence); c.Valid() {
+			outcomeConfidence = &c
 		}
 		err := out.FromTurnEventPayload(api.TurnEventPayload{
 			Kind:              api.TurnEventPayloadKindTurn,
 			Status:            api.TurnStatus(p.Status),
+			OutcomeConfidence: outcomeConfidence,
 			DeliveryAttemptId: strPtr(p.DeliveryAttemptID),
 			DeliveryState:     delState,
+			DeliveryEvidence:  delEvidence,
 			ErrorCode:         strPtr(p.ErrorCode),
 			ErrorMessage:      strPtr(p.ErrorMessage),
-			Usage:             usage,
+			Usage:             tokenUsageToAPI(p.Usage),
+			RuntimeSettings:   runtimeSettingsToAPI(p.RuntimeSettings),
 		})
 		return out, err
 
@@ -161,8 +280,11 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			return out, err
 		}
 		err := out.FromDialogEventPayload(api.DialogEventPayload{
-			Kind:   api.DialogEventPayloadKindDialog,
-			Dialog: DialogToAPI(p.Dialog),
+			Kind:                api.DialogEventPayloadKindDialog,
+			Dialog:              DialogToAPI(p.Dialog),
+			CommandId:           strPtr(p.CommandID),
+			DeliveryAttemptId:   strPtr(p.DeliveryAttemptID),
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		return out, err
 
@@ -177,11 +299,12 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			msg = &m
 		}
 		err := out.FromQueueEventPayload(api.QueueEventPayload{
-			Kind:        api.QueueEventPayloadKindQueue,
-			Action:      api.QueueAction(p.Action),
-			QueuePaused: p.QueuePaused,
-			Message:     msg,
-			MessageId:   strPtr(p.MessageID),
+			Kind:                api.QueueEventPayloadKindQueue,
+			Action:              api.QueueAction(p.Action),
+			QueuePaused:         p.QueuePaused,
+			Message:             msg,
+			MessageId:           strPtr(p.MessageID),
+			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
 		return out, err
 
@@ -207,6 +330,32 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			Project:                proj,
 			ProjectName:            strPtr(p.ProjectName),
 			SandboxRestartRequired: p.SandboxRestartRequired,
+		})
+		return out, err
+
+	case domain.StreamEventKindPlan:
+		var p domain.PlanEventPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return out, err
+		}
+		entries := make([]api.PlanEntry, 0, len(p.Entries))
+		for _, entry := range p.Entries {
+			st := api.PlanEntryStatus(entry.Status)
+			if !st.Valid() {
+				st = api.PlanEntryStatusPending
+			}
+			entries = append(entries, api.PlanEntry{
+				Text:       entry.Text,
+				Status:     st,
+				StepId:     strPtr(entry.StepID),
+				ToolCallId: strPtr(entry.ToolCallID),
+			})
+		}
+		err := out.FromPlanEventPayload(api.PlanEventPayload{
+			Kind:        api.PlanEventPayloadKindPlan,
+			Entries:     entries,
+			Explanation: strPtr(p.Explanation),
+			ToolCallId:  strPtr(p.ToolCallID),
 		})
 		return out, err
 

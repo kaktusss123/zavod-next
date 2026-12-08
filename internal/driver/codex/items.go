@@ -3,7 +3,9 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -13,20 +15,44 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 	if err := json.Unmarshal(params, &n); err != nil {
 		return
 	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(n.Item, &head); err != nil {
+		return
+	}
+	if head.Type == "userMessage" {
+		// Decode userMessage narrowly: Codex sends structured content objects that
+		// conflict with threadItemWire.Content ([]string used by reasoning items).
+		var userItem struct {
+			ClientID string `json:"clientId,omitempty"`
+		}
+		if err := json.Unmarshal(n.Item, &userItem); err != nil {
+			return
+		}
+		s.onUserMessageItem(ctx, n.ThreadID, n.TurnID, userItem.ClientID)
+		return
+	}
+
 	var item threadItemWire
 	if err := json.Unmarshal(n.Item, &item); err != nil {
 		return
 	}
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 
 	switch item.Type {
 	case "agentMessage":
 		if completed && item.Text != "" {
 			s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-				Kind:  domain.StreamEventKindMessage,
-				Role:  "assistant",
-				Text:  item.Text,
-				Delta: false,
+				Kind:      domain.StreamEventKindMessage,
+				Role:      "assistant",
+				Text:      item.Text,
+				MessageID: item.ID,
+				Phase:     normalizeCodexMessagePhase(item.Phase),
+				Delta:     false,
 			})
 		}
 	case "reasoning":
@@ -43,25 +69,67 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 			})
 		}
 	case "commandExecution":
-		s.emitCommandExecution(ctx, streamID, n.TurnID, item, completed)
+		s.emitCommandExecution(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "fileChange":
-		s.emitFileChange(ctx, streamID, n.TurnID, item, completed)
+		s.emitFileChange(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "mcpToolCall":
-		s.emitMCPToolCall(ctx, streamID, n.TurnID, item, completed)
+		s.emitMCPToolCall(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "dynamicToolCall":
-		s.emitDynamicToolCall(ctx, streamID, n.TurnID, item, completed)
+		s.emitDynamicToolCall(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "webSearch":
-		s.emitWebSearch(ctx, streamID, n.TurnID, item, completed)
+		s.emitWebSearch(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "imageView":
-		s.emitImageView(ctx, streamID, n.TurnID, item, completed)
+		s.emitImageView(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "collabAgentToolCall":
-		s.emitCollabAgentToolCall(ctx, streamID, n.TurnID, item, completed)
+		s.emitCollabAgentToolCall(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "subAgentActivity":
 		s.emitSubAgentActivity(ctx, streamID, item)
 	}
 }
 
-func (s *Session) emitCommandExecution(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func itemStartedAtTime(startedAtMs *int64) *time.Time {
+	if startedAtMs == nil || *startedAtMs <= 0 {
+		return nil
+	}
+	t := time.UnixMilli(*startedAtMs).UTC()
+	return &t
+}
+
+func (s *Session) resolveToolStartedAt(threadID, itemID string, startedAtMs *int64, completed bool) *time.Time {
+	key := toolCallKey{threadID: threadID, itemID: itemID}
+	explicit := itemStartedAtTime(startedAtMs)
+
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+
+	if !completed {
+		startedAt := explicit
+		if startedAt == nil {
+			now := time.Now().UTC()
+			startedAt = &now
+		}
+		if snap, ok := s.toolCalls[key]; ok {
+			if snap.startedAt == nil {
+				snap.startedAt = cloneTimePtr(startedAt)
+			}
+			return cloneTimePtr(snap.startedAt)
+		}
+		s.toolCalls[key] = &toolCallSnapshot{startedAt: cloneTimePtr(startedAt)}
+		return cloneTimePtr(startedAt)
+	}
+
+	var stored *time.Time
+	if snap, ok := s.toolCalls[key]; ok {
+		stored = cloneTimePtr(snap.startedAt)
+		delete(s.toolCalls, key)
+	}
+	if explicit != nil {
+		return explicit
+	}
+	return stored
+}
+
+func (s *Session) emitCommandExecution(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	category := classifyCommandCategory(item.CommandActions)
 	rawArgs := marshalCompact(map[string]any{
 		"command": item.Command,
@@ -74,21 +142,38 @@ func (s *Session) emitCommandExecution(ctx context.Context, streamID, turnID str
 		output = *item.AggregatedOutput
 	}
 
+	key := toolCallKey{threadID: threadID, itemID: item.ID}
+	explicitStart := itemStartedAtTime(item.StartedAtMs)
+	var startedAt *time.Time
+
 	s.eventMu.Lock()
-	if snap, ok := s.toolCalls[item.ID]; ok && output == "" {
-		output = snap.output
+	if snap, ok := s.toolCalls[key]; ok {
+		if output == "" {
+			output = snap.output
+		}
+		startedAt = cloneTimePtr(snap.startedAt)
 	}
 	if !completed {
-		s.toolCalls[item.ID] = &toolCallSnapshot{
-			name:     "bash",
-			category: category,
-			cwd:      item.Cwd,
-			summary:  item.Command,
-			rawArgs:  rawArgs,
-			output:   output,
+		if explicitStart != nil {
+			startedAt = explicitStart
+		} else if startedAt == nil {
+			now := time.Now().UTC()
+			startedAt = &now
+		}
+		s.toolCalls[key] = &toolCallSnapshot{
+			name:      "bash",
+			category:  category,
+			cwd:       item.Cwd,
+			summary:   item.Command,
+			rawArgs:   rawArgs,
+			output:    output,
+			startedAt: cloneTimePtr(startedAt),
 		}
 	} else {
-		delete(s.toolCalls, item.ID)
+		if explicitStart != nil {
+			startedAt = explicitStart
+		}
+		delete(s.toolCalls, key)
 	}
 	s.eventMu.Unlock()
 
@@ -110,6 +195,8 @@ func (s *Session) emitCommandExecution(ctx context.Context, streamID, turnID str
 		Name:            "bash",
 		Category:        category,
 		Status:          status,
+		StatusReason:    mapToolStatusReason(item.Status),
+		StartedAt:       startedAt,
 		Cwd:             item.Cwd,
 		ExitCode:        item.ExitCode,
 		LineCount:       lineCount,
@@ -120,7 +207,7 @@ func (s *Session) emitCommandExecution(ctx context.Context, streamID, turnID str
 	})
 }
 
-func (s *Session) emitFileChange(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func (s *Session) emitFileChange(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	paths := make([]string, 0, len(item.Changes))
 	diffs := make([]string, 0, len(item.Changes))
 	allAdd := len(item.Changes) > 0
@@ -147,12 +234,15 @@ func (s *Session) emitFileChange(ctx context.Context, streamID, turnID string, i
 		lineCount = &lc
 	}
 
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:            domain.StreamEventKindToolCall,
 		ToolCallID:      item.ID,
 		Name:            "apply_patch",
 		Category:        category,
 		Status:          mapToolStatus(item.Status, completed),
+		StatusReason:    mapToolStatusReason(item.Status),
+		StartedAt:       startedAt,
 		LineCount:       lineCount,
 		Summary:         strings.Join(paths, ", "),
 		RawArguments:    rawArgs,
@@ -161,10 +251,18 @@ func (s *Session) emitFileChange(ctx context.Context, streamID, turnID string, i
 	})
 }
 
-func (s *Session) emitMCPToolCall(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func (s *Session) emitMCPToolCall(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	name := item.Tool
 	if item.Server != "" {
 		name = item.Server + "/" + item.Tool
+	}
+	if item.Result != nil && codexMCPResultHasSecretMarker(item.Result) {
+		var secretRef *domain.SecretFileRef
+		if data, ok := extractCodexMCPSecretOutput(item.Result); ok {
+			secretRef = s.captureMarkedToolSecret(ctx, streamID, turnID, item.ID, name, data)
+		}
+		s.emitSecretToolCall(ctx, streamID, turnID, item.ID, mapToolStatus(item.Status, completed), secretRef)
+		return
 	}
 	var out string
 	if item.Result != nil {
@@ -176,12 +274,15 @@ func (s *Session) emitMCPToolCall(ctx context.Context, streamID, turnID string, 
 		errMsg = item.Error.Message
 	}
 
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:            domain.StreamEventKindToolCall,
 		ToolCallID:      item.ID,
 		Name:            name,
 		Category:        domain.ToolCallCategoryOther,
 		Status:          mapToolStatus(item.Status, completed),
+		StatusReason:    mapToolStatusReason(item.Status),
+		StartedAt:       startedAt,
 		Summary:         name,
 		RawArguments:    string(item.Arguments),
 		Output:          out,
@@ -190,19 +291,30 @@ func (s *Session) emitMCPToolCall(ctx context.Context, streamID, turnID string, 
 	})
 }
 
-func (s *Session) emitDynamicToolCall(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
-	out, truncated := truncateOutput(marshalCompact(item.ContentItems))
+func (s *Session) emitDynamicToolCall(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	status := mapToolStatus(item.Status, completed)
 	if completed && item.Success != nil && !*item.Success {
 		status = domain.ToolCallStatusFailed
 	}
+	if codexRawItemsHaveSecretMarker(item.ContentItems) {
+		var secretRef *domain.SecretFileRef
+		if data, ok := extractCodexContentItemsSecretOutput(item.ContentItems); ok {
+			secretRef = s.captureMarkedToolSecret(ctx, streamID, turnID, item.ID, item.Tool, data)
+		}
+		s.emitSecretToolCall(ctx, streamID, turnID, item.ID, status, secretRef)
+		return
+	}
+	out, truncated := truncateOutput(marshalCompact(item.ContentItems))
 
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:            domain.StreamEventKindToolCall,
 		ToolCallID:      item.ID,
 		Name:            item.Tool,
 		Category:        domain.ToolCallCategoryOther,
 		Status:          status,
+		StatusReason:    mapToolStatusReason(item.Status),
+		StartedAt:       startedAt,
 		Summary:         item.Tool,
 		RawArguments:    string(item.Arguments),
 		Output:          out,
@@ -210,7 +322,136 @@ func (s *Session) emitDynamicToolCall(ctx context.Context, streamID, turnID stri
 	})
 }
 
-func (s *Session) emitWebSearch(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, toolCallID string, status domain.ToolCallStatus, secretFile *domain.SecretFileRef) {
+	if s.sink == nil {
+		return
+	}
+	raw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: toolCallID,
+		Name:       "tool",
+		Category:   domain.ToolCallCategoryOther,
+		Status:     status,
+		SecretFile: secretFile,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:         streamID,
+		TurnID:           turnID,
+		Kind:             domain.StreamEventKindToolCall,
+		PayloadJSON:      raw,
+		SecretToolCallID: toolCallID,
+	})
+}
+
+func (s *Session) captureMarkedToolSecret(ctx context.Context, streamID, turnID, toolCallID, toolName string, data []byte) *domain.SecretFileRef {
+	if len(data) == 0 || streamID == "" || turnID == "" || toolCallID == "" {
+		return nil
+	}
+	capture, ok := s.sink.(domain.SecretFileCaptureSink)
+	if !ok {
+		return nil
+	}
+	label := "Tool output"
+	if safeName := safeCodexSecretToolName(toolName); safeName != "" {
+		label = "Tool output: " + safeName
+	}
+	ref, err := capture.CaptureSecretToolOutput(ctx, label, streamID+"/"+turnID+"/"+toolCallID, data)
+	if err != nil {
+		return nil
+	}
+	return &ref
+}
+
+func isSafeCodexToolRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == '/'
+}
+
+func safeCodexSecretToolName(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 48 {
+		return ""
+	}
+	for _, r := range name {
+		if !isSafeCodexToolRune(r) {
+			return ""
+		}
+	}
+	return name
+}
+
+func codexMCPResultHasSecretMarker(res *mcpToolCallResultWire) bool {
+	if res == nil {
+		return false
+	}
+	if len(res.StructuredContent) > 0 && domain.HasSecretMarkerJSON(res.StructuredContent) {
+		return true
+	}
+	return codexRawItemsHaveSecretMarker(res.Content)
+}
+
+func codexRawItemsHaveSecretMarker(items []json.RawMessage) bool {
+	for _, raw := range items {
+		if domain.HasSecretMarkerJSON(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCodexMCPSecretOutput(res *mcpToolCallResultWire) ([]byte, bool) {
+	if res == nil {
+		return nil, false
+	}
+	if len(res.StructuredContent) > 0 {
+		var fields struct {
+			Text   string `json:"text"`
+			Output string `json:"output"`
+			Value  string `json:"value"`
+			Secret string `json:"secret"`
+			Result string `json:"result"`
+		}
+		if json.Unmarshal(res.StructuredContent, &fields) == nil {
+			for _, candidate := range []string{fields.Output, fields.Text, fields.Value, fields.Secret, fields.Result} {
+				if candidate != "" {
+					return []byte(candidate), true
+				}
+			}
+		}
+	}
+	return extractCodexContentItemsSecretOutput(res.Content)
+}
+
+func extractCodexContentItemsSecretOutput(items []json.RawMessage) ([]byte, bool) {
+	parts := make([]string, 0, len(items))
+	for _, raw := range items {
+		var item struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			Value  string `json:"value"`
+			Output string `json:"output"`
+		}
+		if json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		switch {
+		case item.Text != "":
+			parts = append(parts, item.Text)
+		case item.Output != "":
+			parts = append(parts, item.Output)
+		case item.Value != "":
+			parts = append(parts, item.Value)
+		}
+	}
+	if len(parts) == 0 {
+		return nil, false
+	}
+	return []byte(strings.Join(parts, "\n")), true
+}
+
+func (s *Session) emitWebSearch(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	rawArgs := marshalCompact(map[string]any{"query": item.Query, "action": item.Action})
 	out := ""
 	if len(item.Results) > 0 {
@@ -222,12 +463,14 @@ func (s *Session) emitWebSearch(ctx context.Context, streamID, turnID string, it
 	if completed {
 		status = domain.ToolCallStatusCompleted
 	}
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:            domain.StreamEventKindToolCall,
 		ToolCallID:      item.ID,
 		Name:            "web_search",
 		Category:        domain.ToolCallCategoryWeb,
 		Status:          status,
+		StartedAt:       startedAt,
 		Summary:         item.Query,
 		RawArguments:    rawArgs,
 		Output:          out,
@@ -235,26 +478,31 @@ func (s *Session) emitWebSearch(ctx context.Context, streamID, turnID string, it
 	})
 }
 
-func (s *Session) emitImageView(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func (s *Session) emitImageView(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	status := domain.ToolCallStatusRunning
 	if completed {
 		status = domain.ToolCallStatusCompleted
 	}
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:         domain.StreamEventKindToolCall,
 		ToolCallID:   item.ID,
 		Name:         "image_view",
 		Category:     domain.ToolCallCategoryRead,
 		Status:       status,
+		StartedAt:    startedAt,
 		Summary:      item.Path,
 		RawArguments: marshalCompact(map[string]string{"path": item.Path}),
 	})
 }
 
-func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID string, item threadItemWire, completed bool) {
+func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	childStreamID := ""
-	if len(item.ReceiverThreadIDs) > 0 {
-		childStreamID = item.ReceiverThreadIDs[0]
+	for _, receiverID := range item.ReceiverThreadIDs {
+		if receiverID != "" {
+			childStreamID = receiverID
+			break
+		}
 	}
 
 	title := item.Tool
@@ -265,25 +513,41 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID 
 		}
 	}
 
-	for _, receiverID := range item.ReceiverThreadIDs {
-		if receiverID == "" {
-			continue
-		}
-		status := mapSubagentStatus(item.AgentsStates[receiverID].Status)
-		if item.Tool == "spawnAgent" {
+	orderedIDs := collectCollabRecipientIDs(item.ReceiverThreadIDs, item.AgentsStates)
+	var childOutcomes []domain.ChildOutcome
+	if len(orderedIDs) > 0 {
+		childOutcomes = make([]domain.ChildOutcome, 0, len(orderedIDs))
+	}
+	toolStatus := mapToolStatus(item.Status, completed)
+	for _, receiverID := range orderedIDs {
+		state, hasState := item.AgentsStates[receiverID]
+		status := mapSubagentStatus(state.Status)
+		if item.Tool == "spawnAgent" && slices.Contains(item.ReceiverThreadIDs, receiverID) {
 			// Failed spawn calls may name a target they did not create.
-			if status == "" && mapToolStatus(item.Status, completed) == domain.ToolCallStatusFailed {
+			if status == "" && toolStatus == domain.ToolCallStatusFailed {
 				continue
 			}
 			// A spawn receipt can arrive after the child has finished.
 			// New streams already default to running.
-			if status == domain.StreamStatusRunning {
-				status = ""
+			regStatus := status
+			if regStatus == domain.StreamStatusRunning {
+				regStatus = ""
 			}
-			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), status)
+			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), regStatus)
 		} else if status != "" {
 			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)
 		}
+
+		msg := ""
+		if hasState && state.Message != nil && *state.Message != "" {
+			msg, _ = truncateOutput(*state.Message)
+		}
+		childOutcomes = append(childOutcomes, domain.ChildOutcome{
+			ChildStreamID: receiverID,
+			Status:        status,
+			Reason:        mapSubagentReason(state.Status),
+			Message:       msg,
+		})
 	}
 
 	rawArgs := marshalCompact(map[string]any{
@@ -293,15 +557,19 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, streamID, turnID 
 		"receiverThreadIds": item.ReceiverThreadIDs,
 	})
 
+	startedAt := s.resolveToolStartedAt(threadID, item.ID, item.StartedAtMs, completed)
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
 		Kind:          domain.StreamEventKindToolCall,
 		ToolCallID:    item.ID,
 		Name:          item.Tool,
 		Category:      domain.ToolCallCategorySubagent,
-		Status:        mapToolStatus(item.Status, completed),
+		Status:        toolStatus,
+		StatusReason:  mapToolStatusReason(item.Status),
+		StartedAt:     startedAt,
 		Summary:       title,
 		RawArguments:  rawArgs,
 		ChildStreamID: childStreamID,
+		ChildOutcomes: childOutcomes,
 	})
 }
 
@@ -348,6 +616,71 @@ func mapToolStatus(status string, completed bool) domain.ToolCallStatus {
 			return domain.ToolCallStatusCompleted
 		}
 		return domain.ToolCallStatusRunning
+	}
+}
+
+func collectCollabRecipientIDs(receiverIDs []string, states map[string]collabAgentStateWire) []string {
+	seen := make(map[string]struct{}, len(receiverIDs)+len(states))
+	out := make([]string, 0, len(receiverIDs)+len(states))
+	for _, id := range receiverIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(states) > 0 {
+		extras := make([]string, 0, len(states))
+		for id := range states {
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			extras = append(extras, id)
+		}
+		slices.Sort(extras)
+		out = append(out, extras...)
+	}
+	return out
+}
+
+func normalizeCodexMessagePhase(phase string) domain.MessagePhase {
+	switch phase {
+	case "commentary":
+		return domain.MessagePhaseCommentary
+	case "final_answer":
+		return domain.MessagePhaseFinalAnswer
+	default:
+		return ""
+	}
+}
+
+func mapToolStatusReason(status string) string {
+	switch status {
+	case "declined":
+		return "declined"
+	case "interrupted":
+		return "interrupted"
+	default:
+		return ""
+	}
+}
+
+func mapSubagentReason(status string) string {
+	switch status {
+	case "notFound":
+		return "not_found"
+	case "shutdown":
+		return "shutdown"
+	case "errored":
+		return "errored"
+	default:
+		return ""
 	}
 }
 

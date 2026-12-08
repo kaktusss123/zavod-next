@@ -49,14 +49,26 @@ SELECT CAST(
 AS INTEGER) AS exists_flag;
 
 -- name: InsertAuthSession :exec
-INSERT INTO auth_sessions (id, label, token_hash, created_at, last_used_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, NULL);
+INSERT INTO auth_sessions (id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns)
+VALUES (?, ?, ?, ?, ?, NULL, ?);
 
 -- name: TouchAuthSessionByTokenHash :one
 UPDATE auth_sessions
 SET last_used_at = ?
-WHERE token_hash = ? AND revoked_at IS NULL
-RETURNING id, label, token_hash, created_at, last_used_at, revoked_at;
+WHERE token_hash = ? AND revoked_at IS NULL AND exchange_expires_at_ns IS NULL
+RETURNING id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns;
+
+-- name: RedeemAuthLink :one
+UPDATE auth_sessions
+SET token_hash = ?,
+    exchange_expires_at_ns = NULL,
+    last_used_at = ?
+WHERE id = ?
+  AND token_hash = ?
+  AND revoked_at IS NULL
+  AND exchange_expires_at_ns IS NOT NULL
+  AND exchange_expires_at_ns > ?
+RETURNING id, label, token_hash, created_at, last_used_at, revoked_at, exchange_expires_at_ns;
 
 -- name: RevokeAuthSessionByID :execrows
 UPDATE auth_sessions
@@ -67,3 +79,13 @@ WHERE id = ? AND revoked_at IS NULL;
 SELECT CAST(
     CASE WHEN EXISTS (SELECT 1 FROM auth_sessions WHERE id = ?) THEN 1 ELSE 0 END
 AS INTEGER) AS exists_flag;
+
+-- name: GetPeerCredentialHashByID :one
+SELECT credential_hash FROM peers WHERE peer_id = ?;
+
+-- name: RevokePeerInviteByID :execrows
+UPDATE peer_invites SET consumed_at = ?
+WHERE id = ? AND consumed_at IS NULL;
+
+-- name: PeerInviteExists :one
+SELECT count(*) FROM peer_invites WHERE id = ?;

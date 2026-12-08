@@ -35,24 +35,35 @@ const (
 
 // RPC method names proxied from Hub to remote Node EngineService.
 const (
-	MethodNodeInfo            = "node_info"
-	MethodShellSnapshot       = "shell_snapshot"
-	MethodCreateSession       = "create_session"
-	MethodPatchSession        = "patch_session"
-	MethodDeleteSession       = "delete_session"
-	MethodSubmitInput         = "submit_input"
-	MethodUpdateQueuedMessage = "update_queued_message"
-	MethodDeleteQueuedMessage = "delete_queued_message"
-	MethodResumeQueue         = "resume_queue"
-	MethodStopSession         = "stop_session"
-	MethodRestartSession      = "restart_session"
-	MethodRespondDialog       = "respond_dialog"
-	MethodAttachProject       = "attach_project"
-	MethodDetachProject       = "detach_project"
-	MethodInspectWorkspace    = "inspect_workspace"
-	MethodLocalDiff           = "local_diff"
-	MethodReadFile            = "read_file"
-	MethodSaveUpload          = "save_upload"
+	MethodNodeInfo                   = "node_info"
+	MethodListProjectPaths           = "list_project_paths"
+	MethodShellSnapshot              = "shell_snapshot"
+	MethodCreateSession              = "create_session"
+	MethodLookupCreateReceipt        = "lookup_create_receipt"
+	MethodPatchSession               = "patch_session"
+	MethodGuardedArchive             = "guarded_archive"
+	MethodDeleteSession              = "delete_session"
+	MethodSubmitInput                = "submit_input"
+	MethodSteerSession               = "steer_session"
+	MethodLookupInputReceipt         = "lookup_input_receipt"
+	MethodUpdateQueuedMessage        = "update_queued_message"
+	MethodUpdateQueuedMessageVersion = "update_queued_message_version"
+	MethodDeleteQueuedMessage        = "delete_queued_message"
+	MethodDeleteQueuedMessageVersion = "delete_queued_message_version"
+	MethodResumeQueue                = "resume_queue"
+	MethodResumeQueueGuarded         = "resume_queue_guarded"
+	MethodStopSession                = "stop_session"
+	MethodRestartSession             = "restart_session"
+	MethodRespondDialog              = "respond_dialog"
+	MethodAttachProject              = "attach_project"
+	MethodDetachProject              = "detach_project"
+	MethodInspectWorkspace           = "inspect_workspace"
+	MethodLocalDiff                  = "local_diff"
+	MethodReadFile                   = "read_file"
+	MethodSaveUpload                 = "save_upload"
+	MethodGetUpload                  = "get_upload"
+	MethodPutUpload                  = "put_upload"
+	MethodListSecretFiles            = "list_secret_files"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
@@ -68,6 +79,7 @@ type Envelope struct {
 type RPCError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type helloPayload struct {
@@ -90,15 +102,33 @@ type sessionIDReq struct {
 	SessionID string `json:"sessionId"`
 }
 
+type guardedArchiveReq struct {
+	SessionID      string                   `json:"sessionId"`
+	GuardedArchive domain.GuardedArchiveCmd `json:"guardedArchive"`
+}
+
 type updateQueuedReq struct {
 	SessionID string `json:"sessionId"`
 	MsgID     string `json:"msgId"`
 	Text      string `json:"text"`
 }
 
+type updateQueuedVersionReq struct {
+	SessionID       string `json:"sessionId"`
+	MsgID           string `json:"msgId"`
+	ExpectedVersion int64  `json:"expectedVersion"`
+	Text            string `json:"text"`
+}
+
 type deleteQueuedReq struct {
 	SessionID string `json:"sessionId"`
 	MsgID     string `json:"msgId"`
+}
+
+type deleteQueuedVersionReq struct {
+	SessionID       string `json:"sessionId"`
+	MsgID           string `json:"msgId"`
+	ExpectedVersion int64  `json:"expectedVersion"`
 }
 
 type attachProjectReq struct {
@@ -122,10 +152,39 @@ type readFileReq struct {
 }
 
 type saveUploadReq struct {
+	SessionID    string `json:"sessionId"`
+	AttachmentID string `json:"attachmentId,omitempty"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mimeType"`
+	Data         []byte `json:"data,omitempty"`
+}
+
+type knownProjectsResp struct {
+	Paths []string `json:"paths"`
+}
+
+type createReceiptReq struct {
+	CommandID string `json:"commandId"`
+}
+
+type createReceiptResp struct {
 	SessionID string `json:"sessionId"`
-	Filename  string `json:"filename"`
-	MimeType  string `json:"mimeType"`
-	Data      []byte `json:"data,omitempty"`
+}
+
+type inputReceiptReq struct {
+	SessionID string `json:"sessionId"`
+	CommandID string `json:"commandId"`
+}
+
+type getUploadReq struct {
+	SessionID    string `json:"sessionId"`
+	AttachmentID string `json:"attachmentId"`
+}
+
+func isBinaryUploadRPC(header binaryHeader) bool {
+	return header.Type == FrameRPCRequest &&
+		(header.Method == MethodSaveUpload || header.Method == MethodPutUpload || header.Method == methodAcceptCommandUpload) &&
+		header.Total == 0 && header.Offset == 0
 }
 
 // A negotiated binary message is a JSON header, a newline, and raw bytes.
@@ -191,6 +250,7 @@ func encodeRPCError(err error) *RPCError {
 		return nil
 	}
 	code := "internal_error"
+	var reason string
 	switch {
 	case errors.Is(err, domain.ErrBadRequest):
 		code = "bad_request"
@@ -204,6 +264,7 @@ func encodeRPCError(err error) *RPCError {
 		code = "not_found"
 	case errors.Is(err, domain.ErrConflict):
 		code = "conflict"
+		reason = string(domain.ConflictReasonOf(err))
 	case errors.Is(err, domain.ErrQueuePaused):
 		code = "queue_paused"
 	case errors.Is(err, domain.ErrLaunchSuperseded):
@@ -215,7 +276,7 @@ func encodeRPCError(err error) *RPCError {
 	case errors.Is(err, domain.ErrPeerUncertain):
 		code = "peer_outcome_uncertain"
 	}
-	return &RPCError{Code: code, Message: err.Error()}
+	return &RPCError{Code: code, Message: err.Error(), Reason: reason}
 }
 
 func decodeRPCError(e *RPCError) error {
@@ -235,6 +296,15 @@ func decodeRPCError(e *RPCError) error {
 	case "not_found":
 		sentinel = domain.ErrNotFound
 	case "conflict":
+		if reason, ok := domain.ParseConflictReason(e.Reason); ok {
+			msg := e.Message
+			if msg == domain.ErrConflict.Error() {
+				msg = ""
+			} else {
+				msg = strings.TrimPrefix(msg, domain.ErrConflict.Error()+": ")
+			}
+			return &domain.ConflictError{Reason: reason, Message: msg}
+		}
 		sentinel = domain.ErrConflict
 	case "queue_paused":
 		sentinel = domain.ErrQueuePaused

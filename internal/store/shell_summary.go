@@ -1,0 +1,96 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func isActiveSessionStatus(status domain.SessionStatus) bool {
+	return status == domain.SessionStatusRunning ||
+		status == domain.SessionStatusStopping ||
+		status == domain.SessionStatusWaitingInput
+}
+
+func archivePolicyFromSummaryRow(r db.ShellSessionSummary) domain.ArchivePolicy {
+	return domain.EvaluateArchivePolicy(domain.ArchivePolicyInput{
+		Revision:            r.ArchiveRevision,
+		Status:              domain.SessionStatus(r.Status),
+		QueuePaused:         r.QueuePaused != 0,
+		HasUncertain:        r.HasUncertain != 0,
+		HasLiveDialog:       r.HasLiveDialog != 0,
+		HasDispatching:      r.HasDispatching != 0,
+		HasQueuedMessage:    r.HasQueuedMessage != 0,
+		HasNonRunnableQueue: r.HasNonRunnableQueue != 0,
+	})
+}
+
+// getArchivePolicyTx loads and evaluates ArchivePolicy inside an active transaction
+// so guarded archive writes reuse the exact same rules as shell projections.
+func getArchivePolicyTx(ctx context.Context, q *db.Queries, sessionID string) (domain.ArchivePolicy, error) {
+	row, err := q.GetShellSession(ctx, sessionID)
+	if err != nil {
+		return domain.ArchivePolicy{}, mapSQLiteErr(err, "get archive policy")
+	}
+	return archivePolicyFromSummaryRow(row), nil
+}
+
+func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.SessionSummary, error) {
+	createdAt, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)
+	}
+	updatedAt, err := parseTime(r.UpdatedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary updated_at: %w", err)
+	}
+	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
+	}
+
+	status := domain.SessionStatus(r.Status)
+	policy := archivePolicyFromSummaryRow(r)
+
+	projectCount := int(r.ProjectCount)
+	runningSubagentCount := int(r.RunningSubagents)
+	var firstProjectName *string
+	if projectCount > 0 && r.FirstProjectName != "" {
+		name := r.FirstProjectName
+		firstProjectName = &name
+	}
+
+	var result *domain.SessionResultPreview
+	if !isActiveSessionStatus(status) && r.ResultTurnID != "" {
+		switch domain.SessionResultStatus(r.ResultStatus) {
+		case domain.SessionResultStatusCompleted, domain.SessionResultStatusFailed:
+			result = &domain.SessionResultPreview{
+				TurnID: r.ResultTurnID,
+				Status: domain.SessionResultStatus(r.ResultStatus),
+				Text:   r.ResultText,
+			}
+		}
+	}
+
+	return domain.SessionSummary{
+		ID:                   r.ID,
+		NodeID:               nodeID,
+		Title:                r.Title,
+		Harness:              r.Harness,
+		Status:               status,
+		QueuePaused:          r.QueuePaused != 0,
+		HasUncertain:         r.HasUncertain != 0,
+		PendingDialogsCount:  int(r.PendingDialogsCount),
+		QueuedCount:          int(r.QueuedCount),
+		ArchivedAt:           archivedAt,
+		Archive:              &policy,
+		ProjectCount:         &projectCount,
+		FirstProjectName:     firstProjectName,
+		Result:               result,
+		RunningSubagentCount: &runningSubagentCount,
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
+	}, nil
+}

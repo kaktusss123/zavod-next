@@ -68,11 +68,12 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {
 		err := validateSessionFile(dir, nativeID, true)
-		if errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession {
+		switch {
+		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession:
 			nativeID = ""
-		} else if err != nil {
+		case err != nil:
 			return nil, err
-		} else {
+		default:
 			args = append(args, "--session", nativeID)
 		}
 	}
@@ -87,6 +88,9 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
 	s.rpc, err = startRPC(initCtx, cfg, s.handleEvent)
+	if s.rpc != nil && d.cfg.LateResponseTimeout > 0 {
+		s.rpc.lateTimeout = d.cfg.LateResponseTimeout
+	}
 	close(s.ready)
 	if err != nil {
 		if s.rpc != nil {

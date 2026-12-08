@@ -50,40 +50,102 @@ type messageBlock struct {
 
 type assistantMessage struct {
 	messageWire
-	Content []messageBlock `json:"content"`
+	Provider      optionalString `json:"provider"`
+	Model         optionalString `json:"model"`
+	ThinkingLevel optionalString `json:"thinkingLevel"`
+	ResponseID    optionalString `json:"responseId"`
+	Content       []messageBlock `json:"content"`
+}
+
+type usageCostWire struct {
+	Total             *float64 `json:"total"`
+	TotalFromProvider *bool    `json:"totalFromProvider"`
 }
 
 type usageWire struct {
-	Input       int64 `json:"input"`
-	Output      int64 `json:"output"`
-	CacheRead   int64 `json:"cacheRead"`
-	CacheWrite  int64 `json:"cacheWrite"`
-	TotalTokens int64 `json:"totalTokens"`
-	Cost        struct {
-		Total float64 `json:"total"`
-	} `json:"cost"`
+	Input       *int64         `json:"input"`
+	Output      *int64         `json:"output"`
+	CacheRead   *int64         `json:"cacheRead"`
+	CacheWrite  *int64         `json:"cacheWrite"`
+	TotalTokens *int64         `json:"totalTokens"`
+	Cost        *usageCostWire `json:"cost"`
+}
+
+func addOptInt64(dst **int64, val *int64) {
+	if val == nil || *val < 0 {
+		return
+	}
+	if *dst == nil {
+		v := *val
+		*dst = &v
+		return
+	}
+	v := **dst + *val
+	*dst = &v
 }
 
 func (u *usageWire) accumulate(usage **domain.TokenUsage) {
 	if u == nil {
 		return
 	}
+	hasCost := u.Cost != nil && u.Cost.Total != nil && *u.Cost.Total >= 0
+	if u.Input == nil && u.Output == nil && u.CacheRead == nil && u.CacheWrite == nil && u.TotalTokens == nil && !hasCost {
+		return
+	}
 	if *usage == nil {
 		*usage = &domain.TokenUsage{}
 	}
-	(*usage).InputTokens += u.Input
-	(*usage).OutputTokens += u.Output
-	(*usage).CacheReadTokens += u.CacheRead
-	(*usage).CacheWriteTokens += u.CacheWrite
-	(*usage).TotalTokens += u.TotalTokens
-	(*usage).CostUSD += u.Cost.Total
+	if u.Input != nil && *u.Input >= 0 {
+		(*usage).InputTokens += *u.Input
+	}
+	if u.Output != nil && *u.Output >= 0 {
+		(*usage).OutputTokens += *u.Output
+	}
+	addOptInt64(&(*usage).CacheReadTokens, u.CacheRead)
+	addOptInt64(&(*usage).CacheWriteTokens, u.CacheWrite)
+	addOptInt64(&(*usage).TotalTokens, u.TotalTokens)
+	if hasCost {
+		if (*usage).CostUSD == nil {
+			c := *u.Cost.Total
+			(*usage).CostUSD = &c
+		} else {
+			c := *(*usage).CostUSD + *u.Cost.Total
+			(*usage).CostUSD = &c
+		}
+		if u.Cost.TotalFromProvider != nil {
+			est := !*u.Cost.TotalFromProvider
+			if (*usage).CostEstimated == nil || est {
+				(*usage).CostEstimated = &est
+			}
+		}
+	}
+	(*usage).UsageScope = domain.TokenUsageScopeTurn
+}
+
+func (t *activeTurn) recordUsage(message assistantMessage) {
+	if message.Usage == nil {
+		return
+	}
+	respID := strings.TrimSpace(string(message.ResponseID))
+	if respID != "" {
+		if t.seenUsageResponseIDs == nil {
+			t.seenUsageResponseIDs = make(map[string]struct{})
+		}
+		if _, dup := t.seenUsageResponseIDs[respID]; dup {
+			return
+		}
+		t.seenUsageResponseIDs[respID] = struct{}{}
+	} else if t.messageUsageRecorded {
+		return
+	}
+	t.messageUsageRecorded = true
+	message.Usage.accumulate(&t.usage)
 }
 
 type turnResult struct {
-	aborted         bool
-	fromPromptReply bool
-	stopReason      string
-	message         string
+	aborted    bool
+	stopReason string
+	message    string
 }
 
 func (r turnResult) update(stopReason, message string) turnResult {
@@ -97,7 +159,10 @@ func (r turnResult) update(stopReason, message string) turnResult {
 }
 
 func (r turnResult) payload() domain.TurnEventPayload {
-	payload := domain.TurnEventPayload{Kind: domain.StreamEventKindTurn}
+	payload := domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
+	}
 	switch {
 	case r.aborted || r.stopReason == "aborted" || r.stopReason == "cancelled" || r.stopReason == "canceled":
 		payload.Status = domain.TurnStatusInterrupted
@@ -137,20 +202,23 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 
 	s.mu.Lock()
 	turn := s.turn
-	if turn == nil || (!turn.started && kind != "agent_start") {
+	if turn == nil || turn.settling || (!turn.ref.started && kind != "agent_start") {
 		s.mu.Unlock()
 		return nil
 	}
-	first := kind == "agent_start" && !turn.started
+	first := kind == "agent_start" && !turn.ref.started
 	if first {
-		turn.started = true
+		turn.ref.started = true
 	}
 	s.mu.Unlock()
 
 	if kind == "agent_start" {
+		turn.messageUsageRecorded = false
 		if first {
 			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
-				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusStarted,
+				Kind:            domain.StreamEventKindTurn,
+				Status:          domain.TurnStatusStarted,
+				RuntimeSettings: domain.NewLaunchRuntimeSettings(s.spec),
 			})
 		}
 		return nil
@@ -163,6 +231,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	case "message_start":
 		if ev.Message.Role == "assistant" {
 			turn.message = messageState{finished: make(map[int]bool)}
+			turn.messageUsageRecorded = false
 		}
 	case "message_update":
 		s.updateMessage(turn, ev.AssistantEvent)
@@ -195,7 +264,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 		turn.result = result
 		if ev.WillRetry == nil {
 			// Older RPC producers without a settlement marker end here.
-			s.finishTurn(turn, result)
+			s.beginTurnFinish(turn, result)
 		}
 	case "agent_settled":
 		result := turn.result
@@ -203,7 +272,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			result = turn.attempt
 		}
 		result.aborted = result.aborted || ev.Aborted
-		s.finishTurn(turn, result.update(ev.StopReason, ev.ErrorMessage))
+		s.beginTurnFinish(turn, result.update(ev.StopReason, ev.ErrorMessage))
 	}
 	return nil
 }
@@ -281,16 +350,18 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 		}
 	}
 	turn.message = messageState{}
-	message.Usage.accumulate(&turn.usage)
+	turn.recordUsage(message)
+	turn.recordObserved(message)
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }
 
-func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached bool) {
+func (s *Session) handlePromptReply(turnRef *rpcTurn, turnID, attemptID string, reply rpcReply, detached bool) {
 	if reply.Command != "prompt" || reply.Success == nil {
 		return
 	}
-	result := turnResult{fromPromptReply: true}
+	var result turnResult
 	if *reply.Success {
+		s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceAcknowledged, "")
 		var data struct {
 			Disposition string `json:"disposition"`
 		}
@@ -298,30 +369,57 @@ func (s *Session) handlePromptReply(turn *activeTurn, reply rpcReply, detached b
 			return
 		}
 	} else {
+		s.mu.Lock()
+		started := turnRef.started
+		s.mu.Unlock()
+		if !started {
+			s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceRejected, "pi_command_rejected")
+		}
 		if !detached {
 			// The caller receives the rejection and reports the input as not sent.
 			return
 		}
 		result.stopReason = "error"
-		result.message = reply.Error
+		result.message = "Pi rejected prompt"
 	}
-	s.finishTurn(turn, result)
+
+	s.mu.Lock()
+	turn := s.turn
+	if turn == nil || turn.ref != turnRef || turn.ref.started || turn.settling {
+		s.mu.Unlock()
+		return
+	}
+	if turn.stopping || s.closed {
+		result.aborted = true
+	}
+	dialogs := s.detachTurnLocked(turn)
+	s.mu.Unlock()
+	s.emitTurnFinish(turn, result, dialogs)
+}
+
+func (s *Session) detachTurnLocked(turn *activeTurn) []*pendingDialog {
+	turn.settling = true
+	s.turn = nil
+	cancelWriters(turn)
+	return s.takeDialogsLocked()
 }
 
 func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	s.mu.Lock()
-	if s.turn != turn || (result.fromPromptReply && turn.started) {
+	if s.turn != turn {
 		s.mu.Unlock()
 		return
 	}
-	if result.fromPromptReply && (turn.stopping || s.closed) {
-		result.aborted = true
-	}
-	s.turn = nil
-	cancelWriters(turn)
-	dialogs := s.takeDialogsLocked()
+	dialogs := s.detachTurnLocked(turn)
 	s.mu.Unlock()
 
+	s.emitTurnFinish(turn, result, dialogs)
+}
+
+func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog) {
+	if s.rpc != nil {
+		s.rpc.onTurnEnded(turn.ref)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
 	s.cancelDialogs(ctx, dialogs)
@@ -329,6 +427,12 @@ func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 	s.endText(turn, "")
 	payload := result.payload()
 	payload.Usage = turn.usage
+	rs := domain.NewLaunchRuntimeSettings(s.spec)
+	if turn.observed != nil {
+		rs.Observed = turn.observed
+		rs.Scope = domain.RuntimeSettingsScopeResponse
+	}
+	payload.RuntimeSettings = rs
 	s.emit(turn.id, domain.StreamEventKindTurn, payload)
 }
 
@@ -342,6 +446,10 @@ func (s *Session) onTool(turn *activeTurn, kind string, ev piEvent) {
 			Kind: domain.StreamEventKindToolCall, ToolCallID: ev.ToolCallID,
 			Status: domain.ToolCallStatusRunning,
 		}
+	}
+	if kind == "tool_execution_start" && payload.StartedAt == nil {
+		now := time.Now().UTC()
+		payload.StartedAt = &now
 	}
 	if ev.ToolName != "" {
 		payload.Name = ev.ToolName

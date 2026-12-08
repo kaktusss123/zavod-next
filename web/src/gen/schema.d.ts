@@ -21,6 +21,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        /** Get the durable receipt and current outcome by command address */
+        get: operations["getCommandReceipt"];
+        put?: never;
+        /** Accept one addressed command at its owning node */
+        post: operations["acceptCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId}/uploads/{id}/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Accept a binary attachment under the same command address */
+        put: operations["acceptCommandUpload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/known-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List known project paths recorded by the owning node without scanning the filesystem
+         * @description Returns known project paths currently held in the owning node's persisted records without traversing the filesystem.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["listKnownProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/creation-receipts/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up an accepted session creation receipt by commandId
+         * @description Returns the persisted session creation receipt for `commandId` within the target node's scope.
+         *     A `404 Not Found` response only means no receipt is recorded yet; it does not prove that an in-flight creation request will not be accepted later.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getCreationReceipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions": {
         parameters: {
             query?: never;
@@ -52,7 +140,18 @@ export interface paths {
         delete: operations["deleteSession"];
         options?: never;
         head?: never;
-        /** Update session metadata (title, model, thinking level, permission mode, archive) */
+        /**
+         * Update session metadata (title, model, thinking level, permission mode, archive)
+         * @description Updates session metadata (`title`, `modelId`, `thinkingLevel`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
+         *     `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
+         *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+         *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
+         *     The owning node re-validates archive eligibility and live engine transitions on write; restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by archive block reasons.
+         *     Stale `guardedArchive.expectedRevision`, live/blocking session state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+         *     A successful `PATCH` that mutates archive state returns `Session.archiveRevision` as the exact revision for conditional undo within the same node/session pair and `nodeEpoch` (an epoch change requires resyncing first).
+         *     Clients issuing `guardedArchive` must treat the command as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+         */
         patch: operations["patchSession"];
         trace?: never;
     };
@@ -65,8 +164,58 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Submit user input to a session (send, queue, or steer) */
+        /**
+         * Submit user input to a session (send, queue, or legacy unguarded steer)
+         * @description Submits user input in `send`, `queue`, or legacy unguarded `steer` mode.
+         *     Guarded-steer addressing fields (`expectedTurnId` and `queuedMessage`, matched case-insensitively in JSON) are rejected with `400 Bad Request`; use `POST /api/nodes/{nodeId}/sessions/{id}/steer` for turn-guarded steer or atomic queued-message promotion.
+         */
         post: operations["submitInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/steer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Steer a specific active turn (directly or by atomically promoting a versioned queued message)
+         * @description Delivers a steer to the exact active turn identified by `expectedTurnId`.
+         *     Accepts two mutually exclusive input forms: regular `text` and/or `attachments` (like `/input`), or `queuedMessage` (`{id, version}`) without `text` or `attachments` to atomically remove that exact pending version from the queue and deliver it as a steer.
+         *     Returns `409 Conflict` when no turn is active, the active turn does not match `expectedTurnId`, the queued message version/state is incompatible, or the `Idempotency-Key` conflicts with a different request.
+         *     Failure never starts a new turn, never falls back to queueing, and never unpauses the queue.
+         */
+        post: operations["steerSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up a direct-input acceptance receipt by commandId within a session
+         * @description Returns the persisted direct-input receipt (excluding queued messages) for `commandId` within the target session's scope.
+         *     A `404 Not Found` response only means no matching direct-input receipt is recorded yet; it does not prove that an in-flight request will not be accepted later.
+         *     Finding an input receipt proves only that the input was accepted, not that it was delivered to the executor; inspect `deliveryState` so `not_sent`, `dispatching`, or `uncertain` is never mistaken for `delivered`.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getInputReceipt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -91,6 +240,24 @@ export interface paths {
         patch: operations["updateQueuedMessage"];
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a queued message before dispatch only if its current version matches the expected version */
+        delete: operations["deleteQueuedMessageVersion"];
+        options?: never;
+        head?: never;
+        /** Edit a queued message text only if its current version matches the expected version */
+        patch: operations["updateQueuedMessageVersion"];
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/queue/resume": {
         parameters: {
             query?: never;
@@ -102,6 +269,29 @@ export interface paths {
         put?: never;
         /** Unpause the session input queue and trigger dispatch */
         post: operations["resumeQueue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unpause the session input queue only when the session cursor is still current
+         * @description Conditionally unpauses the session input queue and triggers dispatch using the session subscription cursor (`nodeEpoch`, `seq`) already applied by the caller.
+         *     Succeeds only when `nodeEpoch` matches the owning node's current epoch, `1 <= seq <= last_seq`, the session queue is still paused, no newer `session` or `queue` events exist for this session after `seq`, and the live session process does not require a restart.
+         *     Returns `400 Bad Request` when `nodeEpoch` or `seq` is missing/invalid or when the target peer node does not advertise `supportsGuardedResume`.
+         *     Returns `409 Conflict` when the cursor is stale, the queue is not paused, or the live session process requires a restart (`details.reason = "restart_required"`), without mutating session, queue, archive, or event state.
+         */
+        post: operations["resumeQueueGuarded"];
         delete?: never;
         options?: never;
         head?: never;
@@ -228,6 +418,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active session-scoped secret file metadata (never returns bytes or paths) */
+        get: operations["listSecretFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/uploads": {
         parameters: {
             query?: never;
@@ -245,6 +452,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Look up an authoritative attachment record by client attachmentId
+         * @description Returns the authoritative `AttachmentRef` recorded for `attachmentId` within the target session.
+         *     Returns `404 Not Found` if no attachment with this ID is recorded for the session.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters are invalid.
+         */
+        get: operations["getSessionUpload"];
+        /**
+         * Idempotently upload an attachment into <sessionDir>/uploads/ under a client UUID
+         * @description Idempotently saves an attachment into `<sessionDir>/uploads/` under the client-supplied UUID `attachmentId` using the same `multipart/form-data` format as `POST /api/nodes/{nodeId}/sessions/{id}/uploads`.
+         *     Returns `200 OK` with `AttachmentRef` both on initial save and on an identical idempotent replay.
+         *     Returns `409 Conflict` if `attachmentId` already exists in this session with different content or metadata.
+         *     Returns `400 Bad Request` when the target node does not support first-send recovery operations or request parameters/payload are invalid.
+         */
+        put: operations["putSessionUpload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -254,6 +490,13 @@ export interface components {
         ErrorResponse: {
             code: components["schemas"]["ErrorCode"];
             message: string;
+            /**
+             * @description Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
+             *     `session_busy` (direct input was reliably rejected before recording an intake receipt because the session is currently busy),
+             *     `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode), or
+             *     `restart_required` (the live session process must be restarted before accepting new input or resuming the queue).
+             *     Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
+             */
             details?: {
                 [key: string]: unknown;
             };
@@ -273,6 +516,11 @@ export interface components {
         InputMode: "send" | "queue" | "steer";
         /** @enum {string} */
         DeliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain";
+        /**
+         * @description Independent driver observation for a specific deliveryAttemptId recorded on a compatible turn event (status=started, without deliveryState). Registered proves registration only, not execution; left_pending must not attribute an unproved remainder (use uncertain with a safe errorCode for an ambiguous group).
+         * @enum {string}
+         */
+        DeliveryEvidence: "written" | "acknowledged" | "registered" | "rejected" | "completed" | "failed" | "uncertain" | "left_pending";
         /**
          * @description Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
          * @enum {string}
@@ -295,6 +543,11 @@ export interface components {
             displayName: string;
             thinkingLevels?: string[];
         };
+        /**
+         * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
+         * @enum {string}
+         */
+        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "automatic" | "plan";
         Capabilities: {
             harness: string;
             supportsSteer: boolean;
@@ -304,6 +557,10 @@ export interface components {
             dialogAnswerMode: components["schemas"]["DialogAckMode"];
             models: components["schemas"]["ModelInfo"][];
             permissionModes: string[];
+            /** @description Optional mapping from exact mode names in `permissionModes` to known semantic kinds. `permissionModes` remains authoritative for availability; unknown modes are omitted. */
+            permissionModeKinds?: {
+                [key: string]: components["schemas"]["PermissionModeKind"];
+            };
         };
         NodeInfo: {
             nodeId: string;
@@ -313,11 +570,23 @@ export interface components {
             nodeEpoch?: string;
             /** Format: date-time */
             lastSeenAt?: string;
+            /** @description The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node. */
+            supportsCommandIntake?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports all first-send recovery operations (known projects listing, creation and direct-input receipt lookups, and idempotent attachment upload/lookup by client UUID). Omission or false indicates an older node that does not guarantee these operations. */
+            supportsFirstSendRecovery?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports guarded delivery operations (versioned queued message edit/delete and turn-guarded steer, including atomic queued-message promotion). Omission or false indicates an older node that does not guarantee these operations. */
+            supportsGuardedDelivery?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation. */
+            supportsGuardedResume?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
             localNodeId: string;
             nodes: components["schemas"]["NodeInfo"][];
+        };
+        /** @description Known project paths currently recorded by the owning node without filesystem traversal. */
+        KnownProjectsResponse: {
+            paths: string[];
         };
         Session: {
             id: string;
@@ -334,11 +603,51 @@ export interface components {
             sandboxRestartRequired: boolean;
             /** Format: date-time */
             archivedAt?: string;
+            /**
+             * Format: int64
+             * @description Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
+             */
+            archiveRevision?: number;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
         };
+        /**
+         * @description Confirmed reason why archiving the session is currently blocked in the snapshot.
+         * @enum {string}
+         */
+        ArchiveBlockReason: "running" | "dialog" | "delivery" | "queue";
+        /**
+         * @description Snapshot-derived hint for archive eligibility and conditional archiving.
+         *     When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+         *     The owning node always re-validates archive eligibility on write, including live engine transitions.
+         *     Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+         */
+        ArchivePolicy: {
+            /**
+             * Format: int64
+             * @description Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
+             */
+            revision: number;
+            /** @description True when archiving would hide an unreviewed risk (such as a paused/non-runnable queue or uncertain state) and therefore requires `guardedArchive` with `action: hide`, `confirm: true`, and a matching `expectedRevision`. Legacy `archived: true` cannot confirm warnings and therefore returns `409 Conflict` when `requiresConfirmation` is true. */
+            requiresConfirmation: boolean;
+            blockedBy?: components["schemas"]["ArchiveBlockReason"];
+        };
+        /**
+         * @description Confirmed terminal status of the latest root turn preview; never inferred from `idle` session status.
+         * @enum {string}
+         */
+        SessionResultStatus: "completed" | "failed";
+        /** @description Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status. */
+        SessionResultPreview: {
+            /** @description Identifier of the latest confirmed root turn. */
+            turnId: string;
+            status: components["schemas"]["SessionResultStatus"];
+            /** @description Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available. */
+            text: string;
+        };
+        /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
             id: string;
             nodeId: string;
@@ -353,6 +662,20 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            archive?: components["schemas"]["ArchivePolicy"];
+            /**
+             * Format: int32
+             * @description Number of projects attached to the session. Omission indicates unknown count (e.g. from older nodes) and is distinct from `0`.
+             */
+            projectCount?: number;
+            /** @description Name of the first attached project, when present and known. */
+            firstProjectName?: string;
+            result?: components["schemas"]["SessionResultPreview"];
+            /**
+             * Format: int32
+             * @description Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
+             */
+            runningSubagentCount?: number;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -383,6 +706,33 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
         };
+        /** @enum {string} */
+        SecretFileSourceKind: "manual" | "tool_output";
+        /** @description Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths. */
+        SecretFile: {
+            id: string;
+            sessionId: string;
+            name: string;
+            sourceKind: components["schemas"]["SecretFileSourceKind"];
+            sourceRef?: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            keepUntilDeleted: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+        };
+        /** @description Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history. */
+        SecretFileRef: {
+            id: string;
+            name: string;
+            sourceKind?: components["schemas"]["SecretFileSourceKind"];
+            sourceRef?: string;
+        };
+        ListSecretFilesResponse: {
+            items: components["schemas"]["SecretFile"][];
+        };
         QueuedMessage: {
             id: string;
             sessionId: string;
@@ -393,6 +743,7 @@ export interface components {
             version: number;
             text: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFiles?: components["schemas"]["SecretFileRef"][];
             state: components["schemas"]["QueuedMessageState"];
             /** Format: date-time */
             createdAt: string;
@@ -404,28 +755,339 @@ export interface components {
             sessionId: string;
             streamId: string;
             kind: string;
+            /** @description JSON Schema describing the expected answer payload. For verified `confirm` permission dialogs, drivers may emit the specialized `PermissionSchema` shape (an answer JSON Schema with root `x-zavod-permission` metadata and `properties.decision.anyOf` options carrying exact `const` values and `x-zavod-option` semantics). Non-permission and unknown dialog schemas remain valid arbitrary objects. */
             schemaJson: {
                 [key: string]: unknown;
             };
             payloadJson: {
                 [key: string]: unknown;
             };
+            /** @description Exact JSON for a verified permission schema containing numeric tokens. */
+            schemaExactJson?: string;
+            /** @description Exact JSON for a permission payload containing numeric tokens. */
+            payloadExactJson?: string;
             state: components["schemas"]["DialogState"];
             answerJson?: {
                 [key: string]: unknown;
             };
+            /** @description Optional exact-JSON sidecar emitted for specialized `PermissionSchema` dialogs. Maps a 0-based `properties.decision.anyOf` branch index (decimal string) to the exact canonical JSON of its `const` decision value, only for branches containing a JSON number at any depth that uniquely match both schema `const` and `payloadJson.availableDecisions` (when present) by exact numeric token. */
+            permissionDecisionExactJson?: {
+                [key: string]: string;
+            };
+            /** @description Optional exact canonical JSON string of `answerJson` emitted for specialized `PermissionSchema` dialogs whose recorded answer contains a JSON number, enabling exact history correlation without IEEE-754 precision loss. */
+            answerExactJson?: string;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             resolvedAt?: string;
         };
+        /**
+         * @description Semantic kind of a permission decision option in `PermissionSchema`.
+         * @enum {string}
+         */
+        PermissionOptionKind: "allow_once" | "deny_once" | "cancel" | "allow_session" | "allow_rule" | "unknown";
+        /** @description Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`. */
+        PermissionOptionMetadata: {
+            kind: components["schemas"]["PermissionOptionKind"];
+            optionId?: string;
+            name?: string;
+            nativeKind?: string;
+            /** @description Exact argument vector prefix for rule-scoped approvals; never space-joined. */
+            prefix?: string[];
+        };
+        /** @description Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics. */
+        PermissionDecisionOption: {
+            /** @description Exact decision value (string or arbitrary JSON object) expected in `answer.decision`. */
+            const: unknown;
+            "x-zavod-option": components["schemas"]["PermissionOptionMetadata"];
+        };
+        /** @description JSON Schema for `answer.decision` using `anyOf` so identical option values remain valid. */
+        PermissionDecisionSchema: {
+            anyOf: components["schemas"]["PermissionDecisionOption"][];
+        };
+        /** @description Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision. */
+        PermissionMetadata: {
+            command?: string;
+            cwd?: string;
+            reason?: string;
+            summary?: string;
+            /** @description Local turn identifier associated with the permission prompt. */
+            turnId?: string;
+            toolCallId?: string;
+            answerMode?: components["schemas"]["DialogAckMode"];
+        };
+        /** @description Specialized `Dialog.schemaJson` shape emitted by drivers for verified `confirm` permission dialogs. Valid answer JSON Schema with `type: "object"`, `required: ["decision"]`, `properties.decision.anyOf`, and root `x-zavod-permission`. Descriptive only; does not grant authority. */
+        PermissionSchema: {
+            /** @enum {string} */
+            type: "object";
+            required: string[];
+            properties: {
+                decision: components["schemas"]["PermissionDecisionSchema"];
+            };
+            "x-zavod-permission": components["schemas"]["PermissionMetadata"];
+        };
         ProjectRef: {
+            /** @description Immutable ID of this particular session-project binding. */
+            bindingId?: string;
             name: string;
             canonicalPath: string;
             kind: components["schemas"]["ProjectKind"];
             agentKitTaskRef?: string;
             /** Format: date-time */
             addedAt: string;
+        };
+        /** @description A typed mutation. Resolve target and guard values only at its owning node. */
+        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"] | components["schemas"]["CreateSecretFileCommand"] | components["schemas"]["UpdateSecretFileCommand"] | components["schemas"]["DeleteSecretFileCommand"];
+        CreatePeerInviteCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_peer_invite";
+            body: components["schemas"]["CreatePeerInviteCommandBody"];
+        };
+        RevokePeerInviteCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "revoke_peer_invite";
+            body: components["schemas"]["RevokePeerInviteCommandBody"];
+        };
+        ConnectPeerCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "connect_peer";
+            body: components["schemas"]["ConnectPeerCommandBody"];
+        };
+        DisconnectPeerCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "disconnect_peer";
+            body: components["schemas"]["DisconnectPeerCommandBody"];
+        };
+        CreateSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_session";
+            body: components["schemas"]["CreateSessionRequest"];
+        };
+        PatchSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "patch_session";
+            sessionId: string;
+            body: components["schemas"]["PatchSessionRequest"];
+        };
+        DeleteSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_session";
+            sessionId: string;
+        };
+        SubmitInputCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "submit_input";
+            sessionId: string;
+            body: components["schemas"]["SubmitInputRequest"];
+        };
+        SteerSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "steer_session";
+            sessionId: string;
+            body: components["schemas"]["SteerSessionRequest"];
+        };
+        EditQueuedMessageCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "edit_queued_message";
+            sessionId: string;
+            body: components["schemas"]["EditCommandQueuedMessage"];
+        };
+        DeleteQueuedMessageCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_queued_message";
+            sessionId: string;
+            body: components["schemas"]["SteerQueuedMessageRef"];
+        };
+        ResumeQueueCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "resume_queue";
+            sessionId: string;
+            body: components["schemas"]["ResumeQueueGuardedRequest"];
+        };
+        StopSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "stop_session";
+            sessionId: string;
+        };
+        RestartSessionCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "restart_session";
+            sessionId: string;
+        };
+        RespondDialogCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "respond_dialog";
+            sessionId: string;
+            body: components["schemas"]["RespondCommandDialog"];
+        };
+        AttachProjectCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "attach_project";
+            sessionId: string;
+            body: components["schemas"]["AttachProjectRequest"];
+        };
+        DetachProjectCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "detach_project";
+            sessionId: string;
+            body: components["schemas"]["DetachCommandProject"];
+        };
+        CreateSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "create_secret_file";
+            sessionId: string;
+            body: components["schemas"]["CreateSecretFileCommandBody"];
+        };
+        CreateSecretFileCommandBody: {
+            /** Format: uuid */
+            secretId?: string;
+            name: string;
+            value: string;
+            keepUntilDeleted?: boolean;
+        };
+        UpdateSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "update_secret_file";
+            sessionId: string;
+            body: components["schemas"]["UpdateSecretFileCommandBody"];
+        };
+        UpdateSecretFileCommandBody: {
+            secretId: string;
+            keepUntilDeleted: boolean;
+        };
+        DeleteSecretFileCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "delete_secret_file";
+            sessionId: string;
+            body: components["schemas"]["DeleteSecretFileCommandBody"];
+        };
+        DeleteSecretFileCommandBody: {
+            secretId: string;
+        };
+        EditCommandQueuedMessage: {
+            id: string;
+            /** Format: int64 */
+            version: number;
+            text: string;
+        };
+        RespondCommandDialog: {
+            requestId: string;
+            /** @description Exact JSON of the answer object. */
+            answerJson: string;
+        };
+        DetachCommandProject: {
+            bindingId: string;
+        };
+        CreatePeerInviteCommandBody: {
+            name: string;
+            /** Format: int64 */
+            ttlSeconds?: number;
+        };
+        RevokePeerInviteCommandBody: {
+            inviteId: string;
+        };
+        ConnectPeerCommandBody: {
+            hubUrl: string;
+            /** @description One-time invitation. It is never returned by receipt lookup. */
+            token: string;
+            name?: string;
+        };
+        DisconnectPeerCommandBody: {
+            peerId: string;
+            bindingId: string;
+            /** @enum {string} */
+            direction: "inbound" | "outbound";
+        };
+        PeerInviteIssue: {
+            id: string;
+            name: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        CommandIntakeReceipt: {
+            nodeId: string;
+            nodeEpoch: string;
+            /** Format: uuid */
+            commandId: string;
+            operation: string;
+            /** @enum {string} */
+            state: "accepted" | "applied" | "failed" | "uncertain";
+            replayed: boolean;
+            /** Format: date-time */
+            acceptedAt?: string;
+            sessionId?: string;
+            /** @description ID of the resulting session, queue entry or attachment, when applicable. */
+            resultId?: string;
+            deliveryAttemptId?: string;
+            deliveryState?: components["schemas"]["DeliveryState"];
+            /** Format: int64 */
+            seq?: number;
+            targetDeleted?: boolean;
+            /** @description Returned once by the local invitation-creation response, never by receipt lookup or replay. */
+            peerInvite?: components["schemas"]["PeerInviteIssue"];
+            /** @description Stable code. It does not include request data. */
+            reason?: string;
         };
         CreateSessionRequest: {
             title?: string;
@@ -440,12 +1102,47 @@ export interface components {
             created: boolean;
             session: components["schemas"]["Session"];
         };
+        /** @description Accepted session creation receipt found for a commandId within the target node's scope. */
+        CreationReceipt: {
+            sessionId: string;
+        };
+        /**
+         * @description Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
+         * @enum {string}
+         */
+        GuardedArchiveAction: "hide" | "restore";
+        /**
+         * @description Conditional archive command verified against the owning node's latest committed session revision (`seq`).
+         *     Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
+         *     `confirm: true` is valid only when `action` is `hide`.
+         *     Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
+         */
+        GuardedArchive: {
+            action: components["schemas"]["GuardedArchiveAction"];
+            /**
+             * Format: int64
+             * @description Expected latest committed session revision (`seq >= 1`, since every created session already has a committed event). Scoped to the specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing first.
+             */
+            expectedRevision: number;
+            /** @description Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`. */
+            confirm?: boolean;
+        };
+        /**
+         * @description Metadata and archive patch payload.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+         *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
+         *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
+         *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
+         *     Clients issuing `guardedArchive` must verify that the `200` response includes `Session.archiveRevision` and the expected archive state before treating the command as succeeded, and must not automatically retry unconditionally with `archived`.
+         */
         PatchSessionRequest: {
             title?: string;
             modelId?: string;
             thinkingLevel?: string;
             permissionMode?: string;
+            /** @description Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
+            guardedArchive?: components["schemas"]["GuardedArchive"];
         };
         DeleteSessionResponse: {
             sessionId: string;
@@ -453,10 +1150,33 @@ export interface components {
             /** Format: int64 */
             seq?: number;
         };
+        /**
+         * @description Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
+         *     Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
+         */
         SubmitInputRequest: {
             mode: components["schemas"]["InputMode"];
             text: string;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFileIds?: string[];
+        };
+        /** @description Exact pending queued message reference to atomically promote into the active turn. */
+        SteerQueuedMessageRef: {
+            id: string;
+            /** Format: int64 */
+            version: number;
+        };
+        /**
+         * @description Turn-guarded steer payload. `expectedTurnId` is required and non-empty.
+         *     Provide either non-whitespace `text` and/or `attachments` OR `queuedMessage` (mutually exclusive).
+         *     Contradictory `mode` values (anything other than omitted or `steer`) are rejected with `400 Bad Request`.
+         */
+        SteerSessionRequest: {
+            expectedTurnId: string;
+            text?: string;
+            attachments?: components["schemas"]["AttachmentRef"][];
+            secretFileIds?: string[];
+            queuedMessage?: components["schemas"]["SteerQueuedMessageRef"];
         };
         SubmitInputResponse: {
             commandId: string;
@@ -469,13 +1189,32 @@ export interface components {
             /** Format: int64 */
             seq?: number;
         };
+        /** @description Direct-input receipt found for a commandId within the target session's scope (direct send/steer only, not queued messages). Presence of this receipt does not prove delivery to the executor; callers must check `deliveryState`. */
+        InputReceipt: {
+            sessionId: string;
+            deliveryAttemptId: string;
+            deliveryState: components["schemas"]["DeliveryState"];
+        };
         UpdateQueuedMessageRequest: {
             text: string;
         };
+        /** @description Session subscription cursor required to conditionally unpause the session input queue. */
+        ResumeQueueGuardedRequest: {
+            /** @description Current `nodeEpoch` of the owning node from the applied session subscription. */
+            nodeEpoch: string;
+            /**
+             * Format: int64
+             * @description Last applied event sequence number (`seq >= 1`) from the session subscription.
+             */
+            seq: number;
+        };
+        /** @description Dialog answer payload. Provide either `answer` (a JSON object) or `answerJson` (a string containing a single JSON object preserving exact numeric tokens); the two fields are mutually exclusive. */
         RespondDialogRequest: {
-            answer: {
+            answer?: {
                 [key: string]: unknown;
             };
+            /** @description Exact JSON object string for answers that must preserve numeric tokens (such as `1.0` vs `1` or integers beyond IEEE-754 safe range). Mutually exclusive with `answer`. */
+            answerJson?: string;
         };
         RespondDialogResponse: {
             commandId: string;
@@ -544,6 +1283,36 @@ export interface components {
             truncated: boolean;
             content?: string;
         };
+        /** @description Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime). */
+        ExecutionSettings: {
+            harness?: string;
+            modelId?: string;
+            thinkingLevel?: string;
+            permissionMode?: string;
+            provider?: string;
+        };
+        /**
+         * @description Observation scope for `RuntimeSettings.observed`.
+         * @enum {string}
+         */
+        RuntimeSettingsScope: "thread" | "session" | "response";
+        /** @description Optional per-turn execution settings across process launch, wire transmission, and runtime observation. `observed` and `scope` are emitted only as a pair when both a non-empty observation and a valid scope are present. */
+        RuntimeSettings: {
+            /** @description Settings chosen when launching the reusable harness process. */
+            launch?: components["schemas"]["ExecutionSettings"];
+            /** @description Actual parameters sent on the wire for this turn, including defaults and any divergence from `launch`. */
+            sent?: components["schemas"]["ExecutionSettings"];
+            /** @description Settings confirmed by the runtime within `scope`; emitted only together with `scope`. */
+            observed?: components["schemas"]["ExecutionSettings"];
+            /** @description Scope to which `observed` applies (`thread`, `session`, or `response`); emitted only together with `observed`. */
+            scope?: components["schemas"]["RuntimeSettingsScope"];
+        };
+        /**
+         * @description Aggregation scope of the reported token counts (`request`, `turn`, or `session`).
+         * @enum {string}
+         */
+        TokenUsageScope: "request" | "turn" | "session";
+        /** @description Confirmed token usage and/or context window occupancy. Optional numeric fields omit unknown values so confirmed `0` is strictly distinguishable from unknown. `contextUsed` and `contextLimit` are emitted only as a consistent pair with a positive `contextLimit`. */
         TokenUsage: {
             /** Format: int64 */
             inputTokens: number;
@@ -553,6 +1322,17 @@ export interface components {
             cacheReadTokens?: number;
             /** Format: int64 */
             cacheWriteTokens?: number;
+            /** Format: int64 */
+            totalTokens?: number;
+            /** Format: double */
+            costUsd?: number;
+            /** @description True when `costUsd` is a local/harness estimate rather than provider-billed cost. */
+            costEstimated?: boolean;
+            /** Format: int64 */
+            contextUsed?: number;
+            /** Format: int64 */
+            contextLimit?: number;
+            usageScope?: components["schemas"]["TokenUsageScope"];
         };
         StreamEvent: {
             /** Format: int64 */
@@ -564,7 +1344,12 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"];
+        /**
+         * @description Optional structured phase of an assistant message when reported by the harness.
+         * @enum {string}
+         */
+        MessagePhase: "commentary" | "final_answer";
         MessageEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -574,10 +1359,24 @@ export interface components {
             /** @enum {string} */
             role: "user" | "assistant";
             text: string;
+            /** @description Optional harness message/item identifier linking streaming deltas and the completed message. */
+            messageId?: string;
+            phase?: components["schemas"]["MessagePhase"];
             delta?: boolean;
             attachments?: components["schemas"]["AttachmentRef"][];
+            secretFiles?: components["schemas"]["SecretFileRef"][];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
+            /** @description Optional intake mode recorded on the initial user message event for a delivery attempt. */
+            inputMode?: components["schemas"]["InputMode"];
+            /** @description Optional intake command ID (or queued message intakeCommandId) recorded on the initial user message event for correlation. */
+            commandId?: string;
+            /** @description Optional queued message ID recorded on the initial user message event when dispatched from the queue. */
+            queueMessageId?: string;
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
+            /** @description Optional snapshot of execution settings saved in the user message intake transaction (notably for queued or steer messages). */
+            savedSettings?: components["schemas"]["ExecutionSettings"];
         };
         ThinkingEventPayload: {
             /**
@@ -593,6 +1392,13 @@ export interface components {
         ToolCallCategory: "read" | "write" | "edit" | "bash" | "web" | "search" | "subagent" | "other";
         /** @enum {string} */
         ToolCallStatus: "running" | "completed" | "failed";
+        /** @description Structured outcome reported for a specific child stream recipient. */
+        ChildOutcome: {
+            childStreamId: string;
+            status?: components["schemas"]["StreamStatus"];
+            reason?: string;
+            message?: string;
+        };
         ToolCallEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -603,6 +1409,13 @@ export interface components {
             name: string;
             category?: components["schemas"]["ToolCallCategory"];
             status: components["schemas"]["ToolCallStatus"];
+            /** @description Optional normalized reason refining a terminal status (for example `cancelled`, `declined`, or `interrupted`). */
+            statusReason?: string;
+            /**
+             * Format: date-time
+             * @description Confirmed execution start timestamp from the owning node or harness. Omitted when only an update/delta or journal observation was seen without confirmed start.
+             */
+            startedAt?: string;
             cwd?: string;
             /** Format: int32 */
             exitCode?: number;
@@ -614,9 +1427,16 @@ export interface components {
             outputTruncated?: boolean;
             error?: string;
             childStreamId?: string;
+            childOutcomes?: components["schemas"]["ChildOutcome"][];
+            secretFile?: components["schemas"]["SecretFileRef"];
         };
         /** @enum {string} */
         TurnStatus: "started" | "completed" | "interrupted" | "failed" | "uncertain";
+        /**
+         * @description Whether a terminal turn outcome came from a confirmed protocol signal or a heuristic external observation.
+         * @enum {string}
+         */
+        TurnOutcomeConfidence: "confirmed" | "observed";
         TurnEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -624,11 +1444,15 @@ export interface components {
              */
             kind: "turn";
             status: components["schemas"]["TurnStatus"];
+            outcomeConfidence?: components["schemas"]["TurnOutcomeConfidence"];
             deliveryAttemptId?: string;
             deliveryState?: components["schemas"]["DeliveryState"];
+            deliveryEvidence?: components["schemas"]["DeliveryEvidence"];
             errorCode?: string;
             errorMessage?: string;
             usage?: components["schemas"]["TokenUsage"];
+            /** @description Optional launch, wire-sent, and runtime-observed execution settings for this turn. */
+            runtimeSettings?: components["schemas"]["RuntimeSettings"];
         };
         StreamLifecycleEventPayload: {
             /**
@@ -645,6 +1469,12 @@ export interface components {
              */
             kind: "dialog";
             dialog: components["schemas"]["Dialog"];
+            /** @description Optional intake command ID linking the start and completion of a dialog answer across reloads. Older events may omit it. */
+            commandId?: string;
+            /** @description Optional delivery attempt ID linking the start and completion of a dialog answer across reloads. Older events may omit it. */
+            deliveryAttemptId?: string;
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
         };
         /** @enum {string} */
         QueueAction: "enqueued" | "updated" | "deleted" | "dispatched" | "paused" | "resumed" | "uncertain";
@@ -658,6 +1488,8 @@ export interface components {
             queuePaused: boolean;
             message?: components["schemas"]["QueuedMessage"];
             messageId?: string;
+            /** @description True only when this accepted action atomically restored the session from archive; omitted or false otherwise. Enables rendering the restore marker in open history and during replay without a new event kind. */
+            restoredFromArchive?: boolean;
         };
         /** @enum {string} */
         SessionMutationAction: "updated" | "project_attached" | "project_detached";
@@ -672,6 +1504,25 @@ export interface components {
             project?: components["schemas"]["ProjectRef"];
             projectName?: string;
             sandboxRestartRequired?: boolean;
+        };
+        /** @enum {string} */
+        PlanEntryStatus: "pending" | "in_progress" | "completed" | "cancelled";
+        PlanEntry: {
+            text: string;
+            status: components["schemas"]["PlanEntryStatus"];
+            stepId?: string;
+            toolCallId?: string;
+        };
+        /** @description Confirmed full replacement of a stream's structured plan entries, including an explicit empty array when cleared. */
+        PlanEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "plan";
+            entries: components["schemas"]["PlanEntry"][];
+            explanation?: string;
+            toolCallId?: string;
         };
         NodeCursor: {
             nodeEpoch: string;
@@ -741,6 +1592,11 @@ export interface components {
             nodeEpoch: string;
             /** Format: int64 */
             seq: number;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             */
+            serverTime?: string;
             items: components["schemas"]["SessionSummary"][];
         };
         ShellDeltaFrame: {
@@ -778,6 +1634,11 @@ export interface components {
             nodeEpoch: string;
             /** Format: int64 */
             seq: number;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             */
+            serverTime?: string;
             state: components["schemas"]["SessionSnapshotState"];
         };
         /** @description Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page. */
@@ -798,6 +1659,11 @@ export interface components {
             /** Format: int64 */
             seq: number;
             done: boolean;
+            /**
+             * Format: date-time
+             * @description Server UTC wall-clock timestamp when this history frame was encoded.
+             */
+            serverTime?: string;
             session?: components["schemas"]["Session"];
             streams?: components["schemas"]["Stream"][];
             events?: components["schemas"]["StreamEvent"][];
@@ -841,7 +1707,25 @@ export interface components {
         };
     };
     responses: {
-        /** @description Invalid request parameters or payload */
+        /** @description Durable command receipt. A pending external outcome is reported as accepted. */
+        IntakeReceipt: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["CommandIntakeReceipt"];
+            };
+        };
+        /** @description Request failed. Transport failures may leave the command outcome unknown. */
+        Error: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description Invalid request parameters, payload, or unsupported capability */
         BadRequest: {
             headers: {
                 [name: string]: unknown;
@@ -877,7 +1761,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Idempotency key body_hash mismatch or invalid state transition (e.g. dialog no longer pending) */
+        /** @description Idempotency key body_hash mismatch, invalid state transition (e.g. dialog no longer pending), or archive precondition conflict (stale guardedArchive.expectedRevision, live/blocking state, or missing required guardedArchive.confirm) */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -915,14 +1799,22 @@ export interface components {
         };
     };
     parameters: {
+        IntakeNodeEpoch: string;
+        IntakeCommandId: string;
         /** @description Target node ID or alias `local` */
         NodeId: string;
         /** @description Session ID */
         SessionId: string;
         /** @description Queued message ID */
         MessageId: string;
+        /** @description Expected positive queued message version */
+        MessageVersion: number;
         /** @description Dialog request ID */
         RequestId: string;
+        /** @description Client-generated intake command ID (Idempotency-Key) */
+        CommandId: string;
+        /** @description Client-generated attachment UUID */
+        AttachmentId: string;
         /** @description Client-generated intake command ID (e.g. UUIDv7) reused on retry */
         IdempotencyKey: string;
     };
@@ -951,6 +1843,141 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getCommandReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    acceptCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    acceptCommandUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                nodeEpoch: components["parameters"]["IntakeNodeEpoch"];
+                commandId: components["parameters"]["IntakeCommandId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["IntakeReceipt"];
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listKnownProjects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Known project paths currently recorded by the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnownProjectsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getCreationReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Client-generated intake command ID (Idempotency-Key) */
+                commandId: components["parameters"]["CommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found session creation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreationReceipt"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
         };
     };
     createSession: {
@@ -1101,6 +2128,78 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    steerSession: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Client-generated intake command ID (e.g. UUIDv7) reused on retry */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SteerSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Steer accepted (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitInputResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getInputReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated intake command ID (Idempotency-Key) */
+                commandId: components["parameters"]["CommandId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found direct-input receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputReceipt"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     deleteQueuedMessage: {
         parameters: {
             query?: never;
@@ -1171,6 +2270,81 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    deleteQueuedMessageVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Queued message ID */
+                msgId: components["parameters"]["MessageId"];
+                /** @description Expected positive queued message version */
+                version: components["parameters"]["MessageVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued message deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateQueuedMessageVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Queued message ID */
+                msgId: components["parameters"]["MessageId"];
+                /** @description Expected positive queued message version */
+                version: components["parameters"]["MessageVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateQueuedMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated queued message */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuedMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     resumeQueue: {
         parameters: {
             query?: never;
@@ -1196,6 +2370,42 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    resumeQueueGuarded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeQueueGuardedRequest"];
+            };
+        };
+        responses: {
+            /** @description Queue resumed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AckResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
@@ -1468,6 +2678,36 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    listSecretFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active secret file metadata for the session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSecretFilesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     uploadSessionFile: {
         parameters: {
             query?: never;
@@ -1501,6 +2741,81 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getSessionUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authoritative attachment metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRef"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    putSessionUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+                /** @description Client-generated attachment UUID */
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Attachment saved (initial write or identical idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRef"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];

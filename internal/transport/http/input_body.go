@@ -23,15 +23,33 @@ type inputBodyLimiter struct {
 	maxBytes int64
 }
 
+func (l inputBodyLimiter) AcceptCommand(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, nodeEpoch api.IntakeNodeEpoch, commandID api.IntakeCommandId) {
+	if l.limit(w, r) {
+		l.ServerInterface.AcceptCommand(w, r, nodeID, nodeEpoch, commandID)
+	}
+}
+
 func (l inputBodyLimiter) SubmitInput(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, params api.SubmitInputParams) {
 	if l.limit(w, r) {
 		l.ServerInterface.SubmitInput(w, r, nodeID, id, params)
 	}
 }
 
+func (l inputBodyLimiter) SteerSession(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, params api.SteerSessionParams) {
+	if l.limit(w, r) {
+		l.ServerInterface.SteerSession(w, r, nodeID, id, params)
+	}
+}
+
 func (l inputBodyLimiter) UpdateQueuedMessage(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, msgID api.MessageId) {
 	if l.limit(w, r) {
 		l.ServerInterface.UpdateQueuedMessage(w, r, nodeID, id, msgID)
+	}
+}
+
+func (l inputBodyLimiter) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId, msgID api.MessageId, version api.MessageVersion) {
+	if l.limit(w, r) {
+		l.ServerInterface.UpdateQueuedMessageVersion(w, r, nodeID, id, msgID, version)
 	}
 }
 

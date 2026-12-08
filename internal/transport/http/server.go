@@ -14,13 +14,20 @@ import (
 // PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
 type PeerRouter interface {
 	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
+	ListProjectPaths(ctx context.Context, nodeID string) ([]string, error)
 	CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, nodeID, commandID string) (string, error)
 	PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error)
 	DeleteSession(ctx context.Context, nodeID, sessionID string) error
 	SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error)
+	SteerSession(ctx context.Context, nodeID string, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, nodeID, sessionID, commandID string) (domain.InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error)
+	UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error
+	DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, nodeID, sessionID string) error
+	ResumeQueueGuarded(ctx context.Context, nodeID string, cmd domain.ResumeQueueGuardedCmd) error
 	StopSession(ctx context.Context, nodeID, sessionID string) error
 	RestartSession(ctx context.Context, nodeID, sessionID string) error
 	RespondDialog(ctx context.Context, nodeID string, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error)
@@ -30,6 +37,8 @@ type PeerRouter interface {
 	LocalDiff(ctx context.Context, nodeID, sessionID string, opts domain.DiffOpts) (domain.WorkspaceDiff, error)
 	ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error)
 	SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error)
+	PutUpload(ctx context.Context, nodeID, sessionID, attachmentID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error)
+	GetUpload(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, error)
 }
 
 // ServerConfig configures the OpenAPI StrictServerInterface implementation.
@@ -37,6 +46,7 @@ type ServerConfig struct {
 	Engine         domain.EngineService
 	Peers          PeerRouter
 	MaxUploadBytes int64
+	PeerCommands   domain.PeerCommandService
 }
 
 // Server implements api.StrictServerInterface over local EngineService and remote PeerRouter.
@@ -44,6 +54,7 @@ type Server struct {
 	engine         domain.EngineService
 	peers          PeerRouter
 	maxUploadBytes int64
+	peerCommands   domain.PeerCommandService
 }
 
 var _ api.StrictServerInterface = (*Server)(nil)
@@ -61,12 +72,24 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		engine:         cfg.Engine,
 		peers:          cfg.Peers,
 		maxUploadBytes: maxUpload,
+		peerCommands:   cfg.PeerCommands,
 	}, nil
+}
+
+type nodeMetaProvider interface {
+	NodeMeta(ctx context.Context) (domain.NodeMeta, error)
 }
 
 func (s *Server) isLocalNode(ctx context.Context, nodeID string) (bool, error) {
 	if nodeID == "local" {
 		return true, nil
+	}
+	if metaProvider, ok := s.engine.(nodeMetaProvider); ok {
+		meta, err := metaProvider.NodeMeta(ctx)
+		if err != nil {
+			return false, err
+		}
+		return nodeID == meta.NodeID, nil
 	}
 	info, err := s.engine.NodeInfo(ctx)
 	if err != nil {
@@ -156,6 +179,18 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 	if req.Body == nil {
 		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
 	}
+	var guarded *domain.GuardedArchiveCmd
+	if req.Body.GuardedArchive != nil {
+		confirm := false
+		if req.Body.GuardedArchive.Confirm != nil {
+			confirm = *req.Body.GuardedArchive.Confirm
+		}
+		guarded = &domain.GuardedArchiveCmd{
+			Action:           domain.GuardedArchiveAction(req.Body.GuardedArchive.Action),
+			ExpectedRevision: req.Body.GuardedArchive.ExpectedRevision,
+			Confirm:          confirm,
+		}
+	}
 	cmd := domain.PatchSessionCmd{
 		SessionID:      req.Id,
 		Title:          req.Body.Title,
@@ -163,6 +198,10 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 		ThinkingLevel:  req.Body.ThinkingLevel,
 		PermissionMode: req.Body.PermissionMode,
 		Archived:       req.Body.Archived,
+		GuardedArchive: guarded,
+	}
+	if err := cmd.Validate(); err != nil {
+		return nil, err
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -215,11 +254,12 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
 	}
 	cmd := domain.SubmitInputCmd{
-		CommandID:   req.Params.IdempotencyKey,
-		SessionID:   req.Id,
-		Mode:        domain.InputMode(req.Body.Mode),
-		Text:        req.Body.Text,
-		Attachments: convert.AttachmentRefsFromAPI(req.Body.Attachments),
+		CommandID:     req.Params.IdempotencyKey,
+		SessionID:     req.Id,
+		Mode:          domain.InputMode(req.Body.Mode),
+		Text:          req.Body.Text,
+		Attachments:   convert.AttachmentRefsFromAPI(req.Body.Attachments),
+		SecretFileIDs: req.Body.SecretFileIds,
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -241,7 +281,60 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		return nil, err
 	}
 
-	resp := api.SubmitInput200JSONResponse{
+	return api.SubmitInput200JSONResponse(submitInputResultToAPI(res)), nil
+}
+
+func (s *Server) SteerSession(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	var queuedRef *domain.SteerQueuedMessageRef
+	if req.Body.QueuedMessage != nil {
+		queuedRef = &domain.SteerQueuedMessageRef{
+			ID:      req.Body.QueuedMessage.Id,
+			Version: req.Body.QueuedMessage.Version,
+		}
+	}
+	attachments := convert.AttachmentRefsFromAPI(req.Body.Attachments)
+	if req.Body.Attachments != nil && attachments == nil {
+		attachments = []domain.AttachmentRef{}
+	}
+	cmd := domain.SteerSessionCmd{
+		CommandID:      req.Params.IdempotencyKey,
+		SessionID:      req.Id,
+		ExpectedTurnID: req.Body.ExpectedTurnId,
+		Text:           req.Body.Text,
+		Attachments:    attachments,
+		SecretFileIDs:  req.Body.SecretFileIds,
+		QueuedMessage:  queuedRef,
+	}
+	if err := cmd.Validate(); err != nil {
+		return nil, err
+	}
+
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.SubmitInputResult
+	if isLocal {
+		res, err = s.engine.SteerSession(ctx, cmd)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, err = peers.SteerSession(ctx, req.NodeId, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.SteerSession200JSONResponse(submitInputResultToAPI(res)), nil
+}
+
+func submitInputResultToAPI(res domain.SubmitInputResult) api.SubmitInputResponse {
+	resp := api.SubmitInputResponse{
 		CommandId: res.CommandID,
 		Mode:      api.InputMode(res.Mode),
 		Accepted:  res.Accepted,
@@ -263,74 +356,7 @@ func (s *Server) SubmitInput(ctx context.Context, req api.SubmitInputRequestObje
 		seq := res.Seq
 		resp.Seq = &seq
 	}
-	return resp, nil
-}
-
-func (s *Server) UpdateQueuedMessage(ctx context.Context, req api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
-	if req.Body == nil {
-		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
-	}
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	var msg domain.QueuedMessage
-	if isLocal {
-		msg, err = s.engine.UpdateQueuedMessage(ctx, req.Id, req.MsgId, req.Body.Text)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		msg, err = peers.UpdateQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId, req.Body.Text)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.UpdateQueuedMessage200JSONResponse(convert.QueuedMessageToAPI(msg)), nil
-}
-
-func (s *Server) DeleteQueuedMessage(ctx context.Context, req api.DeleteQueuedMessageRequestObject) (api.DeleteQueuedMessageResponseObject, error) {
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	if isLocal {
-		err = s.engine.DeleteQueuedMessage(ctx, req.Id, req.MsgId)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		err = peers.DeleteQueuedMessage(ctx, req.NodeId, req.Id, req.MsgId)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.DeleteQueuedMessage200JSONResponse{Ok: true}, nil
-}
-
-func (s *Server) ResumeQueue(ctx context.Context, req api.ResumeQueueRequestObject) (api.ResumeQueueResponseObject, error) {
-	isLocal, err := s.isLocalNode(ctx, req.NodeId)
-	if err != nil {
-		return nil, err
-	}
-
-	if isLocal {
-		err = s.engine.ResumeQueue(ctx, req.Id)
-	} else {
-		peers, pErr := s.requirePeers()
-		if pErr != nil {
-			return nil, pErr
-		}
-		err = peers.ResumeQueue(ctx, req.NodeId, req.Id)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return api.ResumeQueue200JSONResponse{Ok: true}, nil
+	return resp
 }
 
 func (s *Server) StopSession(ctx context.Context, req api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {
@@ -376,18 +402,37 @@ func (s *Server) RestartSession(ctx context.Context, req api.RestartSessionReque
 }
 
 func (s *Server) RespondDialog(ctx context.Context, req api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {
-	if req.Body == nil || req.Body.Answer == nil {
-		return nil, fmt.Errorf("%w: answer is required", domain.ErrBadRequest)
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: answer or answerJson is required", domain.ErrBadRequest)
 	}
-	rawAnswer, err := json.Marshal(req.Body.Answer)
+	hasAnswer := req.Body.Answer != nil
+	hasAnswerJSON := req.Body.AnswerJson != nil
+	if hasAnswer == hasAnswerJSON {
+		if !hasAnswer {
+			return nil, fmt.Errorf("%w: answer or answerJson is required", domain.ErrBadRequest)
+		}
+		return nil, fmt.Errorf("%w: answer and answerJson are mutually exclusive", domain.ErrBadRequest)
+	}
+	var answer json.RawMessage
+	if hasAnswerJSON {
+		answer = json.RawMessage(*req.Body.AnswerJson)
+	} else {
+		answer = *req.Body.Answer
+	}
+	obj, present, err := domain.DecodeJSONObjectWithNumbers(answer)
+	if err != nil || !present {
+		return nil, fmt.Errorf("%w: dialog answer must be a single JSON object", domain.ErrBadRequest)
+	}
+	rawAnswer, err := json.Marshal(obj)
 	if err != nil {
-		return nil, fmt.Errorf("%w: marshal answer: %w", domain.ErrBadRequest, err)
+		return nil, fmt.Errorf("%w: marshal dialog answer: %w", domain.ErrBadRequest, err)
 	}
 	cmd := domain.RespondDialogCmd{
-		CommandID:  req.Params.IdempotencyKey,
-		SessionID:  req.Id,
-		RequestID:  req.RequestId,
-		AnswerJSON: rawAnswer,
+		CommandID:    req.Params.IdempotencyKey,
+		SessionID:    req.Id,
+		RequestID:    req.RequestId,
+		AnswerJSON:   rawAnswer,
+		ExactNumbers: hasAnswerJSON,
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)

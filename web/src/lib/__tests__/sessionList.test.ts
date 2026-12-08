@@ -1,0 +1,599 @@
+import { describe, expect, it } from "vitest";
+import type { NodeInfo, Session, SessionSummary, Stream } from "../../gen/client.js";
+import { validateGuardedArchiveResponse } from "../archiveDecision.js";
+import { groupArchiveByDay } from "../archiveList.js";
+import {
+  getArchiveBlockReason,
+  getArchiveWarningInfo,
+  isLegacyPinnedInMain,
+} from "../archivePolicy.js";
+import { getExecutorIconUrl } from "../executors.js";
+import {
+  classifySessionTone,
+  computeActivityBars,
+  computeSidebarSignals,
+  describeSessionState,
+  formatProjectSummary,
+  formatSyncAge,
+  formatTooltipProjects,
+  getNodeSummaryFreshness,
+  sessionAddressKey,
+} from "../sessionList.js";
+
+function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "sess-1",
+    nodeId: "node-a",
+    title: "Task title",
+    harness: "codex",
+    status: "idle",
+    queuePaused: false,
+    hasUncertain: false,
+    pendingDialogsCount: 0,
+    queuedCount: 0,
+    archive: { revision: 5, requiresConfirmation: false },
+    createdAt: "2026-12-06T00:00:00Z",
+    updatedAt: "2026-12-06T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "sess-1",
+    title: "Task title",
+    harness: "codex",
+    workspaceDir: "/tmp/sess-1",
+    status: "idle",
+    queuePaused: false,
+    hasUncertain: false,
+    sandboxRestartRequired: false,
+    createdAt: "2026-12-06T00:00:00Z",
+    updatedAt: "2026-12-06T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeStream(overrides: Partial<Stream> = {}): Stream {
+  return {
+    id: "s-root",
+    sessionId: "sess-1",
+    role: "root",
+    title: "Main",
+    harness: "codex",
+    status: "running",
+    startedAt: "2026-12-06T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("sessionList domain rules", () => {
+  it("never infers blue result from idle alone and enforces state priority", () => {
+    expect(classifySessionTone(makeSummary({ status: "idle" }))).toBe("calm");
+
+    const withResult = makeSummary({
+      status: "idle",
+      result: { turnId: "t-1", status: "completed", text: "Done" },
+    });
+    expect(classifySessionTone(withResult)).toBe("result");
+
+    expect(classifySessionTone({ ...withResult, status: "running" })).toBe("running");
+
+    expect(
+      classifySessionTone({
+        ...withResult,
+        status: "idle",
+        result: { turnId: "t-2", status: "failed", text: "Crash" },
+      }),
+    ).toBe("error");
+    expect(classifySessionTone({ ...withResult, status: "error" })).toBe("error");
+
+    expect(
+      classifySessionTone({
+        ...withResult,
+        status: "running",
+        pendingDialogsCount: 1,
+      }),
+    ).toBe("attention");
+    expect(classifySessionTone({ ...withResult, status: "waiting_input" })).toBe(
+      "attention",
+    );
+  });
+
+  it("distinguishes omitted projectCount on legacy nodes from confirmed 0", () => {
+    expect(
+      formatProjectSummary(
+        makeSummary({ projectCount: undefined, firstProjectName: undefined }),
+      ),
+    ).toEqual({ text: null, known: false });
+
+    expect(formatProjectSummary(makeSummary({ projectCount: 0 }))).toEqual({
+      text: "Без проекта",
+      known: true,
+    });
+
+    expect(
+      formatProjectSummary(
+        makeSummary({ projectCount: 1, firstProjectName: "zavod" }),
+      ),
+    ).toEqual({ text: "zavod", known: true });
+
+    expect(
+      formatProjectSummary(
+        makeSummary({ projectCount: 4, firstProjectName: "zavod" }),
+      ),
+    ).toEqual({ text: "zavod +3", known: true });
+  });
+
+  it("derives root activity only from session status, ignores default running root stream on idle, and suppresses live activity when stale", () => {
+    const defaultRootStream = [makeStream({ role: "root", status: "running" })];
+
+    // Idle session with default root Stream.status="running" MUST NOT report activity
+    expect(
+      computeActivityBars(makeSummary({ status: "idle" }), defaultRootStream, false),
+    ).toEqual({ kind: "none" });
+
+    // Idle session with result + default root running stream keeps result tone and no activity
+    const idleWithResult = makeSummary({
+      status: "idle",
+      result: { turnId: "t-1", status: "completed", text: "Summary" },
+    });
+    expect(classifySessionTone(idleWithResult)).toBe("result");
+    expect(computeActivityBars(idleWithResult, defaultRootStream, false)).toEqual({
+      kind: "none",
+    });
+
+    // Running session in background: proven main turn only, child count unknown
+    const running = makeSummary({ status: "running" });
+    const bg = computeActivityBars(running, null, false);
+    expect(bg.kind).toBe("active");
+    if (bg.kind === "active") {
+      expect(bg.count).toBe(1);
+      expect(bg.knownTotal).toBe(false);
+      expect(bg.animated).toBe(true);
+      expect(bg.label).toContain("недоступны в фоне");
+    }
+
+    // Disconnected / stale node MUST NOT claim current live activity
+    expect(computeActivityBars(running, null, true)).toEqual({ kind: "none" });
+    expect(
+      computeActivityBars(
+        running,
+        [...defaultRootStream, makeStream({ id: "s-c1", role: "subagent", status: "running" })],
+        true,
+      ),
+    ).toEqual({ kind: "none" });
+    expect(describeSessionState(running, "offline")).toContain("Последнее состояние");
+    expect(describeSessionState(running, "awaiting_sync")).toContain("Ожидание сверки");
+    expect(describeSessionState(running, "awaiting_sync")).toContain("Последнее состояние");
+    expect(describeSessionState(running, "awaiting_sync")).not.toContain("Нет связи");
+
+    // Open running session with loaded streams: exact proven count of root + running children
+    const streams: Stream[] = [
+      makeStream({ id: "s-root", role: "root", status: "running" }),
+      makeStream({ id: "s-c1", role: "subagent", status: "running" }),
+      makeStream({ id: "s-c2", role: "subagent", status: "completed" }),
+    ];
+    const open = computeActivityBars(running, streams, false);
+    expect(open.kind).toBe("active");
+    if (open.kind === "active") {
+      expect(open.count).toBe(2);
+      expect(open.knownTotal).toBe(true);
+    }
+
+    // Error produces static red bar only when fresh
+    const errored = computeActivityBars(
+      makeSummary({ status: "error" }),
+      null,
+      false,
+    );
+    expect(errored.kind).toBe("error");
+    expect(computeActivityBars(makeSummary({ status: "error" }), null, true)).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("relies on archive.blockedBy for modern nodes, handles legacy pinning, and validates guarded response including session ID", () => {
+    const online = { nodeOnline: true, wsConnected: true, summarySynced: true };
+
+    expect(
+      getArchiveBlockReason(makeSummary(), {
+        nodeOnline: true,
+        wsConnected: true,
+        summarySynced: false,
+      })?.code,
+    ).toBe("reconciling");
+
+    expect(
+      getArchiveBlockReason(
+        makeSummary({
+          archive: { revision: 3, requiresConfirmation: false, blockedBy: "running" },
+        }),
+        online,
+      )?.code,
+    ).toBe("running");
+
+    expect(
+      getArchiveBlockReason(
+        makeSummary({
+          archive: { revision: 3, requiresConfirmation: false, blockedBy: "queue" },
+        }),
+        online,
+      )?.code,
+    ).toBe("queue");
+
+    // Modern node without blockedBy is not second-guessed from raw fields
+    expect(
+      getArchiveBlockReason(
+        makeSummary({
+          status: "running",
+          archive: { revision: 3, requiresConfirmation: false },
+        }),
+        online,
+      ),
+    ).toBeNull();
+
+    expect(
+      getArchiveBlockReason(makeSummary({ archive: undefined }), online)?.code,
+    ).toBe("legacy");
+
+    // Restoring is not blocked by archive.blockedBy
+    expect(
+      getArchiveBlockReason(
+        makeSummary({
+          archivedAt: "2026-12-06T00:00:00Z",
+          archive: { revision: 4, requiresConfirmation: false, blockedBy: "queue" },
+        }),
+        online,
+      ),
+    ).toBeNull();
+
+    // Confirmation warning reflects paused queue and uncertainty honestly
+    const warnPaused = getArchiveWarningInfo(
+      makeSummary({
+        queuePaused: true,
+        queuedCount: 2,
+        hasUncertain: true,
+        archive: { revision: 6, requiresConfirmation: true },
+      }),
+    );
+    expect(warnPaused.requiresConfirmation).toBe(true);
+    expect(warnPaused.message).toContain("паузе");
+    expect(warnPaused.message).toContain("неопределён");
+
+    // Legacy archived active/waiting or non-paused-queue idle session stays pinned in main list
+    expect(
+      isLegacyPinnedInMain(
+        makeSummary({
+          archive: undefined,
+          archivedAt: "2026-12-06T00:00:00Z",
+          status: "waiting_input",
+        }),
+      ),
+    ).toBe(true);
+    const legacyQueuedIdle = makeSummary({
+      archive: undefined,
+      archivedAt: "2026-12-06T00:00:00Z",
+      status: "idle",
+      queuedCount: 3,
+      queuePaused: false,
+    });
+    expect(isLegacyPinnedInMain(legacyQueuedIdle)).toBe(true);
+    expect(describeSessionState(legacyQueuedIdle, "fresh")).toContain("В очереди (3)");
+    expect(describeSessionState(legacyQueuedIdle, "fresh")).not.toContain("исполним");
+    expect(
+      isLegacyPinnedInMain(
+        makeSummary({
+          archive: undefined,
+          archivedAt: "2026-12-06T00:00:00Z",
+          status: "idle",
+          queuedCount: 3,
+          queuePaused: true,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isLegacyPinnedInMain(
+        makeSummary({
+          archive: undefined,
+          archivedAt: "2026-12-06T00:00:00Z",
+          status: "idle",
+        }),
+      ),
+    ).toBe(false);
+
+    // Guarded response validation checks session ID, archiveRevision, and archivedAt
+    expect(
+      validateGuardedArchiveResponse(
+        makeSession({
+          id: "wrong-session",
+          archivedAt: "2026-12-06T01:00:00Z",
+          archiveRevision: 7,
+        }),
+        "hide",
+        "sess-1",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGuardedArchiveResponse(
+        makeSession({ archivedAt: "2026-12-06T01:00:00Z" }),
+        "hide",
+        "sess-1",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGuardedArchiveResponse(
+        makeSession({ archiveRevision: 7 }),
+        "hide",
+        "sess-1",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGuardedArchiveResponse(
+        makeSession({ archivedAt: "2026-12-06T01:00:00Z", archiveRevision: 7 }),
+        "hide",
+        "sess-1",
+      ),
+    ).toEqual({ ok: true, archiveRevision: 7 });
+    expect(
+      validateGuardedArchiveResponse(
+        makeSession({ archiveRevision: 8 }),
+        "restore",
+        "sess-1",
+      ),
+    ).toEqual({ ok: true, archiveRevision: 8 });
+  });
+
+  it("groups archive newest-first by local day, separates same-named sessions across nodes, and computes signals", () => {
+    const now = new Date("2026-12-06T12:00:00");
+    const items: SessionSummary[] = [
+      makeSummary({
+        id: "dup",
+        nodeId: "node-a",
+        title: "Same title",
+        archivedAt: "2026-12-05T10:00:00",
+      }),
+      makeSummary({
+        id: "dup",
+        nodeId: "node-b",
+        title: "Same title",
+        archivedAt: "2026-12-06T09:00:00",
+      }),
+    ];
+
+    expect(sessionAddressKey("node-a", "dup")).not.toBe(
+      sessionAddressKey("node-b", "dup"),
+    );
+
+    const groups = groupArchiveByDay(items, now);
+    expect(groups.map((g) => g.label)).toEqual(["Сегодня", "Вчера"]);
+    expect(groups[0].items[0].nodeId).toBe("node-b");
+    expect(groups[1].items[0].nodeId).toBe("node-a");
+
+    const sessionsByNode: Record<string, SessionSummary[]> = {
+      "node-a": [
+        makeSummary({ id: "s1", nodeId: "node-a", status: "running" }),
+        makeSummary({ id: "s2", nodeId: "node-a", status: "stopping" }),
+        makeSummary({ id: "s3", nodeId: "node-a", status: "error", hasUncertain: true }),
+        makeSummary({
+          id: "s4",
+          nodeId: "node-a",
+          archivedAt: "2026-12-06T01:00:00Z",
+        }),
+      ],
+      "node-b": [
+        makeSummary({
+          id: "s5",
+          nodeId: "node-b",
+          status: "waiting_input",
+          pendingDialogsCount: 1,
+        }),
+        makeSummary({
+          id: "s6",
+          nodeId: "node-b",
+          result: { turnId: "t1", status: "completed", text: "ok" },
+        }),
+        makeSummary({ id: "s7", nodeId: "node-b", status: "running", hasUncertain: true }),
+        makeSummary({
+          id: "s8",
+          nodeId: "node-b",
+          archivedAt: "2026-12-06T02:00:00Z",
+        }),
+      ],
+    };
+    const bothOnline: NodeInfo[] = [
+      { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] },
+      { nodeId: "node-b", name: "vm", role: "node", state: "online", capabilities: [] },
+    ];
+    const vmOffline: NodeInfo[] = [
+      bothOnline[0],
+      { ...bothOnline[1], state: "offline" },
+    ];
+
+    const bothSynced = { "node-a": true, "node-b": true };
+
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: true, summarySynced: true }),
+    ).toBe("fresh");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: true, summarySynced: false }),
+    ).toBe("awaiting_sync");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: true, nodeOnline: false, summarySynced: true }),
+    ).toBe("offline");
+    expect(
+      getNodeSummaryFreshness({ wsConnected: false, nodeOnline: true, summarySynced: true }),
+    ).toBe("offline");
+
+    // Both nodes online + synced + WS connected: aggregates live signals from both nodes
+    const onlineSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(onlineSignals.waiting).toBe(1);
+    expect(onlineSignals.error).toBe(1);
+    expect(onlineSignals.result).toBe(1);
+    expect(onlineSignals.running).toBe(3);
+    expect(onlineSignals.uncertain).toBe(2);
+    expect(onlineSignals.active).toBe(6);
+    expect(onlineSignals.archived).toBe(2);
+    expect(onlineSignals.offlineNodeCount).toBe(0);
+    expect(onlineSignals.awaitingSyncNodeCount).toBe(0);
+    expect(onlineSignals.wsDisconnected).toBe(false);
+
+    // VM online but awaiting snapshot: excludes VM's stale signals without counting it offline
+    const awaitingVmSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
+      "connected",
+      { "node-a": true, "node-b": false },
+    );
+    expect(awaitingVmSignals.waiting).toBe(0);
+    expect(awaitingVmSignals.error).toBe(1);
+    expect(awaitingVmSignals.result).toBe(0);
+    expect(awaitingVmSignals.running).toBe(2);
+    expect(awaitingVmSignals.uncertain).toBe(1);
+    expect(awaitingVmSignals.active).toBe(6);
+    expect(awaitingVmSignals.archived).toBe(2);
+    expect(awaitingVmSignals.offlineNodeCount).toBe(0);
+    expect(awaitingVmSignals.awaitingSyncNodeCount).toBe(1);
+    expect(awaitingVmSignals.wsDisconnected).toBe(false);
+    expect(awaitingVmSignals.byNode["node-b"]).toEqual({
+      waiting: 0,
+      running: 0,
+      result: 0,
+      error: 0,
+      uncertain: 0,
+      active: 3,
+      archived: 1,
+    });
+
+    // VM offline + WS connected: excludes offline node's colored signals, preserves list/archive sizes
+    const offlineSignals = computeSidebarSignals(
+      vmOffline,
+      sessionsByNode,
+      "connected",
+      { "node-a": true, "node-b": false },
+    );
+    expect(offlineSignals.waiting).toBe(0);
+    expect(offlineSignals.error).toBe(1);
+    expect(offlineSignals.result).toBe(0);
+    expect(offlineSignals.running).toBe(2);
+    expect(offlineSignals.uncertain).toBe(1);
+    expect(offlineSignals.active).toBe(6);
+    expect(offlineSignals.archived).toBe(2);
+    expect(offlineSignals.offlineNodeCount).toBe(1);
+    expect(offlineSignals.awaitingSyncNodeCount).toBe(0);
+    expect(offlineSignals.wsDisconnected).toBe(false);
+    expect(offlineSignals.byNode["node-b"]).toEqual({
+      waiting: 0,
+      running: 0,
+      result: 0,
+      error: 0,
+      uncertain: 0,
+      active: 3,
+      archived: 1,
+    });
+
+    // VM reconnects and receives snapshot -> live signals return
+    const recoveredSignals = computeSidebarSignals(
+      bothOnline,
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(recoveredSignals.waiting).toBe(1);
+    expect(recoveredSignals.result).toBe(1);
+    expect(recoveredSignals.running).toBe(3);
+    expect(recoveredSignals.offlineNodeCount).toBe(0);
+    expect(recoveredSignals.awaitingSyncNodeCount).toBe(0);
+
+    // WS disconnected / connecting / reconnecting suppresses all live signals while keeping counts
+    for (const status of ["disconnected", "connecting", "reconnecting"] as const) {
+      const wsDown = computeSidebarSignals(
+        bothOnline,
+        sessionsByNode,
+        status,
+        bothSynced,
+      );
+      expect(wsDown.waiting).toBe(0);
+      expect(wsDown.error).toBe(0);
+      expect(wsDown.result).toBe(0);
+      expect(wsDown.running).toBe(0);
+      expect(wsDown.uncertain).toBe(0);
+      expect(wsDown.active).toBe(6);
+      expect(wsDown.archived).toBe(2);
+      expect(wsDown.wsDisconnected).toBe(true);
+      expect(wsDown.byNode["node-a"].running).toBe(0);
+      expect(wsDown.byNode["node-a"].active).toBe(3);
+    }
+
+    // Single node: live when online + synced + connected, suppressed when offline or WS disconnected
+    const singleOnline = computeSidebarSignals(
+      [bothOnline[0]],
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(singleOnline.running).toBe(2);
+    expect(singleOnline.error).toBe(1);
+    const singleOffline = computeSidebarSignals(
+      [{ ...bothOnline[0], state: "offline" }],
+      sessionsByNode,
+      "connected",
+      bothSynced,
+    );
+    expect(singleOffline.running).toBe(0);
+    expect(singleOffline.error).toBe(0);
+    expect(singleOffline.active).toBe(3);
+    expect(singleOffline.archived).toBe(1);
+    expect(singleOffline.offlineNodeCount).toBe(1);
+  });
+
+  it("resolves static local executor icon URLs with null fallback and formats tooltip projects and honest sync age", () => {
+    for (const harness of ["codex", "agy", "pi", "claude", " Codex "]) {
+      const url = getExecutorIconUrl(harness);
+      expect(typeof url).toBe("string");
+      expect(url!.length).toBeGreaterThan(0);
+    }
+    expect(getExecutorIconUrl("custom-runner")).toBeNull();
+
+    // Open-session tooltip uses all confirmed project names; background falls back to summary
+    const multiSummary = makeSummary({ projectCount: 3, firstProjectName: "zavod" });
+    expect(
+      formatTooltipProjects(multiSummary, [
+        { name: "zavod", canonicalPath: "/srv/zavod", kind: "repo", addedAt: "2026-12-06T00:00:00Z" },
+        { name: "editor-demo", canonicalPath: "/srv/editor-demo", kind: "repo", addedAt: "2026-12-06T00:00:00Z" },
+        { name: "docs", canonicalPath: "/srv/docs", kind: "dir", addedAt: "2026-12-06T00:00:00Z" },
+      ]),
+    ).toEqual({
+      label: "Проекты",
+      text: "zavod, editor-demo, docs",
+      known: true,
+      fromOpenSession: true,
+    });
+    expect(formatTooltipProjects(multiSummary, [])).toEqual({
+      label: "Проект",
+      text: "Без проекта",
+      known: true,
+      fromOpenSession: true,
+    });
+    expect(formatTooltipProjects(multiSummary, null)).toEqual({
+      label: "Проекты",
+      text: "zavod +2",
+      known: true,
+      fromOpenSession: false,
+    });
+
+    // Honest sync age never invents a timestamp when undefined
+    const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+    expect(formatSyncAge(undefined, now)).toBeNull();
+    expect(formatSyncAge(now - 5_000, now)).toBe("только что");
+    expect(formatSyncAge(now - 45_000, now)).toBe("меньше минуты назад");
+    expect(formatSyncAge(now - 7 * 60_000, now)).toBe("7 мин назад");
+    expect(formatSyncAge(now - 3 * 3_600_000, now)).toBe("3 ч назад");
+    expect(formatSyncAge(now - 48 * 3_600_000, now)).toBe("2 дн назад");
+  });
+});

@@ -28,19 +28,7 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	var rt *sessionRuntime
 	var target directInputTarget
 	if cmd.Mode != domain.InputModeQueue {
-		e.sessionsMu.Lock()
-		rt = e.sessions[cmd.SessionID]
-		e.sessionsMu.Unlock()
-		if rt != nil {
-			rt.mu.Lock()
-			target = directInputTarget{
-				stopGen:  rt.stopGen,
-				launchID: rt.activeLaunchID,
-				turnID:   rt.turnID,
-				driver:   rt.driverSession,
-			}
-			rt.mu.Unlock()
-		}
+		rt, target = e.snapshotDirectInputTarget(cmd.SessionID)
 	}
 
 	bodyHash, err := cmd.RequestBodyHash()
@@ -66,7 +54,12 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	verified, err := e.prepareInput(ctx, sess, cmd.Mode, cmd.Text, cmd.Attachments)
+	secretRefs, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, sess.ID, cmd.SecretFileIDs)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	driverText := formatDriverInputText(cmd.Text, resolvedSecrets)
+	verified, err := e.prepareInput(ctx, sess, cmd.Mode, driverText, cmd.Attachments)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
@@ -74,22 +67,46 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 
 	switch cmd.Mode {
 	case domain.InputModeQueue:
-		return e.submitQueuedInput(ctx, cmd, bodyHash, finishIntake)
+		return e.submitQueuedInput(ctx, cmd, secretRefs, bodyHash, finishIntake)
 	case domain.InputModeSend:
-		if rt == nil {
-			rt = e.getOrCreateRuntime(cmd.SessionID)
-		}
-		return e.submitDirectSend(ctx, cmd, bodyHash, rt, target.stopGen, finishIntake)
+		return e.submitDirectSend(ctx, cmd, secretRefs, bodyHash, rt, target.stopGen, finishIntake)
 	default:
-		return e.submitSteerInput(ctx, cmd, bodyHash, sess, rt, target, finishIntake)
+		return e.submitSteerInput(ctx, cmd, secretRefs, bodyHash, sess, rt, target, finishIntake)
 	}
 }
 
+func (e *Engine) LookupInputReceipt(ctx context.Context, sessionID, commandID string) (domain.InputReceipt, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(commandID) == "" {
+		return domain.InputReceipt{}, fmt.Errorf("%w: sessionId and commandId are required", domain.ErrBadRequest)
+	}
+	return e.store.LookupInputReceipt(ctx, sessionID, commandID)
+}
+
 type directInputTarget struct {
-	stopGen  uint64
-	launchID int64
-	turnID   string
-	driver   domain.DriverSession
+	stopGen    uint64
+	launchID   int64
+	turnActive bool
+	turnID     string
+	driver     domain.DriverSession
+}
+
+func (e *Engine) snapshotDirectInputTarget(sessionID string) (*sessionRuntime, directInputTarget) {
+	e.sessionsMu.Lock()
+	rt := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if rt == nil {
+		return nil, directInputTarget{}
+	}
+	rt.mu.Lock()
+	target := directInputTarget{
+		stopGen:    rt.stopGen,
+		launchID:   rt.activeLaunchID,
+		turnActive: rt.turnActive,
+		turnID:     rt.turnID,
+		driver:     rt.driverSession,
+	}
+	rt.mu.Unlock()
+	return rt, target
 }
 
 type inputIntakeKey struct {
@@ -181,6 +198,14 @@ func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode dom
 			}
 			return nil, fmt.Errorf("verify attachment %q: %w", att.ID, err)
 		}
+		if !ref.IsImage() {
+			if err := e.workspace.VerifyPublicUpload(ctx, sess.WorkspaceDir, ref.ID); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("verify attachment %q: %w", att.ID, err)
+			}
+		}
 		ref.Data = data
 		verified = append(verified, ref)
 	}
@@ -227,15 +252,17 @@ func isSafeUploadRelativePath(rel string) bool {
 	return path.Clean(rel) == rel
 }
 
-func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
+func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
 	e.commitPublishMu.Lock()
 	msg, receipt, ev, err := e.store.EnqueueMessage(ctx, domain.EnqueueCmd{
+		Intake:      cmd.Intake,
 		CommandID:   cmd.CommandID,
 		BodyHash:    bodyHash,
 		SessionID:   cmd.SessionID,
 		MessageID:   newID(),
 		Text:        cmd.Text,
 		Attachments: stripAttachmentData(cmd.Attachments),
+		SecretFiles: secretRefs,
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -255,9 +282,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	}
 	if ev != nil {
 		res.Seq = ev.Seq
-		finCtx, cancelFin := newFinalizationContext()
-		e.publishSessionAndShell(finCtx, *ev, nil)
-		cancelFin()
+		e.publishSessionAndShell(*ev)
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
@@ -268,7 +293,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	return res, nil
 }
 
-func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, rt *sessionRuntime, stopGen uint64, finishIntake func()) (domain.SubmitInputResult, error) {
+func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, bodyHash string, rt *sessionRuntime, stopGen uint64, finishIntake func()) (domain.SubmitInputResult, error) {
 	var (
 		sess             domain.Session
 		wasPausedAtStart bool
@@ -281,54 +306,18 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 			return domain.SubmitInputResult{}, err
 		}
 
-		rt.mu.Lock()
-		rt.syncFromStoreLocked(sess)
-		if rt.deleted {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, domain.ErrNotFound
+		waitCh, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, stopGen, turnID, &wasPausedAtStart)
+		if err != nil {
+			return domain.SubmitInputResult{}, err
 		}
-		if rt.stopGen != stopGen {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
+		if reserved {
+			break
 		}
-		if rt.stopDone != nil {
-			stopCh := rt.stopDone
-			rt.mu.Unlock()
-			select {
-			case <-stopCh:
-				continue
-			case <-ctx.Done():
-				return domain.SubmitInputResult{}, ctx.Err()
-			}
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return domain.SubmitInputResult{}, ctx.Err()
 		}
-		if rt.unconfirmedExit {
-			unconfirmedLaunchID := rt.unconfirmedLaunchID
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, unconfirmedLaunchID)
-		}
-		if rt.claiming && rt.claimDone != nil {
-			claimCh := rt.claimDone
-			rt.mu.Unlock()
-			select {
-			case <-claimCh:
-				continue
-			case <-ctx.Done():
-				return domain.SubmitInputResult{}, ctx.Err()
-			}
-		}
-		busy := rt.stopping || rt.restarting || rt.turnActive || rt.claiming ||
-			rt.status == domain.SessionStatusRunning ||
-			rt.status == domain.SessionStatusStopping ||
-			rt.status == domain.SessionStatusWaitingInput
-		if busy {
-			rt.mu.Unlock()
-			return domain.SubmitInputResult{}, fmt.Errorf("%w: session is busy", domain.ErrConflict)
-		}
-		rt.turnActive = true
-		rt.turnID = turnID
-		wasPausedAtStart = rt.queuePaused
-		rt.mu.Unlock()
-		break
 	}
 
 	releaseTurn := true
@@ -338,18 +327,27 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		}
 	}()
 
-	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, "")
-	if err != nil {
-		return domain.SubmitInputResult{}, err
+	var ds domain.DriverSession
+	var launchID int64
+	if cmd.Intake == nil {
+		ds, launchID, err = e.ensureDriverSession(ctx, rt, sess, stopGen, "")
+		if err != nil {
+			return domain.SubmitInputResult{}, err
+		}
 	}
 
 	attemptID := newID()
 	e.commitPublishMu.Lock()
-	if !e.isCurrentTurn(rt, launchID, stopGen, turnID) {
+	rt.mu.Lock()
+	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
+		rt.turnActive && rt.turnID == turnID && (cmd.Intake != nil || rt.activeLaunchID == launchID)
+	rt.mu.Unlock()
+	if !current {
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
 	}
 	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:      cmd.Intake,
 		CommandID:   cmd.CommandID,
 		BodyHash:    bodyHash,
 		SessionID:   cmd.SessionID,
@@ -359,6 +357,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		Mode:        domain.InputModeSend,
 		Text:        cmd.Text,
 		Attachments: stripAttachmentData(cmd.Attachments),
+		SecretFiles: secretRefs,
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()
@@ -372,12 +371,64 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	rt.recordedTurnID = turnID
 	rt.mu.Unlock()
 	if lease.Event != nil {
-		pubCtx, cancelPub := newFinalizationContext()
-		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
-		cancelPub()
+		e.publishSessionAndShell(*lease.Event)
+	}
+	work := directSendWork{
+		cmd: cmd, session: sess, rt: rt, stopGen: stopGen, turnID: turnID,
+		paused: wasPausedAtStart, attemptID: lease.Attempt.AttemptID,
+		driver: ds, launchID: launchID,
+	}
+	releaseTurn = false
+	if cmd.Intake != nil {
+		e.startIntakeWorkLocked(func(workCtx context.Context) {
+			_, _ = e.runDirectSend(workCtx, work)
+		})
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
+	if cmd.Intake != nil {
+		return domain.SubmitInputResult{
+			CommandID: cmd.CommandID, Mode: domain.InputModeSend, Accepted: true,
+			DeliveryAttemptID: work.attemptID, DeliveryState: domain.DeliveryStateDispatching,
+		}, nil
+	}
+	return e.runDirectSend(ctx, work)
+}
+
+type directSendWork struct {
+	cmd       domain.SubmitInputCmd
+	session   domain.Session
+	rt        *sessionRuntime
+	stopGen   uint64
+	turnID    string
+	paused    bool
+	attemptID string
+	driver    domain.DriverSession
+	launchID  int64
+}
+
+func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain.SubmitInputResult, error) {
+	cmd, rt, stopGen, turnID := work.cmd, work.rt, work.stopGen, work.turnID
+	ds, launchID := work.driver, work.launchID
+	releaseTurn := true
+	defer func() {
+		if releaseTurn {
+			rt.releaseTurn(turnID)
+		}
+	}()
+
+	if ds == nil {
+		preWriteAttemptID := ""
+		if cmd.Intake != nil {
+			preWriteAttemptID = work.attemptID
+		}
+		var err error
+		ds, launchID, err = e.ensureDriverSession(ctx, rt, work.session, stopGen, preWriteAttemptID)
+		if err != nil {
+			e.finishUnsentIntake(work.attemptID, "launch_unavailable")
+			return domain.SubmitInputResult{}, err
+		}
+	}
 
 	runCtx, cancelRun := newFinalizationContext()
 	e.markSessionRunningIfCurrent(runCtx, rt, launchID, stopGen, turnID)
@@ -387,11 +438,28 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		return domain.SubmitInputResult{}, err
 	}
 
-	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
+	_, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, cmd.SessionID, cmd.SecretFileIDs)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+		return domain.SubmitInputResult{}, err
+	}
+
+	if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+		e.finishUnsentIntake(work.attemptID, "write_not_authorized")
+		return domain.SubmitInputResult{}, err
+	}
+
+	guard := e.deliveryGuard(rt, launchID, work.attemptID, func() error {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
 		}
-		if !wasPausedAtStart && rt.queuePaused {
+		if driverNeedsRestart(rt.driverSession) {
+			return errProcessRestartRequired()
+		}
+		if !work.paused && rt.queuePaused {
 			return domain.ErrQueuePaused
 		}
 		return nil
@@ -401,7 +469,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
-		Text:        cmd.Text,
+		Text:        formatDriverInputText(cmd.Text, resolvedSecrets),
 		Attachments: cmd.Attachments,
 	}, guard)
 
@@ -417,12 +485,12 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 
 	e.commitPublishMu.Lock()
-	finEv, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
+	finEvents, err := e.store.FinishDelivery(finCtx, work.attemptID, state, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	e.publishSessionAndShell(finCtx, finEv, nil)
+	seq := e.publishSessionAndShell(finEvents...)
 	e.commitPublishMu.Unlock()
 
 	return domain.SubmitInputResult{
@@ -430,105 +498,83 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		Mode:              domain.InputModeSend,
 		Accepted:          true,
 		Replayed:          false,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
+		DeliveryAttemptID: work.attemptID,
 		DeliveryState:     state,
-		Seq:               finEv.Seq,
+		Seq:               seq,
 	}, nil
 }
 
-func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, bodyHash string, sess domain.Session, rt *sessionRuntime, target directInputTarget, finishIntake func()) (domain.SubmitInputResult, error) {
-	drv, ok := e.drivers[sess.Harness]
-	if !ok {
-		return domain.SubmitInputResult{}, fmt.Errorf("%w: unknown harness %q", domain.ErrUnsupportedCapability, sess.Harness)
-	}
-	caps, err := drv.Capabilities(ctx)
-	if err != nil {
-		return domain.SubmitInputResult{}, err
-	}
-	if !caps.SupportsSteer {
-		return domain.SubmitInputResult{}, fmt.Errorf("%w: harness %q does not support steer", domain.ErrUnsupportedCapability, sess.Harness)
-	}
-
-	ds, launchID, stopGen, turnID := target.driver, target.launchID, target.stopGen, target.turnID
-	if ds == nil || launchID == 0 || turnID == "" {
-		return domain.SubmitInputResult{}, fmt.Errorf("%w: no active session process to steer", domain.ErrConflict)
-	}
-
+// tryReserveDirectSendTurn serializes turn reservation (including runtime creation
+// on an empty entry) with PatchSession archive checks under commitPublishMu -> rt.mu.
+// Channel waits always happen in the caller after all locks are released.
+func (e *Engine) tryReserveDirectSendTurn(
+	sess domain.Session,
+	rt **sessionRuntime,
+	stopGen uint64,
+	turnID string,
+	wasPausedAtStart *bool,
+) (<-chan struct{}, bool, error) {
 	e.commitPublishMu.Lock()
-	if !e.isCurrentTurn(rt, launchID, stopGen, turnID) {
-		e.commitPublishMu.Unlock()
-		return domain.SubmitInputResult{}, domain.ErrLaunchSuperseded
-	}
-	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
-		CommandID:   cmd.CommandID,
-		BodyHash:    bodyHash,
-		SessionID:   cmd.SessionID,
-		StreamID:    rootStreamID(cmd.SessionID),
-		TurnID:      turnID,
-		AttemptID:   newID(),
-		Mode:        domain.InputModeSteer,
-		Text:        cmd.Text,
-		Attachments: stripAttachmentData(cmd.Attachments),
-	})
-	if err != nil {
-		e.commitPublishMu.Unlock()
-		return domain.SubmitInputResult{}, err
-	}
-	if lease.Replayed {
-		e.commitPublishMu.Unlock()
-		return decodeDirectInputReplay(cmd.CommandID, domain.InputModeSteer, lease), nil
-	}
-	if lease.Event != nil {
-		pubCtx, cancelPub := newFinalizationContext()
-		e.publishSessionAndShell(pubCtx, *lease.Event, nil)
-		cancelPub()
-	}
-	e.commitPublishMu.Unlock()
-	finishIntake()
+	defer e.commitPublishMu.Unlock()
 
-	if err := e.hitFailpoint(ctx, FailpointBeforeDriverSend, cmd.SessionID); err != nil {
-		return domain.SubmitInputResult{}, err
+	if *rt == nil {
+		*rt = e.getOrCreateRuntime(sess.ID)
 	}
+	cur := *rt
+	cur.mu.Lock()
+	defer cur.mu.Unlock()
 
-	guard := e.deliveryGuard(rt, launchID, lease.Attempt.AttemptID, func() error {
-		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
-			return domain.ErrLaunchSuperseded
+	cur.syncFromStoreLocked(sess)
+	if cur.deleted {
+		return nil, false, domain.ErrNotFound
+	}
+	if cur.stopGen != stopGen {
+		return nil, false, domain.ErrLaunchSuperseded
+	}
+	if cur.stopDone != nil {
+		return cur.stopDone, false, nil
+	}
+	if cur.unconfirmedExit {
+		return nil, false, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, cur.unconfirmedLaunchID)
+	}
+	if driverNeedsRestart(cur.driverSession) {
+		return nil, false, errProcessRestartRequired()
+	}
+	busy := cur.stopping || cur.restarting || cur.turnActive ||
+		cur.status == domain.SessionStatusRunning ||
+		cur.status == domain.SessionStatusStopping ||
+		cur.status == domain.SessionStatusWaitingInput
+	if busy {
+		return nil, false, &domain.ConflictError{
+			Reason:  domain.ConflictReasonSessionBusy,
+			Message: "session is busy",
 		}
-		return nil
+	}
+	cur.turnActive = true
+	cur.turnID = turnID
+	*wasPausedAtStart = cur.queuePaused
+	return nil, true, nil
+}
+
+func (e *Engine) submitSteerInput(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, bodyHash string, sess domain.Session, rt *sessionRuntime, target directInputTarget, finishIntake func()) (domain.SubmitInputResult, error) {
+	if err := e.checkDriverSupportsSteer(ctx, sess.Harness); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	if err := validateSteerTarget(target, ""); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	return e.executeSteerDelivery(ctx, steerDeliveryParams{
+		commandID:     cmd.CommandID,
+		bodyHash:      bodyHash,
+		sessionID:     cmd.SessionID,
+		text:          cmd.Text,
+		attachments:   cmd.Attachments,
+		secretRefs:    secretRefs,
+		secretFileIDs: cmd.SecretFileIDs,
+		rt:            rt,
+		target:        target,
+		finishIntake:  finishIntake,
 	})
-
-	outcome := ds.Steer(ctx, domain.TurnInput{
-		TurnID:      turnID,
-		Text:        cmd.Text,
-		Attachments: cmd.Attachments,
-	}, guard)
-
-	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
-		return domain.SubmitInputResult{}, err
-	}
-
-	state := normalizeDeliveryState(outcome.State)
-	finCtx, cancelFin := newFinalizationContext()
-	defer cancelFin()
-
-	e.commitPublishMu.Lock()
-	finEv, err := e.store.FinishDelivery(finCtx, lease.Attempt.AttemptID, state, outcome.ErrorCode)
-	if err != nil {
-		e.commitPublishMu.Unlock()
-		return domain.SubmitInputResult{}, err
-	}
-	e.publishSessionAndShell(finCtx, finEv, nil)
-	e.commitPublishMu.Unlock()
-
-	return domain.SubmitInputResult{
-		CommandID:         cmd.CommandID,
-		Mode:              domain.InputModeSteer,
-		Accepted:          true,
-		Replayed:          false,
-		DeliveryAttemptID: lease.Attempt.AttemptID,
-		DeliveryState:     state,
-		Seq:               finEv.Seq,
-	}, nil
 }
 
 func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID string, validateLocked func() error) domain.DeliveryGuard {
@@ -569,12 +615,6 @@ func (rt *sessionRuntime) releaseTurn(turnID string) {
 		rt.turnActive = false
 		rt.turnID = ""
 	}
-}
-
-func (e *Engine) isCurrentTurn(rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) bool {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
 }
 
 func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) {

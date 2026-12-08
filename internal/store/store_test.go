@@ -667,13 +667,18 @@ func TestPatchRuntimeProjectsEventsAndMarkInflightUncertain(t *testing.T) {
 	if err != nil || hitRec == nil || hitRec.CommandID != "direct-1" {
 		t.Fatalf("expected hit receipt, got %+v err=%v", hitRec, err)
 	}
-	if _, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "wrong-hash"); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("expected ErrConflict from LookupReceipt, got %v", err)
+	if _, err := s.LookupReceipt(ctx, "direct-1", opSubmitInput, "sess-1", "wrong-hash"); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonIdempotencyKeyConflict {
+		t.Fatalf("expected ErrConflict(idempotency_key_conflict) from LookupReceipt, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
+	}
+	if _, err := s.LookupInputReplay(ctx, domain.SubmitInputCmd{
+		CommandID: "direct-1", SessionID: "sess-1", Mode: domain.InputModeSend, Text: "other",
+	}, "wrong-hash"); !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonIdempotencyKeyConflict {
+		t.Fatalf("expected ErrConflict(idempotency_key_conflict) from LookupInputReplay, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
 	}
 
-	// FinishDelivery for direct input attempt writes turn StreamEvent.
-	if ev, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || ev.Kind != domain.StreamEventKindTurn {
-		t.Fatalf("FinishDelivery direct input: ev=%+v err=%v", ev, err)
+	// FinishDelivery for direct input attempt writes and returns a single turn StreamEvent.
+	if evs, err := s.FinishDelivery(ctx, directLease.Attempt.AttemptID, domain.DeliveryStateDelivered, ""); err != nil || len(evs) != 1 || evs[0].Kind != domain.StreamEventKindTurn {
+		t.Fatalf("FinishDelivery direct input: evs=%+v err=%v", evs, err)
 	}
 }
 
@@ -755,5 +760,86 @@ func TestCanReplaceMissingNativeSessionOnlyWithKnownEmptyHistory(t *testing.T) {
 				assertReplacing(queued.AttemptID, true)
 			}
 		})
+	}
+}
+
+func TestCanReplaceMissingNativeSessionAllowsPreWriteIntakeDirectInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "intake-empty"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordOpenedNativeSession(ctx, sessionID, domain.SessionStatusIdle, "old-native"); err != nil {
+		t.Fatal(err)
+	}
+	addr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: "01950000-0000-7000-8000-000000000001"}
+	lease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:    &domain.IntakeIdentity{Address: addr, Operation: domain.IntakeInput, Fingerprint: "fp-1"},
+		SessionID: sessionID,
+		CommandID: addr.CommandID,
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Own pre-write dispatching attempt does not block replacing a missing empty native session.
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || !allowed {
+		t.Fatalf("pre-write own direct input attempt: allowed=%t err=%v, want true", allowed, err)
+	}
+	// Passing empty preWriteAttemptID still blocks.
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, ""); err != nil || allowed {
+		t.Fatalf("empty preWriteAttemptID: allowed=%t err=%v, want false", allowed, err)
+	}
+	// After crossing the write-possible boundary, replacement must be blocked.
+	if marked, err := s.MarkIntakeWritePossible(ctx, addr); err != nil || !marked {
+		t.Fatalf("MarkIntakeWritePossible: marked=%t err=%v", marked, err)
+	}
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || allowed {
+		t.Fatalf("post-write-possible own direct input attempt: allowed=%t err=%v, want false", allowed, err)
+	}
+}
+
+func TestCanReplaceMissingNativeSessionBlockedByOtherHistoryWithPreWriteIntake(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "intake-with-history"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: sessionID, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordOpenedNativeSession(ctx, sessionID, domain.SessionStatusIdle, "old-native"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindMessage,
+		PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"existing reply"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	addr := domain.IntakeAddress{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, CommandID: "01950000-0000-7000-8000-000000000002"}
+	lease, err := s.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		Intake:    &domain.IntakeIdentity{Address: addr, Operation: domain.IntakeInput, Fingerprint: "fp-2"},
+		SessionID: sessionID,
+		CommandID: addr.CommandID,
+		Mode:      domain.InputModeSend,
+		Text:      "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := s.CanReplaceMissingNativeSession(ctx, sessionID, lease.Attempt.AttemptID); err != nil || allowed {
+		t.Fatalf("with other actual history: allowed=%t err=%v, want false", allowed, err)
 	}
 }

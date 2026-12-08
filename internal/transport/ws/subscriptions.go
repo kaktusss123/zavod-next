@@ -9,6 +9,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
@@ -103,12 +104,17 @@ func (c *client) runLocalShellSub(ctx context.Context) {
 func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 	sub, err := c.h.engine.SubscribeShell(ctx)
 	if err != nil {
+		c.closeForReconnect(ctx, "local shell subscribe failed")
 		return false
 	}
 	defer sub.Close()
 
 	raw, err := encodeShellSnapshot(sub.Snapshot())
-	if err != nil || !c.enqueueSubscription(ctx, raw, nil) {
+	if err != nil {
+		c.closeForReconnect(ctx, "local shell snapshot encode failed")
+		return false
+	}
+	if !c.enqueueSubscription(ctx, raw, nil) {
 		return false
 	}
 
@@ -122,7 +128,8 @@ func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 			}
 			raw, err := encodeShellDelta(delta)
 			if err != nil {
-				continue
+				c.closeForReconnect(ctx, "local shell delta encode failed")
+				return false
 			}
 			if !c.enqueueSubscription(ctx, raw, nil) {
 				return false
@@ -454,9 +461,34 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 			return
 		}
 
+		invalidated := history.Invalidated(sub)
+		sendPendingResync := func() {
+			if reason := sub.Initial().ResyncReason; reason != "" {
+				if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, reason); encErr == nil {
+					c.enqueueSubscription(subCtx, raw, hint)
+				}
+				return
+			}
+			select {
+			case reason, ok := <-sub.Resync():
+				if ok && reason != "" {
+					if raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, reason); encErr == nil {
+						c.enqueueSubscription(subCtx, raw, hint)
+					}
+				}
+			case <-subCtx.Done():
+			}
+		}
+
 		init := sub.Initial()
 		nodeEpoch := init.NodeEpoch
 		switch {
+		case init.ResyncReason != "":
+			raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, init.ResyncReason)
+			if encErr == nil {
+				c.enqueueSubscription(subCtx, raw, hint)
+			}
+			return
 		case streamed:
 			// The completed pages already initialized this subscription.
 		case init.Snapshot != nil:
@@ -464,19 +496,25 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				nodeEpoch = init.Snapshot.NodeEpoch
 			}
 			raw, encErr := encodeSessionSnapshot(entry.subID, entry.clientNodeID, *init.Snapshot)
-			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
+			if encErr != nil {
 				return
 			}
-		case init.ResyncReason != "":
-			raw, encErr := encodeSessionResync(entry.subID, entry.clientNodeID, entry.sessionID, init.ResyncReason)
-			if encErr == nil {
-				c.enqueueSubscription(subCtx, raw, hint)
+			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+				if history.IsInvalidated(invalidated) {
+					sendPendingResync()
+				}
+				return
 			}
-			return
 		default:
 			// A batch with no new events still acknowledges successful catch-up.
 			raw, encErr := encodeSessionEvents(entry.subID, entry.clientNodeID, entry.sessionID, nodeEpoch, init.Events)
-			if encErr != nil || !c.enqueueSubscription(subCtx, raw, hint) {
+			if encErr != nil {
+				return
+			}
+			if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+				if history.IsInvalidated(invalidated) {
+					sendPendingResync()
+				}
 				return
 			}
 		}
@@ -509,7 +547,10 @@ func (c *client) launchSessionSub(subCtx context.Context, entry *activeSessionSu
 				if encErr != nil {
 					continue
 				}
-				if !c.enqueueSubscription(subCtx, raw, hint) {
+				if !c.enqueueSessionData(subCtx, invalidated, raw, hint) {
+					if history.IsInvalidated(invalidated) {
+						sendPendingResync()
+					}
 					return
 				}
 			}

@@ -134,13 +134,14 @@ func (d *scriptedDriver) latestSession(sessionID string) *scriptedSession {
 }
 
 type scriptedSession struct {
-	driver    *scriptedDriver
-	sessionID string
-	launchID  int64
-	nativeID  string
-	pid       int
-	sink      domain.DriverEventSink
-	projects  []domain.ProjectRef
+	driver       *scriptedDriver
+	sessionID    string
+	launchID     int64
+	nativeID     string
+	pid          int
+	sink         domain.DriverEventSink
+	projects     []domain.ProjectRef
+	needsRestart atomic.Bool
 
 	mu            sync.Mutex
 	sentInputs    []domain.TurnInput
@@ -151,6 +152,7 @@ type scriptedSession struct {
 func (s *scriptedSession) PID() int                { return s.pid }
 func (s *scriptedSession) PGID() int               { return s.pid }
 func (s *scriptedSession) NativeSessionID() string { return s.nativeID }
+func (s *scriptedSession) NeedsRestart() bool      { return s.needsRestart.Load() }
 
 func (s *scriptedSession) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	s.driver.sendCount.Add(1)

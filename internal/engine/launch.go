@@ -12,6 +12,14 @@ import (
 
 const closeFallbackTimeout = 2 * time.Second
 
+type rootToolCallHistoryReader interface {
+	LoadRootToolCallHistory(ctx context.Context, sessionID string) (map[string][]string, []string, error)
+}
+
+type priorToolCallHistoryConsumer interface {
+	NeedsPriorRootToolCallHistory() bool
+}
+
 // ensureDriverSession returns a live DriverSession for rt, launching/resuming one if needed.
 // Never holds rt.mu during Store or HarnessDriver I/O.
 func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, sess domain.Session, stopGen uint64, preWriteAttemptID string) (domain.DriverSession, int64, error) {
@@ -49,6 +57,10 @@ func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, se
 			return nil, 0, domain.ErrLaunchSuperseded
 		}
 		if rt.driverSession != nil && !rt.launching && rt.activeLaunchID > 0 {
+			if driverNeedsRestart(rt.driverSession) {
+				rt.mu.Unlock()
+				return nil, 0, errProcessRestartRequired()
+			}
 			ds := rt.driverSession
 			launchID := rt.activeLaunchID
 			rt.mu.Unlock()
@@ -173,6 +185,30 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	// launch continues to use the project roots read above.
 	e.syncAgentManifest(sess.ID)
 
+	var (
+		priorToolTurns map[string][]string
+		priorSecretIDs []string
+	)
+	if freshSess.NativeSessionID != "" {
+		if consumer, ok := drv.(priorToolCallHistoryConsumer); ok && consumer.NeedsPriorRootToolCallHistory() {
+			if reader, ok := e.store.(rootToolCallHistoryReader); ok {
+				rt.mu.Lock()
+				supersededBeforeHistory := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isShuttingDown()
+				rt.mu.Unlock()
+				if supersededBeforeHistory {
+					e.cleanupFailedLaunch(rt, res.LaunchAttemptID, nil, domain.ErrLaunchSuperseded)
+					return nil, 0, domain.ErrLaunchSuperseded
+				}
+				var histErr error
+				priorToolTurns, priorSecretIDs, histErr = reader.LoadRootToolCallHistory(ctx, freshSess.ID)
+				if histErr != nil {
+					e.cleanupFailedLaunch(rt, res.LaunchAttemptID, nil, histErr)
+					return nil, 0, histErr
+				}
+			}
+		}
+	}
+
 	spec := domain.LaunchSpec{
 		SessionID:                 freshSess.ID,
 		LaunchAttemptID:           res.LaunchAttemptID,
@@ -184,6 +220,8 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		ThinkingLevel:             freshSess.ThinkingLevel,
 		PermissionMode:            freshSess.PermissionMode,
 		Projects:                  projects,
+		PriorToolCallTurns:        priorToolTurns,
+		PriorSecretToolCallIDs:    priorSecretIDs,
 	}
 
 	sink := newDriverSink(e, rt, res.LaunchAttemptID)
@@ -233,11 +271,10 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		err = domain.ErrLaunchSuperseded
 	} else if nativeID != "" && nativeID != freshSess.NativeSessionID {
 		// Commit the native ID before any turn can write to the new process.
-		var updated domain.Session
 		var event domain.StreamEvent
-		updated, event, err = e.store.RecordOpenedNativeSession(ctx, sess.ID, status, nativeID)
+		_, event, err = e.store.RecordOpenedNativeSession(ctx, sess.ID, status, nativeID)
 		if err == nil {
-			e.publishSessionAndShell(ctx, event, &updated)
+			e.publishSessionAndShell(event)
 		}
 	}
 	if err == nil {
@@ -318,11 +355,11 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 // Revocation synchronizes with individual nonblocking writes. Interrupting and
 // closing the driver process happens asynchronously.
 func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
-	_, _, err := e.retireSessionProcess(ctx, sessionID, false)
+	_, _, err := e.retireSessionProcess(ctx, sessionID, false, nil)
 	return err
 }
 
-func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool) (*sessionRuntime, uint64, error) {
+func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, error) {
 	if sessionID == "" {
 		return nil, 0, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -354,7 +391,12 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	dialogIDs := rt.dialogIDsLocked(revokedLaunchID)
 	rt.unlockWriteState()
 
-	events, err := e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
+	var events []domain.StreamEvent
+	if intake == nil {
+		events, err = e.store.RevokeLaunch(ctx, sessionID, dialogIDs, !restart)
+	} else {
+		events, err = e.intakeCommands.RevokeLaunchCommand(ctx, sessionID, dialogIDs, !restart, intake)
+	}
 	if err != nil {
 		rt.lockWriteState()
 		rt.stopping = wasStopping
@@ -408,18 +450,16 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	}
 	rt.mu.Unlock()
 
-	finCtx, cancelFin := newFinalizationContext()
-	for _, ev := range events {
-		e.publishSessionAndShell(finCtx, ev, nil)
-	}
+	e.publishSessionAndShell(events...)
 	if finalizeStatus != "" {
+		finCtx, cancelFin := newFinalizationContext()
 		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
-			if updated, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
-				e.publishSessionAndShell(finCtx, finEv, &updated)
+			if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
+				e.publishSessionAndShell(finEv)
 			}
 		}
+		cancelFin()
 	}
-	cancelFin()
 	if ds != nil {
 		e.wg.Add(1)
 		go func() {

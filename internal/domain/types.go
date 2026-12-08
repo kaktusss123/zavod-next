@@ -2,6 +2,8 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"path"
 	"strings"
 	"time"
 )
@@ -48,6 +50,46 @@ const (
 	DeliveryStateNotSent     DeliveryState = "not_sent"
 	DeliveryStateUncertain   DeliveryState = "uncertain"
 )
+
+// Valid reports whether s is a known delivery state value.
+func (s DeliveryState) Valid() bool {
+	switch s {
+	case DeliveryStateDispatching, DeliveryStateDelivered, DeliveryStateNotSent, DeliveryStateUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+type DeliveryEvidence string
+
+const (
+	DeliveryEvidenceWritten      DeliveryEvidence = "written"
+	DeliveryEvidenceAcknowledged DeliveryEvidence = "acknowledged"
+	DeliveryEvidenceRegistered   DeliveryEvidence = "registered"
+	DeliveryEvidenceRejected     DeliveryEvidence = "rejected"
+	DeliveryEvidenceCompleted    DeliveryEvidence = "completed"
+	DeliveryEvidenceFailed       DeliveryEvidence = "failed"
+	DeliveryEvidenceUncertain    DeliveryEvidence = "uncertain"
+	DeliveryEvidenceLeftPending  DeliveryEvidence = "left_pending"
+)
+
+// Valid reports whether e is a known delivery evidence value.
+func (e DeliveryEvidence) Valid() bool {
+	switch e {
+	case DeliveryEvidenceWritten,
+		DeliveryEvidenceAcknowledged,
+		DeliveryEvidenceRegistered,
+		DeliveryEvidenceRejected,
+		DeliveryEvidenceCompleted,
+		DeliveryEvidenceFailed,
+		DeliveryEvidenceUncertain,
+		DeliveryEvidenceLeftPending:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
@@ -146,6 +188,17 @@ type ModelInfo struct {
 	IsDefault      bool
 }
 
+type PermissionModeKind string
+
+const (
+	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
+	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
+	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
+	PermissionModeKindManual             PermissionModeKind = "manual"
+	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
+	PermissionModeKindPlan               PermissionModeKind = "plan"
+)
+
 type Capabilities struct {
 	Harness              string
 	SupportsSteer        bool
@@ -155,6 +208,7 @@ type Capabilities struct {
 	DialogAnswerMode     DialogAckMode
 	Models               []ModelInfo
 	PermissionModes      []string
+	PermissionModeKinds  map[string]PermissionModeKind `json:",omitempty"`
 }
 
 // NodeActivity is the local node identity and a snapshot of restart-sensitive sessions.
@@ -165,13 +219,17 @@ type NodeActivity struct {
 }
 
 type NodeInfo struct {
-	NodeID       string
-	Name         string
-	Role         NodeRole
-	State        NodeState
-	NodeEpoch    string
-	LastSeenAt   *time.Time
-	Capabilities []Capabilities
+	NodeID                    string
+	Name                      string
+	Role                      NodeRole
+	State                     NodeState
+	NodeEpoch                 string
+	LastSeenAt                *time.Time
+	SupportsCommandIntake     bool `json:",omitempty"`
+	SupportsFirstSendRecovery bool `json:",omitempty"`
+	SupportsGuardedDelivery   bool `json:",omitempty"`
+	SupportsGuardedResume     bool `json:",omitempty"`
+	Capabilities              []Capabilities
 }
 
 type Session struct {
@@ -189,24 +247,30 @@ type Session struct {
 	HasUncertain           bool
 	SandboxRestartRequired bool
 	ArchivedAt             *time.Time
+	ArchiveRevision        *int64 `json:"ArchiveRevision,omitempty"`
 	DeletedAt              *time.Time
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 }
 
 type SessionSummary struct {
-	ID                  string
-	NodeID              string
-	Title               string
-	Harness             string
-	Status              SessionStatus
-	QueuePaused         bool
-	HasUncertain        bool
-	PendingDialogsCount int
-	QueuedCount         int
-	ArchivedAt          *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                   string
+	NodeID               string
+	Title                string
+	Harness              string
+	Status               SessionStatus
+	QueuePaused          bool
+	HasUncertain         bool
+	PendingDialogsCount  int
+	QueuedCount          int
+	ArchivedAt           *time.Time
+	Archive              *ArchivePolicy        `json:",omitempty"`
+	ProjectCount         *int                  `json:",omitempty"`
+	FirstProjectName     *string               `json:",omitempty"`
+	Result               *SessionResultPreview `json:",omitempty"`
+	RunningSubagentCount *int                  `json:",omitempty"`
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 type LaunchReservation struct {
@@ -258,6 +322,30 @@ func (a AttachmentRef) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "image/")
 }
 
+// ValidateUploadRef checks that an upload reference returned by GET/PUT matches
+// expectedID, has a safe non-empty name and uploads/<id>-<name> relative path,
+// a valid size (equal to *expectedSize when provided), and a non-zero timestamp.
+func (a AttachmentRef) ValidateUploadRef(expectedID string, expectedSize *int64) error {
+	if expectedID == "" || a.ID != expectedID || strings.ContainsAny(a.ID, `/\`) || strings.ContainsRune(a.ID, '\x00') || strings.Contains(a.ID, "..") {
+		return fmt.Errorf("invalid attachment id")
+	}
+	if a.Name == "" || strings.TrimSpace(a.Name) != a.Name || a.Name == "." || a.Name == ".." ||
+		strings.ContainsAny(a.Name, `/\`) || strings.ContainsRune(a.Name, '\x00') || strings.Contains(a.Name, "..") {
+		return fmt.Errorf("invalid attachment name")
+	}
+	wantPath := "uploads/" + a.ID + "-" + a.Name
+	if a.RelativePath != wantPath || path.Clean(a.RelativePath) != a.RelativePath {
+		return fmt.Errorf("invalid attachment relativePath")
+	}
+	if a.SizeBytes < 0 || (expectedSize != nil && a.SizeBytes != *expectedSize) {
+		return fmt.Errorf("invalid attachment size")
+	}
+	if a.CreatedAt.IsZero() {
+		return fmt.Errorf("missing attachment createdAt")
+	}
+	return nil
+}
+
 type QueuedMessage struct {
 	ID              string
 	SessionID       string
@@ -266,6 +354,7 @@ type QueuedMessage struct {
 	Version         int64
 	Text            string
 	Attachments     []AttachmentRef
+	SecretFiles     []SecretFileRef
 	State           QueuedMessageState
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
@@ -307,6 +396,7 @@ type DeliveryAttempt struct {
 }
 
 type ProjectRef struct {
+	BindingID       string `json:",omitempty"`
 	Name            string
 	CanonicalPath   string
 	Kind            ProjectKind
@@ -332,12 +422,13 @@ type PeerInvite struct {
 }
 
 type AuthSession struct {
-	ID         string
-	Label      string
-	TokenHash  string
-	CreatedAt  time.Time
-	LastUsedAt time.Time
-	RevokedAt  *time.Time
+	ID                string
+	Label             string
+	TokenHash         string
+	CreatedAt         time.Time
+	LastUsedAt        time.Time
+	RevokedAt         *time.Time
+	ExchangeExpiresAt *time.Time
 }
 
 type WorkspaceProjectStatus struct {
@@ -415,4 +506,11 @@ type LaunchSpec struct {
 	ThinkingLevel             string
 	PermissionMode            string
 	Projects                  []ProjectRef
+	// PriorToolCallTurns maps toolCallID -> distinct root-stream turnIDs observed
+	// in prior launches of the same native session. Populated only when resuming
+	// an existing NativeSessionID.
+	PriorToolCallTurns map[string][]string
+	// PriorSecretToolCallIDs lists root-stream toolCallIDs that already had an
+	// exact or uncertain secret signal in prior launches of the same native session.
+	PriorSecretToolCallIDs []string
 }

@@ -14,7 +14,7 @@
     Server,
     X,
   } from "lucide-svelte";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type {
     CreatePeerInviteResponse,
     PeersListResponse,
@@ -25,8 +25,10 @@
     formatJoinCliCommand,
     parseInviteInput,
   } from "../../lib/peerInvite.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   type ModalTab = "connect" | "invite";
 
@@ -34,10 +36,17 @@
     open: boolean;
     api: ZavodApi;
     onClose: () => void;
+    onAfterClose?: () => void;
     onPeersChanged?: () => void;
   }
 
-  let { open = $bindable(), api, onClose, onPeersChanged }: Props = $props();
+  let {
+    open = $bindable(),
+    api,
+    onClose,
+    onAfterClose,
+    onPeersChanged,
+  }: Props = $props();
 
   function defaultPublicUrl(): string {
     if (typeof window !== "undefined" && window.location?.origin) {
@@ -48,6 +57,14 @@
 
   let activeTab = $state<ModalTab>("connect");
   let dialogEl = $state<HTMLElement | null>(null);
+  let closeButtonEl = $state<HTMLElement | null>(null);
+
+  async function focusInitialControl(): Promise<void> {
+    await tick();
+    if (!open || !dialogEl?.isConnected) return;
+    if (dialogEl.contains(document.activeElement)) return;
+    restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl);
+  }
 
   // Peer list state
   let peersData = $state<PeersListResponse | null>(null);
@@ -306,12 +323,13 @@
     key: string,
     peerId: string,
     direction: "inbound" | "outbound",
+    bindingId?: string,
   ): Promise<void> {
     if (removingKey) return;
     removingKey = key;
     removeError = null;
     try {
-      await api.removePeer(peerId, direction);
+      await api.removePeer(peerId, direction, ...bindingId ? [bindingId] : []);
       confirmRemoveKey = null;
       await loadPeers();
       onPeersChanged?.();
@@ -334,6 +352,16 @@
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px]" />
     <Dialog.Content
       bind:ref={dialogEl}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        void focusInitialControl();
+      }}
+      onCloseAutoFocus={onAfterClose
+        ? (event) => {
+            event.preventDefault();
+            onAfterClose();
+          }
+        : undefined}
       class="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border-default bg-bg-panel shadow-2xl"
     >
       <!-- Header -->
@@ -347,18 +375,20 @@
           </Dialog.Description>
         </div>
         <div class="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="xs"
-            class="w-7 px-0!"
-            onclick={() => void loadPeers()}
-            disabled={loadingPeers}
-            title="Refresh peers"
-            aria-label="Refresh peers"
-          >
-            <RefreshCw class="h-3.5 w-3.5 {loadingPeers ? 'animate-spin' : ''}" />
-          </Button>
+          <Tooltip text="Refresh peers" placement="bottom">
+            <Button
+              variant="ghost"
+              size="xs"
+              class="w-7 px-0!"
+              onclick={() => void loadPeers()}
+              disabled={loadingPeers}
+              aria-label="Refresh peers"
+            >
+              <RefreshCw class="h-3.5 w-3.5 {loadingPeers ? 'animate-spin' : ''}" />
+            </Button>
+          </Tooltip>
           <Dialog.Close
+            bind:ref={closeButtonEl}
             class="rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             aria-label="Close"
           >
@@ -413,7 +443,7 @@
               aria-labelledby="peers-tab-connect"
               class="mt-3.5"
             >
-              <form onsubmit={handleConnectSubmit} class="space-y-3">
+              <form onsubmit={handleConnectSubmit} autocomplete="off" class="space-y-3">
               <p class="text-[11px] text-text-muted">
                 Paste a <span class="font-mono text-text-secondary">zavod://join?...</span> invite code or CLI join command into either field to fill both automatically.
               </p>
@@ -472,6 +502,7 @@
                   type="text"
                   bind:value={connectName}
                   disabled={connecting}
+                  autocomplete="off"
                   placeholder={peersData?.localNode.name ?? "e.g. work-mac"}
                   class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
@@ -520,7 +551,7 @@
               aria-labelledby="peers-tab-invite"
               class="mt-3.5 space-y-3"
             >
-              <form onsubmit={handleInviteSubmit} class="space-y-3">
+              <form onsubmit={handleInviteSubmit} autocomplete="off" class="space-y-3">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
@@ -534,6 +565,7 @@
                       type="text"
                       bind:value={invitePeerName}
                       disabled={generatingInvite}
+                      autocomplete="off"
                       placeholder="e.g. work-mac"
                       class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                     />
@@ -593,12 +625,11 @@
                       </span>
                       <Badge tone="accent">one-time</Badge>
                     </div>
-                    <span
-                      class="text-[11px] text-text-muted"
-                      title={generatedInvite.expiresAt}
-                    >
-                      Expires {formatTimestamp(generatedInvite.expiresAt)}
-                    </span>
+                    <Tooltip text={generatedInvite.expiresAt} placement="top">
+                      <span class="text-[11px] text-text-muted">
+                        Expires {formatTimestamp(generatedInvite.expiresAt)}
+                      </span>
+                    </Tooltip>
                   </div>
 
                   <div class="flex items-center gap-1.5">
@@ -675,14 +706,15 @@
               Connected &amp; paired nodes
             </h3>
             {#if peersData?.localNode}
-              <Badge
-                tone="neutral"
-                mono
-                title="Local node ID: {peersData.localNode.nodeId} ({peersData.localNode.role})"
+              <Tooltip
+                text="Local node ID: {peersData.localNode.nodeId} ({peersData.localNode.role})"
+                placement="bottom"
               >
-                <Server class="h-2.5 w-2.5" />
-                This node: {peersData.localNode.name} ({shortId(peersData.localNode.nodeId)})
-              </Badge>
+                <Badge tone="neutral" mono>
+                  <Server class="h-2.5 w-2.5" />
+                  This node: {peersData.localNode.name} ({shortId(peersData.localNode.nodeId)})
+                </Badge>
+              </Tooltip>
             {/if}
           </div>
 
@@ -718,7 +750,7 @@
           {:else}
             <div class="space-y-2">
               {#each outboundPeers as peer (peer.id)}
-                {@const rowKey = `outbound:${peer.id}`}
+                {@const rowKey = `outbound:${peer.id}:${peer.bindingId ?? ""}`}
                 {@const busy = removingKey === rowKey}
                 <div
                   data-testid="peer-row-outbound"
@@ -738,12 +770,11 @@
                           {peer.online ? "online" : "offline"}
                         </Badge>
                       </div>
-                      <p
-                        class="truncate font-mono text-[11px] text-text-muted"
-                        title={peer.hubUrl}
-                      >
-                        {peer.hubUrl}
-                      </p>
+                      <Tooltip text={peer.hubUrl} placement="top" class="max-w-full">
+                        <p class="truncate font-mono text-[11px] text-text-muted">
+                          {peer.hubUrl}
+                        </p>
+                      </Tooltip>
                       {#if !peer.online && peer.lastError}
                         <p class="flex items-center gap-1 text-[11px] text-status-warning">
                           <AlertTriangle class="h-3 w-3 shrink-0" />
@@ -760,7 +791,7 @@
                             size="xs"
                             disabled={busy}
                             onclick={() =>
-                              void handleRemovePeer(rowKey, peer.id, "outbound")}
+                              void handleRemovePeer(rowKey, peer.id, "outbound", peer.bindingId)}
                           >
                             {busy ? "..." : "Confirm"}
                           </Button>
@@ -792,7 +823,7 @@
               {/each}
 
               {#each inboundPeers as peer (peer.peerId)}
-                {@const rowKey = `inbound:${peer.peerId}`}
+                {@const rowKey = `inbound:${peer.peerId}:${peer.bindingId ?? ""}`}
                 {@const busy = removingKey === rowKey}
                 <div
                   data-testid="peer-row-inbound"
@@ -813,13 +844,17 @@
                         </Badge>
                       </div>
                       <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
-                        <span class="font-mono" title={peer.peerId}>
-                          {shortId(peer.peerId)}
-                        </span>
-                        {#if peer.lastSeenAt}
-                          <span title={peer.lastSeenAt}>
-                            Last seen {formatTimestamp(peer.lastSeenAt)}
+                        <Tooltip text={peer.peerId} placement="top">
+                          <span class="font-mono">
+                            {shortId(peer.peerId)}
                           </span>
+                        </Tooltip>
+                        {#if peer.lastSeenAt}
+                          <Tooltip text={peer.lastSeenAt} placement="top">
+                            <span>
+                              Last seen {formatTimestamp(peer.lastSeenAt)}
+                            </span>
+                          </Tooltip>
                         {/if}
                       </div>
                     </div>
@@ -832,7 +867,7 @@
                             size="xs"
                             disabled={busy}
                             onclick={() =>
-                              void handleRemovePeer(rowKey, peer.peerId, "inbound")}
+                              void handleRemovePeer(rowKey, peer.peerId, "inbound", peer.bindingId)}
                           >
                             {busy ? "..." : "Confirm"}
                           </Button>

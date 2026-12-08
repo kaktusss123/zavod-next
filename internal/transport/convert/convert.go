@@ -2,6 +2,8 @@ package convert
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -12,6 +14,14 @@ func strPtr(s string) *string {
 		return nil
 	}
 	v := s
+	return &v
+}
+
+func cloneNonEmptyStrPtr(p *string) *string {
+	if p == nil || *p == "" {
+		return nil
+	}
+	v := *p
 	return &v
 }
 
@@ -67,6 +77,18 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 	permModes := make([]string, len(c.PermissionModes))
 	copy(permModes, c.PermissionModes)
 
+	var permModeKinds map[string]api.PermissionModeKind
+	for mode, kind := range c.PermissionModeKinds {
+		apiKind := api.PermissionModeKind(kind)
+		if mode == "" || !apiKind.Valid() || !slices.Contains(c.PermissionModes, mode) {
+			continue
+		}
+		if permModeKinds == nil {
+			permModeKinds = make(map[string]api.PermissionModeKind, len(c.PermissionModeKinds))
+		}
+		permModeKinds[mode] = apiKind
+	}
+
 	return api.Capabilities{
 		Harness:              c.Harness,
 		SupportsSteer:        c.SupportsSteer,
@@ -76,6 +98,7 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		DialogAnswerMode:     api.DialogAckMode(c.DialogAnswerMode),
 		Models:               models,
 		PermissionModes:      permModes,
+		PermissionModeKinds:  permModeKinds,
 	}
 }
 
@@ -85,17 +108,26 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		caps = append(caps, CapabilitiesToAPI(c))
 	}
 	return api.NodeInfo{
-		NodeId:       n.NodeID,
-		Name:         n.Name,
-		Role:         api.NodeRole(n.Role),
-		State:        api.NodeState(n.State),
-		NodeEpoch:    strPtr(n.NodeEpoch),
-		LastSeenAt:   n.LastSeenAt,
-		Capabilities: caps,
+		NodeId:                    n.NodeID,
+		Name:                      n.Name,
+		Role:                      api.NodeRole(n.Role),
+		State:                     api.NodeState(n.State),
+		NodeEpoch:                 strPtr(n.NodeEpoch),
+		LastSeenAt:                n.LastSeenAt,
+		SupportsCommandIntake:     boolPtr(n.SupportsCommandIntake),
+		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
+		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
+		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),
+		Capabilities:              caps,
 	}
 }
 
 func SessionToAPI(s domain.Session) api.Session {
+	var archiveRev *int64
+	if s.ArchiveRevision != nil && *s.ArchiveRevision > 0 {
+		v := *s.ArchiveRevision
+		archiveRev = &v
+	}
 	return api.Session{
 		Id:                     s.ID,
 		Title:                  s.Title,
@@ -110,25 +142,58 @@ func SessionToAPI(s domain.Session) api.Session {
 		HasUncertain:           s.HasUncertain,
 		SandboxRestartRequired: s.SandboxRestartRequired,
 		ArchivedAt:             s.ArchivedAt,
+		ArchiveRevision:        archiveRev,
 		CreatedAt:              s.CreatedAt,
 		UpdatedAt:              s.UpdatedAt,
 	}
 }
 
+func ArchivePolicyToAPI(p *domain.ArchivePolicy) *api.ArchivePolicy {
+	if p == nil {
+		return nil
+	}
+	var blockedBy *api.ArchiveBlockReason
+	if p.BlockedBy != "" {
+		b := api.ArchiveBlockReason(p.BlockedBy)
+		blockedBy = &b
+	}
+	return &api.ArchivePolicy{
+		Revision:             p.Revision,
+		RequiresConfirmation: p.RequiresConfirmation,
+		BlockedBy:            blockedBy,
+	}
+}
+
+func SessionResultPreviewToAPI(r *domain.SessionResultPreview) *api.SessionResultPreview {
+	if r == nil {
+		return nil
+	}
+	return &api.SessionResultPreview{
+		TurnId: r.TurnID,
+		Status: api.SessionResultStatus(r.Status),
+		Text:   r.Text,
+	}
+}
+
 func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	return api.SessionSummary{
-		Id:                  s.ID,
-		NodeId:              s.NodeID,
-		Title:               s.Title,
-		Harness:             s.Harness,
-		Status:              api.SessionStatus(s.Status),
-		QueuePaused:         s.QueuePaused,
-		HasUncertain:        s.HasUncertain,
-		PendingDialogsCount: int32(s.PendingDialogsCount),
-		QueuedCount:         int32(s.QueuedCount),
-		ArchivedAt:          s.ArchivedAt,
-		CreatedAt:           s.CreatedAt,
-		UpdatedAt:           s.UpdatedAt,
+		Id:                   s.ID,
+		NodeId:               s.NodeID,
+		Title:                s.Title,
+		Harness:              s.Harness,
+		Status:               api.SessionStatus(s.Status),
+		QueuePaused:          s.QueuePaused,
+		HasUncertain:         s.HasUncertain,
+		PendingDialogsCount:  int32(s.PendingDialogsCount),
+		QueuedCount:          int32(s.QueuedCount),
+		ArchivedAt:           s.ArchivedAt,
+		Archive:              ArchivePolicyToAPI(s.Archive),
+		ProjectCount:         intToInt32Ptr(s.ProjectCount),
+		FirstProjectName:     cloneNonEmptyStrPtr(s.FirstProjectName),
+		Result:               SessionResultPreviewToAPI(s.Result),
+		RunningSubagentCount: intToInt32Ptr(s.RunningSubagentCount),
+		CreatedAt:            s.CreatedAt,
+		UpdatedAt:            s.UpdatedAt,
 	}
 }
 
@@ -156,6 +221,14 @@ func AttachmentRefToAPI(a domain.AttachmentRef) api.AttachmentRef {
 		MimeType:     a.MimeType,
 		SizeBytes:    a.SizeBytes,
 		CreatedAt:    a.CreatedAt,
+	}
+}
+
+func InputReceiptToAPI(r domain.InputReceipt) api.InputReceipt {
+	return api.InputReceipt{
+		SessionId:         r.SessionID,
+		DeliveryAttemptId: r.DeliveryAttemptID,
+		DeliveryState:     api.DeliveryState(r.DeliveryState),
 	}
 }
 
@@ -188,6 +261,45 @@ func AttachmentRefsFromAPI(items []api.AttachmentRef) []domain.AttachmentRef {
 	return out
 }
 
+func SecretFileToAPI(s domain.SecretFile) api.SecretFile {
+	return api.SecretFile{
+		Id:               s.ID,
+		SessionId:        s.SessionID,
+		Name:             s.Name,
+		SourceKind:       api.SecretFileSourceKind(s.SourceKind),
+		SourceRef:        strPtr(s.SourceRef),
+		SizeBytes:        s.SizeBytes,
+		KeepUntilDeleted: s.KeepUntilDeleted,
+		CreatedAt:        s.CreatedAt,
+		ExpiresAt:        s.ExpiresAt,
+	}
+}
+
+func SecretFileRefToAPI(r domain.SecretFileRef) api.SecretFileRef {
+	var kind *api.SecretFileSourceKind
+	if r.SourceKind != "" {
+		k := api.SecretFileSourceKind(r.SourceKind)
+		kind = &k
+	}
+	return api.SecretFileRef{
+		Id:         r.ID,
+		Name:       r.Name,
+		SourceKind: kind,
+		SourceRef:  strPtr(r.SourceRef),
+	}
+}
+
+func SecretFileRefsToAPI(items []domain.SecretFileRef) []api.SecretFileRef {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.SecretFileRef, 0, len(items))
+	for _, r := range items {
+		out = append(out, SecretFileRefToAPI(r))
+	}
+	return out
+}
+
 func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 	return api.QueuedMessage{
 		Id:              m.ID,
@@ -197,6 +309,7 @@ func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 		Version:         m.Version,
 		Text:            m.Text,
 		Attachments:     AttachmentRefsToAPI(m.Attachments),
+		SecretFiles:     SecretFileRefsToAPI(m.SecretFiles),
 		State:           api.QueuedMessageState(m.State),
 		CreatedAt:       m.CreatedAt,
 		UpdatedAt:       m.UpdatedAt,
@@ -204,22 +317,57 @@ func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 }
 
 func DialogToAPI(d domain.Dialog) api.Dialog {
-	return api.Dialog{
-		RequestId:   d.RequestID,
-		SessionId:   d.SessionID,
-		StreamId:    d.StreamID,
-		Kind:        d.Kind,
-		SchemaJson:  decodeJSONMap(d.SchemaJSON, true),
-		PayloadJson: decodeJSONMap(d.PayloadJSON, true),
-		State:       api.DialogState(d.State),
-		AnswerJson:  decodeJSONMap(d.AnswerJSON, false),
-		CreatedAt:   d.CreatedAt,
-		ResolvedAt:  d.ResolvedAt,
+	wire := api.Dialog{
+		RequestId:  d.RequestID,
+		SessionId:  d.SessionID,
+		StreamId:   d.StreamID,
+		Kind:       d.Kind,
+		State:      api.DialogState(d.State),
+		CreatedAt:  d.CreatedAt,
+		ResolvedAt: d.ResolvedAt,
 	}
+	if strings.EqualFold(strings.TrimSpace(d.Kind), "confirm") {
+		schema, _, _ := domain.DecodeJSONObjectWithNumbers(d.SchemaJSON)
+		payload, _, _ := domain.DecodeJSONObjectWithNumbers(d.PayloadJSON)
+		wire.SchemaJson = schema
+		wire.PayloadJson = payload
+		wire.PayloadExactJson = exactNumericJSON(payload)
+		if domain.HasPermissionSchemaExtension(schema) {
+			wire.SchemaExactJson = exactNumericJSON(schema)
+			if payload != nil {
+				wire.PermissionDecisionExactJson = domain.ExtractPermissionDecisionExactJSON(schema, payload)
+			}
+			answer, _, _ := domain.DecodeJSONObjectWithNumbers(d.AnswerJSON)
+			wire.AnswerJson = answer
+			wire.AnswerExactJson = exactNumericJSON(answer)
+		} else {
+			wire.AnswerJson = decodeJSONMap(d.AnswerJSON, false)
+		}
+		if wire.PayloadJson == nil {
+			wire.PayloadJson = map[string]any{}
+		}
+		return wire
+	}
+	wire.SchemaJson = decodeJSONMap(d.SchemaJSON, true)
+	wire.PayloadJson = decodeJSONMap(d.PayloadJSON, true)
+	wire.AnswerJson = decodeJSONMap(d.AnswerJSON, false)
+	return wire
+}
+
+func exactNumericJSON(value map[string]any) *string {
+	if !domain.ContainsJSONNumber(value) {
+		return nil
+	}
+	encoded, err := domain.MarshalCanonicalJSON(value)
+	if err != nil {
+		return nil
+	}
+	return &encoded
 }
 
 func ProjectRefToAPI(p domain.ProjectRef) api.ProjectRef {
 	return api.ProjectRef{
+		BindingId:       strPtr(p.BindingID),
 		Name:            p.Name,
 		CanonicalPath:   p.CanonicalPath,
 		Kind:            api.ProjectKind(p.Kind),

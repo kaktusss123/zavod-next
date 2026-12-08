@@ -1,7 +1,7 @@
 # ZAVOD v2 (`zavod-next`) — Архитектурная спецификация
 
 **Статус:** Draft v3 (готово к Gate 0 и запуску сквозного пилота Gate 1; закрыты все замечания двух раундов ревью `gpt-6.2-astra`)  
-**Связанные документы:** [Архитектура и контракты модулей](ARCHITECTURE.md) · [Мини-спеки для Swarm](specs/README.md)
+**Связанные документы:** [Интерфейс](DESIGN.md) · [Архитектура и контракты модулей](ARCHITECTURE.md) · [Мини-спеки для Swarm](specs/README.md)
 
 ---
 
@@ -49,7 +49,7 @@
 | **Правая панель MVP** | 3-колоночный каркас: слева список сессий/нод, по центру лента с inline X-Ray, справа инспектор со вкладками **Workspace** (проекты, ветки, статусы), **Changes** (локальный `git diff` + просмотр файлов), **Subagent** (опциональный просмотр ленты субагента сбоку). | Локальный diff — часть базового цикла проверки агента; чистые слоты под `PR / Reviews` и `Terminal` в Phase 2. |
 | **Харнесы** | Один глубокий интерфейс `HarnessDriver`. В MVP: **`pi`**, **`codex`**, **`agy`**. Четвёртым подключается **`claude`**. | Единый UI без харнес-веток в ядре и фронтенде. |
 | **Перезапуск сервера** | Рестарт отдельного **Hub** не затрагивает живые процессы на удалённых нодах. При остановке экземпляра, **владеющего локальными процессами**, дочерние процессы мягко останавливаются (`SIGTERM` → grace → `SIGKILL` по process group), активный локальный ход помечается `interrupted`, а следующее сообщение прозрачно делает `resume` по `nativeSessionId`. | Простая детерминированная модель; рестарт Hub на VM не рвёт работу агентов на Mac. |
-| **Очередь ввода** | Таблица `queued_messages` в SQLite (правка/удаление до отправки). Свободен → старт хода; занят → `Queue` (автоотправка после завершения хода) или `Steer` (только при `capabilities.supportsSteer == true`). `Stop` немедленно **ставит очередь на паузу** и прерывает активный ход. | Исключает 2 100-строчный `queue-service.mjs`, batching-магию и автозапуск очереди после ручной отмены. |
+| **Очередь ввода** | Таблица `queued_messages` в SQLite с версионной правкой и удалением до отправки, атомарным переносом в `Steer` и защищённым снятием паузы по курсору. Свободен → старт хода, занят → `Queue` (автоотправка после завершения хода) или адресный `Steer` (при `capabilities.supportsSteer == true` и `supportsGuardedDelivery == true`). `Stop` немедленно **ставит очередь на паузу** и прерывает текущий процесс при получении владельцем. | Исключает 2 100-строчный `queue-service.mjs`, batching-магию, тихие запасные отправки и автозапуск очереди после ручной отмены. |
 | **Доступ и Pairing** | Однопользовательская модель. `127.0.0.1` — без авторизации. LAN/WireGuard (HTTPS): режим доверенной сети + опциональная авторизация с **revocable долгоживущей скользящей HttpOnly-сессией** (не протухает за месяц вне дома). Нода ↔ Hub: одноразовый `peer invite` → `peer join`, выдающий отзываемый долгоживущий peer-ключ. | Баланс безопасности и удобства для телефона по WireGuard. |
 | **Стратегия внедрения** | **Пилот параллельно с `zavod` v1.** `v1` остаётся основным инструментом; в `v2` заводятся новые задачи без миграции БД v1. Мигратор и план отката делаются отдельно только после подтверждения окупаемости пилота. | Нулевой риск для ежедневной работы. |
 
@@ -78,7 +78,8 @@
 - **Запрещено удерживать лок сессии на время I/O ожидания ответа от CLI:** `Stop` обязан исполняться немедленно, даже если `Send` или `Resume` завис на стороне CLI.
 - **Защита `Resume` от параллельных `Stop` / `Delete`:** каждая попытка запуска процесса получает уникальный монотонный `launchAttemptId` (записывается в `sessions.active_launch_id` до спавна). Когда подготовка процесса завершается, движок под короткой транзакцией проверяет, что `active_launch_id == launchAttemptId` и `deleted_at IS NULL`. Если за это время прошёл `Stop` или `Delete`, опоздавший дочерний процесс **немедленно завершается** и не публикуется.
 - **Аварийный рестарт (`SIGKILL` владельца):** супервизор создаёт отдельную группу процессов (`Setpgid: true`) и завершает всю группу при закрытии служебного канала владельца. На Linux CLI дополнительно получает `Pdeathsig: SIGKILL` на случай гибели супервизора. В `runtime_leases` SQLite сохраняются `{pid, pgid, processIdentity, startedAt}` супервизора, а на Linux его идентификатор включает UUID загрузки ядра. При старте сервер подтверждает выход группы или смену загрузки, прежде чем разрешить повторное открытие той же `native_session_id`.
-- **Разделение паузы очереди и остановки хода (`Stop`):** `Stop` немедленно (атомарно в SQLite) ставит флаг `queue_paused = true` и переводит активный ход в `stopping`, а затем асинхронно прерывает CLI (включая корректное ожидание/эскалацию, если Codex ещё не выдал `turnId` после `turn/start`).
+- **Разделение паузы очереди и остановки хода (`Stop`) и семантика `restart`:** `Stop` немедленно (атомарно в SQLite) ставит `queue_paused = true` и переводит активный ход в `stopping`, а затем асинхронно прерывает CLI (включая корректное ожидание/эскалацию, если Codex ещё не выдал `turnId` после `turn/start`). Команды `Stop` и `restart` применяются к процессу сессии в момент получения владельцем. Задержавшийся в сети `Stop` способен прервать уже следующий ход этой же сессии и отменить открытые запросы, а задержавшийся `restart` способен затронуть другой текущий процесс. Автоматический повтор обеих команд после неопределённости запрещён. Для снятия паузы новый клиент использует только `POST .../queue/resume-guarded` с курсором `(nodeEpoch, seq)`, см. [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Сериализация условного архивирования у владельца:** `PatchSession` с переходом архива сериализуется в `SessionEngine` вместе с публикацией мутаций и до записи перепроверяет живое состояние рантайма (открытые диалоги, активный ход, запуск, остановка, перезапуск, неподтверждённый выход, активные дочерние потоки; простаивающий прикреплённый процесс архивированию не мешает) и актуальную политику архива и `expectedRevision` в SQLite.
 
 ### 5.2. Двухфазная доставка, `intakeCommandId` vs `deliveryAttemptId`
 - **Разделение принятия намерения и попытки доставки:**
@@ -88,6 +89,7 @@
     - **Фаза 1 (ДО записи в stdin CLI):** запись `state = 'dispatching'` в SQLite.
     - **Фаза 2 (ПОСЛЕ результата драйвера):** `dispatching → delivered | not_sent | uncertain`.
   - При краше `zavod` между Фазой 1 и Фазой 2 восстановление переводит `dispatching → uncertain` и явно показывает это оператору. Автоматический молчаливый повтор `uncertain` запрещён.
+  - Факты драйвера (`DeliveryEvidence`: `written`, `acknowledged`, `registered`, `rejected`, `completed`, `failed`, `left_pending`, `uncertain`) фиксируются отдельно от статуса квитанции `delivery_attempts`. Старое `delivered` не гарантирует применения сообщения и не отменяет поздний отрицательный факт. При остатке или неясности после уточнения живой процесс изолируется до перезапуска (`409` `conflict` с `details.reason=restart_required`), а очередь остаётся на паузе. Подробности маршрутов и проверки протоколов описаны в [ARCHITECTURE.md](ARCHITECTURE.md) и [specs/03-driver-transport.md](specs/03-driver-transport.md).
 
 ### 5.3. Точечная запись в SQLite
 - Изменение сообщения, тулколла, элемента очереди или статуса сессии обновляет **только затронутую строку** по первичному ключу (проверяется тестом на SQLite-триггерах).
@@ -109,11 +111,11 @@
   2. Затем валидируется форма ответа по `kind`/`schema_json`.
   3. Затем в одной транзакции выполняется `UPDATE dialogs SET state='answering', answer_json=? WHERE request_id=? AND state='pending'` (0 строк → `409 Conflict`) + запись `delivery_attempts(state='dispatching')`.
   4. После записи/ответа драйвера: `answering → answered | failed | uncertain`.
-- **Честная семантика `answered`:** драйвер явно декларирует, подтверждает ли его протокол приём ответа (`ack`) или ответ считается `answered` после успешной записи фрейма в stdin (как в `pi` и `codex` `respond`).
+- **Честная семантика `answered`:** драйвер явно декларирует, подтверждает ли его протокол приём ответа (`protocol_acked`) или ответ считается `answered` после успешной записи фрейма в stdin (`written_to_stdin`). Все текущие драйверы (`pi`, `codex`, `agy`) при ответе на вопрос сообщают максимум запись в процесс (`written_to_stdin`).
 
 ### 5.6. Глубокий интерфейс `HarnessDriver` и общий `JsonRpcStdioTransport`
-- Ядро и UI читают `Capabilities`, а не ветвятся по строкам `"pi"` / `"codex"` / `"agy"`.
-- Драйвер сам классифицирует результат доставки: `Delivered` / `NotSent` / `Uncertain`.
+- Ядро и UI читают `Capabilities`, флаги `NodeInfo` и факты доставки без ветвлений по именам исполнителей и без переноса протокольной логики в веб.
+- Драйвер сам классифицирует результат доставки (`Delivered` / `NotSent` / `Uncertain`) и публикует независимые наблюдения `DeliveryEvidence` в пределах реальных гарантий протокола, см. [specs/03-driver-transport.md](specs/03-driver-transport.md).
 - Общий `JsonRpcStdioTransport` обслуживает `codex` и `agy` (супервизор группы процессов, `Pdeathsig` у CLI на Linux, лимит фрейма 4 MiB, идемпотентный `Stop`).
 
 ### 5.7. Граница доверия проектов (`attach` и `detach`)
@@ -133,12 +135,13 @@
 - `session_projects` — `session_id` (FK CASCADE), `name`, `canonical_path`, `kind` (`repo | worktree | dir`), `agent_kit_task_ref`, `added_at`.
 - `streams` — `id`, `session_id` (FK CASCADE), `parent_stream_id`, `parent_tool_call_id`, `role` (`root | subagent`), `title`, `harness`, `model_id`, `status`, `started_at`, `finished_at`.
 - `stream_events` — `seq` (`INTEGER PRIMARY KEY AUTOINCREMENT`), `session_id` (FK CASCADE), `stream_id` (FK CASCADE), `turn_id`, `kind`, `payload_json`, `created_at`.
-- `queued_messages` — `id`, `session_id` (FK CASCADE), `position`, `intake_command_id`, `version`, `text`, `attachments_json`, `state` (`queued | paused | dispatching | uncertain | blocked | oversized`), `created_at`, `updated_at`. При отсутствии или нарушении целостности приватной записи вложения попытка получает `not_sent` с причиной `attachment_verification_failed`, а элемент переходит в `blocked`. Превышение лимита размера даёт `not_sent` с причиной `payload_too_large` и состояние `oversized`. Отправка пропускает оба состояния. Если после правки текста сообщение укладывается в лимит, та же запись возвращается в `queued` или `paused` с увеличенной версией. Ошибка чтения приватной записи сохраняет возможность повторной отправки.
+- `session_result_projections` — `session_id` (PK, FK CASCADE), `last_processed_seq`, состояние активного корневого хода и ограниченный предпросмотр последнего подтверждённого результата (`result_turn_id`, `result_status`, `result_text`). Обновляется в одной транзакции с записью событий и синхронизируется при открытии БД (включая обновление схемы и восстановление после записи старой версией на прежней базе). Вместе с представлением `shell_session_summaries` формирует сводку списка, сводку проектов (`first_project_name`, `project_count`), `archive_revision` и признаки политики архива.
+- `queued_messages` — `id`, `session_id` (FK CASCADE), `position`, `intake_command_id`, `version`, `text`, `attachments_json`, `state` (`queued | paused | dispatching | uncertain | blocked | oversized`), `created_at`, `updated_at`. При отсутствии или нарушении целостности приватной записи вложения — а для обычных файлов (не-изображений), передаваемых исполнителю по пути, также при отсутствии, подмене, небезопасном типе или несоответствии публичной копии в `uploads/` приватным байтам — попытка получает `not_sent` с причиной `attachment_verification_failed`, а элемент переходит в `blocked`. Изображения передаются из приватных байтов реестра; для обычных файлов та же проверка публичной копии выполняется при `GET`/повторном `PUT` и при подготовке прямой отправки, но по своей природе не гарантирует неизменность пути между проверкой и моментом чтения исполнителем. Превышение лимита размера даёт `not_sent` с причиной `payload_too_large` и состояние `oversized`. Отправка пропускает оба состояния. Если после правки текста сообщение укладывается в лимит, та же запись возвращается в `queued` или `paused` с увеличенной версией. Ошибка чтения приватной записи сохраняет возможность повторной отправки.
 - `dialogs` — `request_id` (PK), `session_id` (FK CASCADE), `stream_id` (FK CASCADE), `kind`, `schema_json`, `payload_json`, `state` (`pending | answering | answered | failed | uncertain | cancelled | expired`), `answer_json`, `created_at`, `resolved_at`.
 - `command_receipts` — `command_id` (PK), `session_id`, `operation`, `target_id`, `body_hash`, `result_json`, `created_at`.
 - `delivery_attempts` — `attempt_id` (PK), `session_id` (FK CASCADE), `source_kind` (`input | queue | dialog`), `source_id`, `source_version`, `state` (`dispatching | delivered | not_sent | uncertain`), `error_code`, `created_at`, `finished_at`.
 - `peers` — `peer_id`, `name`, `role` (`hub | node`), `credential_hash`, `last_seen_at`, `revoked_at`.
-- `auth_sessions` — `token_hash`, `label`, `created_at`, `last_used_at`, `revoked_at`.
+- `auth_sessions` — `id`, `label`, `token_hash` (обычный SHA-256 hex для живой сессии либо `pending:<sha256>` до одноразового обмена), `created_at`, `last_used_at`, `revoked_at`, `exchange_expires_at_ns`.
 
 ---
 

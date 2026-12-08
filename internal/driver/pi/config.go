@@ -7,7 +7,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-const HarnessName = "pi"
+const (
+	HarnessName                = "pi"
+	defaultLateResponseTimeout = 5 * time.Minute
+)
 
 // Config configures a Pi RPC driver.
 type Config struct {
@@ -17,6 +20,7 @@ type Config struct {
 	ModelListCacheTTL        time.Duration
 	ModelListFailureCooldown time.Duration
 	InterruptTimeout         time.Duration
+	LateResponseTimeout      time.Duration
 	CloseGrace               time.Duration
 	MaxFrameBytes            int
 	// Models overrides catalog discovery when non-nil.
@@ -41,6 +45,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.InterruptTimeout <= 0 {
 		c.InterruptTimeout = 5 * time.Second
+	}
+	if c.LateResponseTimeout <= 0 {
+		c.LateResponseTimeout = defaultLateResponseTimeout
 	}
 	if c.CloseGrace <= 0 {
 		c.CloseGrace = 500 * time.Millisecond

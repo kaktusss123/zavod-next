@@ -9,20 +9,40 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-type rpcClient struct {
-	stdio   *transport.Stdio
-	seq     atomic.Uint64
-	onEvent func(string, json.RawMessage) error
+// rpcTurn tracks per-turn lifecycle facts shared between Session and rpcClient.
+// started is owned exclusively by Session.mu; ended is owned exclusively by rpcClient.mu.
+type rpcTurn struct {
+	started bool
+	ended   bool
+}
 
-	mu            sync.Mutex
-	pending       map[string]chan rpcReply
-	promptReplyID string
-	onPromptReply func(rpcReply, bool)
+type replyObserver struct {
+	turn *rpcTurn
+	fn   func(rpcReply, bool)
+}
+
+type rpcCall struct {
+	reply   chan rpcReply
+	onReply func(rpcReply, bool)
+	turn    *rpcTurn
+	timer   *time.Timer
+}
+
+type rpcClient struct {
+	stdio       *transport.Stdio
+	seq         atomic.Uint64
+	onEvent     func(string, json.RawMessage) error
+	lateTimeout time.Duration
+
+	mu     sync.Mutex
+	closed bool
+	calls  map[string]*rpcCall
 }
 
 type rpcReply struct {
@@ -43,8 +63,9 @@ func (e *commandError) Error() string {
 
 func startRPC(ctx context.Context, cfg transport.Config, onEvent func(string, json.RawMessage) error) (*rpcClient, error) {
 	c := &rpcClient{
-		pending: make(map[string]chan rpcReply),
-		onEvent: onEvent,
+		calls:       make(map[string]*rpcCall),
+		onEvent:     onEvent,
+		lateTimeout: defaultLateResponseTimeout,
 	}
 	tr, err := transport.StartStdio(ctx, cfg, c.receive)
 	if tr == nil {
@@ -87,61 +108,74 @@ func (c *rpcClient) receive(frame []byte) error {
 		return fmt.Errorf("decode pi response: %w", err)
 	}
 	c.mu.Lock()
-	pending := c.pending[header.ID]
-	if pending != nil {
-		pending <- reply
-		delete(c.pending, header.ID)
-	}
-	var onPromptReply func(rpcReply, bool)
-	if c.promptReplyID == header.ID {
-		onPromptReply = c.onPromptReply
-		c.promptReplyID, c.onPromptReply = "", nil
+	call := c.deleteCallLocked(header.ID)
+	detached := true
+	if call != nil && call.reply != nil {
+		call.reply <- reply
+		call.reply = nil
+		detached = false
 	}
 	c.mu.Unlock()
-	if onPromptReply != nil {
-		onPromptReply(reply, pending == nil)
+	if call != nil && call.onReply != nil {
+		call.onReply(reply, detached)
 	}
 	return nil
 }
 
+type rpcCallResult struct {
+	data         json.RawMessage
+	written      bool
+	partialWrite bool
+	err          error
+}
+
 // call separates the stdin write lifetime from the reply lifetime so abort can
 // revoke a parked writer without waiting for any pending prompt response.
-func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, onPromptReply func(rpcReply, bool)) (json.RawMessage, bool, error) {
+func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params map[string]any, guard domain.DeliveryGuard, obs *replyObserver) rpcCallResult {
 	id := strconv.FormatUint(c.seq.Add(1), 10)
 	frame, err := encodeFrame(id, command, params)
 	if err != nil {
-		return nil, false, err
+		return rpcCallResult{err: err}
 	}
 	reply := make(chan rpcReply, 1)
-	c.mu.Lock()
-	c.pending[id] = reply
-	if onPromptReply != nil {
-		// A local extension may finish after the caller stops waiting for its
-		// response. Observe the active prompt separately from the waiter.
-		c.promptReplyID, c.onPromptReply = id, onPromptReply
+	entry := &rpcCall{reply: reply}
+	if obs != nil && obs.fn != nil {
+		// Observe replies independently of the caller's wait lifetime so late
+		// acknowledgements and handled extensions are still recorded.
+		entry.turn = obs.turn
+		entry.onReply = obs.fn
 	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return rpcCallResult{err: transport.ErrTransportClosed}
+	}
+	c.calls[id] = entry
 	c.mu.Unlock()
 	written, err := c.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	if err != nil {
 		c.mu.Lock()
-		delete(c.pending, id)
-		if c.promptReplyID == id {
-			c.promptReplyID, c.onPromptReply = "", nil
-		}
+		c.detachWaiterLocked(id, !written)
 		c.mu.Unlock()
-		return nil, written, err
+		return rpcCallResult{written: written, partialWrite: written, err: err}
 	}
 	response, err := c.waitReply(ctx, id, reply)
 	if err != nil {
-		return nil, true, err
+		return rpcCallResult{written: true, err: err}
 	}
 	if response.Command != command || response.Success == nil {
-		return nil, true, fmt.Errorf("invalid pi %s response: command or success did not match", command)
+		return rpcCallResult{
+			written: true,
+			err:     fmt.Errorf("invalid pi %s response: command or success did not match", command),
+		}
 	}
 	if !*response.Success {
-		return nil, true, &commandError{command: command, message: response.Error}
+		return rpcCallResult{
+			written: true,
+			err:     &commandError{command: command, message: response.Error},
+		}
 	}
-	return response.Data, true, nil
+	return rpcCallResult{data: response.Data, written: true}
 }
 
 func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpcReply) (rpcReply, error) {
@@ -161,18 +195,83 @@ func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpc
 	case reply := <-replies:
 		return reply, nil
 	default:
-		delete(c.pending, id)
+		c.detachWaiterLocked(id, errors.Is(err, transport.ErrTransportClosed))
 		return rpcReply{}, err
 	}
 }
 
+func (c *rpcClient) detachWaiterLocked(id string, dropObserver bool) {
+	call := c.calls[id]
+	if call == nil {
+		return
+	}
+	call.reply = nil
+	if dropObserver || c.closed || call.onReply == nil {
+		c.deleteCallLocked(id)
+		return
+	}
+	c.armExpiryLocked(id, call)
+}
+
+func (c *rpcClient) deleteCallLocked(id string) *rpcCall {
+	call := c.calls[id]
+	if call == nil {
+		return nil
+	}
+	if call.timer != nil {
+		call.timer.Stop()
+		call.timer = nil
+	}
+	delete(c.calls, id)
+	return call
+}
+
+func (c *rpcClient) onTurnEnded(turn *rpcTurn) {
+	if turn == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	turn.ended = true
+	if c.closed {
+		return
+	}
+	for id, call := range c.calls {
+		if call.turn == turn {
+			c.armExpiryLocked(id, call)
+		}
+	}
+}
+
+func (c *rpcClient) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	for id := range c.calls {
+		c.deleteCallLocked(id)
+	}
+}
+
+func (c *rpcClient) armExpiryLocked(id string, call *rpcCall) {
+	if call == nil || call.reply != nil || call.timer != nil || call.turn == nil || !call.turn.ended {
+		return
+	}
+	call.timer = time.AfterFunc(c.lateTimeout, func() {
+		c.mu.Lock()
+		if c.calls[id] == call {
+			c.deleteCallLocked(id)
+		}
+		c.mu.Unlock()
+	})
+}
+
 func (c *rpcClient) request(ctx context.Context, command string, params map[string]any, dst any) error {
-	raw, _, err := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil)
-	if err != nil {
-		return err
+	res := c.call(ctx, ctx, command, params, domain.DeliveryGuard{}, nil)
+	if res.err != nil {
+		return res.err
 	}
 	if dst != nil {
-		if err := json.Unmarshal(raw, dst); err != nil {
+		if err := json.Unmarshal(res.data, dst); err != nil {
 			return fmt.Errorf("decode pi %s data: %w", command, err)
 		}
 	}

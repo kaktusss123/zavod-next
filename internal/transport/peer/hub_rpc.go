@@ -91,6 +91,9 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 		if cause := context.Cause(historyCtx); cause != nil {
 			err = cause
 		}
+		if errors.Is(err, errHistoryResync) {
+			return sub, nil
+		}
 		if err != nil {
 			sub.Close()
 			return nil, err
@@ -123,7 +126,24 @@ func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.Creat
 }
 
 func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, err
+	}
 	var res domain.Session
+	if cmd.GuardedArchive != nil {
+		err := h.callRPC(ctx, nodeID, MethodGuardedArchive, guardedArchiveReq{
+			SessionID:      cmd.SessionID,
+			GuardedArchive: *cmd.GuardedArchive,
+		}, &res)
+		if err != nil {
+			return domain.Session{}, err
+		}
+		wantArchived := cmd.GuardedArchive.Action == domain.GuardedArchiveActionHide
+		if res.ArchiveRevision == nil || *res.ArchiveRevision < 1 || (res.ArchivedAt != nil) != wantArchived {
+			return domain.Session{}, fmt.Errorf("%w: peer did not confirm guarded archive transition", domain.ErrConflict)
+		}
+		return res, nil
+	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
 	return res, err
 }
@@ -132,10 +152,40 @@ func (h *Hub) DeleteSession(ctx context.Context, nodeID, sessionID string) error
 	return h.callRPC(ctx, nodeID, MethodDeleteSession, sessionIDReq{SessionID: sessionID}, nil)
 }
 
+func (h *Hub) ListSecretFiles(ctx context.Context, nodeID, sessionID string) ([]domain.SecretFile, error) {
+	var res []domain.SecretFile
+	if err := h.callRPC(ctx, nodeID, MethodListSecretFiles, sessionIDReq{SessionID: sessionID}, &res); err != nil {
+		return nil, err
+	}
+	if res == nil {
+		res = []domain.SecretFile{}
+	}
+	return res, nil
+}
+
 func (h *Hub) SubmitInput(ctx context.Context, nodeID string, cmd domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
 	var res domain.SubmitInputResult
 	err := h.callRPC(ctx, nodeID, MethodSubmitInput, cmd, &res)
 	return res, err
+}
+
+func (h *Hub) SteerSession(ctx context.Context, nodeID string, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	var res domain.SubmitInputResult
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodSteerSession, cmd, nil, &res); err != nil {
+		return domain.SubmitInputResult{}, err
+	}
+	if !res.Accepted || res.CommandID != cmd.CommandID || res.Mode != domain.InputModeSteer ||
+		res.DeliveryAttemptID == "" || !res.DeliveryState.Valid() {
+		return domain.SubmitInputResult{}, fmt.Errorf("%w: peer returned invalid steer response", domain.ErrPeerUncertain)
+	}
+	return res, nil
 }
 
 func (h *Hub) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error) {
@@ -148,6 +198,33 @@ func (h *Hub) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID,
 	return res, err
 }
 
+func (h *Hub) UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	if sessionID == "" || msgID == "" {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
+	}
+	if expectedVersion < 1 {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return domain.QueuedMessage{}, err
+	}
+	var res domain.QueuedMessage
+	err = h.callRPCOnPeer(ctx, pc, MethodUpdateQueuedMessageVersion, updateQueuedVersionReq{
+		SessionID:       sessionID,
+		MsgID:           msgID,
+		ExpectedVersion: expectedVersion,
+		Text:            text,
+	}, nil, &res)
+	if err != nil {
+		return domain.QueuedMessage{}, err
+	}
+	if res.ID != msgID || res.SessionID != sessionID || res.Version <= expectedVersion {
+		return domain.QueuedMessage{}, fmt.Errorf("%w: peer did not confirm versioned queue update", domain.ErrConflict)
+	}
+	return res, nil
+}
+
 func (h *Hub) DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID string) error {
 	return h.callRPC(ctx, nodeID, MethodDeleteQueuedMessage, deleteQueuedReq{
 		SessionID: sessionID,
@@ -155,8 +232,40 @@ func (h *Hub) DeleteQueuedMessage(ctx context.Context, nodeID, sessionID, msgID 
 	}, nil)
 }
 
+func (h *Hub) DeleteQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64) error {
+	if sessionID == "" || msgID == "" {
+		return fmt.Errorf("%w: sessionId and msgId are required", domain.ErrBadRequest)
+	}
+	if expectedVersion < 1 {
+		return fmt.Errorf("%w: expected version must be >= 1", domain.ErrBadRequest)
+	}
+	pc, err := h.getGuardedDeliveryPeer(nodeID)
+	if err != nil {
+		return err
+	}
+	return h.callRPCOnPeer(ctx, pc, MethodDeleteQueuedMessageVersion, deleteQueuedVersionReq{
+		SessionID:       sessionID,
+		MsgID:           msgID,
+		ExpectedVersion: expectedVersion,
+	}, nil, nil)
+}
+
 func (h *Hub) ResumeQueue(ctx context.Context, nodeID, sessionID string) error {
 	return h.callRPC(ctx, nodeID, MethodResumeQueue, sessionIDReq{SessionID: sessionID}, nil)
+}
+
+func (h *Hub) ResumeQueueGuarded(ctx context.Context, nodeID string, cmd domain.ResumeQueueGuardedCmd) error {
+	if err := cmd.Validate(); err != nil {
+		return err
+	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.ErrNodeOffline
+	}
+	if !pc.supportsGuardedResume() {
+		return fmt.Errorf("%w: peer %q does not support guarded queue resume", domain.ErrUnsupportedCapability, nodeID)
+	}
+	return h.callRPCOnPeer(ctx, pc, MethodResumeQueueGuarded, cmd, nil, nil)
 }
 
 func (h *Hub) StopSession(ctx context.Context, nodeID, sessionID string) error {
@@ -217,25 +326,57 @@ func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeT
 	if _, ok := h.getPeer(nodeID); !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline
 	}
-	limited := io.LimitReader(content, h.maxUploadBytes+1)
-	data, err := io.ReadAll(limited)
+	data, err := h.readBoundedUpload(content)
 	if err != nil {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
-	}
-	if int64(len(data)) > h.maxUploadBytes {
-		return domain.AttachmentRef{}, domain.ErrPayloadTooLarge
+		return domain.AttachmentRef{}, err
 	}
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline
 	}
-	var res domain.AttachmentRef
 	req := saveUploadReq{SessionID: sessionID, Filename: filename, MimeType: mimeType}
-	if !pc.binaryFrames {
-		req.Data = data
-		data = nil
+	return h.sendUploadRPC(ctx, pc, MethodSaveUpload, req, data, false)
+}
+
+func (h *Hub) readBoundedUpload(content io.Reader) ([]byte, error) {
+	if content == nil {
+		return nil, fmt.Errorf("%w: upload content is required", domain.ErrBadRequest)
 	}
-	err = h.callRPCOnPeer(ctx, pc, MethodSaveUpload, req, data, &res)
+	limited := io.LimitReader(content, h.maxUploadBytes+1)
+	data, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
+	}
+	if int64(len(data)) > h.maxUploadBytes {
+		return nil, domain.ErrPayloadTooLarge
+	}
+	return data, nil
+}
+
+func (h *Hub) sendUploadRPC(
+	ctx context.Context,
+	pc *peerConn,
+	method string,
+	req saveUploadReq,
+	data []byte,
+	strict bool,
+) (domain.AttachmentRef, error) {
+	var uploadData []byte
+	if pc.binaryFrames {
+		uploadData = data
+		if uploadData == nil {
+			uploadData = []byte{}
+		}
+	} else {
+		req.Data = data
+	}
+	var res domain.AttachmentRef
+	var err error
+	if strict {
+		err = h.callStrictRPCOnPeer(ctx, pc, method, req, uploadData, &res)
+	} else {
+		err = h.callRPCOnPeer(ctx, pc, method, req, uploadData, &res)
+	}
 	return res, err
 }
 
@@ -253,6 +394,17 @@ func (h *Hub) getPeer(nodeID string) (*peerConn, bool) {
 	return nil, false
 }
 
+func (h *Hub) getGuardedDeliveryPeer(nodeID string) (*peerConn, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return nil, domain.ErrNodeOffline
+	}
+	if !pc.supportsGuardedDelivery() {
+		return nil, fmt.Errorf("%w: peer %q does not support guarded delivery", domain.ErrBadRequest, nodeID)
+	}
+	return pc, nil
+}
+
 func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any, respOut any) error {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
@@ -263,15 +415,28 @@ func (h *Hub) callRPC(ctx context.Context, nodeID, method string, reqPayload any
 }
 
 func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte, respOut any) error {
+	payload, err := h.callRPCRaw(ctx, pc, method, reqPayload, uploadData)
+	if err != nil {
+		return err
+	}
+	if respOut != nil && len(payload) > 0 {
+		if err := json.Unmarshal(payload, respOut); err != nil {
+			return fmt.Errorf("decode rpc response %s: %w", method, err)
+		}
+	}
+	return nil
+}
+
+func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
-		return fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
+		return nil, fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
 	}
 
 	reqID := uuid.NewString()
 	respCh := make(chan rpcResult, 1)
 	if !pc.registerPendingRPC(reqID, respCh) {
-		return domain.ErrNodeOffline
+		return nil, domain.ErrNodeOffline
 	}
 
 	env := Envelope{Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
@@ -280,11 +445,11 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 		pc.removePendingRPC(reqID)
 		if !sent {
 			if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
-				return writeErr
+				return nil, writeErr
 			}
-			return domain.ErrNodeOffline
+			return nil, domain.ErrNodeOffline
 		}
-		return domain.ErrPeerUncertain
+		return nil, domain.ErrPeerUncertain
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
@@ -293,20 +458,15 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 	select {
 	case res := <-respCh:
 		if res.disconnected {
-			return domain.ErrPeerUncertain
+			return nil, domain.ErrPeerUncertain
 		}
 		if res.err != nil {
-			return res.err
+			return nil, res.err
 		}
-		if respOut != nil && len(res.payload) > 0 {
-			if err := json.Unmarshal(res.payload, respOut); err != nil {
-				return fmt.Errorf("decode rpc response %s: %w", method, err)
-			}
-		}
-		return nil
+		return res.payload, nil
 	case <-waitCtx.Done():
 		pc.removePendingRPC(reqID)
-		return domain.ErrPeerUncertain
+		return nil, domain.ErrPeerUncertain
 	}
 }
 

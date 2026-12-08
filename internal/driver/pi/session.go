@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -20,17 +21,25 @@ type turnWrite struct {
 }
 
 type activeTurn struct {
-	id       string
-	started  bool
-	stopping bool
-	writes   map[*turnWrite]struct{}
+	id         string
+	ref        *rpcTurn
+	stopping   bool
+	settling   bool
+	settleDone chan struct{}
+	writes     map[*turnWrite]struct{}
+	steers     []*steerAttempt
 
-	// Only the stdout reader updates observations. onExit runs after it drains.
-	usage   *domain.TokenUsage
-	result  turnResult
-	attempt turnResult
-	message messageState
-	tools   map[string]domain.ToolCallEventPayload
+	// Only the stdout reader updates observations until settling starts.
+	// onExit runs after the stdout reader drains.
+	usage                *domain.TokenUsage
+	seenUsageResponseIDs map[string]struct{}
+	messageUsageRecorded bool
+	observed             *domain.ExecutionSettings
+	observedAmbiguous    bool
+	result               turnResult
+	attempt              turnResult
+	message              messageState
+	tools                map[string]domain.ToolCallEventPayload
 }
 
 // Session represents one Pi process and at most one active turn.
@@ -40,9 +49,17 @@ type Session struct {
 	sink domain.DriverEventSink
 
 	// ready publishes rpc to the stdout and exit callbacks after process start.
-	ready    chan struct{}
-	rpc      *rpcClient
-	nativeID string
+	ready        chan struct{}
+	rpc          *rpcClient
+	nativeID     string
+	needsRestart atomic.Bool
+
+	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.
+	// closeCtx additionally unblocks evidence publication once Close begins.
+	settleCtx    context.Context
+	settleCancel context.CancelFunc
+	closeCtx     context.Context
+	closeCancel  context.CancelFunc
 
 	// mu never guards a blocking write or a callback to the engine.
 	mu         sync.Mutex
@@ -53,9 +70,13 @@ type Session struct {
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink) *Session {
+	closeCtx, closeCancel := context.WithCancel(context.Background())
+	settleCtx, settleCancel := context.WithCancel(closeCtx)
 	return &Session{
 		cfg: cfg, spec: spec, sink: sink,
 		ready: make(chan struct{}), closeReady: make(chan struct{}),
+		closeCtx: closeCtx, closeCancel: closeCancel,
+		settleCtx: settleCtx, settleCancel: settleCancel,
 		dialogs: make(map[string]*pendingDialog),
 	}
 }
@@ -65,6 +86,10 @@ func (s *Session) PID() int { return s.rpc.stdio.PID() }
 func (s *Session) PGID() int { return s.rpc.stdio.PGID() }
 
 func (s *Session) NativeSessionID() string { return s.nativeID }
+
+// NeedsRestart reports whether this Pi process may retain unconsumed input and
+// must not be reused for subsequent turns.
+func (s *Session) NeedsRestart() bool { return s.needsRestart.Load() }
 
 func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	params, err := buildInput(s.cfg.MaxFrameBytes, "prompt", s.spec.WorkspaceDir, input)
@@ -77,12 +102,15 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	case s.closed:
 		s.mu.Unlock()
 		return deliveryOutcome(false, transport.ErrTransportClosed)
+	case s.needsRestart.Load():
+		s.mu.Unlock()
+		return conflict("process_restart_required")
 	case s.turn != nil:
 		s.mu.Unlock()
 		return conflict("turn_in_flight")
 	}
 	turn := &activeTurn{
-		id: input.TurnID, writes: make(map[*turnWrite]struct{}),
+		id: input.TurnID, ref: &rpcTurn{}, writes: make(map[*turnWrite]struct{}),
 		tools: make(map[string]domain.ToolCallEventPayload),
 	}
 	s.turn = turn
@@ -110,12 +138,16 @@ func (s *Session) steerRejection(turn *activeTurn, id string) domain.DeliveryOut
 	switch {
 	case s.closed:
 		return deliveryOutcome(false, transport.ErrTransportClosed)
+	case s.needsRestart.Load():
+		return conflict("process_restart_required")
 	case s.turn == nil:
 		return conflict("no_active_turn")
-	case turn != s.turn || !turn.started || (id != "" && turn.id != id):
+	case turn != s.turn || !turn.ref.started || (id != "" && turn.id != id):
 		return conflict("turn_not_steerable")
 	case turn.stopping:
 		return conflict("turn_stopping")
+	case turn.settling:
+		return conflict("turn_settling")
 	case len(s.dialogs) != 0:
 		return conflict("dialog_pending")
 	default:
@@ -128,6 +160,7 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 	writeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	writer := &turnWrite{cancel: cancel}
+	var steer *steerAttempt
 
 	s.mu.Lock()
 	if !primary {
@@ -135,11 +168,17 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 			s.mu.Unlock()
 			return rejection
 		}
-	} else if s.closed || s.turn != turn || turn.stopping {
+		steer = newSteerAttempt(turn.id, guard.DeliveryAttemptID, cancel)
+		turn.steers = append(turn.steers, steer)
+	} else if s.closed || s.turn != turn || turn.stopping || s.needsRestart.Load() {
+		needsRestart := s.needsRestart.Load()
 		if s.turn == turn {
 			s.turn = nil
 		}
 		s.mu.Unlock()
+		if needsRestart {
+			return conflict("process_restart_required")
+		}
 		return deliveryOutcome(false, domain.ErrLaunchSuperseded)
 	}
 	turn.writes[writer] = struct{}{}
@@ -150,6 +189,10 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 	withAttempt, onWriteStart := guard.WithWriteAttempt, guard.OnWriteStart
 	guard.OnWriteStart = func() {
 		started = true
+		if steer != nil {
+			// WithWriteAttempt holds s.mu synchronously around write().
+			steer.writeStarted = true
+		}
 		if onWriteStart != nil {
 			onWriteStart()
 		}
@@ -157,38 +200,56 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 	guard.WithWriteAttempt = func(write func()) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if !primary && !started {
+		switch {
+		case !primary && !started:
 			rejection = s.steerRejection(turn, turn.id)
 			if rejection.Err != nil {
 				return rejection.Err
 			}
-		} else if s.closed || s.turn != turn || turn.stopping {
+		case primary && !started && s.needsRestart.Load():
+			rejection = conflict("process_restart_required")
+			return rejection.Err
+		case s.closed || s.turn != turn || turn.stopping:
 			return domain.ErrLaunchSuperseded
 		}
 		return withWriteAttempt(withAttempt, write)
 	}
 
-	var onPromptReply func(rpcReply, bool)
+	var obs *replyObserver
 	if primary {
-		onPromptReply = func(reply rpcReply, detached bool) {
-			s.handlePromptReply(turn, reply, detached)
+		turnID, attemptID, turnRef := turn.id, guard.DeliveryAttemptID, turn.ref
+		obs = &replyObserver{
+			turn: turnRef,
+			fn: func(reply rpcReply, detached bool) {
+				s.handlePromptReply(turnRef, turnID, attemptID, reply, detached)
+			},
+		}
+	} else {
+		obs = &replyObserver{
+			turn: turn.ref,
+			fn: func(reply rpcReply, _ bool) {
+				s.handleSteerReply(steer, reply)
+			},
 		}
 	}
-	_, written, err := s.rpc.call(ctx, writeCtx, command, params, guard, onPromptReply)
-	outcome := deliveryOutcome(written, err)
-	if !written && rejection.Err != nil {
+	res := s.rpc.call(ctx, writeCtx, command, params, guard, obs)
+	outcome := deliveryOutcome(res.written, res.err)
+	if !res.written && rejection.Err != nil {
 		outcome = rejection
 	}
 	s.mu.Lock()
 	delete(turn.writes, writer)
+	if steer != nil {
+		s.recordSteerCallLocked(steer, res)
+	}
 	if primary && outcome.State == domain.DeliveryStateNotSent && s.turn == turn {
-		if !turn.started {
+		if !turn.ref.started {
 			s.turn = nil
 		} else {
 			// A started Pi turn contradicts a rejection. Its events still
 			// belong to this input until Pi settles.
 			outcome = domain.DeliveryOutcome{
-				State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: err,
+				State: domain.DeliveryStateUncertain, ErrorCode: "invalid_response", Err: res.err,
 			}
 		}
 	}
@@ -199,7 +260,7 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 func (s *Session) StopTurn(ctx context.Context) error {
 	s.mu.Lock()
 	turn := s.turn
-	if s.closed || turn == nil || turn.stopping {
+	if s.closed || turn == nil || turn.stopping || turn.settling {
 		s.mu.Unlock()
 		return nil
 	}
@@ -214,23 +275,23 @@ func (s *Session) StopTurn(ctx context.Context) error {
 	guard := domain.DeliveryGuard{BeforeWrite: func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.turn != turn || s.closed {
+		if s.turn != turn || s.closed || turn.settling {
 			return errTurnSettled
 		}
 		return nil
 	}}
-	_, _, err := s.rpc.call(ctx, ctx, "abort", nil, guard, nil)
-	if errors.Is(err, errTurnSettled) {
+	res := s.rpc.call(ctx, ctx, "abort", nil, guard, nil)
+	if errors.Is(res.err, errTurnSettled) {
 		return nil
 	}
-	if err != nil {
+	if res.err != nil {
 		s.mu.Lock()
 		if s.turn == turn {
 			turn.stopping = false
 		}
 		s.mu.Unlock()
 	}
-	return err
+	return res.err
 }
 
 func cancelWriters(turn *activeTurn) {
@@ -245,6 +306,8 @@ func (s *Session) Close(ctx context.Context) error {
 	var dialogs []*pendingDialog
 	if first {
 		s.closed = true
+		s.settleCancel()
+		s.closeCancel()
 		if s.turn != nil {
 			cancelWriters(s.turn)
 		}
@@ -273,15 +336,21 @@ func (s *Session) onExit(err error) {
 	explicitClose := s.closed
 	if !explicitClose {
 		s.closed = true
+		s.settleCancel()
 		close(s.closeReady)
 	}
 	turn := s.turn
-	interrupted := turn != nil && (turn.stopping || explicitClose)
+	var settleDone chan struct{}
 	if turn != nil {
+		settleDone = turn.settleDone
 		cancelWriters(turn)
 	}
+	interrupted := turn != nil && (turn.stopping || explicitClose)
 	s.mu.Unlock()
-	if turn != nil {
+	switch {
+	case settleDone != nil:
+		<-settleDone
+	case turn != nil:
 		result := turnResult{aborted: interrupted}
 		if !interrupted {
 			result.stopReason = "error"
@@ -291,7 +360,7 @@ func (s *Session) onExit(err error) {
 			}
 		}
 		s.finishTurn(turn, result)
-	} else {
+	default:
 		s.mu.Lock()
 		dialogs := s.takeDialogsLocked()
 		s.mu.Unlock()
@@ -299,6 +368,10 @@ func (s *Session) onExit(err error) {
 		s.cancelDialogs(ctx, dialogs)
 		cancel()
 	}
+	if s.rpc != nil {
+		s.rpc.close()
+	}
+	s.closeCancel()
 	if s.sink != nil {
 		s.sink.OnProcessExit(context.Background(), s.spec.LaunchAttemptID, err)
 	}

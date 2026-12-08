@@ -52,6 +52,21 @@ func (s *pausedShellSubscription) Events() <-chan domain.ShellDelta {
 	return events
 }
 
+func sessionEventTitles(frame api.WSServerFrame, subID string) []string {
+	session, err := frame.AsSessionEventsFrame()
+	if err != nil || session.SubId != subID {
+		return nil
+	}
+	var titles []string
+	for _, ev := range session.Events {
+		payload, err := ev.Payload.AsSessionEventPayload()
+		if err == nil && payload.Session != nil {
+			titles = append(titles, payload.Session.Title)
+		}
+	}
+	return titles
+}
+
 func TestPeerShellBackpressureRecoversOpenBrowserFeed(t *testing.T) {
 	const nodeID, subID = "work-mac", "sub-shell-backpressure"
 	hubNode := newTestNode(t, "home-vm", "Home VM", domain.NodeRoleHub)
@@ -146,50 +161,88 @@ func TestPeerShellBackpressureRecoversOpenBrowserFeed(t *testing.T) {
 	if err != nil || len(fresh.Items) != 1 || fresh.Items[0].Title != "Missed during overflow" {
 		t.Fatalf("snapshot RPC on the still-connected peer: items=%+v err=%v", fresh.Items, err)
 	}
+	recoveredSnapshot := make(chan struct{})
+	var recoveredOnce sync.Once
+	unsubHub := hub.PeerHub.SubscribeHubEvents(func(ev peer.HubEvent) {
+		if ev.Type != peer.HubEventShellSnapshot || ev.NodeID != nodeID || ev.ShellSnapshot == nil {
+			return
+		}
+		if ev.NodeEpoch != fresh.NodeEpoch || ev.ShellSnapshot.Seq != fresh.Seq {
+			return
+		}
+		if len(ev.ShellSnapshot.Items) == 1 && ev.ShellSnapshot.Items[0].Title == "Missed during overflow" {
+			recoveredOnce.Do(func() { close(recoveredSnapshot) })
+		}
+	})
+	defer unsubHub()
 	close(workEngine.release)
 
-	var offline, recoveredOnline, recoveredShell, recoveredSession bool
-	for !recoveredOnline || !recoveredShell || !recoveredSession {
+	var recoveredShell bool
+	var recoveredTitles []string
+	for !recoveredShell || len(recoveredTitles) < 2 {
 		kind, frame, err := readWSServerFrame(ctx, browser)
 		if err != nil {
-			t.Fatalf("read recovery (offline=%t online=%t shell=%t session=%t): %v", offline, recoveredOnline, recoveredShell, recoveredSession, err)
+			t.Fatalf("read recovery (shell=%t titles=%q): %v", recoveredShell, recoveredTitles, err)
 		}
 		switch kind {
 		case "node.status":
 			node, _ := frame.AsNodeStatusFrame()
-			if node.NodeId == nodeID {
-				offline = offline || node.State == api.NodeStateOffline
-				recoveredOnline = offline && node.State == api.NodeStateOnline
+			if node.NodeId == nodeID && node.State == api.NodeStateOffline {
+				t.Fatalf("unexpected offline node.status for %q during shell resync", nodeID)
 			}
 		case "shell.snapshot":
 			shell, _ := frame.AsShellSnapshotFrame()
 			recoveredShell = recoveredShell || shell.NodeId == nodeID && len(shell.Items) == 1 && shell.Items[0].Title == "Missed during overflow"
 		case "session.snapshot":
 			session, _ := frame.AsSessionSnapshotFrame()
-			recoveredSession = recoveredSession || session.SubId == subID && session.State.Session.Title == "Missed during overflow"
+			if session.SubId == subID {
+				t.Fatalf("unexpected session.snapshot reset for %q during shell resync", subID)
+			}
+		case "session.events":
+			recoveredTitles = append(recoveredTitles, sessionEventTitles(frame, subID)...)
 		}
 	}
+	if len(recoveredTitles) != 2 || recoveredTitles[0] != "Buffered" || recoveredTitles[1] != "Missed during overflow" {
+		t.Fatalf("session.events titles during shell resync = %q, want [\"Buffered\" \"Missed during overflow\"]", recoveredTitles)
+	}
 
-	// Both feeds are live again on the same browser socket and session subscription.
+	// Wait for the tunnel's own recovered shell.snapshot before patching again;
+	// the browser may have observed an earlier snapshot RPC while the overflowed
+	// tunnel subscription was still restarting.
+	select {
+	case <-recoveredSnapshot:
+	case <-ctx.Done():
+		t.Fatalf("tunnel shell snapshot recovery not observed (epoch=%q seq=%d): %v", fresh.NodeEpoch, fresh.Seq, ctx.Err())
+	}
+
+	// Shell feed resumed on the same tunnel while the session subscription stayed live.
 	patch("Live after recovery")
-	var liveShell, liveSession bool
-	for !liveShell || !liveSession {
+	var liveShell bool
+	var liveTitles []string
+	for !liveShell || len(liveTitles) == 0 {
 		kind, frame, err := readWSServerFrame(ctx, browser)
 		if err != nil {
-			t.Fatalf("read live updates (shell=%t session=%t): %v", liveShell, liveSession, err)
+			t.Fatalf("read live updates (shell=%t titles=%q): %v", liveShell, liveTitles, err)
 		}
 		switch kind {
+		case "node.status":
+			node, _ := frame.AsNodeStatusFrame()
+			if node.NodeId == nodeID && node.State == api.NodeStateOffline {
+				t.Fatalf("unexpected offline node.status for %q after shell resync", nodeID)
+			}
+		case "session.snapshot":
+			session, _ := frame.AsSessionSnapshotFrame()
+			if session.SubId == subID {
+				t.Fatalf("unexpected session.snapshot reset for %q after shell resync", subID)
+			}
 		case "shell.delta":
 			shell, _ := frame.AsShellDeltaFrame()
 			liveShell = liveShell || shell.NodeId == nodeID && len(shell.Upserts) == 1 && shell.Upserts[0].Title == "Live after recovery"
 		case "session.events":
-			session, _ := frame.AsSessionEventsFrame()
-			if session.SubId == subID {
-				for _, ev := range session.Events {
-					payload, err := ev.Payload.AsSessionEventPayload()
-					liveSession = liveSession || err == nil && payload.Session != nil && payload.Session.Title == "Live after recovery"
-				}
-			}
+			liveTitles = append(liveTitles, sessionEventTitles(frame, subID)...)
 		}
+	}
+	if len(liveTitles) != 1 || liveTitles[0] != "Live after recovery" {
+		t.Fatalf("live session.events titles after shell resync = %q, want [\"Live after recovery\"]", liveTitles)
 	}
 }

@@ -1,0 +1,914 @@
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../../App.svelte";
+import type {
+  FileContent,
+  NodeInfo,
+  ProjectRef,
+  Schemas,
+  WorkspaceDiff,
+  WorkspaceView,
+} from "../../../gen/client.js";
+import type { ZavodApi } from "../../../lib/api.js";
+import type { AppStores } from "../../../stores/app.svelte.js";
+import { LayoutStore } from "../../../stores/layout.svelte.js";
+import {
+  createTestStores,
+  flushAll,
+  makeSession,
+} from "../../__tests__/shellFixtures.js";
+
+function makeNode(nodeId: string, name: string): NodeInfo {
+  return { nodeId, name, role: "local", state: "online", capabilities: [] };
+}
+
+function makeProject(name: string, canonicalPath: string): ProjectRef {
+  return { name, canonicalPath, kind: "repo", addedAt: "2026-01-01T00:00:00Z" };
+}
+
+function makeDiffFile(path: string, patch: string): Schemas["DiffFile"] {
+  return {
+    projectName: "repo-a",
+    path,
+    status: "modified",
+    staged: false,
+    additions: 1,
+    deletions: 0,
+    binary: false,
+    truncated: false,
+    patch,
+  };
+}
+
+function openSession(
+  stores: AppStores,
+  nodeId: string,
+  sessionId: string,
+  projects: ProjectRef[] = [],
+): string {
+  const subId = stores.session.open(nodeId, sessionId);
+  stores.session.handleFrame({
+    type: "session.snapshot",
+    subId,
+    nodeId,
+    sessionId,
+    nodeEpoch: "epoch-1",
+    seq: 1,
+    state: {
+      session: makeSession({ id: sessionId, title: `Task ${sessionId}` }),
+      streams: [],
+      events: [],
+      queue: [],
+      dialogs: [],
+      projects,
+      sandboxRestartRequired: false,
+    },
+  });
+  return subId;
+}
+
+describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nested modal)", () => {
+  let mounted: ReturnType<typeof mount> | null = null;
+  let stores: AppStores | null = null;
+
+  beforeEach(() => {
+    window.location.hash = "";
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    });
+    if (typeof globalThis.ResizeObserver === "undefined") {
+      globalThis.ResizeObserver = class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      } as unknown as typeof ResizeObserver;
+    }
+  });
+
+  afterEach(async () => {
+    if (mounted) {
+      await unmount(mounted);
+      mounted = null;
+    }
+    stores?.destroy();
+    stores = null;
+    document.body.innerHTML = "";
+    window.location.hash = "";
+    vi.restoreAllMocks();
+  });
+
+  async function mountShell(
+    apiOverrides: Partial<ZavodApi> = {},
+    viewportWidth = 1148,
+  ): Promise<{ stores: AppStores; layout: LayoutStore }> {
+    const appStores = createTestStores({
+      inspectWorkspace: async (_nodeId, sessionId) => ({
+        sessionDir: `/tmp/${sessionId}`,
+        projects: [],
+        sandboxRestartRequired: false,
+      }),
+      getLocalDiff: async (): Promise<WorkspaceDiff> => ({
+        files: [],
+        truncated: false,
+      }),
+      ...apiOverrides,
+    });
+    appStores.shell.localNodeId = "node-A";
+    appStores.shell.nodes = {
+      "node-A": makeNode("node-A", "Mac"),
+      "node-B": makeNode("node-B", "VM"),
+    };
+    vi.spyOn(appStores.ws, "send").mockReturnValue(true);
+
+    const layout = new LayoutStore({ viewportWidth, storage: null });
+    layout.openRight();
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted = mount(App, {
+      target,
+      props: { stores: appStores, layout, autoStart: false },
+    });
+    stores = appStores;
+    await flushAll();
+    return { stores: appStores, layout };
+  }
+
+  it("preserves attach path, pending protection, and late rejection across 1148<->1147, phone, and Details close/reopen", async () => {
+    let rejectAttach!: (error: Error) => void;
+    const attachProject = vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectAttach = reject;
+        }),
+    );
+    const project = makeProject("existing", "/repo/existing");
+    const { stores: app, layout } = await mountShell(
+      {
+        attachProject,
+        inspectWorkspace: async (_nodeId, sessionId) => ({
+          sessionDir: `/tmp/${sessionId}`,
+          projects: [
+            {
+              project,
+              dirty: false,
+              stagedCount: 0,
+              unstagedCount: 0,
+              untrackedCount: 0,
+            },
+          ],
+          sandboxRestartRequired: false,
+        }),
+      },
+      1148,
+    );
+
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const getInput = () =>
+      document.getElementById("attach-project-path") as HTMLInputElement | null;
+    const getAttachBtn = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button[type='submit']")).find(
+        (btn) => btn.textContent?.includes("Attach"),
+      ) ?? null;
+
+    // Enter draft at 1148 (pinned).
+    const inputPinned = getInput();
+    expect(inputPinned).not.toBeNull();
+    inputPinned!.value = "/repo/new-proj";
+    inputPinned!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    // 1148 -> 1147 (overlay) and open overlay Details: draft preserved.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    expect(getInput()?.value).toBe("/repo/new-proj");
+
+    // 1147 -> 390 (phone sheet): draft preserved.
+    layout.setViewportWidth(390);
+    await flushAll();
+    expect(document.querySelector('[data-testid="details-sheet"]')).not.toBeNull();
+    expect(getInput()?.value).toBe("/repo/new-proj");
+
+    // Close and reopen Details in same session: draft preserved.
+    layout.closeRight();
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    expect(getInput()?.value).toBe("/repo/new-proj");
+
+    // Submit attach (stays pending).
+    getInput()!.closest("form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(attachProject).toHaveBeenCalledTimes(1);
+    expect(attachProject).toHaveBeenCalledWith("node-A", "sess-A", "/repo/new-proj");
+    expect(getInput()?.disabled).toBe(true);
+    expect(getAttachBtn()?.disabled).toBe(true);
+
+    // 390 -> 1148 (pinned), close & reopen Details: pending lock blocks duplicate submit.
+    layout.setViewportWidth(1148);
+    await flushAll();
+    expect(getInput()?.disabled).toBe(true);
+    layout.closeRight();
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    expect(getInput()?.disabled).toBe(true);
+
+    getInput()!.closest("form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(attachProject).toHaveBeenCalledTimes(1);
+
+    // Close Details, then let attach reject late.
+    layout.closeRight();
+    await flushAll();
+    rejectAttach(new Error("Project path is not readable"));
+    await flushAll();
+
+    // Reopen Details at 1148 and switch to 1147: late error and path are visible.
+    layout.openRight();
+    await flushAll();
+    expect(document.body.textContent).toContain("Project path is not readable");
+    expect(getInput()?.value).toBe("/repo/new-proj");
+    expect(getInput()?.disabled).toBe(false);
+
+    layout.setViewportWidth(1147);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    expect(document.body.textContent).toContain("Project path is not readable");
+    expect(getInput()?.value).toBe("/repo/new-proj");
+  });
+
+  it("isolates workspace form and late rejection across session and node switches, and preserves lock on return", async () => {
+    let rejectNodeA!: (error: Error) => void;
+    const attachProject = vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectNodeA = reject;
+        }),
+    );
+
+    const { stores: app } = await mountShell({ attachProject }, 1148);
+    openSession(app, "node-A", "shared-id");
+    await flushAll();
+
+    const getInput = () =>
+      document.getElementById("attach-project-path") as HTMLInputElement | null;
+
+    getInput()!.value = "/repo/only-node-a";
+    getInput()!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    getInput()!.closest("form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(getInput()?.disabled).toBe(true);
+
+    // Switch to same sessionId on node-B: clean form, not locked.
+    openSession(app, "node-B", "shared-id");
+    await flushAll();
+    expect(getInput()?.value).toBe("");
+    expect(getInput()?.disabled).toBe(false);
+
+    // Return to node-A/shared-id while still pending: lock and path still active.
+    openSession(app, "node-A", "shared-id");
+    await flushAll();
+    expect(getInput()?.value).toBe("/repo/only-node-a");
+    expect(getInput()?.disabled).toBe(true);
+    getInput()!.closest("form")!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(attachProject).toHaveBeenCalledTimes(1);
+
+    // Leave to node-A/sess-B before rejection arrives: sess-B stays clean.
+    openSession(app, "node-A", "sess-B");
+    await flushAll();
+    rejectNodeA(new Error("Denied on node-A"));
+    await flushAll();
+    expect(document.body.textContent).not.toContain("Denied on node-A");
+    expect(getInput()?.value).toBe("");
+
+    // Return to node-A/shared-id: late rejection is shown on its owning session.
+    openSession(app, "node-A", "shared-id");
+    await flushAll();
+    expect(document.body.textContent).toContain("Denied on node-A");
+    expect(getInput()?.value).toBe("/repo/only-node-a");
+  });
+
+  it("keeps FileViewerModal open across 1148<->1147 and phone, handles nested overlay Escape, and restores focus cleanly", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    const diffFile = makeDiffFile("src/main.ts", "@@ -1 +1,2 @@\n-old\n+new\n+line");
+    const fileContent: FileContent = {
+      path: "/repo/a/src/main.ts",
+      content: "export const value = 42;\n",
+      sizeBytes: 25,
+      truncated: false,
+      binary: false,
+    };
+
+    let resolveLateRead!: (file: FileContent) => void;
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValueOnce(fileContent)
+      .mockResolvedValueOnce(fileContent)
+      .mockResolvedValueOnce(fileContent)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLateRead = resolve;
+          }),
+      );
+
+    const { stores: app, layout } = await mountShell(
+      {
+        getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
+        readSessionFile,
+      },
+      1148,
+    );
+
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const changesTabBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((el) => el.textContent?.includes("Changes"));
+    expect(changesTabBtn).not.toBeNull();
+    changesTabBtn!.click();
+    await flushAll();
+
+    const getFileBtn = () =>
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open file src/main.ts"]',
+      );
+    const getViewer = () =>
+      document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]');
+
+    // Open file viewer in pinned mode (1148).
+    expect(getFileBtn()).not.toBeNull();
+    getFileBtn()!.click();
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+    expect(getViewer()?.textContent).toContain("export const value = 42;");
+
+    // Resize 1148 -> 1147 -> 390: FileViewerModal stays open.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+
+    layout.setViewportWidth(390);
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+
+    // Close viewer at 390 while Details overlay is closed -> focus returns to Details toggle.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(getViewer()).toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="details-toggle-btn"]'),
+    );
+
+    // Open Details sheet at 390, then open file viewer nested on top of sheet.
+    layout.openRight();
+    await flushAll();
+    expect(document.querySelector('[data-testid="details-sheet"]')).not.toBeNull();
+    getFileBtn()!.click();
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+
+    // Resize 390 -> 1147 (sheet -> side overlay): both drawer and viewer stay open.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    expect(document.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
+    expect(getViewer()).not.toBeNull();
+
+    // Escape closes ONLY FileViewerModal; right-drawer stays open and focus returns to file button.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await flushAll();
+    expect(getViewer()).toBeNull();
+    expect(layout.rightOpen).toBe(true);
+    expect(document.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
+    expect(document.activeElement).toBe(getFileBtn());
+
+    // Open viewer from overlay drawer at 1147, resize 1147 -> 1148 (pinned open), close viewer ->
+    // focus returns to the matching file button inside pinned Details.
+    getFileBtn()!.click();
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+
+    layout.setViewportWidth(1148);
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+    expect(document.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
+
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(getViewer()).toBeNull();
+    expect(document.activeElement).toBe(getFileBtn());
+
+    // Open viewer with pending read, then switch session -> closes viewer and drops late response.
+    getFileBtn()!.click();
+    await flushAll();
+    expect(getViewer()).not.toBeNull();
+
+    openSession(app, "node-B", "shared-id");
+    await flushAll();
+    expect(getViewer()).toBeNull();
+
+    resolveLateRead(fileContent);
+    await flushAll();
+    expect(getViewer()).toBeNull();
+    expect(app.inspector.viewer.file).toBeNull();
+  });
+
+  it("drops stale ChangesTab diff responses when workspaceRevision advances before resolution", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    let resolveStaleDiff!: (diff: WorkspaceDiff) => void;
+    const staleDiff: WorkspaceDiff = {
+      files: [makeDiffFile("src/stale.ts", "@@ -1 +1 @@\n+stale")],
+      truncated: false,
+    };
+    const freshDiff: WorkspaceDiff = {
+      files: [makeDiffFile("src/fresh.ts", "@@ -1 +1 @@\n+fresh")],
+      truncated: false,
+    };
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleDiff = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(freshDiff);
+
+    const { stores: app } = await mountShell({ getLocalDiff }, 1148);
+    const subId = openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const changesTabBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((el) => el.textContent?.includes("Changes"))!;
+    changesTabBtn.click();
+    await flushAll();
+    expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+    // Advance workspaceRevision while the rev-0 diff request is still pending.
+    app.session.handleFrame({
+      type: "session.events",
+      subId,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-A",
+          streamId: "stream-root",
+          createdAt: "2026-01-01T00:01:00Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-1",
+            name: "edit_file",
+            category: "edit",
+            status: "completed",
+          },
+        },
+      ],
+    });
+    await flushAll();
+
+    // Resolve stale rev-0 response before debounced rev-1 fetch runs: must be dropped.
+    resolveStaleDiff(staleDiff);
+    await flushAll();
+    expect(document.body.textContent).not.toContain("src/stale.ts");
+
+    // Manual refresh fetches rev-1 immediately and renders only the fresh diff.
+    const refreshBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh changes"]',
+    );
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn!.click();
+    await flushAll();
+    expect(document.body.textContent).toContain("src/fresh.ts");
+    expect(document.body.textContent).not.toContain("src/stale.ts");
+  });
+
+  it("preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1148->1147, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    const page1Files = Array.from({ length: 50 }, (_, idx) =>
+      makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
+    );
+    const page2Files = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-52.ts", "@@ -1 +1 @@\n+page2-viewer-target"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+page2-neighbor"),
+    ];
+    const diskUpdatedPage2 = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-52.ts", "@@ -1 +1 @@\n+page2-viewer-target"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+external-disk-edit"),
+    ];
+    const afterDeletePage2 = [
+      makeDiffFile("src/file-51.ts", "@@ -1 +1 @@\n+page2-expand-marker"),
+      makeDiffFile("src/file-53.ts", "@@ -1 +1 @@\n+external-disk-edit"),
+    ];
+    const fileContent: FileContent = {
+      path: "/repo/a/src/file-52.ts",
+      content: "export const pageTwo = 52;\n",
+      sizeBytes: 27,
+      truncated: false,
+      binary: false,
+    };
+
+    let phase: "initial" | "diskUpdated" | "afterDelete" = "initial";
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementation(async (_nodeId, _sessionId, opts) => {
+        if (!opts?.cursor) {
+          const nextCursor =
+            phase === "initial"
+              ? "50"
+              : phase === "diskUpdated"
+                ? "50-disk"
+                : "50-del";
+          return { files: page1Files, nextCursor, truncated: false };
+        }
+        if (phase === "diskUpdated") {
+          return { files: diskUpdatedPage2, truncated: false };
+        }
+        if (phase === "afterDelete") {
+          return { files: afterDeletePage2, truncated: false };
+        }
+        return { files: page2Files, truncated: false };
+      });
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValue(fileContent);
+
+    const { stores: app, layout } = await mountShell(
+      { getLocalDiff, readSessionFile },
+      1148,
+    );
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const clickTab = (label: string) => {
+      const btn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((el) => el.textContent?.includes(label));
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+
+    clickTab("Changes");
+    await flushAll();
+    expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+    // Load page 2 (files 51..53).
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+    expect(getLocalDiff).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain("src/file-52.ts");
+
+    // Expand file-51 on page 2 and scroll down.
+    const file51Btn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open file src/file-51.ts"]',
+    )!;
+    file51Btn
+      .closest("div")!
+      .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!
+      .click();
+    await flushAll();
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+
+    const scrollList = document.querySelector<HTMLDivElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    scrollList.scrollTop = 860;
+    scrollList.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Open FileViewerModal on page-2 file-52.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    // Cross 1148 -> 1147 -> open overlay -> phone 390 -> close/reopen -> 1148 pinned:
+    // page-2 depth, expansion, and scrollTop are preserved across remounts.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    layout.setViewportWidth(390);
+    await flushAll();
+    layout.closeRight();
+    await flushAll();
+    layout.openRight();
+    await flushAll();
+    layout.setViewportWidth(1148);
+    await flushAll();
+
+    expect(document.body.textContent).toContain("src/file-52.ts");
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+    expect(
+      document.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')
+        ?.scrollTop,
+    ).toBe(860);
+
+    // Close FileViewerModal -> focus returns to exact surviving page-2 file button.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(document.activeElement).toBe(
+      document.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+    );
+
+    // Deliberate tab return (Workspace -> Changes) refreshes both pages from disk without WS events.
+    phase = "diskUpdated";
+    const callsBeforeTabReturn = getLocalDiff.mock.calls.length;
+    clickTab("Workspace");
+    await flushAll();
+    clickTab("Changes");
+    await flushAll();
+    expect(getLocalDiff.mock.calls.length).toBe(callsBeforeTabReturn + 2);
+    expect(document.body.textContent).toContain("src/file-52.ts");
+    expect(document.body.textContent).toContain("+page2-expand-marker");
+
+    // Open file-52, then delete it via a diff refresh while viewer is open ->
+    // closing FileViewerModal recovers focus to panel parent control with explicit loss notice.
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .click();
+    await flushAll();
+    phase = "afterDelete";
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!
+      .click();
+    await flushAll();
+    const changesList = document.querySelector<HTMLElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    expect(
+      changesList.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+    ).toBeNull();
+    expect(changesList.textContent).not.toContain("src/file-52.ts");
+    expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
+
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
+      .click();
+    await flushAll();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="changes-project-filter"]'),
+    );
+    const lossNotice = document.querySelector<HTMLElement>(
+      '[data-testid="changes-focus-loss-notice"]',
+    );
+    expect(lossNotice).not.toBeNull();
+    expect(lossNotice?.textContent).toContain("src/file-52.ts");
+  });
+
+  it("preserves expanded page-2 patch scrollTop and scrollLeft across 1148->390 remount and Details reopen, isolates by session, and resets on collapse", async () => {
+    const project = makeProject("repo-a", "/repo/a");
+    const longWidePatch = [
+      "@@ -1,2 +1,120 @@",
+      ...Array.from(
+        { length: 120 },
+        (_, idx) => `+const line_${idx + 1} = "${"x".repeat(160)}";`,
+      ),
+    ].join("\n");
+    const page1Files = Array.from({ length: 50 }, (_, idx) =>
+      makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
+    );
+    const page2Files = [
+      makeDiffFile("src/wide-page2.ts", longWidePatch),
+      makeDiffFile("src/other-page2.ts", "@@ -1 +1 @@\n+other"),
+    ];
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementation(async (_nodeId, sessionId, opts) => {
+        if (sessionId === "sess-B") {
+          return {
+            files: [makeDiffFile("src/wide-page2.ts", longWidePatch)],
+            truncated: false,
+          };
+        }
+        if (!opts?.cursor) {
+          return { files: page1Files, nextCursor: "50", truncated: false };
+        }
+        return { files: page2Files, truncated: false };
+      });
+
+    const { stores: app, layout } = await mountShell({ getLocalDiff }, 1148);
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    const clickChangesTab = () => {
+      const btn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((el) => el.textContent?.includes("Changes"));
+      expect(btn).not.toBeNull();
+      btn!.click();
+    };
+    const getToggleBtn = (path: string) =>
+      document
+        .querySelector<HTMLButtonElement>(`button[aria-label="Open file ${path}"]`)!
+        .closest("div")!
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!;
+    const getPatchPre = () =>
+      document.querySelector<HTMLPreElement>('[data-testid="changes-patch-pre"]');
+
+    clickChangesTab();
+    await flushAll();
+
+    // Load page 2, expand the long and wide patch, and scroll both list and patch pre.
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+
+    const listBefore = document.querySelector<HTMLDivElement>(
+      '[data-testid="changes-scroll-list"]',
+    )!;
+    listBefore.scrollTop = 720;
+    listBefore.dispatchEvent(new Event("scroll"));
+
+    const preBefore = getPatchPre()!;
+    expect(preBefore).not.toBeNull();
+    preBefore.scrollTop = 1100;
+    preBefore.scrollLeft = 210;
+    preBefore.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Resize 1148 -> 390 (closes pinned Details and unmounts ChangesTab) and reopen Details sheet.
+    layout.setViewportWidth(390);
+    await flushAll();
+    // A late zero-scroll event on the detached pre must not overwrite saved offsets.
+    preBefore.scrollTop = 0;
+    preBefore.scrollLeft = 0;
+    preBefore.dispatchEvent(new Event("scroll"));
+
+    layout.openRight();
+    await flushAll();
+
+    expect(
+      document.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')
+        ?.scrollTop,
+    ).toBe(720);
+    const prePhone = getPatchPre()!;
+    expect(prePhone).not.toBeNull();
+    expect(prePhone.scrollTop).toBe(1100);
+    expect(prePhone.scrollLeft).toBe(210);
+
+    // Returning to 1148 pinned preserves both axes as well.
+    layout.setViewportWidth(1148);
+    await flushAll();
+    const prePinned = getPatchPre()!;
+    expect(prePinned.scrollTop).toBe(1100);
+    expect(prePinned.scrollLeft).toBe(210);
+
+    // Switching to another session with the same file path starts isolated at [0, 0],
+    // and returning to sess-A restores [1100, 210] once page 2 is loaded.
+    openSession(app, "node-A", "sess-B", [project]);
+    await flushAll();
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    const preSessionB = getPatchPre()!;
+    expect(preSessionB.scrollTop).toBe(0);
+    expect(preSessionB.scrollLeft).toBe(0);
+
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')!
+      .click();
+    await flushAll();
+    const preReturned = getPatchPre()!;
+    expect(preReturned.scrollTop).toBe(1100);
+    expect(preReturned.scrollLeft).toBe(210);
+
+    // Collapsing and re-expanding discards stored scroll offsets and starts at [0, 0].
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    expect(getPatchPre()).toBeNull();
+    getToggleBtn("src/wide-page2.ts").click();
+    await flushAll();
+    const preReexpanded = getPatchPre()!;
+    expect(preReexpanded.scrollTop).toBe(0);
+    expect(preReexpanded.scrollLeft).toBe(0);
+  });
+
+  it("preserves WorkspaceTab scrollTop across remounts, loading scrolls, and session returns without leaking across nodes", async () => {
+    const projects = Array.from({ length: 16 }, (_, idx) =>
+      makeProject(`repo-${idx + 1}`, `/repo/project-${idx + 1}`),
+    );
+    const makeWorkspaceView = (sessionId: string): WorkspaceView => ({
+      sessionDir: `/tmp/${sessionId}`,
+      projects: projects.map((project) => ({
+        project,
+        dirty: false,
+        stagedCount: 0,
+        unstagedCount: 0,
+        untrackedCount: 0,
+      })),
+      sandboxRestartRequired: false,
+    });
+
+    const pendingResolvers: Array<() => void> = [];
+    const inspectWorkspace = vi
+      .fn<ZavodApi["inspectWorkspace"]>()
+      .mockImplementation(
+        (_nodeId, sessionId) =>
+          new Promise<WorkspaceView>((resolve) => {
+            pendingResolvers.push(() => resolve(makeWorkspaceView(sessionId)));
+          }),
+      );
+    const resolveAllPending = async () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()!();
+      }
+      await flushAll();
+    };
+
+    const { stores: app, layout } = await mountShell({ inspectWorkspace }, 1148);
+    openSession(app, "node-A", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+
+    const getList = () =>
+      document.querySelector<HTMLDivElement>('[data-testid="workspace-scroll-list"]')!;
+
+    const pinnedList = getList();
+    pinnedList.scrollTop = 540;
+    pinnedList.dispatchEvent(new Event("scroll"));
+    await flushAll();
+
+    // Unmount at 1147 and fire late detached zero-scroll -> must not erase saved scrollTop.
+    layout.setViewportWidth(1147);
+    await flushAll();
+    pinnedList.scrollTop = 0;
+    pinnedList.dispatchEvent(new Event("scroll"));
+
+    // Reopen at 1147: restores 540, and user scroll during async load (220) survives resolution.
+    layout.openRight();
+    await flushAll();
+    expect(getList().scrollTop).toBe(540);
+    getList().scrollTop = 220;
+    getList().dispatchEvent(new Event("scroll"));
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
+
+    // Return to 1148 pinned -> keeps 220; same sessionId on node-B starts at 0; return to node-A restores 220.
+    layout.setViewportWidth(1148);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
+
+    openSession(app, "node-B", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(0);
+
+    openSession(app, "node-A", "shared-id", projects);
+    await flushAll();
+    await resolveAllPending();
+    expect(getList().scrollTop).toBe(220);
+  });
+});

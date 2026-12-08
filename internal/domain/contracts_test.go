@@ -28,6 +28,7 @@ func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domai
 func (*stubStore) LookupCreateReplay(context.Context, string, string) (*domain.CreateSessionResult, error) {
 	return nil, nil
 }
+func (*stubStore) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
 func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 	return domain.Session{}, nil
 }
@@ -65,11 +66,14 @@ func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error
 func (*stubStore) LookupInputReplay(context.Context, domain.SubmitInputCmd, string) (*domain.SubmitInputResult, error) {
 	return nil, nil
 }
+func (*stubStore) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
+	return domain.InputReceipt{}, nil
+}
 func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
 	return domain.DirectInputLease{}, nil
 }
-func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
+func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, string) ([]domain.StreamEvent, error) {
+	return nil, nil
 }
 func (*stubStore) MarkInflightUncertain(context.Context) (int64, error) { return 0, nil }
 func (*stubStore) EnqueueMessage(context.Context, domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {
@@ -81,10 +85,19 @@ func (*stubStore) GetQueuedMessage(context.Context, string, string) (domain.Queu
 func (*stubStore) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, domain.StreamEvent, error) {
 	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
 }
+func (*stubStore) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
+}
 func (*stubStore) DeleteQueuedMessage(context.Context, string, string) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
+func (*stubStore) DeleteQueuedMessageVersion(context.Context, string, string, int64) (domain.StreamEvent, error) {
+	return domain.StreamEvent{}, nil
+}
 func (*stubStore) SetQueuePaused(context.Context, string, bool) (domain.StreamEvent, error) {
+	return domain.StreamEvent{}, nil
+}
+func (*stubStore) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) ClaimNextQueuedForDispatch(context.Context, string) (*domain.QueuedDispatchLease, error) {
@@ -96,7 +109,7 @@ func (*stubStore) OpenDialog(context.Context, domain.Dialog) (domain.StreamEvent
 func (*stubStore) BeginDialogAnswer(context.Context, domain.BeginDialogAnswerReq) (domain.DialogAnswerLease, error) {
 	return domain.DialogAnswerLease{}, nil
 }
-func (*stubStore) FinishDialogAnswer(context.Context, string, string, domain.DialogState, string) (domain.StreamEvent, error) {
+func (*stubStore) FinishDialogAnswer(context.Context, domain.DialogAnswerLease, domain.DialogState, string) (domain.StreamEvent, error) {
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) CancelDialog(context.Context, string) (domain.StreamEvent, error) {
@@ -121,6 +134,7 @@ func (*stubStore) DetachProject(context.Context, string, string, bool) (domain.S
 	return domain.StreamEvent{}, nil
 }
 func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) { return nil, nil }
+func (*stubStore) ListProjectPaths(context.Context) ([]string, error)                { return nil, nil }
 
 func (*stubStore) CreatePeerInvite(context.Context, string, string, time.Time) (domain.PeerInvite, error) {
 	return domain.PeerInvite{}, nil
@@ -139,6 +153,12 @@ func (*stubStore) ListPeers(context.Context) ([]domain.Peer, error)   { return n
 func (*stubStore) RevokePeer(context.Context, string) error           { return nil }
 func (*stubStore) CreateAuthSession(context.Context, string, string) (domain.AuthSession, error) {
 	return domain.AuthSession{}, nil
+}
+func (*stubStore) CreateAuthLink(context.Context, string, string, time.Duration) (domain.AuthSession, error) {
+	return domain.AuthSession{}, nil
+}
+func (*stubStore) RedeemAuthLink(context.Context, string, string, string) (*domain.AuthSession, error) {
+	return nil, nil
 }
 func (*stubStore) TouchAuthSession(context.Context, string, time.Time) (*domain.AuthSession, error) {
 	return nil, nil
@@ -163,9 +183,13 @@ func (*stubEngine) NodeActivity(context.Context) (domain.NodeActivity, error) {
 }
 
 func (*stubEngine) NodeInfo(context.Context) (domain.NodeInfo, error) { return domain.NodeInfo{}, nil }
+func (*stubEngine) ListProjectPaths(context.Context) ([]string, error) {
+	return nil, nil
+}
 func (*stubEngine) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	return domain.CreateSessionResult{}, nil
 }
+func (*stubEngine) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
 func (*stubEngine) PatchSession(context.Context, domain.PatchSessionCmd) (domain.Session, error) {
 	return domain.Session{}, nil
 }
@@ -173,13 +197,28 @@ func (*stubEngine) DeleteSession(context.Context, string) error { return nil }
 func (*stubEngine) SubmitInput(context.Context, domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
 	return domain.SubmitInputResult{}, nil
 }
+func (*stubEngine) SteerSession(context.Context, domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
+	return domain.SubmitInputResult{}, nil
+}
+func (*stubEngine) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
+	return domain.InputReceipt{}, nil
+}
 func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, error) {
 	return domain.QueuedMessage{}, nil
 }
+func (*stubEngine) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, error) {
+	return domain.QueuedMessage{}, nil
+}
 func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { return nil }
-func (*stubEngine) ResumeQueue(context.Context, string) error                 { return nil }
-func (*stubEngine) RestartSession(context.Context, string) error              { return nil }
-func (*stubEngine) StopSession(context.Context, string) error                 { return nil }
+func (*stubEngine) DeleteQueuedMessageVersion(context.Context, string, string, int64) error {
+	return nil
+}
+func (*stubEngine) ResumeQueue(context.Context, string) error { return nil }
+func (*stubEngine) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) error {
+	return nil
+}
+func (*stubEngine) RestartSession(context.Context, string) error { return nil }
+func (*stubEngine) StopSession(context.Context, string) error    { return nil }
 func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	return domain.RespondDialogResult{}, nil
 }
@@ -197,6 +236,12 @@ func (*stubEngine) ReadFile(context.Context, string, string) (domain.FileContent
 	return domain.FileContent{}, nil
 }
 func (*stubEngine) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubEngine) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubEngine) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
 func (*stubEngine) SubscribeShell(context.Context) (domain.ShellSubscription, error) { return nil, nil }
@@ -244,8 +289,17 @@ func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.Proje
 func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
 	return domain.AttachmentRef{}, nil
 }
+func (*stubWorkspace) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
+func (*stubWorkspace) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, nil
+}
 func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
 	return domain.AttachmentRef{}, nil, nil
+}
+func (*stubWorkspace) VerifyPublicUpload(context.Context, string, string) error {
+	return nil
 }
 
 func TestSentinelErrorsDistinct(t *testing.T) {
@@ -368,4 +422,176 @@ func (*stubStore) CanReplaceMissingNativeSession(context.Context, string, string
 
 func (*stubStore) RecordOpenedNativeSession(context.Context, string, domain.SessionStatus, string) (domain.Session, domain.StreamEvent, error) {
 	return domain.Session{}, domain.StreamEvent{}, nil
+}
+
+func TestPickFreeProjectName(t *testing.T) {
+	set := func(names ...string) map[string]struct{} {
+		m := make(map[string]struct{}, len(names))
+		for _, n := range names {
+			m[n] = struct{}{}
+		}
+		return m
+	}
+
+	cases := []struct {
+		name      string
+		preferred string
+		taken     map[string]struct{}
+		reserved  map[string]struct{}
+		want      string
+	}{
+		{name: "free preferred", preferred: "repo", want: "repo"},
+		{name: "preferred taken", preferred: "repo", taken: set("repo"), want: "repo-2"},
+		{name: "skip taken suffix", preferred: "repo", taken: set("repo", "repo-2"), want: "repo-3"},
+		{name: "skip reserved batch suffix", preferred: "repo", taken: set("repo"), reserved: set("repo-2"), want: "repo-3"},
+		{name: "reuse freed base name", preferred: "repo", taken: set("repo-2"), want: "repo"},
+		{name: "reuse freed middle suffix", preferred: "repo", taken: set("repo", "repo-3"), want: "repo-2"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := domain.PickFreeProjectName(tc.preferred, tc.taken, tc.reserved); got != tc.want {
+				t.Fatalf("PickFreeProjectName(%q) = %q, want %q", tc.preferred, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSteerSessionCmdValidateAndBodyHash(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	invalid := []struct {
+		name string
+		cmd  domain.SteerSessionCmd
+	}{
+		{"missing sessionId", domain.SteerSessionCmd{CommandID: "c1", ExpectedTurnID: "t1", Text: strPtr("hi")}},
+		{"missing commandId", domain.SteerSessionCmd{SessionID: "s1", ExpectedTurnID: "t1", Text: strPtr("hi")}},
+		{"missing expectedTurnId", domain.SteerSessionCmd{SessionID: "s1", CommandID: "c1", Text: strPtr("hi")}},
+		{"whitespace expectedTurnId", domain.SteerSessionCmd{SessionID: "s1", CommandID: "c1", ExpectedTurnID: " t1 ", Text: strPtr("hi")}},
+		{"neither text attachments nor queuedMessage", domain.SteerSessionCmd{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1"}},
+		{"empty attachments without text", domain.SteerSessionCmd{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", Attachments: []domain.AttachmentRef{}}},
+		{"queuedMessage combined with text", domain.SteerSessionCmd{
+			SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+			Text: strPtr(""), QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 1},
+		}},
+		{"queuedMessage combined with empty attachments", domain.SteerSessionCmd{
+			SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+			Attachments: []domain.AttachmentRef{}, QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 1},
+		}},
+		{"queuedMessage missing id", domain.SteerSessionCmd{
+			SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+			QueuedMessage: &domain.SteerQueuedMessageRef{ID: "", Version: 1},
+		}},
+		{"queuedMessage version zero", domain.SteerSessionCmd{
+			SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+			QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 0},
+		}},
+		{"queuedMessage negative version", domain.SteerSessionCmd{
+			SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+			QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: -2},
+		}},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if err := tc.cmd.Validate(); !errors.Is(err, domain.ErrBadRequest) {
+				t.Fatalf("Validate() = %v, want ErrBadRequest", err)
+			}
+		})
+	}
+
+	valid := []domain.SteerSessionCmd{
+		{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", Text: strPtr("focus")},
+		{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", Attachments: []domain.AttachmentRef{{ID: "att-1"}}},
+		{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", Text: strPtr("see"), Attachments: []domain.AttachmentRef{{ID: "att-1"}}},
+		{SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 1}},
+	}
+	for i, cmd := range valid {
+		if err := cmd.Validate(); err != nil {
+			t.Fatalf("valid[%d].Validate() = %v", i, err)
+		}
+	}
+
+	hTextT1, err := (domain.SteerSessionCmd{
+		SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1", Text: strPtr("focus"),
+	}).RequestBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hTextT2, err := (domain.SteerSessionCmd{
+		SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t2", Text: strPtr("focus"),
+	}).RequestBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hTextT1 == hTextT2 {
+		t.Fatal("body hash must bind expectedTurnId")
+	}
+	if domain.UsesLegacyInputBodyHash(hTextT1) || domain.IsInputV2BodyHash(hTextT1) {
+		t.Fatalf("unexpected hash classification for %q", hTextT1)
+	}
+
+	hQueueV1, err := (domain.SteerSessionCmd{
+		SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+		QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 1},
+	}).RequestBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hQueueV2, err := (domain.SteerSessionCmd{
+		SessionID: "s1", CommandID: "c1", ExpectedTurnID: "t1",
+		QueuedMessage: &domain.SteerQueuedMessageRef{ID: "m1", Version: 2},
+	}).RequestBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hQueueV1 == hQueueV2 || hQueueV1 == hTextT1 {
+		t.Fatal("queuedMessage hash must bind version and remain distinct from direct text hash")
+	}
+
+	hLegacyInput, err := (domain.SubmitInputCmd{
+		SessionID: "s1", CommandID: "c1", Mode: domain.InputModeSteer, Text: "focus",
+	}).RequestBodyHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hLegacyInput == hTextT1 {
+		t.Fatal("steer endpoint body hash must remain distinct from /input body hash")
+	}
+}
+
+func TestConflictReasonParsingAndError(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want domain.ConflictReason
+	}{
+		{"session_busy", domain.ConflictReasonSessionBusy},
+		{"idempotency_key_conflict", domain.ConflictReasonIdempotencyKeyConflict},
+		{"restart_required", domain.ConflictReasonRestartRequired},
+	}
+	for _, tc := range valid {
+		got, ok := domain.ParseConflictReason(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("ParseConflictReason(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	for _, raw := range []string{"", "unknown_reason", "steer_left_pending_restart_required", " restart_required "} {
+		if got, ok := domain.ParseConflictReason(raw); ok || got != "" {
+			t.Fatalf("ParseConflictReason(%q) = (%q, %v), want (\"\", false)", raw, got, ok)
+		}
+	}
+
+	err := &domain.ConflictError{
+		Reason:  domain.ConflictReasonRestartRequired,
+		Message: "session process requires restart before accepting new input",
+	}
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("ConflictError must match domain.ErrConflict")
+	}
+	if got := domain.ConflictReasonOf(err); got != domain.ConflictReasonRestartRequired {
+		t.Fatalf("ConflictReasonOf = %q, want %q", got, domain.ConflictReasonRestartRequired)
+	}
+	if got := err.Error(); got != "conflict: session process requires restart before accepting new input" {
+		t.Fatalf("Error() = %q", got)
+	}
 }

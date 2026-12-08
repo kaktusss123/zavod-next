@@ -1,7 +1,7 @@
+import { SvelteMap } from "svelte/reactivity";
 import type {
   Dialog,
   ErrorCode,
-  FileContent,
   NodeCursor,
   ProjectRef,
   QueuedMessage,
@@ -15,8 +15,42 @@ import type {
   WSClientFrame,
   WSServerFrame,
 } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
+import type { PreparedStreamHistory } from "../lib/deliveryProjection.js";
+import { computeServerClockOffsetMs } from "../lib/serverClock.js";
+import {
+  SessionControlOps,
+  type RestartOpState,
+  type RestartPhase,
+  type StopOpState,
+  type StopPhase,
+} from "../lib/sessionControlOps.svelte.js";
+import { sessionAddressKey } from "../lib/sessionList.js";
+import {
+  hasConfirmedStop,
+  projectRootStreamState,
+  type RootStreamProjection,
+} from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+
+export type { RestartOpState, RestartPhase, StopOpState, StopPhase };
+
+const MAX_OFFLINE_SNAPSHOTS = 10;
+
+export interface ReadOnlyOfflineSnapshot {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly nodeEpoch: string;
+  readonly seq: number;
+  readonly savedAtMs: number;
+  readonly session: Session;
+  readonly streams: readonly Stream[];
+  readonly events: readonly StreamEvent[];
+  readonly queue: readonly QueuedMessage[];
+  readonly dialogs: readonly Dialog[];
+  readonly projects: readonly ProjectRef[];
+  readonly sandboxRestartRequired: boolean;
+}
 
 type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
 
@@ -64,8 +98,6 @@ export class SessionStore {
   dialogs = $state<Dialog[]>([]);
   projects = $state<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
-  restarting = $state(false);
-  restartError = $state<string | null>(null);
 
   loading = $state(false);
   resyncing = $state(false);
@@ -74,21 +106,59 @@ export class SessionStore {
 
   selectedSubagentStreamId = $state<string | null>(null);
   workspaceRevision = $state(0);
+  snapshotRevision = $state(0);
+  snapshotAddressKey = $state<string | null>(null);
+  /**
+   * Read-only cached snapshot hydrated when revisiting a previously viewed
+   * session on an offline node. Kept strictly separate from live `session` so
+   * write permissions, live indicators, dialogs, and file access are never
+   * restored from cached offline state.
+   */
+  offlineSnapshot = $state<ReadOnlyOfflineSnapshot | null>(null);
+  private serverTimeOffsets = $state<Record<string, number>>({});
 
+  readonly controlOps: SessionControlOps;
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
+  private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
+  private readonly now: () => number;
+  private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
   private history: SessionHistoryAssembly | null = null;
 
   constructor(
     transport: SessionTransport,
     api?: ZavodApi,
     generateSubId: () => string = uuidv7,
+    onSessionNotFound?: (nodeId: string, sessionId: string) => void,
+    onSessionRestarted?: (nodeId: string, sessionId: string) => void,
+    now: () => number = Date.now,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
+    this.onSessionNotFound = onSessionNotFound;
+    this.now = now;
+    this.controlOps = new SessionControlOps({
+      api,
+      onSessionRestarted,
+    });
   }
+
+  stopState = $derived.by<Readonly<StopOpState>>(() =>
+    this.controlOps.getStopState(this.activeNodeId, this.activeSessionId),
+  );
+
+  restartState = $derived.by<Readonly<RestartOpState>>(() =>
+    this.controlOps.getRestartState(this.activeNodeId, this.activeSessionId),
+  );
+
+  stopPhase = $derived<StopPhase>(this.stopState.phase);
+  stopError = $derived<string | null>(this.stopState.error);
+  stopping = $derived<boolean>(this.stopState.phase === "requesting");
+  restartPhase = $derived<RestartPhase>(this.restartState.phase);
+  restarting = $derived<boolean>(this.restartState.phase === "requesting");
+  restartError = $derived<string | null>(this.restartState.error);
 
   rootStream = $derived.by<Stream | null>(() => {
     return this.streams.find((s) => s.role === "root") ?? this.streams[0] ?? null;
@@ -108,12 +178,70 @@ export class SessionStore {
     );
   });
 
-  hasUncertain = $derived.by<boolean>(() => {
-    if (this.session?.hasUncertain) return true;
+  /**
+   * True only for active unresolved uncertainty in the live session (an
+   * uncertain item still in the queue or an uncertain event on the currently
+   * running root turn). Historical uncertain turns already display their own
+   * inline delivery notices in the feed and never pin a permanent top banner.
+   */
+  hasActiveUncertain = $derived.by<boolean>(() => {
     if (this.queue.some((q) => q.state === "uncertain")) return true;
-    if (this.dialogs.some((d) => d.state === "uncertain")) return true;
+    const status = this.session?.status;
+    if (
+      status !== "running" &&
+      status !== "waiting_input" &&
+      status !== "stopping"
+    ) {
+      return false;
+    }
+    const activeTurnId = this.activeRootTurnId;
+    if (!activeTurnId) return false;
     return this.events.some(
-      (e) => e.payload.kind === "turn" && e.payload.status === "uncertain",
+      (e) =>
+        e.turnId === activeTurnId &&
+        e.payload.kind === "turn" &&
+        (e.payload.status === "uncertain" ||
+          e.payload.deliveryState === "uncertain" ||
+          e.payload.deliveryEvidence === "uncertain"),
+    );
+  });
+
+  hasUncertain = $derived<boolean>(
+    Boolean(this.session?.hasUncertain) || this.hasActiveUncertain,
+  );
+
+  isOfflineSnapshot = $derived<boolean>(this.offlineSnapshot !== null);
+  offlineSnapshotAt = $derived<number | null>(
+    this.offlineSnapshot?.savedAtMs ?? null,
+  );
+
+  serverTimeOffsetMs = $derived<number>(
+    this.activeNodeId ? (this.serverTimeOffsets[this.activeNodeId] ?? 0) : 0,
+  );
+
+  rootHistory = $derived.by<RootStreamProjection>(() => {
+    return projectRootStreamState(
+      this.session,
+      this.streams,
+      this.events,
+      this.restarting,
+    );
+  });
+
+  rootPreparedHistory = $derived<PreparedStreamHistory | null>(
+    this.rootHistory.prepared,
+  );
+
+  activeRootTurnId = $derived<string | null>(this.rootHistory.activeRootTurnId);
+
+  confirmedStop = $derived<boolean>(this.rootHistory.confirmedStop);
+
+  stopPending = $derived.by<boolean>(() => {
+    return (
+      this.stopping ||
+      this.stopPhase === "requesting" ||
+      this.stopPhase === "requested" ||
+      this.session?.status === "stopping"
     );
   });
 
@@ -206,8 +334,27 @@ export class SessionStore {
     return nextSubId;
   }
 
+  resubscribeAddress(
+    nodeId: string,
+    sessionId: string,
+    forceFullSnapshot = false,
+  ): string | null {
+    if (this.activeNodeId !== nodeId || this.activeSessionId !== sessionId) {
+      return null;
+    }
+    return this.resubscribe(forceFullSnapshot);
+  }
+
   handleFrame(frame: WSServerFrame): void {
+    if (frame.type === "shell.snapshot") {
+      this.recordServerTime(frame.nodeId, frame.serverTime);
+      this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      return;
+    }
     if (frame.type === "node.status") {
+      if (frame.nodeEpoch) {
+        this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      }
       if (
         frame.nodeId === this.activeNodeId &&
         frame.state === "offline" &&
@@ -243,27 +390,23 @@ export class SessionStore {
       }
 
       case "session.snapshot": {
-        const shouldBumpWorkspace = this.resyncing || this.session !== null;
-        this.history = null;
-        this.session = frame.state.session;
-        this.streams = [...frame.state.streams];
-        this.events = [...frame.state.events].sort((a, b) => a.seq - b.seq);
-        this.queue = sortQueue(frame.state.queue);
-        this.dialogs = [...frame.state.dialogs];
-        this.projects = [...frame.state.projects];
-        this.sandboxRestartRequired =
-          frame.state.sandboxRestartRequired ||
-          frame.state.session.sandboxRestartRequired;
-        this.setCursor(frame.nodeId, frame.sessionId, {
+        this.recordServerTime(frame.nodeId, frame.serverTime);
+        this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+        this.commitLoadedState({
+          nodeId: frame.nodeId,
+          sessionId: frame.sessionId,
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
+          session: frame.state.session,
+          streams: [...frame.state.streams],
+          events: [...frame.state.events].sort((a, b) => a.seq - b.seq),
+          queue: frame.state.queue,
+          dialogs: [...frame.state.dialogs],
+          projects: [...frame.state.projects],
+          sandboxRestartRequired:
+            frame.state.sandboxRestartRequired ||
+            frame.state.session.sandboxRestartRequired,
         });
-        this.loading = false;
-        this.resyncing = false;
-        this.subscriptionError = null;
-        if (shouldBumpWorkspace) {
-          this.workspaceRevision += 1;
-        }
         return;
       }
 
@@ -271,6 +414,7 @@ export class SessionStore {
         if (this.history) return;
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
+          this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
           this.lastResyncReason = "epoch_changed";
           this.resyncing = true;
           this.resubscribe(true);
@@ -285,13 +429,14 @@ export class SessionStore {
         this.loading = false;
         this.resyncing = false;
         this.subscriptionError = null;
+        this.offlineSnapshot = null;
         if (incoming.length === 0) return;
 
         const nextEvents = [...this.events];
         let highestSeq = minSeq;
         for (const ev of incoming) {
           nextEvents.push(ev);
-          this.applyEventPayload(ev);
+          this.applyEventPayload(ev, nextEvents);
           if (ev.seq > highestSeq) {
             highestSeq = ev.seq;
           }
@@ -301,6 +446,7 @@ export class SessionStore {
           nodeEpoch: frame.nodeEpoch,
           seq: highestSeq,
         });
+        this.saveActiveOfflineSnapshot(frame.nodeId, frame.sessionId, frame.nodeEpoch, highestSeq);
         return;
       }
 
@@ -311,6 +457,8 @@ export class SessionStore {
           this.generation += 1;
           this.resetActiveView();
           this.clearCursor(frame.nodeId, frame.sessionId);
+          this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
+          this.onSessionNotFound?.(frame.nodeId, frame.sessionId);
         }
         this.setSubscriptionError(frame.code);
         return;
@@ -318,6 +466,12 @@ export class SessionStore {
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
+        if (frame.reason === "epoch_changed") {
+          this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
+        }
+        if (frame.reason === "seq_gap") {
+          this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
+        }
         this.resubscribe(frame.reason === "epoch_changed" || frame.reason === "seq_gap");
         return;
       }
@@ -325,14 +479,19 @@ export class SessionStore {
   }
 
   private acceptHistoryPage(frame: SessionHistoryFrame): void {
+    this.recordServerTime(frame.nodeId, frame.serverTime);
     if (frame.index === 0 && !this.history && frame.session?.id === frame.sessionId &&
         !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
+      this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
       const cursor = this.getCursor(frame.nodeId, frame.sessionId);
       if (frame.baseSeq > 0 &&
           (this.session?.id !== frame.sessionId || cursor?.nodeEpoch !== frame.nodeEpoch ||
            cursor.seq !== frame.baseSeq)) {
         this.resubscribe(true);
         return;
+      }
+      if (frame.baseSeq === 0 && cursor !== undefined) {
+        this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
       }
       this.history = {
         nextIndex: 0,
@@ -371,25 +530,80 @@ export class SessionStore {
     history.nextIndex += 1;
 
     if (frame.done) {
-      const shouldBumpWorkspace = this.resyncing || this.session !== null;
-      this.session = history.session;
-      this.streams = history.streams;
-      this.events = history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
-      this.queue = history.queue;
-      this.dialogs = history.dialogs;
-      this.projects = history.projects;
-      this.sandboxRestartRequired = history.session.sandboxRestartRequired;
-      this.setCursor(frame.nodeId, frame.sessionId, { nodeEpoch: history.nodeEpoch, seq: history.seq });
-      this.history = null;
-      this.loading = false;
-      this.resyncing = false;
-      this.subscriptionError = null;
-      if (shouldBumpWorkspace) {
-        this.workspaceRevision += 1;
-      }
+      const nextEvents =
+        history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
+      this.commitLoadedState({
+        nodeId: frame.nodeId,
+        sessionId: frame.sessionId,
+        nodeEpoch: history.nodeEpoch,
+        seq: history.seq,
+        session: history.session,
+        streams: history.streams,
+        events: nextEvents,
+        queue: history.queue,
+        dialogs: history.dialogs,
+        projects: history.projects,
+        sandboxRestartRequired: history.session.sandboxRestartRequired,
+      });
     }
     if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
       this.setSubscriptionError("connection_unavailable");
+    }
+  }
+
+  private commitLoadedState(input: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly nodeEpoch: string;
+    readonly seq: number;
+    readonly session: Session;
+    readonly streams: Stream[];
+    readonly events: StreamEvent[];
+    readonly queue: QueuedMessage[];
+    readonly dialogs: Dialog[];
+    readonly projects: ProjectRef[];
+    readonly sandboxRestartRequired: boolean;
+  }): void {
+    const shouldBumpWorkspace = this.resyncing || this.session !== null;
+    const nextConfirmedStop = hasConfirmedStop(
+      input.session,
+      input.streams,
+      input.events,
+      this.controlOps.getRestartState(input.nodeId, input.sessionId).phase === "requesting",
+    );
+    this.history = null;
+    this.session = input.session;
+    this.streams = input.streams;
+    this.events = input.events;
+    this.queue = sortQueue(input.queue);
+    this.dialogs = input.dialogs;
+    this.projects = input.projects;
+    this.sandboxRestartRequired = input.sandboxRestartRequired;
+    this.controlOps.syncFromSession(
+      input.nodeId,
+      input.sessionId,
+      input.session,
+      true,
+      nextConfirmedStop,
+    );
+    this.setCursor(input.nodeId, input.sessionId, {
+      nodeEpoch: input.nodeEpoch,
+      seq: input.seq,
+    });
+    this.loading = false;
+    this.resyncing = false;
+    this.subscriptionError = null;
+    this.offlineSnapshot = null;
+    this.snapshotAddressKey = sessionAddressKey(input.nodeId, input.sessionId);
+    this.snapshotRevision += 1;
+    this.saveActiveOfflineSnapshot(
+      input.nodeId,
+      input.sessionId,
+      input.nodeEpoch,
+      input.seq,
+    );
+    if (shouldBumpWorkspace) {
+      this.workspaceRevision += 1;
     }
   }
 
@@ -402,79 +616,142 @@ export class SessionStore {
     this.selectedSubagentStreamId = streamId;
   }
 
-  async stop(): Promise<void> {
-    await this.runActiveRequest((api, nodeId, sessionId) => api.stopSession(nodeId, sessionId));
+  getRestartEpoch(nodeId: string, sessionId: string): number {
+    return this.controlOps.getRestartEpoch(nodeId, sessionId);
   }
 
-  async restart(): Promise<void> {
-    if (this.restarting || !this.activeNodeId || !this.activeSessionId) return;
-    const generation = this.generation;
-    this.restarting = true;
-    this.restartError = null;
-    try {
-      await this.runActiveRequest((api, nodeId, sessionId) => api.restartSession(nodeId, sessionId));
-    } catch (error) {
-      if (this.generation === generation) {
-        this.restartError = error instanceof Error ? error.message : "Request failed";
+  clearControlSessions(nodeId: string, removedIds: readonly string[]): void {
+    this.controlOps.clearSessions(nodeId, removedIds);
+    this.purgeOfflineSnapshots(nodeId, removedIds);
+  }
+
+  /**
+   * Immediately purges cached read-only offline snapshots for a node (all
+   * sessions on that node when `sessionIds` is omitted, or specific sessions).
+   */
+  purgeOfflineSnapshots(
+    nodeId: string,
+    sessionIds?: readonly string[],
+  ): void {
+    if (sessionIds) {
+      for (const sessionId of sessionIds) {
+        this.offlineSnapshots.delete(sessionAddressKey(nodeId, sessionId));
+        if (
+          this.isOfflineSnapshot &&
+          this.activeNodeId === nodeId &&
+          this.activeSessionId === sessionId
+        ) {
+          this.clearActiveOfflineView();
+        }
       }
-    } finally {
-      if (this.generation === generation) this.restarting = false;
+      return;
+    }
+    for (const [key, entry] of this.offlineSnapshots.entries()) {
+      if (entry.nodeId === nodeId) {
+        this.offlineSnapshots.delete(key);
+      }
+    }
+    if (this.isOfflineSnapshot && this.activeNodeId === nodeId) {
+      this.clearActiveOfflineView();
     }
   }
 
-  async resumeQueue(): Promise<void> {
-    await this.runActiveRequest((api, nodeId, sessionId) => api.resumeQueue(nodeId, sessionId));
+  hasOfflineSnapshot(nodeId: string, sessionId: string): boolean {
+    return this.offlineSnapshots.has(sessionAddressKey(nodeId, sessionId));
   }
 
-  updateQueuedMessage(msgId: string, text: string): Promise<QueuedMessage | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.updateQueuedMessage(nodeId, sessionId, msgId, text),
-      (updated) => this.upsertQueueItem(updated),
+  getOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+  ): ReadOnlyOfflineSnapshot | null {
+    return this.offlineSnapshots.get(sessionAddressKey(nodeId, sessionId)) ?? null;
+  }
+
+  dismissStopError(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.controlOps.dismissStop(this.activeNodeId, this.activeSessionId);
+  }
+
+  reconcileStop(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.resubscribe(true);
+  }
+
+  dismissRestartError(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.controlOps.dismissRestart(this.activeNodeId, this.activeSessionId);
+  }
+
+  reconcileRestart(): void {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    this.resubscribe(true);
+  }
+
+  async stop(): Promise<void> {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    const nodeId = this.activeNodeId;
+    const sessionId = this.activeSessionId;
+    await this.controlOps.stop(nodeId, sessionId, () => {
+      if (this.activeNodeId !== nodeId || this.activeSessionId !== sessionId) {
+        return { status: null, confirmedStop: false };
+      }
+      return {
+        status: this.session?.status ?? null,
+        confirmedStop: this.confirmedStop,
+      };
+    });
+  }
+
+  async restart(): Promise<void> {
+    if (!this.activeNodeId || !this.activeSessionId) return;
+    await this.controlOps.restart(this.activeNodeId, this.activeSessionId);
+  }
+
+  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<SessionMutationResult | null> {
+    // Session metadata updates are committed and published in monotonic seq order
+    // over the session subscription (with snapshot/history recovery on reconnect),
+    // so the unordered HTTP response must not overwrite authoritative WS state.
+    return this.runActiveRequest((api, nodeId, sessionId) =>
+      api.patchSession(nodeId, sessionId, patch),
     );
   }
 
-  async deleteQueuedMessage(msgId: string): Promise<void> {
-    await this.runActiveRequest(
-      (api, nodeId, sessionId) => api.deleteQueuedMessage(nodeId, sessionId, msgId),
-      () => {
-        this.queue = this.queue.filter((m) => m.id !== msgId);
-      },
-    );
-  }
-
-  patchSession(patch: Schemas["PatchSessionRequest"]): Promise<Session | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.patchSession(nodeId, sessionId, patch),
-      (updated) => {
-        this.session = updated;
-      },
-    );
+  /**
+   * Sends a session PATCH addressed to an explicit (nodeId, sessionId) without
+   * dropping the outcome when the active view changes. Authoritative session
+   * state still comes exclusively from ordered WS frames.
+   */
+  patchSessionFor(
+    nodeId: string,
+    sessionId: string,
+    patch: Schemas["PatchSessionRequest"],
+  ): Promise<SessionMutationResult | null> {
+    if (!this.api) return Promise.resolve(null);
+    return this.api.patchSession(nodeId, sessionId, patch);
   }
 
   async deleteActiveSession(): Promise<boolean> {
-    const deleted = await this.runActiveRequest(
-      (api, nodeId, sessionId) => api.deleteSession(nodeId, sessionId),
-      () => this.close(),
-    );
-    return deleted !== null;
-  }
-
-  attachProject(path: string): Promise<Schemas["ProjectMutationResponse"] | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.attachProject(nodeId, sessionId, path),
-      (res) => {
-        this.upsertProject(res.project);
-      },
-    );
-  }
-
-  detachProject(name: string): Promise<Schemas["DetachProjectResponse"] | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => api.detachProject(nodeId, sessionId, name),
-      (res) => {
-        this.projects = this.projects.filter((p) => p.name !== res.projectName);
-      },
-    );
+    const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
+    if (!api || !nodeId || !sessionId) return false;
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
+    let deleted: Schemas["DeleteSessionResponse"];
+    try {
+      deleted = await api.deleteSession(nodeId, sessionId);
+    } catch (error) {
+      if (!isCurrent()) return false;
+      throw error;
+    }
+    if (deleted.deleted) {
+      this.clearCursor(nodeId, sessionId);
+      this.purgeOfflineSnapshots(nodeId, [sessionId]);
+      this.onSessionNotFound?.(nodeId, sessionId);
+    }
+    if (!isCurrent()) return false;
+    this.close();
+    return true;
   }
 
   inspectWorkspace(): Promise<WorkspaceView | null> {
@@ -487,10 +764,6 @@ export class SessionStore {
     limit?: number;
   }): Promise<WorkspaceDiff | null> {
     return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
-  }
-
-  readFile(path: string): Promise<FileContent | null> {
-    return this.runActiveRequest((api, nodeId, sessionId) => api.readSessionFile(nodeId, sessionId, path));
   }
 
   private async runActiveRequest<T>(
@@ -547,6 +820,103 @@ export class SessionStore {
     this.subscriptionError = code;
     this.loading = false;
     this.resyncing = false;
+    if (
+      (code === "node_offline" || code === "connection_unavailable") &&
+      this.activeNodeId &&
+      this.activeSessionId
+    ) {
+      this.hydrateReadOnlyOfflineSnapshot(
+        this.activeNodeId,
+        this.activeSessionId,
+      );
+    }
+  }
+
+  private recordServerTime(nodeId: string, serverTime?: string): void {
+    const offset = computeServerClockOffsetMs(serverTime, this.now());
+    if (offset !== null) {
+      this.serverTimeOffsets = {
+        ...this.serverTimeOffsets,
+        [nodeId]: offset,
+      };
+    }
+  }
+
+  private saveActiveOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+    nodeEpoch: string,
+    seq: number,
+  ): void {
+    if (!this.session || this.session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    this.offlineSnapshots.delete(key);
+    this.offlineSnapshots.set(key, {
+      nodeId,
+      sessionId,
+      nodeEpoch,
+      seq,
+      savedAtMs: this.now(),
+      session: { ...this.session },
+      streams: [...this.streams],
+      events: [...this.events],
+      queue: [...this.queue],
+      dialogs: [...this.dialogs],
+      projects: [...this.projects],
+      sandboxRestartRequired: this.sandboxRestartRequired,
+    });
+    while (this.offlineSnapshots.size > MAX_OFFLINE_SNAPSHOTS) {
+      const oldestKey = this.offlineSnapshots.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.offlineSnapshots.delete(oldestKey);
+    }
+  }
+
+  private hydrateReadOnlyOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const cached = this.offlineSnapshots.get(key);
+    if (!cached) {
+      this.offlineSnapshot = null;
+      return;
+    }
+
+    // Refresh LRU order on read.
+    this.offlineSnapshots.delete(key);
+    this.offlineSnapshots.set(key, cached);
+
+    // Expose cached history strictly through `offlineSnapshot` without
+    // populating live `session` or restoring write/file/live permissions.
+    this.offlineSnapshot = cached;
+    if (this.session === null) {
+      this.snapshotAddressKey = null;
+    }
+  }
+
+  private purgeOfflineSnapshotsByEpoch(nodeId: string, nextEpoch: string): void {
+    if (!nextEpoch) return;
+    let activeInvalidated = false;
+    for (const [key, entry] of this.offlineSnapshots.entries()) {
+      if (entry.nodeId === nodeId && entry.nodeEpoch !== nextEpoch) {
+        this.offlineSnapshots.delete(key);
+        if (
+          this.offlineSnapshot &&
+          this.offlineSnapshot.nodeId === entry.nodeId &&
+          this.offlineSnapshot.sessionId === entry.sessionId
+        ) {
+          activeInvalidated = true;
+        }
+      }
+    }
+    if (activeInvalidated) {
+      this.clearActiveOfflineView();
+    }
+  }
+
+  private clearActiveOfflineView(): void {
+    this.offlineSnapshot = null;
   }
 
   private setCursor(nodeId: string, sessionId: string, cursor: NodeCursor): void {
@@ -555,6 +925,13 @@ export class SessionStore {
       ...byNode,
       [sessionId]: cursor,
     };
+  }
+
+  private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
+    this.events = [];
+    this.dialogs = [];
+    this.streams = [];
+    this.clearCursor(nodeId, sessionId);
   }
 
   private clearCursor(nodeId: string, sessionId: string): void {
@@ -576,17 +953,20 @@ export class SessionStore {
     this.dialogs = [];
     this.projects = [];
     this.sandboxRestartRequired = false;
-    this.restarting = false;
-    this.restartError = null;
     this.loading = false;
     this.resyncing = false;
     this.lastResyncReason = null;
     this.subscriptionError = null;
     this.selectedSubagentStreamId = null;
     this.workspaceRevision = 0;
+    this.snapshotAddressKey = null;
+    this.offlineSnapshot = null;
   }
 
-  private applyEventPayload(ev: StreamEvent): void {
+  private applyEventPayload(
+    ev: StreamEvent,
+    eventsWithCurrent: readonly StreamEvent[],
+  ): void {
     const payload = ev.payload;
     switch (payload.kind) {
       case "stream": {
@@ -602,6 +982,9 @@ export class SessionStore {
       }
 
       case "dialog": {
+        if (payload.restoredFromArchive === true) {
+          this.clearSessionArchivedAt();
+        }
         const idx = this.dialogs.findIndex(
           (d) => d.requestId === payload.dialog.requestId,
         );
@@ -617,24 +1000,42 @@ export class SessionStore {
 
       case "queue": {
         if (this.session) {
-          this.session = {
+          const nextSession: Session = {
             ...this.session,
             queuePaused: payload.queuePaused,
             hasUncertain:
               this.session.hasUncertain || payload.action === "uncertain",
           };
+          if (payload.restoredFromArchive === true) {
+            delete nextSession.archivedAt;
+          }
+          this.session = nextSession;
         }
         if (payload.action === "deleted" || payload.action === "dispatched") {
           const targetId = payload.messageId ?? payload.message?.id;
           if (targetId) {
             this.queue = this.queue.filter((m) => m.id !== targetId);
           }
+        } else if (payload.action === "paused") {
+          if (payload.message) {
+            this.upsertQueueItem(payload.message);
+          } else {
+            this.queue = this.queue.map((message) =>
+              message.state === "queued"
+                ? { ...message, state: "paused", updatedAt: ev.createdAt }
+                : message,
+            );
+          }
         } else if (payload.action === "resumed") {
-          this.queue = this.queue.map((message) =>
-            message.state === "paused"
-              ? { ...message, state: "queued", updatedAt: ev.createdAt }
-              : message,
-          );
+          if (payload.message) {
+            this.upsertQueueItem(payload.message);
+          } else {
+            this.queue = this.queue.map((message) =>
+              message.state === "paused"
+                ? { ...message, state: "queued", updatedAt: ev.createdAt }
+                : message,
+            );
+          }
         } else if (payload.message) {
           this.upsertQueueItem(payload.message);
         }
@@ -643,8 +1044,23 @@ export class SessionStore {
 
       case "session": {
         if (payload.session) {
+          const nextConfirmedStop = hasConfirmedStop(
+            payload.session,
+            this.streams,
+            eventsWithCurrent,
+            this.restarting,
+          );
           this.session = payload.session;
           this.sandboxRestartRequired = payload.session.sandboxRestartRequired;
+          if (this.activeNodeId && this.activeSessionId) {
+            this.controlOps.syncFromSession(
+              this.activeNodeId,
+              this.activeSessionId,
+              payload.session,
+              false,
+              nextConfirmedStop,
+            );
+          }
         }
         if (payload.action === "project_attached" && payload.project) {
           this.upsertProject(payload.project);
@@ -671,7 +1087,12 @@ export class SessionStore {
       case "turn": {
         // Session updates carry the engine's status for the current root turn.
         // Turn events also include delivery receipts and child turns.
-        if (this.session && payload.status === "uncertain") {
+        if (
+          this.session &&
+          (payload.status === "uncertain" ||
+            payload.deliveryState === "uncertain" ||
+            payload.deliveryEvidence === "uncertain")
+        ) {
           this.session = { ...this.session, hasUncertain: true };
         }
         if (
@@ -691,15 +1112,34 @@ export class SessionStore {
         return;
       }
 
-      case "message":
+      case "message": {
+        if (payload.restoredFromArchive === true) {
+          this.clearSessionArchivedAt();
+        }
+        return;
+      }
+
       case "thinking":
+      case "plan":
         return;
     }
+  }
+
+  private clearSessionArchivedAt(): void {
+    if (!this.session || this.session.archivedAt === undefined) {
+      return;
+    }
+    const { archivedAt: _removed, ...rest } = this.session;
+    this.session = rest;
   }
 
   private upsertQueueItem(msg: QueuedMessage): void {
     const idx = this.queue.findIndex((item) => item.id === msg.id);
     if (idx >= 0) {
+      // Never roll back a newer queued message version on a late event or replay.
+      if (msg.version < this.queue[idx].version) {
+        return;
+      }
       const next = [...this.queue];
       next[idx] = msg;
       this.queue = sortQueue(next);

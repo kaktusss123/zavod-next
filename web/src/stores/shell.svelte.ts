@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   Capabilities,
   NodeCursor,
@@ -8,10 +8,16 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
+import { findRemovedSessionIds } from "../lib/removedSessions.js";
 
 export interface ShellTransport {
   send(frame: WSClientFrame): boolean;
 }
+
+export type SessionsRemovedHandler = (
+  nodeId: string,
+  removedIds: readonly string[],
+) => void;
 
 function sortSessions(items: SessionSummary[]): SessionSummary[] {
   return [...items].sort((a, b) => {
@@ -33,18 +39,29 @@ export class ShellStore {
   nodes = $state<Record<string, NodeInfo>>({});
   sessionsByNode = $state<Record<string, SessionSummary[]>>({});
   shellCursor = $state<Record<string, NodeCursor>>({});
+  nodeSnapshotSeq = $state<Record<string, number>>({});
+  nodeLastSyncedAt = $state<Record<string, number>>({});
+  nodeSummarySynced = $state<Record<string, boolean>>({});
   loadingNodes = $state(false);
   error = $state<string | null>(null);
 
   private readonly transport: ShellTransport;
   private readonly api?: ZavodApi;
+  private readonly onSessionsRemoved?: SessionsRemovedHandler;
   private catalogRequest = 0;
   private liveRevision = 0;
+  private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
+  private readonly catalogNodes = new SvelteSet<string>();
 
-  constructor(transport: ShellTransport, api?: ZavodApi) {
+  constructor(
+    transport: ShellTransport,
+    api?: ZavodApi,
+    onSessionsRemoved?: SessionsRemovedHandler,
+  ) {
     this.transport = transport;
     this.api = api;
+    this.onSessionsRemoved = onSessionsRemoved;
   }
 
   nodeList = $derived.by<NodeInfo[]>(() => {
@@ -52,7 +69,9 @@ export class ShellStore {
       if (a.nodeId === this.localNodeId) return -1;
       if (b.nodeId === this.localNodeId) return 1;
       if (a.state !== b.state) return a.state === "online" ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      const nameCmp = a.name.localeCompare(b.name, undefined, { numeric: true });
+      if (nameCmp !== 0) return nameCmp;
+      return a.nodeId.localeCompare(b.nodeId, undefined, { numeric: true });
     });
   });
 
@@ -69,23 +88,56 @@ export class ShellStore {
       if (request !== this.catalogRequest) return;
       this.localNodeId = res.localNodeId;
       const nextNodes: Record<string, NodeInfo> = {};
+      const nextCatalogNodes: Record<string, true> = {};
       for (const node of res.nodes) {
         nextNodes[node.nodeId] = node;
+        nextCatalogNodes[node.nodeId] = true;
       }
-      // REST supplies catalog metadata, while newer WS frames own liveness and epoch.
+      // REST supplies catalog metadata, while observed WS frames own liveness and epoch.
       for (const [nodeId, current] of Object.entries(this.nodes)) {
         const listed = nextNodes[nodeId];
-        if ((this.nodeRevisions.get(nodeId) ?? 0) > revision) {
-          nextNodes[nodeId] = listed
-            ? { ...listed, state: current.state, nodeEpoch: current.nodeEpoch }
-            : current;
-        } else if (!listed) {
-          delete this.sessionsByNode[nodeId];
-          delete this.shellCursor[nodeId];
-          this.nodeRevisions.delete(nodeId);
+        const nodeRev = this.nodeRevisions.get(nodeId) ?? 0;
+        if (!listed) {
+          if (nodeRev > revision) {
+            nextNodes[nodeId] = current;
+          } else {
+            delete this.sessionsByNode[nodeId];
+            delete this.shellCursor[nodeId];
+            delete this.nodeSnapshotSeq[nodeId];
+            delete this.nodeLastSyncedAt[nodeId];
+            delete this.nodeSummarySynced[nodeId];
+            this.nodeRevisions.delete(nodeId);
+          }
+        } else if (nodeRev > 0) {
+          nextNodes[nodeId] = {
+            ...listed,
+            state: current.state,
+            nodeEpoch: current.nodeEpoch ?? listed.nodeEpoch,
+          };
+          const epochDiverged =
+            listed.nodeEpoch !== undefined &&
+            current.nodeEpoch !== undefined &&
+            listed.nodeEpoch !== current.nodeEpoch;
+          if (epochDiverged) {
+            delete nextCatalogNodes[nodeId];
+          }
+        } else {
+          const prevEpoch =
+            current.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
+          const epochChanged =
+            listed.nodeEpoch !== undefined &&
+            prevEpoch !== undefined &&
+            listed.nodeEpoch !== prevEpoch;
+          if (listed.state !== "online" || epochChanged) {
+            this.nodeSummarySynced[nodeId] = false;
+          }
         }
       }
       this.nodes = nextNodes;
+      this.catalogNodes.clear();
+      for (const nodeId of Object.keys(nextCatalogNodes)) {
+        this.catalogNodes.add(nodeId);
+      }
     } catch (err) {
       if (request === this.catalogRequest) {
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
@@ -93,6 +145,16 @@ export class ShellStore {
     } finally {
       if (request === this.catalogRequest) this.loadingNodes = false;
     }
+  }
+
+  /**
+   * Marks all nodes as awaiting a fresh `shell.snapshot` for the newly opened
+   * WebSocket connection while preserving last known cached summaries.
+   * Voluntary `subscribe()` calls on an already-live socket must not call this.
+   */
+  handleConnectionOpen(): void {
+    this.nodeSummarySynced = {};
+    this.nodeRevisions.clear();
   }
 
   subscribe(): boolean {
@@ -109,16 +171,43 @@ export class ShellStore {
   handleFrame(frame: WSServerFrame): void {
     switch (frame.type) {
       case "shell.snapshot": {
+        const cursor = this.shellCursor[frame.nodeId];
+        if (
+          cursor &&
+          cursor.nodeEpoch === frame.nodeEpoch &&
+          frame.seq < cursor.seq
+        ) {
+          return;
+        }
+        const prevEpoch = this.getNodeEpoch(frame.nodeId);
+        const epochChanged =
+          prevEpoch !== undefined && frame.nodeEpoch !== prevEpoch;
+        const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
+        const removedIds = previous
+          ? findRemovedSessionIds(previous, frame.items)
+          : [];
         this.sessionsByNode[frame.nodeId] = sortSessions(frame.items);
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
-        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch);
+        this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
+        this.nodeLastSyncedAt[frame.nodeId] = Date.now();
+        this.nodeSummarySynced[frame.nodeId] = true;
+        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch, epochChanged);
+        if (epochChanged) {
+          void this.loadNodes();
+        }
+        if (removedIds.length > 0) {
+          this.onSessionsRemoved?.(frame.nodeId, removedIds);
+        }
         return;
       }
 
       case "shell.delta": {
+        if (!this.nodeSummarySynced[frame.nodeId]) {
+          return;
+        }
         const cursor = this.shellCursor[frame.nodeId];
         if (!cursor) {
           return;
@@ -137,18 +226,34 @@ export class ShellStore {
         for (const upsert of frame.upserts) {
           byId[upsert.id] = upsert;
         }
+        const actuallyRemoved =
+          frame.removedIds.length > 0
+            ? frame.removedIds.filter((id) => !(id in byId))
+            : [];
         this.sessionsByNode[frame.nodeId] = sortSessions(Object.values(byId));
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
+        this.nodeLastSyncedAt[frame.nodeId] = Date.now();
+        if (actuallyRemoved.length > 0) {
+          this.onSessionsRemoved?.(frame.nodeId, actuallyRemoved);
+        }
         return;
       }
 
       case "node.status": {
         const existing = this.nodes[frame.nodeId];
-        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch);
-        if (!existing || (frame.state === "online" && existing.role === "node")) {
+        const prevEpoch = this.getNodeEpoch(frame.nodeId);
+        const epochChanged =
+          frame.nodeEpoch !== undefined &&
+          prevEpoch !== undefined &&
+          frame.nodeEpoch !== prevEpoch;
+        if (frame.state !== "online" || epochChanged) {
+          this.nodeSummarySynced[frame.nodeId] = false;
+        }
+        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch, epochChanged);
+        if (!existing || epochChanged || (frame.state === "online" && existing.role === "node")) {
           void this.loadNodes();
         }
         return;
@@ -168,8 +273,12 @@ export class ShellStore {
     nodeId: string,
     state: NodeInfo["state"],
     epoch?: string,
+    epochChanged = false,
   ): void {
     this.nodeRevisions.set(nodeId, ++this.liveRevision);
+    if (epochChanged) {
+      this.catalogNodes.delete(nodeId);
+    }
     const existing = this.nodes[nodeId];
     this.nodes[nodeId] = {
       ...(existing ?? { nodeId, name: nodeId, role: "node", capabilities: [] }),
@@ -182,9 +291,30 @@ export class ShellStore {
     return this.nodes[nodeId];
   }
 
+  isNodeCatalogConfirmed(nodeId: string): boolean {
+    return this.catalogNodes.has(nodeId);
+  }
+
+  getNodeEpoch(nodeId: string): string | undefined {
+    return this.nodes[nodeId]?.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
+  }
+
+  getSessionSummary(
+    nodeId: string,
+    sessionId: string,
+  ): SessionSummary | undefined {
+    return (this.sessionsByNode[nodeId] ?? []).find(
+      (item) => item.id === sessionId,
+    );
+  }
+
   isNodeOnline(nodeId: string): boolean {
     const node = this.nodes[nodeId];
     return node ? node.state === "online" : false;
+  }
+
+  isNodeSummarySynced(nodeId: string): boolean {
+    return Boolean(this.nodeSummarySynced[nodeId]);
   }
 
   getNodeCapabilities(nodeId: string): Capabilities[] {

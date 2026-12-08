@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -88,6 +89,11 @@ type Store struct {
 	historyReaders    *sql.DB
 	historySpoolBytes atomic.Int64
 	clock             func() time.Time
+	intakeKeyPath     string
+
+	secretMu                 sync.Mutex
+	volatileSecrets          map[string]map[secretToolCallKey]bool // true = awaiting DB proof
+	volatileUncertainSecrets map[string]secretToolCallSet
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -131,13 +137,18 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		writer: writerDB,
-		clock:  cfg.clock,
+		writer:        writerDB,
+		clock:         cfg.clock,
+		intakeKeyPath: path + ".intake-key",
 	}
 
 	if err := s.initNodeMeta(ctx, cfg.nodeID, cfg.nodeEpoch); err != nil {
 		_ = writerDB.Close()
 		return nil, fmt.Errorf("init node meta: %w", err)
+	}
+	if err := s.backfillSessionResults(ctx); err != nil {
+		_ = writerDB.Close()
+		return nil, fmt.Errorf("backfill session results: %w", err)
 	}
 
 	readerDB, err := sql.Open("sqlite", readerDSN)
@@ -229,6 +240,12 @@ func (s *Store) now() time.Time {
 }
 
 func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.withWriterTxSQL(ctx, func(_ *sql.Tx, q *db.Queries) error {
+		return fn(q)
+	})
+}
+
+func (s *Store) withWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin write tx: %w", err)
@@ -237,7 +254,7 @@ func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) 
 		_ = tx.Rollback()
 	}()
 
-	if err := fn(db.New(tx)); err != nil {
+	if err := fn(tx, db.New(tx)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -266,6 +283,19 @@ func (s *Store) appendEventTx(
 	payload any,
 	createdAt time.Time,
 ) (domain.StreamEvent, error) {
+	return s.appendEventWithSecretMetaTx(ctx, q, sessionID, streamID, turnID, kind, payload, createdAt, "", -1)
+}
+
+func (s *Store) appendEventWithSecretMetaTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID, streamID, turnID string,
+	kind domain.StreamEventKind,
+	payload any,
+	createdAt time.Time,
+	secretToolCallID string,
+	secretUncertainAfterSeq int64,
+) (domain.StreamEvent, error) {
 	seq, err := q.IncrementLastSeq(ctx)
 	if err != nil {
 		return domain.StreamEvent{}, fmt.Errorf("increment last seq: %w", err)
@@ -278,19 +308,35 @@ func (s *Store) appendEventTx(
 	if createdAt.IsZero() {
 		createdAt = s.now()
 	}
-	if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
-		Seq:         seq,
-		SessionID:   sessionID,
-		StreamID:    resolvedStream,
-		TurnID:      turnID,
-		Kind:        string(kind),
-		PayloadJson: string(raw),
-		CreatedAt:   formatTime(createdAt),
-	}); err != nil {
-		return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
+	if secretToolCallID == "" && secretUncertainAfterSeq < 0 {
+		if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+			Seq:         seq,
+			SessionID:   sessionID,
+			StreamID:    resolvedStream,
+			TurnID:      turnID,
+			Kind:        string(kind),
+			PayloadJson: string(raw),
+			CreatedAt:   formatTime(createdAt),
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "insert stream event")
+		}
+	} else {
+		if err := q.InsertSecretStreamEvent(ctx, db.InsertSecretStreamEventParams{
+			Seq:                     seq,
+			SessionID:               sessionID,
+			StreamID:                resolvedStream,
+			TurnID:                  turnID,
+			Kind:                    string(kind),
+			PayloadJson:             string(raw),
+			CreatedAt:               formatTime(createdAt),
+			SecretToolCallID:        secretToolCallID,
+			SecretUncertainAfterSeq: secretUncertainAfterSeq,
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "insert secret stream event")
+		}
 	}
 
-	return domain.StreamEvent{
+	ev := domain.StreamEvent{
 		Seq:         seq,
 		SessionID:   sessionID,
 		StreamID:    resolvedStream,
@@ -298,7 +344,11 @@ func (s *Store) appendEventTx(
 		Kind:        kind,
 		PayloadJSON: raw,
 		CreatedAt:   createdAt.UTC(),
-	}, nil
+	}
+	if err := s.applyResultProjectionTx(ctx, q, ev); err != nil {
+		return domain.StreamEvent{}, err
+	}
+	return ev, nil
 }
 
 func buildDSNs(path string) (writerDSN, readerDSN string, err error) {
@@ -332,8 +382,16 @@ func buildDSNs(path string) (writerDSN, readerDSN string, err error) {
 	return base + "&_txlock=immediate", base + "&_pragma=query_only(ON)", nil
 }
 
+func newMigrationProvider(writerDB *sql.DB) (*goose.Provider, error) {
+	return goose.NewProvider(
+		goose.DialectSQLite3,
+		writerDB,
+		migrations.FS,
+	)
+}
+
 func runMigrations(ctx context.Context, writerDB *sql.DB) error {
-	provider, err := goose.NewProvider(goose.DialectSQLite3, writerDB, migrations.FS)
+	provider, err := newMigrationProvider(writerDB)
 	if err != nil {
 		return fmt.Errorf("create goose provider: %w", err)
 	}

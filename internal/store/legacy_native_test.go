@@ -72,18 +72,7 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tc.attempt != "" {
-			lease, err := legacy.BeginDirectInput(ctx, domain.BeginDirectInputReq{
-				CommandID: "send-" + tc.id, SessionID: tc.id, StreamID: rootStreamID(tc.id),
-				Mode: domain.InputModeSend, Text: "input",
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.attempt != domain.DeliveryStateDispatching {
-				if _, err := legacy.FinishDelivery(ctx, lease.Attempt.AttemptID, tc.attempt, ""); err != nil {
-					t.Fatal(err)
-				}
-			}
+			seedLegacyDirectInput(t, ctx, legacy, tc.id, tc.attempt)
 		}
 
 		// The persisted legacy envelope uses lower-case "session" and Go field
@@ -101,10 +90,8 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 			_, err = writer.ExecContext(ctx, `UPDATE command_receipts
 				SET result_json = json_set(result_json, '$.ID', 'another-session') WHERE session_id = ?`, tc.id)
 		case "history":
-			_, err = legacy.AppendEvents(ctx, tc.id, []domain.NewStreamEvent{{
-				StreamID: "root", TurnID: "older-turn", Kind: domain.StreamEventKindMessage,
-				PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"old history"}`),
-			}})
+			seedLegacyEvent(t, ctx, legacy, tc.id, "root", "older-turn", domain.StreamEventKindMessage,
+				json.RawMessage(`{"kind":"message","role":"assistant","text":"old history"}`))
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -184,4 +171,85 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		t.Fatal(err)
 	}
 	return created
+}
+
+func seedLegacyDirectInput(t *testing.T, ctx context.Context, st *Store, sessionID string, state domain.DeliveryState) {
+	t.Helper()
+	err := st.withWriterTx(ctx, func(q *db.Queries) error {
+		now := st.now()
+		stamp := formatTime(now)
+		attemptID := "attempt-" + sessionID
+		commandID := "send-" + sessionID
+		var finishedAt sql.NullString
+		if state != domain.DeliveryStateDispatching {
+			finishedAt = sql.NullString{String: stamp, Valid: true}
+		}
+		// Insert v2 delivery and root event rows directly without touching newer projection tables.
+		if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
+			AttemptID:     attemptID,
+			SessionID:     sessionID,
+			SourceKind:    string(domain.DeliverySourceInput),
+			SourceID:      commandID,
+			SourceVersion: 1,
+			State:         string(state),
+			ErrorCode:     "",
+			CreatedAt:     stamp,
+			FinishedAt:    finishedAt,
+		}); err != nil {
+			return err
+		}
+		if err := insertLegacyEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindMessage, domain.MessageEventPayload{
+			Kind:              domain.StreamEventKindMessage,
+			Role:              "user",
+			Text:              "input",
+			DeliveryAttemptID: attemptID,
+			DeliveryState:     domain.DeliveryStateDispatching,
+		}, stamp); err != nil {
+			return err
+		}
+		if state != domain.DeliveryStateDispatching {
+			if err := insertLegacyEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindTurn, domain.TurnEventPayload{
+				Kind:              domain.StreamEventKindTurn,
+				Status:            turnStatusForDelivery(state),
+				DeliveryAttemptID: attemptID,
+				DeliveryState:     state,
+			}, stamp); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedLegacyEvent(t *testing.T, ctx context.Context, st *Store, sessionID, streamID, turnID string, kind domain.StreamEventKind, payload any) {
+	t.Helper()
+	err := st.withWriterTx(ctx, func(q *db.Queries) error {
+		return insertLegacyEventTx(ctx, q, sessionID, resolveStreamID(sessionID, streamID), turnID, kind, payload, formatTime(st.now()))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertLegacyEventTx(ctx context.Context, q *db.Queries, sessionID, streamID, turnID string, kind domain.StreamEventKind, payload any, stamp string) error {
+	seq, err := q.IncrementLastSeq(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := marshalPayload(payload)
+	if err != nil {
+		return err
+	}
+	return q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+		Seq:         seq,
+		SessionID:   sessionID,
+		StreamID:    streamID,
+		TurnID:      turnID,
+		Kind:        string(kind),
+		PayloadJson: string(raw),
+		CreatedAt:   stamp,
+	})
 }

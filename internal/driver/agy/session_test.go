@@ -41,8 +41,12 @@ func TestStartSendAndCancelActivePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped, events := terminal(t, sink, "held-turn")
+	wantCacheRead := int64(4)
+	wantCtxUsed := int64(16384)
+	wantCtxLimit := int64(32768)
 	if stopped.Status != domain.TurnStatusInterrupted || !reflect.DeepEqual(stopped.Usage, &domain.TokenUsage{
-		InputTokens: 21, CacheReadTokens: 4, OutputTokens: 9,
+		InputTokens: 21, CacheReadTokens: &wantCacheRead, OutputTokens: 9,
+		ContextUsed: &wantCtxUsed, ContextLimit: &wantCtxLimit, UsageScope: domain.TokenUsageScopeTurn,
 	}) {
 		t.Fatalf("unexpected cancel result %+v", stopped)
 	}
@@ -96,7 +100,7 @@ func TestStartSendAndCancelActivePrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	receive(t, sink.exits)
+	_ = receive(t, sink.exits)
 }
 
 func TestPromptGuardFrameLimitAndAttachments(t *testing.T) {
@@ -215,21 +219,22 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 		name      string
 		prompt    string
 		kind      string
+		decisions []string
 		answer    string
 		native    string
 		openError bool
 	}{
-		{"approve", "permission", "confirm", `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
-		{"reject", "permission", "confirm", `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
-		{"always", "permission", "confirm", `{"decision":"Always allow"}`, `{"outcome":{"outcome":"selected","optionId":"option-forever"}}`, false},
-		{"cancel", "permission", "confirm", `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"sink refuses", "permission", "", "", `{"outcome":{"outcome":"cancelled"}}`, true},
-		{"permission missing name", "permission-missing-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"permission blank name", "permission-blank-name", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"permission wrong name type", "permission-wrong-name-type", "", "", `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"form", "elicitation", domain.DialogKindMCPElicitation, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
-		{"form sink refuses", "elicitation", "", "", `{"action":"cancel"}`, true},
-		{"url unsupported", "elicitation-unsupported", "", "", `{"action":"cancel"}`, false},
+		{"approve", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
+		{"reject", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
+		{"cancel", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"persistent only cancel-only", "permission-persistent-only", "confirm", []string{"cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"sink refuses", "permission", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, true},
+		{"permission missing name", "permission-missing-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission blank name", "permission-blank-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"permission wrong name type", "permission-wrong-name-type", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"form", "elicitation", domain.DialogKindMCPElicitation, nil, `{"action":"accept","content":{"name":"yes"}}`, `{"action":"accept","content":{"name":"yes"}}`, false},
+		{"form sink refuses", "elicitation", "", nil, "", `{"action":"cancel"}`, true},
+		{"url unsupported", "elicitation-unsupported", "", nil, "", `{"action":"cancel"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, log := fakeConfig(t, "normal")
@@ -248,10 +253,14 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 					var params struct {
 						Decisions []string `json:"availableDecisions"`
 					}
-					if err := json.Unmarshal(dialog.PayloadJSON, &params); err != nil || !slices.Equal(params.Decisions, []string{
-						"approved", "denied", "Always allow", "cancel",
-					}) {
-						t.Fatalf("invalid confirm decisions: %+v (%v)", params, err)
+					if err := json.Unmarshal(dialog.PayloadJSON, &params); err != nil || !slices.Equal(params.Decisions, tc.decisions) {
+						t.Fatalf("invalid confirm decisions: %+v, want %v (%v)", params, tc.decisions, err)
+					}
+					for _, rejected := range []string{`{"decision":"Always allow"}`, `{"decision":"option-forever"}`} {
+						res := session.RespondDialog(t.Context(), dialog.RequestID, []byte(rejected), domain.DeliveryGuard{})
+						if res.State != domain.DeliveryStateNotSent || !errors.Is(res.Err, domain.ErrBadRequest) {
+							t.Fatalf("excluded persistent decision %s result %+v", rejected, res)
+						}
 					}
 				}
 				result := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"unavailable"}`), domain.DeliveryGuard{})
@@ -378,9 +387,10 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 					if state.Status == domain.TurnStatusStarted {
 						continue
 					}
-					if event.StreamID == "root" {
+					switch event.StreamID {
+					case "root":
 						rootEnd = state.Status
-					} else if event.StreamID == stream.ID {
+					case stream.ID:
 						childEnd = state.Status
 					}
 				case domain.StreamEventKindThinking:
@@ -426,9 +436,7 @@ func TestJournalFollowsLateTranscriptThroughLaterChildTurns(t *testing.T) {
 	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
 	send(t, session, t.Context(), "root-turn", "child")
 	stream := receive(t, sink.streams)
-	select {
-	case <-time.After(150 * time.Millisecond):
-	}
+	time.Sleep(150 * time.Millisecond)
 	const first = `{"type":"USER_INPUT","content":"first task"}
 {"type":"PLANNER_RESPONSE","tool_calls":[{"id":"read","name":"read_file","step_index":11},{"id":"search","name":"search_files","step_index":12}]}
 {"type":"TOOL_RESULT","call_id":"read","call_step_index":12,"content":"conflicting"}
@@ -682,7 +690,12 @@ func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
 		t.Fatalf("cancel waited on a stalled prompt: %v", err)
 	}
 	res := receive(t, outcome)
-	if res.State != domain.DeliveryStateUncertain || !errors.Is(res.Err, context.Canceled) {
+	// StopTurn sets stopping and cancels the write context under s.mu: before
+	// the context check or while polling stdin the writer sees context.Canceled;
+	// between the context check and acquiring s.mu in the guard it sees
+	// ErrLaunchSuperseded.
+	if res.State != domain.DeliveryStateUncertain || res.ErrorCode != "write_interrupted" ||
+		(!errors.Is(res.Err, context.Canceled) && !errors.Is(res.Err, domain.ErrLaunchSuperseded)) {
 		t.Fatalf("unexpected interrupted write %+v", res)
 	}
 	failed, _ := terminal(t, sink, "blocked-on-pipe")
@@ -749,7 +762,7 @@ func TestSteerKeepsUpdatesInOneTurn(t *testing.T) {
 	}
 	result, events := terminal(t, sink, "turn")
 	if result.Status != domain.TurnStatusCompleted || !reflect.DeepEqual(result.Usage, &domain.TokenUsage{
-		InputTokens: 21, OutputTokens: 9,
+		InputTokens: 21, OutputTokens: 9, UsageScope: domain.TokenUsageScopeTurn,
 	}) {
 		t.Fatalf("terminal result: %+v", result)
 	}
@@ -815,27 +828,41 @@ func TestSteerStopTurn(t *testing.T) {
 	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "session/cancel", "test/settle")
 }
 
-func TestSteerSettleTimeoutRetiresTransport(t *testing.T) {
+func TestSteerWaitsWithoutTimeoutAfterEarlyPrimaryEndTurn(t *testing.T) {
 	cfg, log := fakeConfig(t, "normal")
-	cfg.SteerSettleTimeout = 100 * time.Millisecond
 	sink := recordingSink()
-	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 	send(t, session, t.Context(), "turn", "steer-primary")
-	steer := domain.TurnInput{TurnID: "turn", Text: "steer-settle-primary"}
+	_ = receive(t, sink.events)
+	steer := domain.TurnInput{TurnID: "turn", Text: "steer-permission-then-settle"}
 	if outcome := session.Steer(t.Context(), steer, domain.DeliveryGuard{}); outcome.State != domain.DeliveryStateDelivered {
 		t.Fatalf("steer prompt: %+v", outcome)
 	}
+	dialog := receive(t, sink.dialogs)
+	waitForPrimarySettlement(t, session)
+	// Confirm the turn remains open without retiring the transport while the
+	// steered continuation waits on a permission dialog.
+	select {
+	case event := <-sink.events:
+		t.Fatalf("steered turn settled prematurely: %+v", event)
+	case err := <-sink.exits:
+		t.Fatalf("transport exited during steered wait: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	answer := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{})
+	if answer.State != domain.DeliveryStateDelivered {
+		t.Fatalf("dialog answer: %+v", answer)
+	}
 	result, _ := terminal(t, sink, "turn")
-	if result.Status != domain.TurnStatusFailed || result.ErrorCode != "agy_steer_timeout" {
+	if result.Status != domain.TurnStatusCompleted {
 		t.Fatalf("terminal result: %+v", result)
 	}
-	receive(t, sink.exits)
-	checkSteerRejection(t, session.SendInput(t.Context(), domain.TurnInput{TurnID: "later", Text: "next"},
-		domain.DeliveryGuard{}), "transport_closed", transport.ErrTransportClosed)
-	if len(sink.events) != 0 {
-		t.Fatalf("unexpected events after timeout: %d", len(sink.events))
+	send(t, session, t.Context(), "later", "next")
+	later, _ := terminal(t, sink, "later")
+	if later.Status != domain.TurnStatusCompleted {
+		t.Fatalf("subsequent turn failed: %+v", later)
 	}
-	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt")
+	wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/prompt", "", "session/prompt")
 }
 
 func checkSteerRejection(t *testing.T, outcome domain.DeliveryOutcome, code string, err error) {
@@ -864,5 +891,654 @@ func waitForPrimarySettlement(t *testing.T, session *Session) {
 			t.Fatal("primary reply did not settle with a steer pending")
 		case <-tick.C:
 		}
+	}
+}
+
+func TestDuplicateAndReusedDialogRPCID(t *testing.T) {
+	for _, prompt := range []string{"permission-duplicate-id", "permission-duplicate-unknown"} {
+		t.Run(prompt, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			sink := recordingSink()
+			driver := New(cfg)
+			session := startSession(t, driver, domain.LaunchSpec{}, sink)
+			send(t, session, t.Context(), "dup-turn", prompt)
+
+			first := receive(t, sink.dialogs)
+			canceledID := receive(t, sink.canceled)
+			if canceledID != first.RequestID {
+				t.Fatalf("canceled dialog = %q, want %q", canceledID, first.RequestID)
+			}
+			if exitErr := receive(t, sink.exits); exitErr == nil || strings.Contains(exitErr.Error(), "dup-1") {
+				t.Fatalf("unexpected process exit error on duplicate active RPC ID: %v", exitErr)
+			}
+			if len(sink.dialogs) != 0 {
+				t.Fatal("conflicting duplicate request opened a second dialog")
+			}
+			if late := session.RespondDialog(t.Context(), first.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent {
+				t.Fatalf("late RespondDialog = %+v, want NotSent", late)
+			}
+			for _, frame := range readFrames(t, log) {
+				if frame.Method == "" {
+					t.Fatalf("unexpected wire response on duplicate active RPC ID: %+v", frame)
+				}
+			}
+
+			if prompt == "permission-duplicate-id" {
+				// A fresh session starts cleanly after the faulty channel closed.
+				freshSink := recordingSink()
+				fresh := startSession(t, driver, domain.LaunchSpec{}, freshSink)
+				send(t, fresh, t.Context(), "clean-turn", "ok")
+				if end, _ := terminal(t, freshSink, "clean-turn"); end.Status != domain.TurnStatusCompleted {
+					t.Fatalf("fresh session terminal = %+v, want completed", end)
+				}
+			}
+		})
+	}
+
+	t.Run("sequential id reuse after full response", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+		send(t, session, t.Context(), "reuse-turn", "permission-reuse-id")
+
+		first := receive(t, sink.dialogs)
+		if out := session.RespondDialog(t.Context(), first.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("first RespondDialog = %+v", out)
+		}
+		second := receive(t, sink.dialogs)
+		if second.RequestID == first.RequestID {
+			t.Fatalf("reused RPC ID collided on RequestID %q", second.RequestID)
+		}
+		if out := session.RespondDialog(t.Context(), second.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("second RespondDialog = %+v", out)
+		}
+		if end, _ := terminal(t, sink, "reuse-turn"); end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("reuse terminal = %+v, want completed", end)
+		}
+		frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "", "")
+		if string(frames[3].ID) != `"reuse-1"` || string(frames[4].ID) != `"reuse-1"` ||
+			string(frames[3].Result) != `{"outcome":{"outcome":"selected","optionId":"option-A"}}` ||
+			string(frames[4].Result) != `{"outcome":{"outcome":"selected","optionId":"option-B"}}` {
+			t.Fatalf("unexpected reused responses: %+v %+v", frames[3], frames[4])
+		}
+	})
+}
+
+func TestSecretMarkedACPPayloadsNeverReachSink(t *testing.T) {
+	const sentinel = "SYNTHETIC_SECRET_MARKER_9F8E7D"
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "secret-turn", "secret-flow")
+
+	dialog := receive(t, sink.dialogs)
+	if strings.Contains(string(dialog.PayloadJSON), sentinel) || strings.Contains(string(dialog.SchemaJSON), sentinel) {
+		t.Fatalf("synthetic secret leaked into opened dialog: %s %s", dialog.PayloadJSON, dialog.SchemaJSON)
+	}
+	if !strings.Contains(string(dialog.PayloadJSON), "Run normal command") {
+		t.Fatalf("expected only normal permission dialog, got: %s", dialog.PayloadJSON)
+	}
+	if out := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered {
+		t.Fatalf("normal permission response failed: %+v", out)
+	}
+	end, events := terminal(t, sink, "secret-turn")
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected terminal: %+v", end)
+	}
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("unexpected extra dialogs opened: %d", len(sink.dialogs))
+	}
+	var (
+		sawNormalTool       bool
+		secretToolEvents    int
+		secretDialogEvents  int
+		secretToolIDsMarked = map[string]int{}
+	)
+	for _, ev := range events {
+		raw := string(ev.PayloadJSON)
+		if strings.Contains(raw, sentinel) {
+			t.Fatalf("secret sentinel leaked into event %s: %s", ev.Kind, raw)
+		}
+		if ev.SecretToolCallID != "" {
+			secretToolIDsMarked[ev.SecretToolCallID]++
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindToolCall:
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal tool_call: %v", err)
+			}
+			switch p.ToolCallID {
+			case "tc-normal":
+				sawNormalTool = true
+			case "tc-secret-tool":
+				secretToolEvents++
+				if p.Name != "tool" || p.Category != domain.ToolCallCategoryOther || p.Summary != "" || p.RawArguments != "" || p.Output != "" {
+					t.Fatalf("secret tool_call not redacted: %+v", p)
+				}
+			case "tc-secret-perm":
+				t.Fatalf("suppressed tool_call_update for tc-secret-perm unexpectedly emitted: %s", raw)
+			}
+		case domain.StreamEventKindDialog:
+			var p domain.DialogEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal dialog event: %v", err)
+			}
+			secretDialogEvents++
+			if p.Dialog.Kind != "confirm" || p.Dialog.State != domain.DialogStateCancelled ||
+				string(p.Dialog.SchemaJSON) != `{}` || string(p.Dialog.PayloadJSON) != `{"isSecret":true}` ||
+				strings.Contains(p.Dialog.RequestID, "secret-perm") || strings.Contains(p.Dialog.RequestID, "secret-elicit") {
+				t.Fatalf("unexpected safe cancelled dialog event: %+v", p.Dialog)
+			}
+		}
+	}
+	if !sawNormalTool {
+		t.Fatal("independent normal tool call was not emitted")
+	}
+	if secretToolEvents != 1 {
+		t.Fatalf("secretToolEvents = %d, want 1 (no duplicate on follow-up update)", secretToolEvents)
+	}
+	if secretDialogEvents != 4 {
+		t.Fatalf("secretDialogEvents = %d, want 4 (3 permission + 1 elicitation)", secretDialogEvents)
+	}
+	if secretToolIDsMarked["tc-secret-tool"] == 0 || secretToolIDsMarked["tc-secret-perm"] == 0 {
+		t.Fatalf("expected SecretToolCallID marks for both secret tool calls, got %v", secretToolIDsMarked)
+	}
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "", "", "", "", "")
+	if string(frames[3].ID) != `"secret-tool-perm"` || string(frames[3].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unmarked permission for marked tool_call was not refused natively: %+v", frames[3])
+	}
+	if string(frames[4].ID) != `"secret-perm"` || string(frames[4].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("secret permission was not refused natively: %+v", frames[4])
+	}
+	if string(frames[5].ID) != `"secret-perm-repeat"` || string(frames[5].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unmarked repeat permission for marked toolCallId was not refused natively: %+v", frames[5])
+	}
+	if string(frames[6].ID) != `"secret-elicit"` || string(frames[6].Result) != `{"action":"cancel"}` {
+		t.Fatalf("secret elicitation was not refused natively: %+v", frames[6])
+	}
+	if string(frames[7].ID) != `"normal-perm"` || string(frames[7].Result) != `{"outcome":{"outcome":"selected","optionId":"option-A"}}` {
+		t.Fatalf("normal permission response mismatch: %+v", frames[7])
+	}
+}
+
+func TestLateSecretMarkCancelsPendingPermission(t *testing.T) {
+	const sentinel = "SYNTHETIC_LATE_SECRET_7A6B5C"
+	for _, tc := range []struct {
+		name               string
+		triggerMethod      string
+		wantSecretTools    int
+		wantSecretDialogs  int
+		wantExtraCancelled bool
+	}{
+		{"via session/update", "test/late-secret-update", 1, 0, false},
+		{"via marked permission", "test/late-secret-perm", 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, log := fakeConfig(t, "normal")
+			sink := recordingSink()
+			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+			send(t, session, t.Context(), "late-secret-turn", "secret-late-pending")
+
+			lateDlg := receive(t, sink.dialogs)
+			neighborDlg := receive(t, sink.dialogs)
+			if _, err := session.tr.Load().Notify(t.Context(), tc.triggerMethod, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+				t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+			}
+			if late := session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent || !errors.Is(late.Err, domain.ErrNotFound) {
+				t.Fatalf("late RespondDialog = %+v, want NotSent/ErrNotFound", late)
+			}
+			if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+				t.Fatalf("neighbor RespondDialog = %+v", out)
+			}
+
+			end, events := terminal(t, sink, "late-secret-turn")
+			if end.Status != domain.TurnStatusCompleted {
+				t.Fatalf("unexpected terminal: %+v", end)
+			}
+			if len(sink.canceled) != 0 {
+				t.Fatalf("unexpected extra dialog cancellations: %d", len(sink.canceled))
+			}
+
+			var secretTools, secretDialogs int
+			for _, ev := range events {
+				if strings.Contains(string(ev.PayloadJSON), sentinel) {
+					t.Fatalf("secret sentinel leaked into event %s: %s", ev.Kind, ev.PayloadJSON)
+				}
+				switch ev.Kind {
+				case domain.StreamEventKindToolCall:
+					if ev.SecretToolCallID == "tc-late" {
+						secretTools++
+					}
+				case domain.StreamEventKindDialog:
+					var p domain.DialogEventPayload
+					if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+						t.Fatal(err)
+					}
+					if p.Dialog.RequestID == lateDlg.RequestID {
+						t.Fatalf("duplicate safe dialog card emitted for original request %q", lateDlg.RequestID)
+					}
+					secretDialogs++
+				}
+			}
+			if secretTools != tc.wantSecretTools || secretDialogs != tc.wantSecretDialogs {
+				t.Fatalf("secret events = (tools=%d, dialogs=%d), want (%d, %d)",
+					secretTools, secretDialogs, tc.wantSecretTools, tc.wantSecretDialogs)
+			}
+
+			got := responseFramesByID(t, log)
+			want := map[string][]string{
+				`"late-perm-1"`:     {`{"outcome":{"outcome":"cancelled"}}`},
+				`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+			}
+			if tc.wantExtraCancelled {
+				want[`"late-perm-2"`] = []string{`{"outcome":{"outcome":"cancelled"}}`}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("native RPC responses = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestLateSecretMarkPreemptsRespondDialogBeforeWrite(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	var markOnce sync.Once
+	markEmitted := make(chan struct{})
+	sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+		if ev.SecretToolCallID == "tc-late" {
+			markOnce.Do(func() { close(markEmitted) })
+		}
+	}
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+	send(t, session, t.Context(), "late-race-turn", "secret-late-pending")
+
+	lateDlg := receive(t, sink.dialogs)
+	neighborDlg := receive(t, sink.dialogs)
+
+	enteredBeforeWrite := make(chan struct{})
+	respondDone := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		respondDone <- session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{
+			BeforeWrite: func() error {
+				close(enteredBeforeWrite)
+				<-markEmitted
+				return nil
+			},
+		})
+	}()
+
+	<-enteredBeforeWrite
+	// Deliver the late secret mark directly while RespondDialog holds the
+	// transport write semaphore in BeforeWrite, exercising the real guarded
+	// write and native cancellation path without blocking on stdin.
+	session.handleNotification("session/update", json.RawMessage(
+		`{"sessionId":"native-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-late","status":"in_progress","rawInput":{"isSecret":true,"value":"SYNTHETIC_LATE_SECRET_7A6B5C"}}}`,
+	))
+
+	outcome := receive(t, respondDone)
+	if outcome.State != domain.DeliveryStateNotSent || !errors.Is(outcome.Err, domain.ErrLaunchSuperseded) {
+		t.Fatalf("raced RespondDialog = %+v, want NotSent/ErrLaunchSuperseded", outcome)
+	}
+	if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+		t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+	}
+	if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+		t.Fatalf("neighbor RespondDialog = %+v", out)
+	}
+
+	end, _ := terminal(t, sink, "late-race-turn")
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected terminal: %+v", end)
+	}
+	got := responseFramesByID(t, log)
+	want := map[string][]string{
+		`"late-perm-1"`:     {`{"outcome":{"outcome":"cancelled"}}`},
+		`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("native RPC responses = %v, want %v", got, want)
+	}
+}
+
+func TestLateSecretCancelHoldsRPCIDUntilWriteCompletes(t *testing.T) {
+	t.Run("duplicate RPC ID while refusal write is suspended closes ambiguous channel", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		var markOnce sync.Once
+		markSeen := make(chan struct{})
+		sink.beforeEvent = func(_ context.Context, ev domain.NewStreamEvent) {
+			if ev.SecretToolCallID == "tc-late" {
+				markOnce.Do(func() { close(markSeen) })
+			}
+		}
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+		send(t, session, t.Context(), "late-dup-turn", "secret-late-pending")
+
+		lateDlg := receive(t, sink.dialogs)
+		_ = receive(t, sink.dialogs) // neighborDlg
+
+		dir := t.TempDir()
+		markFile := filepath.Join(dir, "mark")
+		dupFile := filepath.Join(dir, "dup")
+		if _, err := session.tr.Load().Notify(t.Context(), "test/late-secret-dup", map[string]string{
+			"markFile": markFile,
+			"dupFile":  dupFile,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		writeHeld := make(chan struct{})
+		releaseWrite := make(chan struct{})
+		notifyDone := make(chan struct{})
+		go func() {
+			defer close(notifyDone)
+			_, _ = session.tr.Load().Notify(t.Context(), "test/noop", nil, func() error {
+				close(writeHeld)
+				<-releaseWrite
+				return errors.New("abort test hold")
+			})
+		}()
+		<-writeHeld
+		defer func() {
+			select {
+			case <-releaseWrite:
+			default:
+				close(releaseWrite)
+			}
+			<-notifyDone
+		}()
+
+		if err := os.WriteFile(markFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-markSeen:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for late secret mark")
+		}
+
+		// User answer must be rejected while the dialog is locally cancelled and awaiting refusal write.
+		if late := session.RespondDialog(t.Context(), lateDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); late.State != domain.DeliveryStateNotSent || !errors.Is(late.Err, domain.ErrNotFound) {
+			t.Fatalf("RespondDialog on locally cancelled dialog = %+v, want NotSent/ErrNotFound", late)
+		}
+
+		// Send a second native request with the same RPC ID while refusal write is still suspended.
+		if err := os.WriteFile(dupFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		exitErr := receive(t, sink.exits)
+		if !errors.Is(exitErr, errAmbiguousServerRequestID) {
+			t.Fatalf("process exit err = %v, want %v", exitErr, errAmbiguousServerRequestID)
+		}
+		close(releaseWrite)
+		<-notifyDone
+
+		if len(sink.dialogs) != 0 {
+			t.Fatalf("duplicate active RPC ID opened a second dialog: %d", len(sink.dialogs))
+		}
+		if responses := responseFramesByID(t, log); len(responses[`"late-perm-1"`]) != 0 {
+			t.Fatalf("unexpected wire response written for ambiguous RPC ID: %v", responses)
+		}
+	})
+
+	t.Run("reusing same RPC ID after full refusal write succeeds", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+		send(t, session, t.Context(), "late-reuse-turn", "secret-late-pending")
+
+		lateDlg := receive(t, sink.dialogs)
+		neighborDlg := receive(t, sink.dialogs)
+		if _, err := session.tr.Load().Notify(t.Context(), "test/late-secret-reuse", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		if canceledID := receive(t, sink.canceled); canceledID != lateDlg.RequestID {
+			t.Fatalf("canceled dialog = %q, want %q", canceledID, lateDlg.RequestID)
+		}
+		reusedDlg := receive(t, sink.dialogs)
+		if reusedDlg.RequestID == lateDlg.RequestID {
+			t.Fatalf("reused RPC ID collided on RequestID %q", reusedDlg.RequestID)
+		}
+		if out := session.RespondDialog(t.Context(), reusedDlg.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+			t.Fatalf("reused RespondDialog = %+v", out)
+		}
+		if out := session.RespondDialog(t.Context(), neighborDlg.RequestID, []byte(`{"decision":"denied"}`), domain.DeliveryGuard{}); out.State != domain.DeliveryStateDelivered || out.Err != nil {
+			t.Fatalf("neighbor RespondDialog = %+v", out)
+		}
+
+		if end, _ := terminal(t, sink, "late-reuse-turn"); end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("unexpected terminal: %+v", end)
+		}
+		got := responseFramesByID(t, log)
+		want := map[string][]string{
+			`"late-perm-1"`: {
+				`{"outcome":{"outcome":"cancelled"}}`,
+				`{"outcome":{"outcome":"selected","optionId":"option-A"}}`,
+			},
+			`"neighbor-perm-1"`: {`{"outcome":{"outcome":"selected","optionId":"option-B"}}`},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("native RPC responses = %v, want %v", got, want)
+		}
+	})
+}
+
+func responseFramesByID(t *testing.T, log string) map[string][]string {
+	t.Helper()
+	responses := make(map[string][]string)
+	for _, frame := range readFrames(t, log) {
+		if frame.Method == "" {
+			id := string(frame.ID)
+			responses[id] = append(responses[id], string(frame.Result))
+		}
+	}
+	return responses
+}
+
+func TestChildJournalSecretMarkedRecords(t *testing.T) {
+	const sentinel = "SYNTHETIC_CHILD_SECRET_42"
+	sink := recordingSink()
+	child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-secret"}
+	lines := []string{
+		`{"type":"PLANNER_RESPONSE","thinking":"hidden ` + sentinel + `","tool_calls":[{"id":"sec-in","name":"run_command","args":{"is_secret":true,"token":"` + sentinel + `"}},{"name":"run_command","args":{"is_secret":true,"token":"` + sentinel + `"}}]}`,
+		`{"type":"TOOL_RESULT","call_id":"sec-in","content":"linked output ` + sentinel + `"}`,
+		`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"vis-then-sec","name":"run_command","args":{"cmd":"env"}},{"id":"normal-1","name":"read_file","step_index":21,"args":{"path":"README.md"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":21,"content":"unmarked bare step ` + sentinel + `"}`,
+		`{"type":"TOOL_RESULT","content":"unmarked fifo ` + sentinel + `"}`,
+		`{"type":"TOOL_RESULT","is_secret":true,"output":{"stdout":"unlinked ` + sentinel + `"}}`,
+		`{"type":"TOOL_RESULT","call_id":"vis-then-sec","is_secret":true,"output":{"stdout":"linked ` + sentinel + `"}}`,
+		`{"type":"TOOL_RESULT","call_id":"normal-1","content":"normal output"}`,
+		`{"type":"PLANNER_RESPONSE","response":"done"}`,
+	}
+	for _, line := range lines {
+		if err := child.apply(t.Context(), []byte(line)); err != nil {
+			t.Fatalf("apply(%s): %v", line, err)
+		}
+	}
+	close(sink.events)
+
+	var (
+		turnID          string
+		turnCompleted   bool
+		sawNormalOutput bool
+		secretMark      *domain.NewStreamEvent
+	)
+	for ev := range sink.events {
+		if ev.StreamID != "agy-child-secret" {
+			t.Fatalf("unexpected stream ID: %+v", ev)
+		}
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into child event %s: %s", ev.Kind, ev.PayloadJSON)
+		}
+		if turnID == "" {
+			turnID = ev.TurnID
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindTurn:
+			var p domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Status == domain.TurnStatusCompleted {
+				turnCompleted = true
+			}
+		case domain.StreamEventKindToolCall:
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			switch p.ToolCallID {
+			case "sec-in":
+				t.Fatalf("marked input tool call leaked: %+v", p)
+			case "vis-then-sec":
+				if ev.SecretToolCallID != "" {
+					if secretMark != nil {
+						t.Fatalf("duplicate secret mark: %+v", ev)
+					}
+					evCopy := ev
+					secretMark = &evCopy
+					if p.Name != "tool" || p.Category != domain.ToolCallCategoryOther ||
+						p.Status != domain.ToolCallStatusCompleted || p.RawArguments != "" || p.Output != "" {
+						t.Fatalf("secret mark payload not redacted: %+v", p)
+					}
+				}
+			case "normal-1":
+				if p.Status == domain.ToolCallStatusCompleted && p.Output == "normal output" {
+					sawNormalOutput = true
+				}
+			}
+		}
+	}
+	if !turnCompleted || !sawNormalOutput {
+		t.Fatalf("child turn/normal tool broken: completed=%v normalOutput=%v", turnCompleted, sawNormalOutput)
+	}
+	if secretMark == nil || secretMark.StreamID != "agy-child-secret" ||
+		secretMark.TurnID == "" || secretMark.TurnID != turnID || secretMark.SecretToolCallID != "vis-then-sec" {
+		t.Fatalf("unexpected secret mark event: %+v (turnID=%q)", secretMark, turnID)
+	}
+}
+
+func TestStopTurnSecretPermissionEmitsExactMark(t *testing.T) {
+	const sentinel = "SYNTHETIC_STOP_SECRET_4F2E1D"
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{SessionID: "sess-stop-secret", LaunchAttemptID: 1}, sink)
+	send(t, session, t.Context(), "stop-secret-turn", "secret-perm-after-cancel")
+
+	// Wait until the unmarked tool_call is recorded in the active turn before StopTurn.
+	openEv := receive(t, sink.events)
+	if openEv.StreamID != "root" || openEv.TurnID != "stop-secret-turn" ||
+		openEv.Kind != domain.StreamEventKindToolCall || !strings.Contains(string(openEv.PayloadJSON), sentinel) {
+		t.Fatalf("unexpected initial tool_call event: %+v (%s)", openEv, openEv.PayloadJSON)
+	}
+
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	end, events := terminal(t, sink, "stop-secret-turn")
+	if end.Status != domain.TurnStatusInterrupted {
+		t.Fatalf("unexpected terminal after StopTurn: %+v", end)
+	}
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("secret permission during stopping unexpectedly opened %d dialog(s)", len(sink.dialogs))
+	}
+
+	frames := wantMethods(t, log, "initialize", "session/new", "session/prompt", "session/cancel", "")
+	if string(frames[4].ID) != `"stop-secret-perm"` || string(frames[4].Result) != `{"outcome":{"outcome":"cancelled"}}` {
+		t.Fatalf("unexpected native refusal for stop-secret-perm: %+v", frames[4])
+	}
+
+	var sawExactMark bool
+	for _, ev := range events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into post-stop event %s: %s", ev.Kind, ev.PayloadJSON)
+		}
+		if ev.StreamID == "root" && ev.TurnID == "stop-secret-turn" && ev.SecretToolCallID == "tc-stop-secret" {
+			sawExactMark = true
+		}
+	}
+	if !sawExactMark {
+		t.Fatalf("missing exact secret mark for (root, stop-secret-turn, tc-stop-secret) after StopTurn; got %d post-stop events", len(events))
+	}
+}
+
+func TestClosedSessionSecretServerRequestsEmitExactMarks(t *testing.T) {
+	const sentinel = "SYNTHETIC_CLOSED_SECRET_8A9B0C"
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-closed", LaunchAttemptID: 3}, sink, "")
+	s.tr.Store(&transport.JsonRpcStdioTransport{})
+	close(s.ready)
+	s.nativeID = "native-1"
+	s.closed = true
+	s.turn = &activeTurn{
+		id:       "turn-closing",
+		stopping: true,
+		tools:    make(map[string]toolSnapshot),
+	}
+
+	// 1. Permission with secret marker and unknown options shape while closed emits exact mark.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"p-closed-secret"`,
+		RawID:  json.RawMessage(`"p-closed-secret"`),
+		Method: permissionMethod,
+		Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-closed","rawInput":{"isSecret":true,"secret":"` + sentinel + `"}},"options":"unexpected-shape"}`),
+	})
+	// 2. Foreign and blank native sessionId on permission must not mark the current turn.
+	for _, rawParams := range []string{
+		`{"sessionId":"foreign-session","toolCall":{"toolCallId":"tc-foreign","rawInput":{"isSecret":true}},"options":[]}`,
+		`{"sessionId":"  ","toolCall":{"toolCallId":"tc-blank","rawInput":{"isSecret":true}},"options":[]}`,
+	} {
+		s.handleServerRequest(transport.IncomingRequest{
+			IDKey:  `"p-ignored"`,
+			RawID:  json.RawMessage(`"p-ignored"`),
+			Method: permissionMethod,
+			Params: json.RawMessage(rawParams),
+		})
+	}
+	// 3. Elicitation with omitted sessionId and unknown shape emits safe refused event without fake SecretToolCallID.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"e-closed-secret"`,
+		RawID:  json.RawMessage(`"e-closed-secret"`),
+		Method: elicitationMethod,
+		Params: json.RawMessage(`{"mode":"unknown","big":1e400,"is_secret":true,"secret":"` + sentinel + `"}`),
+	})
+	// 4. Elicitation with foreign sessionId emits nothing for the current turn.
+	s.handleServerRequest(transport.IncomingRequest{
+		IDKey:  `"e-foreign"`,
+		RawID:  json.RawMessage(`"e-foreign"`),
+		Method: elicitationMethod,
+		Params: json.RawMessage(`{"sessionId":"foreign-session","isSecret":true}`),
+	})
+
+	if len(sink.dialogs) != 0 {
+		t.Fatalf("closed session opened %d interactive dialog(s)", len(sink.dialogs))
+	}
+	if !s.turn.tools["tc-closed"].secret || s.turn.tools["tc-foreign"].secret || s.turn.tools["tc-blank"].secret {
+		t.Fatalf("unexpected secret tool state: %+v", s.turn.tools)
+	}
+	close(sink.events)
+	var events []domain.NewStreamEvent
+	for ev := range sink.events {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("secret sentinel leaked into event: %s", ev.PayloadJSON)
+		}
+		events = append(events, ev)
+	}
+	if len(events) != 2 {
+		t.Fatalf("emitted %d events, want 2 (matching permission + matching elicitation): %+v", len(events), events)
+	}
+	if events[0].TurnID != "turn-closing" || events[0].SecretToolCallID != "tc-closed" {
+		t.Fatalf("unexpected permission secret event: %+v", events[0])
+	}
+	if events[1].TurnID != "turn-closing" || events[1].SecretToolCallID != "" || !strings.Contains(string(events[1].PayloadJSON), `"isSecret":true`) {
+		t.Fatalf("unexpected elicitation secret event: %+v (%s)", events[1], events[1].PayloadJSON)
 	}
 }

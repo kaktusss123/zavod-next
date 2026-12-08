@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -14,7 +15,7 @@ import (
 
 func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.StreamEvent, error) {
 	var event *domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, st.SessionID); err != nil {
 			return mapSQLiteErr(err, "upsert stream session lookup")
 		}
@@ -41,13 +42,26 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		if parentID != "" {
 			parentID = resolveStreamID(st.SessionID, parentID)
 		}
+		title := st.Title
+		if role == domain.StreamRoleSubagent && streamID != rootStreamID(st.SessionID) {
+			sanitized, err := s.sanitizeStreamForWriteTx(ctx, q, domain.Stream{
+				ID:        streamID,
+				SessionID: st.SessionID,
+				Role:      role,
+				Title:     title,
+			})
+			if err != nil {
+				return err
+			}
+			title = sanitized.Title
+		}
 		row, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:               streamID,
 			SessionID:        st.SessionID,
 			ParentStreamID:   parentID,
 			ParentToolCallID: st.ParentToolCallID,
 			Role:             string(role),
-			Title:            st.Title,
+			Title:            title,
 			Harness:          st.Harness,
 			ModelID:          st.ModelID,
 			Status:           string(status),
@@ -78,6 +92,10 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 
 func (s *Store) appendStreamLifecycleTx(ctx context.Context, q *db.Queries, row db.Stream, now time.Time) (domain.StreamEvent, error) {
 	stream, err := streamFromRow(row)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	stream, err = s.sanitizeStreamTx(ctx, q, stream)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}
@@ -163,7 +181,7 @@ func (s *Store) applySubagentTurnTx(ctx context.Context, q *db.Queries, event do
 		return nil, nil
 	}
 	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
+	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" {
 		return nil, nil
 	}
 	status := payload.Status.SubagentStreamStatus()
@@ -198,21 +216,81 @@ func (s *Store) AppendEvents(
 	}
 
 	out := make([]domain.StreamEvent, 0, len(events))
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	var (
+		sessionFound bool
+		absentInTx   secretToolCallKey
+		flushedKeys  []secretToolCallKey
+	)
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		out = out[:0]
+		sessionFound = false
+		absentInTx = secretToolCallKey{}
+		flushedKeys = flushedKeys[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
 		}
+		sessionFound = true
 
+		if slices.ContainsFunc(events, func(event domain.NewStreamEvent) bool {
+			return (event.Kind == domain.StreamEventKindToolCall || event.Kind == domain.StreamEventKindDialog) && !event.SecretMarkExistingOnly
+		}) {
+			if err := s.proveVolatileSecretAddressesTx(ctx, q, sessionID); err != nil {
+				return err
+			}
+		}
+
+		batchSecrets := collectBatchSecretKeys(sessionID, events)
 		now := s.now()
 		for _, ne := range events {
+			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
 			createdAt := ne.CreatedAt
 			if createdAt.IsZero() {
 				createdAt = now
 			}
-			ev, err := s.appendEventTx(ctx, q, sessionID, ne.StreamID, ne.TurnID, ne.Kind, ne.PayloadJSON, createdAt)
+			if len(ne.SecretUncertainTargets) > 0 {
+				ev, err := s.applyUncertainSecretMarkTx(ctx, tx, q, sessionID, ne, createdAt)
+				if err != nil {
+					return err
+				}
+				if ev != nil {
+					out = append(out, *ev)
+				}
+				continue
+			}
+			if ne.SecretMarkExistingOnly {
+				key := secretToolCallKey{
+					streamID:   resolvedStream,
+					turnID:     ne.TurnID,
+					toolCallID: ne.SecretToolCallID,
+				}
+				ev, err := s.applyExistingSecretMarkTx(ctx, q, sessionID, resolvedStream, ne, createdAt)
+				if errors.Is(err, domain.ErrNotFound) {
+					absentInTx = key
+				}
+				if err != nil {
+					return err
+				}
+				if ev != nil {
+					out = append(out, *ev)
+				}
+				continue
+			}
+			skip, err := prepareTurnEventForAppendTx(ctx, q, sessionID, resolvedStream, ne)
 			if err != nil {
 				return err
 			}
+			if skip {
+				continue
+			}
+			evTurnID, evPayload, secretID, newlyMarked, err := s.prepareEventForWriteTx(ctx, q, sessionID, resolvedStream, ne, batchSecrets)
+			if err != nil {
+				return err
+			}
+			ev, err := s.appendEventWithSecretMetaTx(ctx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID, -1)
+			if err != nil {
+				return err
+			}
+			ev.SecretMarkRecorded = newlyMarked
 			out = append(out, ev)
 			lifecycle, err := s.applySubagentTurnTx(ctx, q, ev)
 			if err != nil {
@@ -221,6 +299,29 @@ func (s *Store) AppendEvents(
 			if lifecycle != nil {
 				out = append(out, *lifecycle)
 			}
+			if isTerminalRootTurnEvent(sessionID, ev) {
+				flushed, flushedSeq, err := s.flushVolatileSecretsTx(ctx, q, sessionID, createdAt)
+				if err != nil {
+					return err
+				}
+				flushedKeys = append(flushedKeys, flushed...)
+				hasRunningSubagents, err := q.HasRunningSubagentStreams(ctx, sessionID)
+				if err != nil {
+					return fmt.Errorf("check running subagents at turn boundary: %w", err)
+				}
+				if hasRunningSubagents == 0 {
+					safeSeq := max(ev.Seq, flushedSeq)
+					if err := q.AdvanceRuntimeLeaseSafeThroughSeq(ctx, db.AdvanceRuntimeLeaseSafeThroughSeqParams{
+						SafeThroughSeq: safeSeq,
+						SessionID:      sessionID,
+					}); err != nil {
+						return mapSQLiteErr(err, "advance runtime lease safe_through_seq")
+					}
+				}
+			}
+		}
+		if len(out) == 0 {
+			return nil
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -229,8 +330,13 @@ func (s *Store) AppendEvents(
 		}), "touch session updated_at")
 	})
 	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) || sessionFound {
+			s.recordFailedSecretMarks(sessionID, events, absentInTx)
+		}
 		return nil, err
 	}
+	s.clearVolatileSecretToolCalls(sessionID, events)
+	s.clearVolatileSecretKeys(sessionID, flushedKeys)
 	return out, nil
 }
 
@@ -248,6 +354,11 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			return err
 		}
 
+		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
+		if err != nil {
+			return err
+		}
+
 		streamRows, err := q.ListStreamsBySession(ctx, sessionID)
 		if err != nil {
 			return fmt.Errorf("list streams: %w", err)
@@ -258,7 +369,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			if err != nil {
 				return err
 			}
-			streams = append(streams, st)
+			streams = append(streams, secrets.sanitizeStream(st))
 		}
 
 		eventRows, err := q.ListStreamEventsBySession(ctx, sessionID)
@@ -267,7 +378,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 		events := make([]domain.StreamEvent, 0, len(eventRows))
 		for _, r := range eventRows {
-			ev, err := streamEventFromRow(r)
+			ev, err := streamEventFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -293,7 +404,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 		dialogs := make([]domain.Dialog, 0, len(dialogRows))
 		for _, r := range dialogRows {
-			dlg, err := dialogFromRow(r)
+			dlg, err := dialogFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -351,9 +462,19 @@ func (s *Store) ReadEventsAfter(
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
 
+		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
+		if err != nil {
+			return err
+		}
+		if limit > 0 && secrets.requiresBaseline(afterSeq) {
+			// A secret mark may have retroactively redacted events at or before
+			// afterSeq, so bounded cursor replay must force an authoritative snapshot.
+			hasMore = true
+			return nil
+		}
+
 		var (
 			rows []db.StreamEvent
-			err  error
 		)
 		if limit > 0 {
 			rows, err = q.ListStreamEventsAfterLimit(ctx, db.ListStreamEventsAfterLimitParams{
@@ -378,7 +499,7 @@ func (s *Store) ReadEventsAfter(
 
 		events = make([]domain.StreamEvent, 0, len(rows))
 		for _, r := range rows {
-			ev, err := streamEventFromRow(r)
+			ev, err := streamEventFromRow(r, secrets)
 			if err != nil {
 				return err
 			}
@@ -413,18 +534,111 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 	}, nil
 }
 
-func streamEventFromRow(r db.StreamEvent) (domain.StreamEvent, error) {
+func isTerminalRootTurnEvent(sessionID string, ev domain.StreamEvent) bool {
+	if ev.Kind != domain.StreamEventKindTurn || ev.StreamID != rootStreamID(sessionID) {
+		return false
+	}
+	var payload domain.TurnEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+		return false
+	}
+	if payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" || payload.DeliveryState != "" {
+		return false
+	}
+	switch payload.Status {
+	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+func streamEventFromRow(r db.StreamEvent, secrets secretProjectionState) (domain.StreamEvent, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.StreamEvent{}, fmt.Errorf("parse stream_event created_at: %w", err)
+	}
+	kind := domain.StreamEventKind(r.Kind)
+	payload, err := redactStreamEventPayloadIfSecret(r.Seq, r.StreamID, r.TurnID, kind, json.RawMessage(r.PayloadJson), secrets)
+	if err != nil {
+		return domain.StreamEvent{}, err
 	}
 	return domain.StreamEvent{
 		Seq:         r.Seq,
 		SessionID:   r.SessionID,
 		StreamID:    r.StreamID,
 		TurnID:      r.TurnID,
-		Kind:        domain.StreamEventKind(r.Kind),
-		PayloadJSON: json.RawMessage(r.PayloadJson),
+		Kind:        kind,
+		PayloadJSON: payload,
 		CreatedAt:   createdAt,
 	}, nil
+}
+
+func redactStreamEventPayloadIfSecret(
+	seq int64,
+	streamID, turnID string,
+	kind domain.StreamEventKind,
+	raw json.RawMessage,
+	secrets secretProjectionState,
+) (json.RawMessage, error) {
+	switch kind {
+	case domain.StreamEventKindDialog:
+		seqUncertain := secrets.isSeqUncertain(seq)
+		if len(secrets.keys) == 0 && len(secrets.uncertainKeys) == 0 && len(secrets.uncertainDialogIDs) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
+			return raw, nil
+		}
+		var payload domain.DialogEventPayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return raw, nil
+		}
+		redaction := secrets.dialogRedaction(
+			seq, streamID, payload.Dialog.RequestID,
+			payload.Dialog.PayloadJSON, payload.Dialog.SchemaJSON, payload.Dialog.AnswerJSON,
+		)
+		if !redaction.isRedacted() {
+			return raw, nil
+		}
+		payload.Dialog = redactDialogWithReason(payload.Dialog, redaction)
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal redacted dialog event: %w", err)
+		}
+		return encoded, nil
+	case domain.StreamEventKindToolCall:
+		seqUncertain := secrets.isSeqUncertain(seq)
+		if len(secrets.keys) == 0 && len(secrets.uncertainKeys) == 0 && !seqUncertain && !domain.MayContainSecretMarkerBytes(raw) {
+			return raw, nil
+		}
+		var payload domain.ToolCallEventPayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return raw, nil
+		}
+		redaction := secrets.toolCallRedaction(seq, streamID, turnID, payload)
+		if !redaction.isRedacted() {
+			return raw, nil
+		}
+		return marshalRedactedToolCallPayload(payload, redaction)
+	case domain.StreamEventKindStream:
+		if len(secrets.secretChildStreams) == 0 {
+			return raw, nil
+		}
+		var payload domain.StreamLifecycleEventPayload
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return raw, nil
+		}
+		sanitized := secrets.sanitizeStream(payload.Stream)
+		if sanitized.Title == payload.Stream.Title {
+			return raw, nil
+		}
+		payload.Stream = sanitized
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal redacted stream lifecycle event: %w", err)
+		}
+		return encoded, nil
+	case domain.StreamEventKindSession:
+		return stripInternalSessionSecretMeta(raw), nil
+	default:
+		return raw, nil
+	}
 }

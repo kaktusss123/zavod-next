@@ -14,6 +14,7 @@ type Store interface {
 	// Sessions, snapshots, and runtime transitions
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
 	LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, commandID string) (string, error)
 	GetSession(ctx context.Context, sessionID string) (Session, error)
 	GetShellSession(ctx context.Context, nodeID, sessionID string) (SessionSummary, error)
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
@@ -32,8 +33,10 @@ type Store interface {
 
 	// Two-phase delivery and idempotency receipts
 	LookupInputReplay(ctx context.Context, cmd SubmitInputCmd, bodyHash string) (*SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	BeginDirectInput(ctx context.Context, req BeginDirectInputReq) (DirectInputLease, error) // 1 tx: receipt lookup/insert + attempt(dispatching) + event
-	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) (StreamEvent, error)
+	// FinishDelivery updates delivery state and returns all committed events in seq order.
+	FinishDelivery(ctx context.Context, attemptID string, state DeliveryState, errCode string) ([]StreamEvent, error)
 	MarkInflightUncertain(ctx context.Context) (int64, error)
 	// CanReplaceMissingNativeSession requires affirmative evidence of empty delivery history.
 	CanReplaceMissingNativeSession(ctx context.Context, sessionID, preWriteAttemptID string) (bool, error)
@@ -42,14 +45,17 @@ type Store interface {
 	EnqueueMessage(ctx context.Context, cmd EnqueueCmd) (QueuedMessage, *CommandReceipt, *StreamEvent, error)
 	GetQueuedMessage(ctx context.Context, sessionID, msgID string) (QueuedMessage, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, StreamEvent, error)
+	UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, StreamEvent, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) (StreamEvent, error)
+	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) (StreamEvent, error)
 	SetQueuePaused(ctx context.Context, sessionID string, paused bool) (StreamEvent, error)
+	ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) (StreamEvent, error)
 	ClaimNextQueuedForDispatch(ctx context.Context, sessionID string) (*QueuedDispatchLease, error) // 1 tx: check !paused + lock(id,version,text) + attempt(dispatching)
 
 	// Dialogs (1 tx: replay receipt OR insert receipt + attempt + pending -> answering)
 	OpenDialog(ctx context.Context, d Dialog) (StreamEvent, error)
 	BeginDialogAnswer(ctx context.Context, req BeginDialogAnswerReq) (DialogAnswerLease, error)
-	FinishDialogAnswer(ctx context.Context, requestID, attemptID string, state DialogState, errCode string) (StreamEvent, error)
+	FinishDialogAnswer(ctx context.Context, lease DialogAnswerLease, state DialogState, errCode string) (StreamEvent, error)
 	// CancelDialog resolves a pending dialog and returns a zero event if its state already changed.
 	CancelDialog(ctx context.Context, requestID string) (StreamEvent, error)
 
@@ -65,6 +71,7 @@ type Store interface {
 	AttachProject(ctx context.Context, sessionID string, p ProjectRef, preparingLaunch bool) (ProjectRef, StreamEvent, error)
 	DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (StreamEvent, error)
 	ListProjects(ctx context.Context, sessionID string) ([]ProjectRef, error)
+	ListProjectPaths(ctx context.Context) ([]string, error)
 }
 
 // AuthPeerStore is the persistence port for peer pairing and operator auth sessions.
@@ -78,6 +85,8 @@ type AuthPeerStore interface {
 	RevokePeer(ctx context.Context, peerID string) error
 
 	CreateAuthSession(ctx context.Context, label, tokenHash string) (AuthSession, error)
+	CreateAuthLink(ctx context.Context, label, pendingHash string, ttl time.Duration) (AuthSession, error)
+	RedeemAuthLink(ctx context.Context, sessionID, pendingHash, newTokenHash string) (*AuthSession, error)
 	TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
 	RevokeAuthSession(ctx context.Context, sessionID string) error
 }
@@ -101,17 +110,31 @@ type SessionSubscription interface {
 	Close()
 }
 
+// SessionDeliveryGuard exposes a channel closed synchronously when queued or
+// in-memory projection data for a subscription must no longer start
+// transmission. Control frames such as resync_required remain independent.
+type SessionDeliveryGuard interface {
+	Invalidated() <-chan struct{}
+}
+
 // EngineService is the primary application port implemented by internal/engine and called by internal/transport.
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)
 	NodeActivity(ctx context.Context) (NodeActivity, error)
+	ListProjectPaths(ctx context.Context) ([]string, error)
 	CreateSession(ctx context.Context, cmd CreateSessionCmd) (CreateSessionResult, error)
+	LookupCreateReceipt(ctx context.Context, commandID string) (string, error)
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	SubmitInput(ctx context.Context, cmd SubmitInputCmd) (SubmitInputResult, error)
+	SteerSession(ctx context.Context, cmd SteerSessionCmd) (SubmitInputResult, error)
+	LookupInputReceipt(ctx context.Context, sessionID, commandID string) (InputReceipt, error)
 	UpdateQueuedMessage(ctx context.Context, sessionID, msgID, text string) (QueuedMessage, error)
+	UpdateQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64, text string) (QueuedMessage, error)
 	DeleteQueuedMessage(ctx context.Context, sessionID, msgID string) error
+	DeleteQueuedMessageVersion(ctx context.Context, sessionID, msgID string, expectedVersion int64) error
 	ResumeQueue(ctx context.Context, sessionID string) error
+	ResumeQueueGuarded(ctx context.Context, cmd ResumeQueueGuardedCmd) error
 	StopSession(ctx context.Context, sessionID string) error
 	RestartSession(ctx context.Context, sessionID string) error
 	RespondDialog(ctx context.Context, cmd RespondDialogCmd) (RespondDialogResult, error)
@@ -121,6 +144,8 @@ type EngineService interface {
 	LocalDiff(ctx context.Context, sessionID string, opts DiffOpts) (WorkspaceDiff, error)
 	ReadFile(ctx context.Context, sessionID, reqPath string) (FileContent, error)
 	SaveUpload(ctx context.Context, sessionID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	PutUpload(ctx context.Context, sessionID, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	GetUpload(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, error)
 
 	SubscribeShell(ctx context.Context) (ShellSubscription, error)
 	SubscribeSession(ctx context.Context, sessionID string, afterEpoch string, afterSeq int64) (SessionSubscription, error)
@@ -139,6 +164,9 @@ type DeliveryGuard struct {
 	// OnWriteStart runs under the same authorization when the first bytes
 	// are accepted by stdin. An attempt that writes no bytes does not start the frame.
 	OnWriteStart func()
+	// OnWriteComplete runs under the same authorization when the final bytes
+	// of the frame are accepted by stdin.
+	OnWriteComplete func()
 }
 
 // DriverEventSink receives canonical runtime events emitted by a DriverSession.
@@ -181,10 +209,18 @@ type WorkspaceInspector interface {
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
 	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	PutUpload(ctx context.Context, sessionDir, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
+	GetUpload(ctx context.Context, sessionDir, attachmentID string) (AttachmentRef, error)
 	// ResolveUpload verifies private upload metadata and file identity. It calls
 	// prepare with the authoritative reference before reading the blob. A nil
 	// prepare or a true result returns a caller-owned copy of the verified bytes.
 	// Missing or invalid private records return ErrForbidden. I/O failures
 	// retain their underlying cause.
 	ResolveUpload(ctx context.Context, sessionDir, attachmentID string, prepare func(AttachmentRef) (bool, error)) (AttachmentRef, []byte, error)
+	// VerifyPublicUpload checks that a registered non-image upload still has a
+	// safe regular public copy inside <sessionDir>/uploads/ matching the private
+	// blob bytes. Images are delivered from private bytes and pass without
+	// inspecting the public copy. A passing check does not guarantee immutability
+	// after it returns, because the path can still change before an executor reads it.
+	VerifyPublicUpload(ctx context.Context, sessionDir, attachmentID string) error
 }

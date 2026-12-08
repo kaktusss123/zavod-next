@@ -14,6 +14,30 @@ const canReplaceMissingNativeSession = `-- name: CanReplaceMissingNativeSession 
 WITH args AS (
     SELECT CAST(?1 AS TEXT) AS session_id,
            CAST(?2 AS TEXT) AS pre_write_attempt_id
+),
+allowed_pre_write AS (
+    SELECT a.attempt_id
+    FROM delivery_attempts a
+    JOIN args ON a.session_id = args.session_id AND a.attempt_id = args.pre_write_attempt_id
+    WHERE a.state = 'dispatching'
+      AND (
+          (
+              a.source_kind = 'queue'
+              AND NOT EXISTS (
+                  SELECT 1 FROM command_intake c
+                  WHERE c.attempt_id = a.attempt_id
+                    AND c.write_possible <> 0
+              )
+          )
+          OR (
+              a.source_kind = 'input'
+              AND EXISTS (
+                  SELECT 1 FROM command_intake c
+                  WHERE c.attempt_id = a.attempt_id
+                    AND c.write_possible = 0
+              )
+          )
+      )
 )
 SELECT
     EXISTS (
@@ -22,10 +46,10 @@ SELECT
         WHERE s.id = args.session_id
     )
     AND NOT EXISTS (
-        SELECT 1 FROM delivery_attempts
-        WHERE delivery_attempts.session_id = args.session_id
-          AND state <> 'not_sent'
-          AND NOT (attempt_id = args.pre_write_attempt_id AND source_kind = 'queue' AND state = 'dispatching')
+        SELECT 1 FROM delivery_attempts a
+        WHERE a.session_id = args.session_id
+          AND a.state <> 'not_sent'
+          AND a.attempt_id NOT IN (SELECT attempt_id FROM allowed_pre_write)
     )
     AND NOT EXISTS (
         SELECT 1 FROM stream_events e
@@ -35,7 +59,10 @@ SELECT
               SELECT 1 FROM delivery_attempts a
               WHERE a.session_id = e.session_id
                 AND a.attempt_id = json_extract(e.payload_json, '$.deliveryAttemptId')
-                AND (a.state = 'not_sent' OR a.attempt_id = args.pre_write_attempt_id)
+                AND (
+                    a.state = 'not_sent'
+                    OR a.attempt_id IN (SELECT attempt_id FROM allowed_pre_write)
+                )
           )
     ) AS can_replace
 FROM args
@@ -102,6 +129,31 @@ func (q *Queries) GetDeliveryAttempt(ctx context.Context, attemptID string) (Del
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const hasQueuedAmbiguousAttempt = `-- name: HasQueuedAmbiguousAttempt :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM delivery_attempts
+        WHERE session_id = ?
+          AND source_kind = 'queue'
+          AND source_id = ?
+          AND state IN ('dispatching', 'uncertain')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_ambiguous
+`
+
+type HasQueuedAmbiguousAttemptParams struct {
+	SessionID string
+	SourceID  string
+}
+
+func (q *Queries) HasQueuedAmbiguousAttempt(ctx context.Context, arg HasQueuedAmbiguousAttemptParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasQueuedAmbiguousAttempt, arg.SessionID, arg.SourceID)
+	var has_ambiguous int64
+	err := row.Scan(&has_ambiguous)
+	return has_ambiguous, err
 }
 
 const insertCommandReceipt = `-- name: InsertCommandReceipt :exec
@@ -175,10 +227,23 @@ func (q *Queries) InsertDeliveryAttempt(ctx context.Context, arg InsertDeliveryA
 const markDispatchingAttemptsUncertain = `-- name: MarkDispatchingAttemptsUncertain :many
 UPDATE delivery_attempts
 SET
-    state = 'uncertain',
-    error_code = CASE WHEN error_code = '' THEN 'process_restarted' ELSE error_code END,
+    state = CASE WHEN EXISTS (
+        SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
+    ) THEN 'not_sent' ELSE 'uncertain' END,
+    error_code = CASE
+        WHEN error_code <> '' THEN error_code
+        WHEN EXISTS (
+            SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
+        ) THEN 'target_restarted_before_write'
+        ELSE 'process_restarted'
+    END,
     finished_at = ?
 WHERE state = 'dispatching'
+  AND NOT EXISTS (
+    SELECT 1 FROM command_intake AS c
+    WHERE c.attempt_id = delivery_attempts.attempt_id
+      AND c.operation = 'submit_input' AND c.write_possible = 0
+  )
 RETURNING attempt_id, session_id, source_kind, source_id, source_version, state, error_code, created_at, finished_at
 `
 

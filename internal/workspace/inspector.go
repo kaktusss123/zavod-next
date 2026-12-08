@@ -52,15 +52,6 @@ func WithMaxUploadBytes(limit int64) Option {
 	}
 }
 
-// WithMaxFileReadBytes overrides the maximum file read size in bytes.
-func WithMaxFileReadBytes(limit int64) Option {
-	return func(i *Inspector) {
-		if limit > 0 {
-			i.maxFileReadBytes = limit
-		}
-	}
-}
-
 // WithMaxDiffBytes overrides the git output and response diff byte budget.
 func WithMaxDiffBytes(limit int) Option {
 	return func(i *Inspector) {
@@ -75,15 +66,6 @@ func WithMaxFilePatchBytes(limit int) Option {
 	return func(i *Inspector) {
 		if limit > 0 {
 			i.maxFilePatchBytes = limit
-		}
-	}
-}
-
-// WithGitTimeout overrides the per-command timeout for read-only git invocations.
-func WithGitTimeout(timeout time.Duration) Option {
-	return func(i *Inspector) {
-		if timeout > 0 {
-			i.gitTimeout = timeout
 		}
 	}
 }
@@ -110,6 +92,7 @@ func WithClock(clock func() time.Time) Option {
 // and strictly read-only git inspection.
 type Inspector struct {
 	dataDir           string
+	secretFilesDir    string
 	maxUploadBytes    int64
 	maxFileReadBytes  int64
 	maxDiffBytes      int

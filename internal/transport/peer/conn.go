@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 type rpcResult struct {
@@ -81,8 +82,8 @@ func (pc *peerConn) attachResponder(engine domain.EngineService, binaryFrames, h
 	pc.responder = newLocalResponder(
 		pc.ctx,
 		engine,
-		func(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
-			_, err := pc.writeFrame(ctx, messageType, raw)
+		func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
+			_, err := pc.writeFrameGated(ctx, gate, messageType, raw)
 			return err
 		},
 		func() {
@@ -137,6 +138,18 @@ func (pc *peerConn) nodeInfoSnapshot() domain.NodeInfo {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	return pc.info
+}
+
+func (pc *peerConn) supportsFirstSendRecovery() bool {
+	return pc.nodeInfoSnapshot().SupportsFirstSendRecovery
+}
+
+func (pc *peerConn) supportsGuardedDelivery() bool {
+	return pc.nodeInfoSnapshot().SupportsGuardedDelivery
+}
+
+func (pc *peerConn) supportsGuardedResume() bool {
+	return pc.nodeInfoSnapshot().SupportsGuardedResume
 }
 
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
@@ -196,10 +209,14 @@ func (pc *peerConn) writeChecked(ctx context.Context, env Envelope) (sent bool, 
 }
 
 func (pc *peerConn) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) (bool, error) {
+	return pc.writeFrameGated(ctx, nil, messageType, raw)
+}
+
+func (pc *peerConn) writeFrameGated(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) (bool, error) {
 	pc.writeMu.Lock()
 	defer pc.writeMu.Unlock()
 
-	return pc.writeRawLocked(ctx, messageType, raw)
+	return pc.writeRawLocked(ctx, gate, messageType, raw)
 }
 
 func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error {
@@ -207,11 +224,11 @@ func (pc *peerConn) writeEnvelopeLocked(ctx context.Context, env Envelope) error
 	if err != nil {
 		return err
 	}
-	_, err = pc.writeRawLocked(ctx, websocket.MessageText, raw)
+	_, err = pc.writeRawLocked(ctx, nil, websocket.MessageText, raw)
 	return err
 }
 
-func (pc *peerConn) writeRawLocked(ctx context.Context, messageType websocket.MessageType, raw []byte) (sent bool, err error) {
+func (pc *peerConn) writeRawLocked(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) (sent bool, err error) {
 	if len(raw) > defaultTunnelReadLimit {
 		return false, domain.ErrPayloadTooLarge
 	}
@@ -220,6 +237,9 @@ func (pc *peerConn) writeRawLocked(ctx context.Context, messageType websocket.Me
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
+	}
+	if history.IsInvalidated(gate) {
+		return false, errDeliveryInvalidated
 	}
 
 	writeCtx, cancel := context.WithTimeout(pc.ctx, pc.hub.writeTimeout)
@@ -269,9 +289,15 @@ func (pc *peerConn) pingLoop() {
 
 func (pc *peerConn) readLoop() error {
 	for {
+		if pc.isClosed() {
+			return domain.ErrNodeOffline
+		}
 		messageType, raw, err := pc.conn.Read(pc.ctx)
 		if err != nil {
 			return err
+		}
+		if pc.isClosed() {
+			return domain.ErrNodeOffline
 		}
 		if messageType == websocket.MessageBinary {
 			if pc.binaryFrames {
@@ -291,11 +317,14 @@ func (pc *peerConn) readLoop() error {
 }
 
 func (pc *peerConn) handleBinaryMessage(raw []byte) {
+	if pc.isClosed() {
+		return
+	}
 	header, data, err := decodeBinaryFrame(raw)
 	if err != nil {
 		return
 	}
-	if header.Type == FrameRPCRequest && header.Method == MethodSaveUpload && header.Total == 0 && header.Offset == 0 {
+	if isBinaryUploadRPC(header) {
 		if pc.responder != nil {
 			pc.responder.handleBinaryRPC(pc.ctx, header.Envelope, data, &pc.responderWG)
 		}
@@ -360,6 +389,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellSnapshot:
 		var snap domain.ShellSnapshot
 		if err := json.Unmarshal(env.Payload, &snap); err != nil {
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell snapshot", true)
 			return
 		}
 		snap = normalizeShellSnapshot(pc.peerID, snap)
@@ -373,6 +403,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellDelta:
 		var delta domain.ShellDelta
 		if err := json.Unmarshal(env.Payload, &delta); err != nil {
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell delta", true)
 			return
 		}
 		delta = normalizeShellDelta(pc.peerID, delta)
@@ -408,13 +439,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 		sub := pc.sessionSubs[env.ID]
 		pc.mu.Unlock()
 		if sub != nil {
-			if !sub.deliverInit(domain.SessionSyncInit{
-				NodeID:       pc.peerID,
-				NodeEpoch:    p.NodeEpoch,
-				ResyncReason: p.Reason,
-			}, nil) {
-				sub.deliverResync(p.Reason)
-			}
+			sub.deliverResyncFrame(p.NodeEpoch, p.Reason)
 		}
 
 	case FrameSessionError:
@@ -536,7 +561,9 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 
 func (pc *peerConn) finishClose(code websocket.StatusCode, reason string) {
 	// Send the RFC 6455 Close frame before cancelling the reader's context.
-	_ = pc.conn.Close(code, reason)
+	if pc.conn != nil {
+		_ = pc.conn.Close(code, reason)
+	}
 	pc.cancel()
 }
 

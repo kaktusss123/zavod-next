@@ -117,7 +117,7 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		},
 	}
 	s.mu.Lock()
-	stopping := s.closed || (s.turn != nil && s.turn.stopping)
+	stopping := s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
 	if s.dialogs[id] != nil {
 		s.mu.Unlock()
 		return nil

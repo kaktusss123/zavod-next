@@ -15,9 +15,10 @@ type ctxKey struct{}
 
 // Principal describes how an HTTP request was authenticated.
 type Principal struct {
-	Mode      string // "loopback" | "trusted_lan" | "session"
-	SessionID string
-	Label     string
+	Mode            string // "loopback" | "trusted_lan" | "session"
+	SessionID       string
+	Label           string
+	CookieSessionID string
 }
 
 // PrincipalFromContext retrieves the authenticated Principal if present.
@@ -104,9 +105,10 @@ func (s *Service) authenticateRequest(w http.ResponseWriter, r *http.Request) (P
 		}
 		s.SetSessionCookie(w, r, cookie.Value)
 		return Principal{
-			Mode:      "session",
-			SessionID: sess.ID,
-			Label:     sess.Label,
+			Mode:            "session",
+			SessionID:       sess.ID,
+			Label:           sess.Label,
+			CookieSessionID: sess.ID,
 		}, true
 	}
 

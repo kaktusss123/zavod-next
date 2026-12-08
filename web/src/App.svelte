@@ -1,79 +1,632 @@
 <script lang="ts">
-  import { Layers, PanelLeftOpen, Plus } from "lucide-svelte";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
-  import QueuePanel from "./components/feed/QueuePanel.svelte";
-  import SessionHeader from "./components/feed/SessionHeader.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
+  import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
+  import type { OpenDiffFileRequest } from "./components/inspector/ChangesTab.svelte";
   import RightInspector, {
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
-  import CreateSessionModal from "./components/sidebar/CreateSessionModal.svelte";
+  import CommandPalette from "./components/search/CommandPalette.svelte";
+  import SessionSearchBar from "./components/search/SessionSearchBar.svelte";
+  import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
+  import ArchiveErrorBannerList from "./components/sidebar/ArchiveErrorBannerList.svelte";
   import PeersModal from "./components/sidebar/PeersModal.svelte";
+  import SettingsModal from "./components/sidebar/SettingsModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
+  import UndoToast from "./components/sidebar/UndoToast.svelte";
+  import CommandIntakeStatus from "./components/ui/CommandIntakeStatus.svelte";
+  import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
-  import { formatSessionHash, parseSessionHash } from "./lib/sessionRoute.js";
-  import { createAppStores } from "./stores/app.svelte.js";
+  import SidePanel from "./components/ui/SidePanel.svelte";
+  import {
+    hasActivePermissionSurface,
+    hasVisibleDialogSurface,
+  } from "./lib/dialogReconciliation.js";
+  import { buildFeedQueueView } from "./lib/feedQueueView.js";
+  import {
+    hasConfirmedNodeCatalog,
+    pickInitialDraftNodeId,
+  } from "./lib/firstSendTarget.js";
+  import {
+    hasExternalTextSelection,
+    isFocusableElement,
+    isUsableFocusTarget,
+    restoreFocusWithoutTooltip,
+  } from "./lib/focus.js";
+  import {
+    classifyMarkdownHref,
+    resolveMarkdownFileTarget,
+    type FileLinkCandidate,
+  } from "./lib/markdown.js";
+  import {
+    buildSearchPaletteResults,
+    type PaletteItem,
+    type SearchPaletteResult,
+  } from "./lib/searchPalette.js";
+  import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
+  import {
+    SessionNavigationController,
+    type NavFileSnapshot,
+    type NavStepSnapshot,
+    type NavigationReturnSummary,
+  } from "./lib/sessionNavigation.js";
+  import {
+    reconcileActiveSearchMatch,
+    searchSessionTurns,
+  } from "./lib/sessionSearch.js";
+  import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
+  import type { SettingsSectionId } from "./lib/settingsCatalog.js";
+  import { ShellFocusController } from "./lib/shellFocus.js";
+  import { resolveClarificationTarget } from "./lib/steerTarget.js";
+  import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
+  import { projectStreamTurns } from "./lib/xray.js";
+  import { createAppStores, type AppStores } from "./stores/app.svelte.js";
+  import {
+    buildProjectRootIdentity,
+    buildSessionRootIdentity,
+    isFileRootStillAuthorized,
+  } from "./stores/inspector.svelte.js";
+  import {
+    LayoutStore,
+    measureSystemScrollbarWidth,
+  } from "./stores/layout.svelte.js";
 
-  const app = createAppStores();
+  interface Props {
+    stores?: AppStores;
+    layout?: LayoutStore;
+    autoStart?: boolean;
+  }
 
-  let createModalOpen = $state(false);
+  let {
+    stores: externalStores,
+    layout: externalLayout,
+    autoStart = true,
+  }: Props = $props();
+
+  // Optional external stores/layout allow deterministic component testing.
+  // svelte-ignore state_referenced_locally
+  const ownsStores = !externalStores;
+  // svelte-ignore state_referenced_locally
+  const app = externalStores ?? createAppStores();
+  // svelte-ignore state_referenced_locally
+  const layout = externalLayout ?? new LayoutStore();
+
   let peersModalOpen = $state(false);
-  let sidebarOpen = $state(true);
-  let inspectorOpen = $state(true);
-  let inspectorExpanded = $state(false);
+  let settingsModalOpen = $state(false);
+  let settingsInitialSection = $state<SettingsSectionId>("delivery");
+  let settingsInitialField = $state<string | null>(null);
   let inspectorTab = $state<InspectorTab>("workspace");
-  let routeReady = $state(false);
 
-  function syncFromHash(): void {
-    const route = parseSessionHash(window.location.hash);
-    if (route) {
-      if (
-        route.nodeId !== app.session.activeNodeId ||
-        route.sessionId !== app.session.activeSessionId
-      ) {
-        app.session.open(route.nodeId, route.sessionId);
-      }
-    } else if (app.session.activeNodeId || app.session.activeSessionId) {
-      app.session.close();
+  let paletteOpen = $state(false);
+  let paletteQuery = $state("");
+  let paletteNodeFilter = $state<string>("all");
+  let paletteSelectedIndex = $state(0);
+  let paletteScrollTop = $state(0);
+  let paletteSelectQueryOnOpen = $state(false);
+  let recentSessionKeys = $state<string[]>([]);
+
+  let localSearchOpen = $state(false);
+  let localSearchQuery = $state("");
+  let localSearchIncludeTools = $state(false);
+  let localSearchActiveMatchKey = $state<string | null>(null);
+  let localSearchActiveMatchIndex = $state(0);
+  let localSearchJumpSeq = $state(0);
+  let navigationNotice = $state<string | null>(null);
+  let pendingFileRestore = $state<{
+    readonly restoreToken: number;
+    readonly file: NavFileSnapshot;
+  } | null>(null);
+
+  let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
+  let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
+    null,
+  );
+
+  const navigation = new SessionNavigationController(
+    app.session,
+    app.readingState,
+  );
+  let navReturn = $state<NavigationReturnSummary>(navigation.getReturnSummary());
+  let composerRegionEl = $state<HTMLDivElement | null>(null);
+  let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let composerGliding = $state(false);
+  let visualViewportHeight = $state<number | null>(null);
+  let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
+    null,
+  );
+  let lastReconciledSnapshot = { key: "", rev: 0 };
+  let leftOpenBtn = $state<HTMLButtonElement | null>(null);
+  let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
+  let leftCreateBtn = $state<HTMLButtonElement | null>(null);
+  let leftPeersBtn = $state<HTMLButtonElement | null>(null);
+  let leftSettingsBtn = $state<HTMLButtonElement | null>(null);
+  let rightOpenBtn = $state<HTMLButtonElement | null>(null);
+  let rightCloseBtn = $state<HTMLButtonElement | null>(null);
+
+  const hasOpenModal = () =>
+    peersModalOpen ||
+    settingsModalOpen ||
+    paletteOpen ||
+    app.inspector.viewer.open ||
+    app.archive.pendingConfirm !== null;
+
+  const shellFocus = new ShellFocusController({
+    layout,
+    archive: app.archive,
+    inspector: app.inspector,
+    hasOpenModal,
+    getLeftOpenBtn: () => leftOpenBtn,
+    getLeftCollapseBtn: () => leftCollapseBtn,
+    getLeftCreateBtn: () => leftCreateBtn,
+    getLeftPeersBtn: () => leftPeersBtn,
+    getLeftSettingsBtn: () => leftSettingsBtn,
+    getRightOpenBtn: () => rightOpenBtn,
+    getRightCloseBtn: () => rightCloseBtn,
+  });
+
+  $effect.pre(() => {
+    shellFocus.syncPinnedTransition(layout.isPinned);
+  });
+
+  $effect.pre(() => {
+    shellFocus.syncArchiveConfirmOpen();
+  });
+
+  function openPeersModal(
+    source: "sidebar" | "canvas",
+    triggerEl?: HTMLElement | null,
+  ): void {
+    shellFocus.rememberModalOpen(source, triggerEl, "peers");
+    peersModalOpen = true;
+    if (source === "sidebar") layout.closeOverlay();
+  }
+
+  function openSettingsModal(
+    triggerEl?: HTMLElement | null,
+    sectionId: SettingsSectionId = "delivery",
+    fieldId: string | null = null,
+    pushHistory = false,
+  ): void {
+    settingsInitialSection = sectionId;
+    settingsInitialField = fieldId;
+    if (triggerEl !== undefined) {
+      shellFocus.rememberModalOpen("sidebar", triggerEl, "settings");
+    }
+    if (pushHistory) {
+      navigation.pushViewStep({
+        kind: "settings",
+        settings: { sectionId, fieldId },
+      });
+    }
+    settingsModalOpen = true;
+    layout.closeOverlay();
+  }
+
+  function openCommandPalette(initialQuery?: string, selectQuery = false): void {
+    if (initialQuery !== undefined) {
+      paletteQuery = initialQuery;
+      paletteSelectedIndex = 0;
+    }
+    paletteSelectQueryOnOpen = selectQuery;
+    if (!paletteOpen) {
+      paletteNodeFilter = app.archive.selectedNodeFilter;
+      navigation.pushViewStep({
+        kind: "palette",
+        palette: {
+          query: paletteQuery,
+          nodeFilter: paletteNodeFilter,
+          selectedIndex: paletteSelectedIndex,
+          scrollTop: paletteScrollTop,
+        },
+      });
+      paletteOpen = true;
     }
   }
 
-  onMount(() => {
-    app.start();
-    const initialRoute = parseSessionHash(window.location.hash);
-    if (initialRoute) {
-      app.session.open(initialRoute.nodeId, initialRoute.sessionId);
+  function openLocalSearch(initialQuery?: string, includeTools?: boolean): void {
+    if (!hasActiveSession) return;
+    if (initialQuery !== undefined) {
+      localSearchQuery = initialQuery;
     }
-    routeReady = true;
-    window.addEventListener("hashchange", syncFromHash);
+    if (includeTools !== undefined) {
+      localSearchIncludeTools = includeTools;
+    }
+    localSearchOpen = true;
+    void tick().then(() => {
+      void sessionSearchRef?.focusInput(true);
+    });
+  }
+
+  function closeLocalSearch(): void {
+    localSearchOpen = false;
+    localSearchQuery = "";
+    localSearchActiveMatchKey = null;
+    localSearchActiveMatchIndex = 0;
+    void tick().then(() => {
+      if (!isUsableFocusTarget(document.activeElement) && isFocusableElement(composerTextareaEl)) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function handleGlobalKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229 || event.altKey) return;
+    const mod = event.metaKey || event.ctrlKey;
+    if (!mod) return;
+    const key = event.key.toLowerCase();
+
+    // Cmd/Ctrl+K opens global command/search palette even when sidebar is hidden.
+    if (key === "k" && !event.shiftKey) {
+      if (event.repeat) return;
+      event.preventDefault();
+      if (paletteOpen) {
+        paletteOpen = false;
+      } else {
+        openCommandPalette(undefined, true);
+      }
+      return;
+    }
+
+    // Cmd/Ctrl+Shift+F opens local search (never intercepts plain Cmd/Ctrl+F!).
+    if (key === "f" && event.shiftKey) {
+      if (event.repeat) return;
+      if (app.inspector.viewer.open) {
+        event.preventDefault();
+        void fileViewerRef?.openInFileSearch();
+      } else if (hasActiveSession) {
+        event.preventDefault();
+        openLocalSearch();
+      }
+    }
+  }
+
+  function togglePanel(side: "left" | "right"): void {
+    const openingOverlay =
+      layout.isOverlay &&
+      (side === "left" ? !layout.leftOpen : !layout.rightOpen);
+    if (openingOverlay) {
+      shellFocus.rememberOverlay(shellFocus.toggleRef(side, false));
+    }
+    if (side === "left") layout.toggleLeft();
+    else layout.toggleRight();
+    if (layout.isPinned) {
+      void shellFocus.focusToggle(
+        side,
+        side === "left" ? layout.leftOpen : layout.rightOpen,
+      );
+    }
+  }
+
+  function syncVisualViewportHeight(): void {
+    if (typeof window === "undefined") return;
+    const vv = window.visualViewport;
+    if (vv && Number.isFinite(vv.height) && vv.height > 0) {
+      visualViewportHeight = Math.round(vv.height);
+    } else if (window.innerHeight > 0) {
+      visualViewportHeight = Math.round(window.innerHeight);
+    }
+  }
+
+  function handleWindowResize(): void {
+    if (typeof window !== "undefined" && window.innerWidth > 0) {
+      layout.setViewportWidth(window.innerWidth);
+    }
+    syncVisualViewportHeight();
+    if (!externalLayout) {
+      layout.setScrollbarWidth(measureSystemScrollbarWidth());
+    }
+  }
+
+  function tryOpenRestoredFile(
+    file: NavFileSnapshot,
+    restoreToken: number,
+  ): void {
+    if (navigation.currentRestoreToken !== restoreToken) {
+      if (pendingFileRestore?.restoreToken === restoreToken) {
+        pendingFileRestore = null;
+      }
+      return;
+    }
+    if (
+      app.session.activeNodeId !== file.root.nodeId ||
+      app.session.activeSessionId !== file.root.sessionId
+    ) {
+      pendingFileRestore = null;
+      return;
+    }
+    if (app.session.subscriptionError !== null) {
+      pendingFileRestore = null;
+      app.inspector.closeFile({ clearFocusTarget: true });
+      if (app.session.subscriptionError === "not_found") {
+        navigation.invalidateRoot(file.root);
+      }
+      return;
+    }
+    if (
+      app.session.session === null ||
+      app.session.session.id !== file.root.sessionId ||
+      app.session.loading
+    ) {
+      if (pendingFileRestore?.restoreToken !== restoreToken) {
+        pendingFileRestore = { restoreToken, file };
+      }
+      return;
+    }
+    pendingFileRestore = null;
+    if (!isFileRootStillAuthorized(file.root, app.session, activeNodeEpoch)) {
+      app.inspector.closeFile({ clearFocusTarget: true });
+      navigation.invalidateRoot(file.root);
+      navigationNotice =
+        "Прежний корень файла был отвязан или изменился — файл больше недоступен.";
+      return;
+    }
+    void app.inspector.openFile(
+      file.root.nodeId,
+      file.root.sessionId,
+      file.fileKey,
+      file.requestedPath,
+      null,
+      file.filePath,
+      {
+        root: file.root,
+        targetLine: file.targetLine,
+        inFileQuery: file.inFileQuery,
+        inFileMatchIndex: file.inFileMatchIndex,
+        scrollTop: file.scrollTop,
+      },
+    );
+  }
+
+  onMount(() => {
+    if (autoStart) {
+      app.start();
+    }
+    if (!externalLayout) {
+      if (typeof window !== "undefined" && window.innerWidth > 0) {
+        layout.setViewportWidth(window.innerWidth);
+      }
+      layout.setScrollbarWidth(measureSystemScrollbarWidth());
+    }
+    syncVisualViewportHeight();
+    navigation.setCallbacks({
+      captureCurrent: (current) => {
+        const patch: Partial<NavStepSnapshot> = {};
+        if (localSearchOpen) {
+          Object.assign(patch, {
+            localSearch: {
+              open: true,
+              query: localSearchQuery,
+              includeTools: localSearchIncludeTools,
+              activeMatchKey: localSearchActiveMatchKey,
+              activeMatchIndex: localSearchActiveMatchIndex,
+            },
+          });
+        }
+        if (current.kind === "palette") {
+          Object.assign(patch, {
+            palette: {
+              query: paletteQuery,
+              nodeFilter: paletteNodeFilter,
+              selectedIndex: paletteSelectedIndex,
+              scrollTop: paletteScrollTop,
+            },
+          });
+        } else if (current.kind === "file" && app.inspector.viewer.open && app.inspector.viewer.root) {
+          Object.assign(patch, {
+            file: {
+              root: app.inspector.viewer.root,
+              fileKey: app.inspector.viewer.fileKey ?? app.inspector.viewer.requestedPath,
+              requestedPath: app.inspector.viewer.requestedPath,
+              filePath: app.inspector.viewer.filePath,
+              targetLine: app.inspector.viewer.targetLine,
+              scrollTop: app.inspector.viewer.scrollTop,
+              inFileQuery: app.inspector.viewer.inFileQuery,
+              inFileMatchIndex: app.inspector.viewer.inFileMatchIndex,
+            },
+          });
+        } else if (current.kind === "changes" && app.session.activeNodeId && app.session.activeSessionId) {
+          Object.assign(patch, {
+            changes: {
+              projectFilter: app.inspector.changes.getEffectiveProjectFilter(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              ),
+              pathFilter: app.inspector.changes.getPathFilter(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              ),
+              viewMode: app.inspector.changes.getViewMode(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              ),
+            },
+          });
+        }
+        return patch;
+      },
+      onRestoreStep: (step, { selectPaletteQuery, restoreToken }) => {
+        navigationNotice = null;
+        pendingFileRestore = null;
+        if (step.revokedReason) {
+          app.inspector.closeFile({ clearFocusTarget: true });
+          paletteOpen = false;
+          settingsModalOpen = false;
+          navigationNotice = step.revokedReason;
+          return;
+        }
+        if (step.localSearch) {
+          localSearchOpen = step.localSearch.open;
+          localSearchQuery = step.localSearch.query;
+          localSearchIncludeTools = step.localSearch.includeTools;
+          localSearchActiveMatchKey = step.localSearch.activeMatchKey;
+          localSearchActiveMatchIndex = step.localSearch.activeMatchIndex;
+          localSearchJumpSeq += 1;
+        } else if (step.kind === "session" || step.kind === "home") {
+          localSearchOpen = false;
+        }
+
+        if (step.kind === "palette" && step.palette) {
+          settingsModalOpen = false;
+          paletteQuery = step.palette.query;
+          paletteNodeFilter = step.palette.nodeFilter;
+          paletteSelectedIndex = step.palette.selectedIndex;
+          paletteScrollTop = step.palette.scrollTop;
+          paletteSelectQueryOnOpen = Boolean(selectPaletteQuery);
+          paletteOpen = true;
+          return;
+        }
+
+        paletteOpen = false;
+
+        if (step.kind === "settings" && step.settings) {
+          app.inspector.closeFile();
+          settingsInitialSection = step.settings.sectionId;
+          settingsInitialField = step.settings.fieldId;
+          settingsModalOpen = true;
+          return;
+        }
+
+        settingsModalOpen = false;
+
+        if (step.kind === "file" && step.file) {
+          tryOpenRestoredFile(step.file, restoreToken);
+          return;
+        }
+
+        app.inspector.closeFile();
+
+        if (step.kind === "changes") {
+          inspectorTab = "changes";
+          if (step.changes && step.nodeId && step.sessionId) {
+            app.inspector.changes.setProjectFilter(
+              step.nodeId,
+              step.sessionId,
+              step.changes.projectFilter,
+            );
+            app.inspector.changes.setPathFilter(
+              step.nodeId,
+              step.sessionId,
+              step.changes.pathFilter,
+            );
+            app.inspector.changes.setViewMode(
+              step.nodeId,
+              step.sessionId,
+              step.changes.viewMode,
+            );
+          }
+          layout.openRight();
+        }
+      },
+      onStateChange: (summary) => {
+        navReturn = summary;
+      },
+    });
+    const unmountNavigation = navigation.mount();
+    window.addEventListener("keydown", handleGlobalKeydown);
+    window.addEventListener("resize", handleWindowResize);
+    window.visualViewport?.addEventListener("resize", syncVisualViewportHeight);
     return () => {
-      window.removeEventListener("hashchange", syncFromHash);
+      unmountNavigation();
+      window.removeEventListener("keydown", handleGlobalKeydown);
+      window.removeEventListener("resize", handleWindowResize);
+      window.visualViewport?.removeEventListener("resize", syncVisualViewportHeight);
     };
   });
 
   onDestroy(() => {
-    app.destroy();
+    if (ownsStores) {
+      app.preferences.destroy();
+      app.destroy();
+    }
+  });
+
+  const isSessionRoute = $derived(
+    Boolean(app.session.activeNodeId && app.session.activeSessionId),
+  );
+
+  $effect(() => {
+    app.firstSend.setOnHomeView(!isSessionRoute);
+  });
+
+  const nodesLoaded = $derived(
+    hasConfirmedNodeCatalog(app.shell.nodeList, app.shell.localNodeId),
+  );
+
+  // Populate initial draft node only after the REST catalog confirms localNodeId,
+  // and keep capabilities synced without ever overwriting user selections or
+  // auto-switching an offline/missing node.
+  $effect(() => {
+    const nodes = app.shell.nodeList;
+    if (app.firstSend.attempt !== null) return;
+    const selectedNodeId = app.firstSend.draft.nodeId;
+    if (selectedNodeId === null) {
+      const initial = pickInitialDraftNodeId(nodes, app.shell.localNodeId);
+      if (initial) {
+        app.firstSend.setNodeId(initial);
+      }
+      return;
+    }
+    const node = app.shell.getNode(selectedNodeId);
+    if (node) {
+      app.firstSend.syncCapabilities(node.nodeId, node.capabilities);
+    }
   });
 
   $effect(() => {
-    if (!routeReady) return;
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.activeSessionId;
     const isNotFound = app.session.subscriptionError === "not_found";
-    if (nodeId && sessionId && !isNotFound) {
-      const nextHash = formatSessionHash(nodeId, sessionId);
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, "", nextHash);
+    if (isNotFound && nodeId && sessionId) {
+      navigation.clearSessions(nodeId, [sessionId]);
+    }
+    navigation.syncEffect(nodeId, sessionId, isNotFound);
+  });
+
+  // Complete a deferred file restore once the target session's snapshot & projects arrive.
+  $effect(() => {
+    const pending = pendingFileRestore;
+    if (!pending) return;
+    void app.session.activeNodeId;
+    void app.session.activeSessionId;
+    void app.session.session;
+    void app.session.loading;
+    void app.session.projects;
+    void app.session.subscriptionError;
+    void activeNodeEpoch;
+    untrack(() => {
+      tryOpenRestoredFile(pending.file, pending.restoreToken);
+    });
+  });
+
+  $effect(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    untrack(() => {
+      if (recentSessionKeys[0] === key) return;
+      recentSessionKeys = [
+        key,
+        ...recentSessionKeys.filter((k) => k !== key),
+      ].slice(0, 20);
+    });
+  });
+
+  // Reset local search when switching to a different session/openGeneration.
+  let lastSearchSessionKey = "";
+  $effect(() => {
+    const key = `${app.session.activeNodeId ?? ""}:${app.session.activeSessionId ?? ""}:${app.session.openGeneration}`;
+    if (key !== lastSearchSessionKey) {
+      lastSearchSessionKey = key;
+      if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {
+        localSearchOpen = false;
+        localSearchQuery = "";
+        localSearchActiveMatchKey = null;
+        localSearchActiveMatchIndex = 0;
       }
-    } else if (parseSessionHash(window.location.hash)) {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}`,
-      );
     }
   });
 
@@ -84,32 +637,86 @@
   );
 
   let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
+  let activeSessionCursor = $derived(
+    app.session.activeNodeId &&
+      app.session.activeSessionId &&
+      app.session.session?.id === app.session.activeSessionId &&
+      !app.session.loading
+      ? (app.session.getCursor(app.session.activeNodeId, app.session.activeSessionId) ?? null)
+      : null,
+  );
+  let activeNodeEpoch = $derived(
+    activeSessionCursor?.nodeEpoch ?? (isSessionRoute ? (activeNode?.nodeEpoch ?? null) : null),
+  );
   let subscriptionError = $derived(app.session.subscriptionError);
-  let activeNodeOnline = $derived(
-    activeNode?.state === "online" && subscriptionError !== "node_offline",
+  let activeNodeOffline = $derived(
+    activeNode?.state === "offline" || subscriptionError === "node_offline",
   );
-  let sessionWritable = $derived(
-    activeNodeOnline && !subscriptionError && !app.session.resyncing && app.ws.status === "connected",
+
+  $effect(() => {
+    app.inspector.syncActiveSession(
+      app.session.activeNodeId,
+      app.session.activeSessionId,
+      app.session.openGeneration,
+      app.session.session !== null,
+      {
+        nodeEpoch: activeNodeEpoch,
+        nodeOnline: !activeNodeOffline,
+        projects: app.session.projects,
+        onRootRevoked: (root) => {
+          navigation.invalidateRoot(root);
+          navigationNotice =
+            root.rootKind === "project" && root.projectName
+              ? `Проект «${root.projectName}» был отвязан или изменён — просмотр файла закрыт.`
+              : "Прежний корень файла больше недоступен — просмотр закрыт.";
+        },
+      },
+    );
+  });
+  let writeDisabledReason = $derived(
+    getSessionWriteDisabledReason({
+      nodeState: activeNode?.state,
+      wsStatus: app.ws.status,
+      resyncing: app.session.resyncing,
+      subscriptionError,
+    }),
   );
+  const activeFirstSendLocked = $derived(
+    Boolean(
+      isSessionRoute &&
+        app.firstSend.attempt &&
+        app.session.activeNodeId === app.firstSend.attempt.nodeId &&
+        app.session.activeSessionId === app.firstSend.attempt.sessionId,
+    ),
+  );
+  const effectiveSessionWriteDisabledReason = $derived(
+    writeDisabledReason ??
+      (activeFirstSendLocked
+        ? "Для этой сессии не завершена первая отправка. Вернитесь к черновику для сверки или продолжения."
+        : null),
+  );
+  let sessionWritable = $derived(writeDisabledReason === null);
 
   function subscriptionErrorMessage(): string | null {
     switch (subscriptionError) {
       case null:
         return null;
       case "node_offline":
-        return `Node ${activeNodeName} is offline. The session will open when the node reconnects.`;
+        return `Машина ${activeNodeName} сейчас недоступна. Сессия откроется после восстановления связи.`;
       case "not_found":
-        return `This session no longer exists on ${activeNodeName}.`;
+        return `Сессия больше не существует на машине ${activeNodeName}.`;
       case "connection_unavailable":
-        return "Waiting for the WebSocket to reconnect.";
+        return "Ждём восстановления связи с сервером.";
       default:
-        return `Could not load the session from ${activeNodeName} (${subscriptionError}).`;
+        return `Не удалось загрузить сессию с машины ${activeNodeName} (${subscriptionError}).`;
     }
   }
 
   let loadError = $derived(subscriptionErrorMessage());
   let canRetrySubscription = $derived(
-    loadError && subscriptionError !== "not_found" && subscriptionError !== "node_offline" &&
+    loadError &&
+      subscriptionError !== "not_found" &&
+      subscriptionError !== "node_offline" &&
       app.ws.status === "connected",
   );
 
@@ -122,195 +729,1204 @@
       : undefined,
   );
 
+  let hasActiveSession = $derived(
+    Boolean(app.session.activeNodeId && app.session.session),
+  );
+  const activeSessionSummary = $derived(
+    app.session.activeNodeId && app.session.activeSessionId
+      ? app.shell.getSessionSummary(
+          app.session.activeNodeId,
+          app.session.activeSessionId,
+        )
+      : undefined,
+  );
+  const sidebarSignals = $derived(
+    computeSidebarSignals(
+      app.shell.nodeList,
+      app.shell.sessionsByNode,
+      app.ws.status,
+      app.shell.nodeSummarySynced,
+    ),
+  );
+  const activeNodeSummarySynced = $derived(
+    app.session.activeNodeId
+      ? app.shell.isNodeSummarySynced(app.session.activeNodeId)
+      : false,
+  );
+  const archiveConfirmInvalidation = $derived(
+    app.archive.getPendingConfirmInvalidation(),
+  );
+  const rootTurns = $derived(
+    app.session.rootStream
+      ? projectStreamTurns(app.session.events, app.session.rootStream.id, {
+          ...(app.session.activeSessionId
+            ? { sessionId: app.session.activeSessionId }
+            : {}),
+        })
+      : [],
+  );
+  const lastKnownTurnLaunchSettings = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const rootStream = app.session.rootStream;
+    if (
+      !isSessionRoute ||
+      !nodeId ||
+      !sessionId ||
+      app.session.session?.id !== sessionId ||
+      rootStream?.role !== "root" ||
+      rootStream.sessionId !== sessionId ||
+      app.session.snapshotAddressKey !== sessionAddressKey(nodeId, sessionId)
+    ) {
+      return null;
+    }
+    return findLastTurnLaunchSettings(rootTurns);
+  });
+  const hasHistory = $derived(rootTurns.length > 0);
+  const hasPrimaryRestartAction = $derived(
+    Boolean(
+      isSessionRoute &&
+        app.session.activeNodeId &&
+        app.session.session &&
+        app.composer.getDraft(app.session.activeNodeId, app.session.session.id)
+          .restartRequired,
+    ),
+  );
+  const feedQueue = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const session = app.session.session;
+    return buildFeedQueueView({
+      isSessionRoute,
+      nodeId,
+      session,
+      cursor: activeSessionCursor,
+      capabilities: activeCapabilities,
+      streams: app.session.streams,
+      events: app.session.events,
+      queue: app.session.queue,
+      rootTurns,
+      queueStore: app.queue,
+      activeRootTurnId: app.session.activeRootTurnId,
+      stopPending: app.session.stopPending,
+      restarting: app.session.restarting,
+      restartUncertain: app.session.restartPhase === "uncertain",
+      resyncing: app.session.resyncing,
+      hasPrimaryRestartAction,
+      writeDisabledReason: effectiveSessionWriteDisabledReason,
+      sessionWritable,
+      isPhone: layout.isPhone,
+      onRestart: () => {
+        if (
+          nodeId &&
+          session &&
+          app.session.activeNodeId === nodeId &&
+          app.session.activeSessionId === session.id
+        ) {
+          void app.session.restart();
+        }
+      },
+      onResync: () => {
+        if (nodeId && session) {
+          app.session.resubscribeAddress(nodeId, session.id, true);
+        }
+      },
+    });
+  });
+  const hasQueueFeedContent = $derived(
+    Boolean(feedQueue && feedQueue.rows.length > 0),
+  );
+  const hasFeedContent = $derived(hasHistory || hasQueueFeedContent);
+
+  const hasAuthoritativeSnapshot = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId || app.session.session?.id !== sessionId) {
+      return false;
+    }
+    const key = sessionAddressKey(nodeId, sessionId);
+    return (
+      app.session.snapshotAddressKey === key &&
+      app.session.snapshotRevision > 0 &&
+      !app.session.loading &&
+      !app.session.resyncing &&
+      app.session.subscriptionError === null
+    );
+  });
+
+  $effect.pre(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const session = app.session.session;
+    if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const q = app.session.queue;
+    const dlgs = app.session.dialogs;
+    const evs = app.session.events;
+    const streamId = app.session.rootStream?.id ?? "";
+    const paused = Boolean(session.queuePaused);
+    const cursor = activeSessionCursor ?? undefined;
+    // Re-reconcile the active session when an in-flight resume settles.
+    const resumeBusy = app.queue.bySession[key]?.resume.busy ?? false;
+    const snapRev = app.session.snapshotRevision;
+    const hasSnapshotForAddress =
+      app.session.snapshotAddressKey === key && snapRev > 0;
+    const isFreshSnapshot =
+      hasSnapshotForAddress &&
+      (lastReconciledSnapshot.key !== key ||
+        lastReconciledSnapshot.rev !== snapRev);
+    const snapshotReady = hasAuthoritativeSnapshot;
+    if (isFreshSnapshot) {
+      lastReconciledSnapshot = { key, rev: snapRev };
+    }
+    void resumeBusy;
+    untrack(() => {
+      app.queue.reconcileWithSession(
+        nodeId,
+        sessionId,
+        q,
+        evs,
+        streamId,
+        paused,
+        isFreshSnapshot,
+        cursor,
+        snapshotReady,
+      );
+      app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
+      app.dialogs.reconcileWithSession(
+        nodeId,
+        sessionId,
+        dlgs,
+        evs,
+        isFreshSnapshot,
+        snapshotReady,
+      );
+    });
+  });
+
+  const dialogClarificationTarget = $derived(
+    resolveClarificationTarget({
+      session: app.session.session,
+      capabilities: activeCapabilities,
+      restarting: app.session.restarting,
+      activeRootTurnId: app.session.activeRootTurnId,
+    }),
+  );
+  const isJustSubmitted = $derived(
+    Boolean(
+      justSubmittedSession &&
+        app.session.activeNodeId === justSubmittedSession.nodeId &&
+        app.session.activeSessionId === justSubmittedSession.sessionId,
+    ),
+  );
+  const hasDialogSurface = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId) return false;
+    return hasVisibleDialogSurface({
+      dialogs: app.session.dialogs,
+      openDialogs: app.session.openDialogs,
+      hasVisibleOperations: app.dialogs.hasVisibleOperations(nodeId, sessionId),
+      getOperation: (requestId) =>
+        app.dialogs.getOperation(nodeId, sessionId, requestId),
+      isNoticeDismissed: (requestId) =>
+        app.dialogs.isNoticeDismissed(nodeId, sessionId, requestId),
+    });
+  });
+  const hasVisiblePermission = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return false;
+    return hasActivePermissionSurface(app.session.dialogs, (requestId) =>
+      app.dialogs.getOperation(nodeId, sessionId, requestId),
+    );
+  });
+  const composerAtBottom = $derived(
+    isSessionRoute &&
+      (hasFeedContent ||
+        isJustSubmitted ||
+        hasDialogSurface ||
+        app.session.session === null),
+  );
+
+  $effect(() => {
+    if (
+      justSubmittedSession &&
+      (!isSessionRoute ||
+        app.session.activeNodeId !== justSubmittedSession.nodeId ||
+        app.session.activeSessionId !== justSubmittedSession.sessionId ||
+        hasHistory)
+    ) {
+      justSubmittedSession = null;
+    }
+  });
+
   function handleSelectSession(nodeId: string, sessionId: string): void {
-    app.session.open(nodeId, sessionId);
+    navigation.selectSession(nodeId, sessionId);
+    if (layout.isOverlay && layout.overlayPanel === "left") {
+      layout.closeLeft();
+    }
+  }
+
+  function handleOpenHome(): void {
+    navigation.navigateToEmpty();
+    if (layout.isOverlay && layout.overlayPanel === "left") {
+      shellFocus.rememberOverlay(composerTextareaEl);
+      layout.closeLeft();
+    }
+    void tick().then(() => {
+      if (composerTextareaEl?.isConnected) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function shouldReturnFocusToComposer(): boolean {
+    if (hasOpenModal() || (layout.isOverlay && layout.overlayPanel !== null)) {
+      return false;
+    }
+    const active = document.activeElement;
+    if (isUsableFocusTarget(active) && !composerRegionEl?.contains(active)) {
+      return false;
+    }
+    return (
+      !hasExternalTextSelection(composerRegionEl) &&
+      isFocusableElement(composerTextareaEl)
+    );
+  }
+
+  function restorePermissionFocus(
+    nodeId: string,
+    sessionId: string,
+    generation: number,
+    gate: HTMLElement | null,
+  ): void {
+    if (
+      app.session.activeNodeId !== nodeId ||
+      app.session.activeSessionId !== sessionId ||
+      app.session.openGeneration !== generation ||
+      app.session.subscriptionError === "not_found" ||
+      hasOpenModal() ||
+      (layout.isOverlay && layout.overlayPanel !== null) ||
+      isUsableFocusTarget(document.activeElement)
+    ) {
+      return;
+    }
+    if (isFocusableElement(gate)) {
+      gate.scrollIntoView?.({ block: "nearest" });
+      restoreFocusWithoutTooltip(gate);
+    } else if (isFocusableElement(composerTextareaEl)) {
+      restoreFocusWithoutTooltip(composerTextareaEl);
+    }
+  }
+
+  function handleFirstSendCompleted(
+    target: { nodeId: string; sessionId: string },
+    shouldNavigate: boolean,
+  ): void {
+    if (!shouldNavigate || isSessionRoute) return;
+    const returnFocus = shouldReturnFocusToComposer();
+    justSubmittedSession = target;
+    handleSelectSession(target.nodeId, target.sessionId);
+    if (!returnFocus) return;
+    void tick().then(() => {
+      if (
+        app.session.activeNodeId === target.nodeId &&
+        app.session.activeSessionId === target.sessionId &&
+        app.session.subscriptionError !== "not_found" &&
+        shouldReturnFocusToComposer() &&
+        document.activeElement !== composerTextareaEl
+      ) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function openInspectorTab(tab: InspectorTab): void {
+    inspectorTab = tab;
+    if (layout.isOverlay) {
+      shellFocus.rememberOverlay(
+        isUsableFocusTarget(document.activeElement)
+          ? document.activeElement
+          : rightOpenBtn,
+      );
+    }
+    layout.openRight();
+    if (tab === "changes" && app.session.activeNodeId && app.session.activeSessionId) {
+      navigation.pushViewStep({
+        kind: "changes",
+        changes: {
+          projectFilter: app.inspector.changes.getEffectiveProjectFilter(
+            app.session.activeNodeId,
+            app.session.activeSessionId,
+          ),
+          pathFilter: app.inspector.changes.getPathFilter(
+            app.session.activeNodeId,
+            app.session.activeSessionId,
+          ),
+          viewMode: app.inspector.changes.getViewMode(
+            app.session.activeNodeId,
+            app.session.activeSessionId,
+          ),
+        },
+      });
+    }
   }
 
   function handleInspectSubagent(streamId: string): void {
     app.session.selectSubagent(streamId);
-    inspectorTab = "subagent";
-    inspectorOpen = true;
+    openInspectorTab("subagent");
   }
 
-  function handleOpenWorkspace(): void {
-    inspectorTab = "workspace";
-    inspectorOpen = true;
+  const localSearchMatches = $derived(
+    localSearchOpen && localSearchQuery
+      ? searchSessionTurns(rootTurns, localSearchQuery, {
+          includeTools: localSearchIncludeTools,
+        })
+      : [],
+  );
+
+  const reconciledLocalMatch = $derived(
+    reconcileActiveSearchMatch(
+      localSearchMatches,
+      localSearchActiveMatchKey,
+      localSearchActiveMatchIndex,
+    ),
+  );
+
+  $effect(() => {
+    const nextIdx = reconciledLocalMatch.index;
+    const nextKey = reconciledLocalMatch.match?.key ?? null;
+    if (nextIdx !== localSearchActiveMatchIndex) {
+      localSearchActiveMatchIndex = nextIdx;
+    }
+    if (nextKey !== localSearchActiveMatchKey) {
+      localSearchActiveMatchKey = nextKey;
+    }
+  });
+
+  function stepLocalSearchMatch(delta: number): void {
+    const total = localSearchMatches.length;
+    if (total === 0) return;
+    const current = Math.max(0, localSearchActiveMatchIndex);
+    const nextIdx = ((current + delta) % total + total) % total;
+    localSearchActiveMatchIndex = nextIdx;
+    localSearchActiveMatchKey = localSearchMatches[nextIdx]?.key ?? null;
+    localSearchJumpSeq += 1;
   }
+
+  const EMPTY_PALETTE_RESULT: SearchPaletteResult = Object.freeze({
+    items: [],
+    offlineNodes: [],
+    awaitingSyncNodes: [],
+    activeNodeFilterName: null,
+    scopeNotice: "",
+    isEmptyQuery: true,
+  });
+
+  const paletteResult = $derived.by<SearchPaletteResult>(() => {
+    if (!paletteOpen) return EMPTY_PALETTE_RESULT;
+    return buildSearchPaletteResults({
+      query: paletteQuery,
+      nodeFilter: paletteNodeFilter,
+      nodes: app.shell.nodeList,
+      sessionsByNode: app.shell.sessionsByNode,
+      wsConnected: app.ws.status === "connected",
+      nodeSummarySynced: app.shell.nodeSummarySynced,
+      recentSessionKeys,
+      activeSession:
+        hasActiveSession && app.session.activeNodeId && app.session.activeSessionId
+          ? {
+              nodeId: app.session.activeNodeId,
+              sessionId: app.session.activeSessionId,
+              rootStreamId: app.session.rootStream?.id ?? null,
+              rootTurns,
+              projects: app.session.projects,
+              diffFiles: app.inspector.changes.getActiveDiffFiles(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              ),
+            }
+          : null,
+    });
+  });
+
+  function handleOpenDiffFile(request: OpenDiffFileRequest): void {
+    navigationNotice = null;
+    navigation.pushViewStep({
+      kind: "file",
+      nodeId: request.nodeId,
+      sessionId: request.sessionId,
+      file: {
+        root: request.root,
+        fileKey: request.fileKey,
+        requestedPath: request.requestedPath,
+        filePath: request.filePath,
+        targetLine: request.targetLine,
+        scrollTop: 0,
+        inFileQuery: "",
+        inFileMatchIndex: 0,
+      },
+    });
+    void app.inspector.openFile(
+      request.nodeId,
+      request.sessionId,
+      request.fileKey,
+      request.requestedPath,
+      request.triggerEl,
+      request.filePath,
+      {
+        root: request.root,
+        targetLine: request.targetLine,
+      },
+    );
+  }
+
+  function openFileCandidate(
+    candidate: FileLinkCandidate,
+    triggerEl: HTMLElement | null = null,
+  ): void {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    const root =
+      candidate.rootKind === "project"
+        ? (() => {
+            const proj = app.session.projects.find(
+              (p) =>
+                p.name === candidate.projectName &&
+                (candidate.bindingId === null ||
+                  (p.bindingId ?? null) === candidate.bindingId),
+            );
+            return proj
+              ? buildProjectRootIdentity(nodeId, activeNodeEpoch, sessionId, proj)
+              : null;
+          })()
+        : buildSessionRootIdentity(
+            nodeId,
+            activeNodeEpoch,
+            sessionId,
+            app.session.session?.workspaceDir,
+          );
+    if (!root) {
+      navigationNotice = `Корень для файла ${candidate.relativePath} больше не подключён.`;
+      return;
+    }
+    const targetLine = candidate.line ? { line: candidate.line } : null;
+    handleOpenDiffFile({
+      nodeId,
+      sessionId,
+      fileKey: candidate.fullPath,
+      requestedPath: candidate.fullPath,
+      filePath: candidate.relativePath,
+      root,
+      targetLine,
+      triggerEl,
+    });
+  }
+
+  function handleOpenMarkdownFileLink(
+    href: string,
+    triggerEl: HTMLElement | null,
+  ): void {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    const classified = classifyMarkdownHref(href);
+    if (classified.kind !== "file") return;
+
+    const resolved = resolveMarkdownFileTarget(
+      classified,
+      app.session.projects,
+      app.session.session?.workspaceDir,
+    );
+    if (resolved.status === "resolved") {
+      openFileCandidate(resolved.candidate, triggerEl);
+      return;
+    }
+    if (resolved.status === "ambiguous") {
+      app.inspector.openAmbiguousFilePicker(
+        nodeId,
+        sessionId,
+        classified.path,
+        resolved.candidates,
+        triggerEl,
+      );
+      return;
+    }
+    if (resolved.status === "outside_roots") {
+      navigationNotice = `Путь ${resolved.path} находится за пределами разрешённых корней сессии.`;
+      return;
+    }
+    navigationNotice = resolved.reason;
+  }
+
+  function handleSelectPaletteItem(item: PaletteItem): void {
+    paletteOpen = false;
+    if (item.kind === "session") {
+      handleSelectSession(item.nodeId, item.sessionId);
+      return;
+    }
+    if (item.kind === "file") {
+      const proj = app.session.projects.find(
+        (p) =>
+          p.name === item.projectName &&
+          (item.bindingId === null || (p.bindingId ?? null) === item.bindingId),
+      );
+      if (!proj) {
+        navigationNotice = `Проект «${item.projectName}» больше не подключён.`;
+        return;
+      }
+      handleOpenDiffFile({
+        nodeId: item.nodeId,
+        sessionId: item.sessionId,
+        fileKey: item.fullPath,
+        requestedPath: item.fullPath,
+        filePath: item.relativePath,
+        root: buildProjectRootIdentity(
+          item.nodeId,
+          activeNodeEpoch,
+          item.sessionId,
+          proj,
+        ),
+        targetLine: null,
+        triggerEl: null,
+      });
+      return;
+    }
+    openSettingsModal(undefined, item.sectionId, item.fieldId, true);
+  }
+
+  function handleJumpToPhrase(
+    item: Extract<PaletteItem, { kind: "session" }>,
+  ): void {
+    if (!item.phraseJump) {
+      handleSelectPaletteItem(item);
+      return;
+    }
+    paletteOpen = false;
+    app.inspector.closeFile();
+    if (
+      app.session.activeNodeId !== item.nodeId ||
+      app.session.activeSessionId !== item.sessionId
+    ) {
+      handleSelectSession(item.nodeId, item.sessionId);
+    }
+    localSearchOpen = true;
+    localSearchQuery = item.phraseJump.query;
+    localSearchIncludeTools = item.phraseJump.includeTools;
+    localSearchActiveMatchKey = item.phraseJump.matchKey;
+    localSearchJumpSeq += 1;
+    navigation.pushViewStep({
+      kind: "session",
+      nodeId: item.nodeId,
+      sessionId: item.sessionId,
+      localSearch: {
+        open: true,
+        query: item.phraseJump.query,
+        includeTools: item.phraseJump.includeTools,
+        activeMatchKey: item.phraseJump.matchKey,
+        activeMatchIndex: localSearchActiveMatchIndex,
+      },
+    });
+  }
+
+  function getIntakeFocusFallback(): HTMLElement | null {
+    if (isFocusableElement(composerTextareaEl)) return composerTextareaEl;
+    if (isFocusableElement(leftOpenBtn)) return leftOpenBtn;
+    if (isFocusableElement(rightOpenBtn)) return rightOpenBtn;
+    return null;
+  }
+
+  // Recover focus cleanly if permission controls disappear within the same session while focused.
+  let prevPermissionState = {
+    visible: false,
+    nodeId: null as string | null,
+    sessionId: null as string | null,
+    generation: -1,
+  };
+  $effect(() => {
+    const visible = hasVisiblePermission;
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const generation = app.session.openGeneration;
+    const sameSession =
+      prevPermissionState.nodeId === nodeId &&
+      prevPermissionState.sessionId === sessionId &&
+      prevPermissionState.generation === generation;
+    const disappearedInSameSession =
+      prevPermissionState.visible && !visible && sameSession;
+    prevPermissionState = { visible, nodeId, sessionId, generation };
+    if (!disappearedInSameSession) return;
+    void tick().then(() => {
+      if (
+        app.session.activeNodeId !== nodeId ||
+        app.session.activeSessionId !== sessionId ||
+        app.session.openGeneration !== generation ||
+        app.session.subscriptionError === "not_found" ||
+        hasOpenModal() ||
+        (layout.isOverlay && layout.overlayPanel !== null) ||
+        isUsableFocusTarget(document.activeElement)
+      ) {
+        return;
+      }
+      restoreFocusWithoutTooltip(getIntakeFocusFallback());
+    });
+  });
 </script>
 
-<div class="flex h-screen w-screen overflow-hidden bg-bg-canvas text-text-primary">
-  <!-- Left pane: Nodes & Sessions -->
-  {#if sidebarOpen}
+<div
+  data-testid="app-shell"
+  data-layout-mode={layout.mode}
+  data-details-mode={layout.detailsAsSheet ? "sheet" : "side"}
+  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px;{visualViewportHeight !== null
+    ? ` --zavod-viewport-height: ${visualViewportHeight}px;`
+    : ''}"
+  class="relative flex h-[var(--zavod-viewport-height,100dvh)] w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary"
+>
+  <SidePanel
+    side="left"
+    {layout}
+    suppressDismiss={hasOpenModal()}
+    onAfterClose={() => shellFocus.handleOverlayAfterClose("left")}
+    onUnpinnedByResize={() => void shellFocus.focusToggle("left", false, true)}
+    onRestoredPinned={() =>
+      void shellFocus.focusToggle("left", layout.leftOpen, true)}
+  >
     <Sidebar
       ws={app.ws}
       shell={app.shell}
       session={app.session}
-      onOpenCreate={() => (createModalOpen = true)}
-      onOpenPeers={() => (peersModalOpen = true)}
+      archive={app.archive}
+      isPhone={layout.isPhone}
+      onOpenCreate={() => handleOpenHome()}
+      onOpenPeers={(triggerEl) => openPeersModal("sidebar", triggerEl)}
+      onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
       onSelectSession={handleSelectSession}
-      onCollapse={() => (sidebarOpen = false)}
+      onCollapse={() => togglePanel("left")}
+      onUndoArchive={() => void shellFocus.runUndoAction()}
+      onDismissUndoToast={() => shellFocus.dismissUndoToast()}
+      bind:collapseButtonEl={leftCollapseBtn}
+      bind:createButtonEl={leftCreateBtn}
+      bind:peersButtonEl={leftPeersBtn}
+      bind:settingsButtonEl={leftSettingsBtn}
     />
-  {/if}
+  </SidePanel>
 
-  <!-- Center pane: Inline X-Ray Feed + Dialogs + Queue + Composer -->
-  <main class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-    {#if !sidebarOpen && !app.session.session}
-      <div class="absolute top-3 left-3 z-10">
-        <Button
-          variant="secondary"
-          size="xs"
-          onclick={() => (sidebarOpen = true)}
-          title="Open sidebar"
-          aria-label="Open sidebar"
+  <!-- Center pane: unified 50px header + reading/composer column -->
+  <main
+    data-testid="center-pane"
+    data-permission-visible={hasVisiblePermission ? "true" : "false"}
+    class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg-canvas {hasVisiblePermission
+      ? 'permission-pane'
+      : ''}"
+  >
+    <AppHeader
+      {layout}
+      session={app.session.session}
+      sessionStore={app.session}
+      archive={app.archive}
+      firstSend={app.firstSend}
+      summary={activeSessionSummary}
+      signals={sidebarSignals}
+      wsConnected={app.ws.status === "connected"}
+      summarySynced={activeNodeSummarySynced}
+      openGeneration={app.session.openGeneration}
+      node={activeNode}
+      writeEnabled={sessionWritable}
+      {hasActiveSession}
+      {isSessionRoute}
+      onToggleLeft={() => togglePanel("left")}
+      onToggleRight={() => togglePanel("right")}
+      onOpenLocalSearch={hasActiveSession ? () => openLocalSearch() : undefined}
+      bind:leftToggleEl={leftOpenBtn}
+      bind:rightToggleEl={rightOpenBtn}
+    />
+    <CommandIntakeStatus
+      intake={app.intake}
+      onOpenSession={handleSelectSession}
+      revokeInvite={app.api.revokePeerInvite}
+      onFocusFallback={getIntakeFocusFallback}
+      isPhone={layout.isPhone}
+    />
+
+    {#if navigationNotice}
+      <div class="zavod-column-track shrink-0 pt-2">
+        <div
+          role="status"
+          data-testid="navigation-notice"
+          class="zavod-column-shell flex items-center justify-between gap-2 rounded-md border border-status-warning/35 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
         >
-          <PanelLeftOpen class="h-3.5 w-3.5" />
-          Sessions
-        </Button>
+          <span class="min-w-0 flex-1">{navigationNotice}</span>
+          <Button variant="ghost" size="xs" onclick={() => (navigationNotice = null)}>
+            Закрыть
+          </Button>
+        </div>
       </div>
     {/if}
 
-    {#if app.session.activeNodeId && app.session.activeSessionId}
+    {#if hasActiveSession}
+      <SessionSearchBar
+        bind:this={sessionSearchRef}
+        open={localSearchOpen}
+        query={localSearchQuery}
+        includeTools={localSearchIncludeTools}
+        totalMatches={localSearchMatches.length}
+        activeMatchIndex={Math.max(0, localSearchActiveMatchIndex)}
+        isPhone={layout.isPhone}
+        onQueryChange={(next) => {
+          localSearchQuery = next;
+          localSearchActiveMatchIndex = 0;
+          localSearchActiveMatchKey = null;
+          localSearchJumpSeq += 1;
+          navigation.updateCurrentStep({
+            localSearch: {
+              open: true,
+              query: next,
+              includeTools: localSearchIncludeTools,
+              activeMatchKey: null,
+              activeMatchIndex: 0,
+            },
+          });
+        }}
+        onToggleIncludeTools={() => {
+          localSearchIncludeTools = !localSearchIncludeTools;
+          localSearchJumpSeq += 1;
+        }}
+        onStepMatch={stepLocalSearchMatch}
+        onOpenGlobalSearch={(q) => openCommandPalette(q, true)}
+        onClose={closeLocalSearch}
+      />
+    {/if}
+
+    {#if !layout.leftOpen && app.archive.errorList.length > 0}
+      <div class="zavod-column-track shrink-0 pt-2">
+        <div class="zavod-column-shell">
+          <ArchiveErrorBannerList
+            errors={app.archive.errorList}
+            shell={app.shell}
+            archive={app.archive}
+            isPhone={layout.isPhone}
+            slotTestId="closed-sidebar-archive-errors"
+            class="max-h-[30dvh] overflow-y-auto overscroll-contain"
+          />
+        </div>
+      </div>
+    {/if}
+
+    {#if isSessionRoute}
       {#if app.session.session}
         {#if loadError && subscriptionError !== "node_offline"}
-          <div class="mx-4 mt-2 flex items-center justify-between gap-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
-            <span role="alert">{loadError}</span>
-            {#if canRetrySubscription}
-              <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>Retry session</Button>
-            {/if}
+          <div class="zavod-column-track pt-2">
+            <div class="zavod-column-shell flex items-center justify-between gap-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
+              <span role="alert">{loadError}</span>
+              {#if canRetrySubscription}
+                <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>
+                  Повторить
+                </Button>
+              {/if}
+            </div>
           </div>
         {/if}
-        {#key app.session.openGeneration}
-          <SessionHeader
-            session={app.session.session}
-            sessionStore={app.session}
-            node={activeNode}
-            writeEnabled={sessionWritable}
-            capabilities={activeCapabilities}
-            {sidebarOpen}
-            onToggleSidebar={() => (sidebarOpen = !sidebarOpen)}
-            {inspectorOpen}
-            onToggleInspector={() => (inspectorOpen = !inspectorOpen)}
-          />
 
+        {#key app.session.openGeneration}
           <StatusBanners
-            nodeName={activeNodeName ?? app.session.activeNodeId}
-            nodeOnline={activeNodeOnline}
-            hasUncertain={app.session.hasUncertain}
+            nodeName={activeNodeName ?? app.session.activeNodeId!}
+            nodeOnline={!activeNodeOffline}
+            hasUncertain={app.session.hasActiveUncertain}
             resyncing={app.session.resyncing}
             lastResyncReason={app.session.lastResyncReason}
             sandboxRestartRequired={app.session.sandboxRestartRequired}
             restarting={app.session.restarting}
-            restartError={app.session.restartError}
-            onRestart={sessionWritable ? () => void app.session.restart() : undefined}
+            restartError={null}
+            onRestart={sessionWritable && app.session.restartPhase !== "uncertain"
+              ? () => void app.session.restart()
+              : undefined}
             onResync={() => app.session.resubscribe(true)}
-            onOpenWorkspace={handleOpenWorkspace}
+            onOpenWorkspace={() => openInspectorTab("workspace")}
           />
 
-          <div class="min-h-0 flex-1 overflow-hidden">
-            {#if app.session.rootStream}
+          {#if hasFeedContent}
+            <div
+              class="min-h-0 overflow-hidden {hasVisiblePermission
+                ? 'flex-[0_1_auto]'
+                : 'flex-1'}"
+            >
               <StreamFeed
-                streamId={app.session.rootStream.id}
+                nodeId={app.session.activeNodeId!}
+                sessionId={app.session.activeSessionId!}
+                nodeEpoch={activeNodeEpoch}
+                loading={app.session.loading}
+                resyncing={app.session.resyncing}
+                isOffline={activeNodeOffline || app.ws.status !== "connected"}
+                serverTimeOffsetMs={app.session.serverTimeOffsetMs}
+                readingState={app.readingState}
+                streamId={app.session.rootStream?.id ?? ""}
+                projectedTurns={rootTurns}
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
+                dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
+                queueFeed={feedQueue}
+                reserveScrollbarGutter={layout.scrollbarWidth > 0}
+                defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
+                searchQuery={localSearchOpen ? localSearchQuery : ""}
+                activeSearchMatch={localSearchOpen ? reconciledLocalMatch.match : null}
+                searchJumpSeq={localSearchJumpSeq}
                 onInspectSubagent={handleInspectSubagent}
+                onOpenFileLink={handleOpenMarkdownFileLink}
+                onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
-            {:else}
-              <div class="flex h-full items-center justify-center text-xs text-text-muted">
-                Session is ready. Send a message below to begin.
-              </div>
-            {/if}
-          </div>
-
-          <DialogsPanel
-            nodeId={app.session.activeNodeId}
-            sessionId={app.session.session.id}
-            dialogs={app.session.openDialogs}
-            composer={app.composer}
-            nodeOnline={sessionWritable}
-          />
-
-          <QueuePanel
-            session={app.session.session}
-            queue={app.session.queue}
-            sessionStore={app.session}
-            nodeOnline={sessionWritable}
-          />
-
-          <Composer
-            nodeId={app.session.activeNodeId}
-            session={app.session.session}
-            sessionStore={app.session}
-            composer={app.composer}
-            capabilities={activeCapabilities}
-            nodeOnline={sessionWritable}
-          />
+            </div>
+          {:else if composerAtBottom && !hasVisiblePermission}
+            <div class="min-h-0 flex-1"></div>
+          {/if}
         {/key}
+      {:else if app.session.offlineSnapshot}
+        {@const cached = app.session.offlineSnapshot}
+        <div class="min-h-0 flex-1 overflow-hidden">
+          <StreamFeed
+            nodeId={cached.nodeId}
+            sessionId={cached.sessionId}
+            nodeEpoch={cached.nodeEpoch}
+            isOffline={true}
+            offlineSnapshotAt={cached.savedAtMs}
+            readingState={app.readingState}
+            streamId={cached.streams.find((s) => s.role === "root")?.id ?? ""}
+            events={cached.events}
+            streams={cached.streams}
+            sessionStatus={cached.session.status}
+            reserveScrollbarGutter={layout.scrollbarWidth > 0}
+            defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
+            onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
+          />
+        </div>
       {:else}
-        <div class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-text-muted">
+        <div
+          data-testid="session-open-state"
+          class="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-text-muted"
+        >
           {#if loadError}
             <span role="alert" class="text-status-danger">{loadError}</span>
             {#if canRetrySubscription}
-              <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>Retry session</Button>
+              <Button variant="ghost" size="xs" onclick={() => app.session.resubscribe(true)}>
+                Повторить
+              </Button>
             {/if}
-          {:else if app.ws.status === "connecting"}
-            <span role="status">Loading session snapshot...</span>
+          {:else if activeNodeOffline}
+            <span role="status">
+              Машина {activeNodeName} сейчас недоступна. Сессия откроется после восстановления связи.
+            </span>
+          {:else if app.ws.status === "connecting" || app.session.loading}
+            <span role="status">Загрузка снимка сессии…</span>
           {:else if app.ws.status !== "connected"}
-            <span role="status">Waiting for the WebSocket to reconnect.</span>
-          {:else if app.session.loading}
-            <span role="status">Loading session snapshot...</span>
+            <span role="status">Ждём восстановления связи с сервером.</span>
           {/if}
         </div>
       {/if}
-    {:else}
-      <!-- Empty state -->
-      <div class="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-        <div class="flex h-11 w-11 items-center justify-center rounded-xl border border-border-default bg-bg-surface text-accent">
-          <Layers class="h-5 w-5" />
+    {/if}
+
+    {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
+      <div
+        data-testid="dialogs-region"
+        data-dialogs-scroll-region
+        class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
+          ? 'pb-3 max-h-[min(54%,calc(55%-90px),360px)]'
+          : 'max-h-[min(54%,calc(100%-176px),360px)]'} {layout.scrollbarWidth > 0
+          ? 'zavod-scroll-region'
+          : ''}"
+      >
+        <DialogsPanel
+          nodeId={app.session.activeNodeId}
+          sessionId={app.session.session.id}
+          dialogs={app.session.openDialogs}
+          allDialogs={app.session.dialogs}
+          composer={app.composer}
+          dialogStore={app.dialogs}
+          nodeOnline={sessionWritable && !activeFirstSendLocked}
+          writeDisabledReason={effectiveSessionWriteDisabledReason}
+          clarificationTarget={dialogClarificationTarget}
+          isPhone={layout.isPhone}
+          focusGeneration={app.session.openGeneration}
+          onPermissionCloseFocus={restorePermissionFocus}
+        />
+      </div>
+      {#if hasVisiblePermission}
+        <div
+          data-testid="permission-scroll-hint"
+          class="permission-scroll-hint zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel/90 py-0.5 text-[11px] leading-4 text-text-secondary"
+        >
+          <div class="zavod-column-shell truncate">
+            Внутри запроса есть прокрутка
+          </div>
         </div>
-        <div class="max-w-sm space-y-1">
-          <h2 class="text-sm font-semibold text-text-primary">
-            Select a task session
-          </h2>
-          <p class="text-xs leading-relaxed text-text-muted">
-            Pick an existing session from any connected node on the left, or start a new task session.
-          </p>
+      {/if}
+    {/if}
+
+    <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
+    <div
+      bind:this={composerRegionEl}
+      data-testid="composer-region"
+      data-gliding={composerGliding ? "true" : "false"}
+      hidden={isSessionRoute && subscriptionError === "not_found"}
+      class="composer-region flex min-h-0 flex-col {composerGliding
+        ? 'overflow-visible'
+        : `overflow-y-auto ${layout.scrollbarWidth > 0 ? 'zavod-scroll-region' : ''}`} {composerAtBottom
+        ? hasDialogSurface
+          ? hasVisiblePermission
+            ? 'shrink-0 max-h-[45%] mt-auto'
+            : 'shrink-0 max-h-[45%]'
+          : 'shrink-0 max-h-[65dvh]'
+        : 'flex-1'}"
+    >
+      <div
+        class="w-full {composerAtBottom
+          ? ''
+          : 'my-auto pb-[var(--zavod-header-height)]'}"
+      >
+        {#if activeFirstSendLocked}
+          <div class="zavod-column-track pt-2">
+            <div
+              role="alert"
+              data-testid="session-first-send-lock-banner"
+              class="zavod-column-shell flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+            >
+              <span>
+                Для этой сессии не завершена первая отправка. Завершите или сверьте её в форме запуска.
+              </span>
+              <Button variant="warning" size="xs" onclick={handleOpenHome}>
+                Вернуться к первой отправке
+              </Button>
+            </div>
+          </div>
+        {/if}
+
+        <Composer
+          mode={isSessionRoute ? "session" : "draft"}
+          nodeId={app.session.activeNodeId}
+          session={app.session.session}
+          sessionStore={app.session}
+          composer={app.composer}
+          firstSend={app.firstSend}
+          preferences={app.preferences}
+          nodes={app.shell.nodeList}
+          {nodesLoaded}
+          nodesLoading={app.shell.loadingNodes}
+          nodesError={app.shell.error}
+          capabilities={activeCapabilities}
+          {lastKnownTurnLaunchSettings}
+          writeDisabledReason={effectiveSessionWriteDisabledReason}
+          stopDisabledReason={writeDisabledReason}
+          wsConnected={app.ws.status === "connected"}
+          centered={!composerAtBottom}
+          animateFirstSendGlide={isJustSubmitted}
+          isPhone={layout.isPhone}
+          bind:textareaEl={composerTextareaEl}
+          onGlideStateChange={(gliding) => (composerGliding = gliding)}
+          onFirstSendCompleted={handleFirstSendCompleted}
+          onOpenSession={handleSelectSession}
+          onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+          onOpenWorkspace={() => openInspectorTab("workspace")}
+          onRetryNodes={() => void app.shell.loadNodes()}
+          onDismissRestartRequired={() => {
+            if (app.session.activeNodeId && app.session.activeSessionId) {
+              app.queue.clearRestartRequired(
+                app.session.activeNodeId,
+                app.session.activeSessionId,
+              );
+            }
+          }}
+        />
+      </div>
+    </div>
+
+    {#if app.archive.undoToast && !layout.leftOpen}
+      <div class="pointer-events-none fixed bottom-3 left-3 z-[var(--zavod-z-menu)] w-[min(264px,calc(100vw-24px))]">
+        <div class="pointer-events-auto">
+          <UndoToast
+            toast={app.archive.undoToast}
+            isPhone={layout.isPhone}
+            onUndo={() => void shellFocus.runUndoAction()}
+            onDismiss={() => shellFocus.dismissUndoToast()}
+            onHoverChange={(hovered, owner) =>
+              app.archive.setUndoHover(hovered, owner)}
+            onFocusChange={(focused, owner) =>
+              app.archive.setUndoFocus(focused, owner)}
+          />
         </div>
-        <Button variant="primary" size="md" onclick={() => (createModalOpen = true)}>
-          <Plus class="h-3.5 w-3.5" />
-          New task session
-        </Button>
       </div>
     {/if}
   </main>
 
-  <!-- Right pane: Collapsible / Expandable Inspector -->
-  {#if inspectorOpen && app.session.activeNodeId && app.session.session}
+  <SidePanel
+    side="right"
+    {layout}
+    suppressDismiss={hasOpenModal()}
+    onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
+    onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
+    onRestoredPinned={() =>
+      void shellFocus.focusToggle("right", layout.rightOpen, true)}
+  >
     {#key app.session.openGeneration}
       <RightInspector
         session={app.session}
-        nodeOnline={sessionWritable}
+        inspector={app.inspector}
+        readingState={app.readingState}
+        {writeDisabledReason}
         activeTab={inspectorTab}
-        expanded={inspectorExpanded}
+        asSheet={layout.detailsAsSheet}
+        {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
-        onToggleExpand={() => (inspectorExpanded = !inspectorExpanded)}
-        onClose={() => (inspectorOpen = false)}
+        onOpenDiffFile={handleOpenDiffFile}
+        onClose={() => togglePanel("right")}
+        bind:closeButtonEl={rightCloseBtn}
       />
     {/key}
-  {/if}
+  </SidePanel>
 </div>
-
-<CreateSessionModal
-  bind:open={createModalOpen}
-  shell={app.shell}
-  composer={app.composer}
-  onClose={() => (createModalOpen = false)}
-  onCreated={(nodeId, sessionId) => handleSelectSession(nodeId, sessionId)}
-/>
 
 <PeersModal
   bind:open={peersModalOpen}
   api={app.api}
   onClose={() => (peersModalOpen = false)}
+  onAfterClose={() => shellFocus.handleModalAfterClose()}
   onPeersChanged={() => void app.shell.loadNodes()}
 />
+
+<SettingsModal
+  bind:open={settingsModalOpen}
+  preferences={app.preferences}
+  isPhone={layout.isPhone}
+  initialSectionId={settingsInitialSection}
+  initialFieldId={settingsInitialField}
+  session={app.session.session}
+  {activeNode}
+  nodes={app.shell.nodeList}
+  canReturnToSearch={navReturn.canReturnToSearch}
+  onReturnToSearch={() => {
+    settingsModalOpen = false;
+    navigation.returnToSearch();
+  }}
+  onOpenPeers={() => openPeersModal("canvas", null)}
+  onClose={() => (settingsModalOpen = false)}
+  onAfterClose={() => shellFocus.handleModalAfterClose()}
+/>
+
+<ArchiveConfirmModal
+  pending={app.archive.pendingConfirm}
+  invalidationMessage={archiveConfirmInvalidation}
+  busy={app.archive.pendingConfirm
+    ? app.archive.isInFlight(
+        app.archive.pendingConfirm.nodeId,
+        app.archive.pendingConfirm.sessionId,
+      )
+    : false}
+  isPhone={layout.isPhone}
+  onConfirm={() => {
+    shellFocus.markArchiveConfirmSubmitted();
+    void app.archive.confirmPendingAction();
+  }}
+  onCancel={() => app.archive.cancelPendingConfirm()}
+  onAfterClose={() => shellFocus.handleArchiveConfirmAfterClose()}
+/>
+
+<FileViewerModal
+  bind:this={fileViewerRef}
+  open={app.inspector.viewer.open}
+  loading={app.inspector.viewer.loading}
+  error={app.inspector.viewer.error}
+  file={app.inspector.viewer.file}
+  requestedPath={app.inspector.viewer.requestedPath}
+  root={app.inspector.viewer.root}
+  stale={app.inspector.viewer.stale}
+  lineResolution={app.inspector.viewer.lineResolution}
+  ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
+  inFileQuery={app.inspector.viewer.inFileQuery}
+  inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}
+  scrollTop={app.inspector.viewer.scrollTop}
+  isPhone={layout.isPhone}
+  canGoBack={navReturn.canGoBack}
+  canReturnToMessage={navReturn.canReturnToMessage}
+  canReturnToSearch={navReturn.canReturnToSearch}
+  onRefresh={() => void app.inspector.refreshOpenFile()}
+  onSelectAmbiguousCandidate={(candidate) => openFileCandidate(candidate)}
+  onInFileSearchChange={(q, idx) => {
+    app.inspector.setViewerInFileSearch(q, idx);
+    if (navigation.currentStep?.kind === "file" && navigation.currentStep.file) {
+      navigation.updateCurrentStep({
+        file: { ...navigation.currentStep.file, inFileQuery: q, inFileMatchIndex: idx },
+      });
+    }
+  }}
+  onOpenGlobalSearch={(q) => openCommandPalette(q, true)}
+  onGoBack={() => navigation.goBack()}
+  onReturnToMessage={() => {
+    app.inspector.closeFile();
+    navigation.returnToMessage();
+  }}
+  onReturnToSearch={() => {
+    navigation.returnToSearch();
+  }}
+  onScrollTopChange={(top) => app.inspector.setViewerScrollTop(top)}
+  onClose={() => app.inspector.closeFile()}
+  onAfterClose={() => shellFocus.handleFileViewerAfterClose()}
+/>
+
+<CommandPalette
+  bind:open={paletteOpen}
+  query={paletteQuery}
+  selectedIndex={paletteSelectedIndex}
+  result={paletteResult}
+  isPhone={layout.isPhone}
+  selectQueryOnOpen={paletteSelectQueryOnOpen}
+  initialScrollTop={paletteScrollTop}
+  onQueryChange={(next) => {
+    paletteQuery = next;
+    navigation.updateCurrentStep({
+      palette: {
+        query: next,
+        nodeFilter: paletteNodeFilter,
+        selectedIndex: paletteSelectedIndex,
+        scrollTop: paletteScrollTop,
+      },
+    });
+  }}
+  onSelectedIndexChange={(idx) => {
+    paletteSelectedIndex = idx;
+  }}
+  onClearNodeFilter={() => {
+    paletteNodeFilter = "all";
+  }}
+  onScrollTopChange={(top) => {
+    paletteScrollTop = top;
+  }}
+  onSelectItem={handleSelectPaletteItem}
+  onJumpToPhrase={handleJumpToPhrase}
+  onClose={() => (paletteOpen = false)}
+/>
+
+<style>
+  .permission-pane {
+    container-name: zavod-permission-pane;
+    container-type: size;
+  }
+
+  .permission-scroll-hint {
+    display: none;
+  }
+
+  @container zavod-permission-pane (max-height: 480px) {
+    .dialogs-region {
+      max-height: max(80px, min(54%, calc(100% - 224px), 360px));
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--zavod-border-strong);
+    }
+
+    .permission-scroll-hint {
+      display: block;
+    }
+
+    .composer-region {
+      max-height: 36%;
+    }
+  }
+</style>

@@ -1,0 +1,979 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { requiresExplicitRemoval } from "../../lib/firstSendState.js";
+import { readConflictReason } from "../../lib/firstSendTransitions.js";
+import { createAppStores, type AppStores } from "../app.svelte.js";
+import { FirstSendStore } from "../firstSend.svelte.js";
+
+type SubmitInputResult = Awaited<ReturnType<ZavodApi["submitInput"]>>;
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function makeCap(overrides: Partial<Capabilities> = {}): Capabilities {
+  return {
+    harness: "codex",
+    supportsSteer: true,
+    supportsThinking: true,
+    supportsNativeResume: true,
+    supportsSubagents: true,
+    dialogAnswerMode: "protocol_acked",
+    models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] }],
+    permissionModes: ["workspace-write", "full-access"],
+    permissionModeKinds: {
+      "workspace-write": "workspace_on_request",
+      "full-access": "unrestricted",
+    },
+    ...overrides,
+  };
+}
+
+function makeNode(
+  nodeId: string,
+  overrides: Partial<NodeInfo> = {},
+  capOverrides?: Partial<Capabilities>,
+): NodeInfo {
+  return {
+    nodeId,
+    name: nodeId,
+    role: "local",
+    state: "online",
+    nodeEpoch: "epoch-1",
+    supportsCommandIntake: true,
+    capabilities: [makeCap(capOverrides)],
+    ...overrides,
+  };
+}
+
+function makeSession(id: string): Session {
+  return {
+    id,
+    title: "First task",
+    harness: "codex",
+    workspaceDir: `/tmp/${id}`,
+    status: "idle",
+    queuePaused: false,
+    hasUncertain: false,
+    sandboxRestartRequired: false,
+    createdAt: "2026-12-06T00:00:00Z",
+    updatedAt: "2026-12-06T00:00:00Z",
+  };
+}
+
+function makeRef(id: string, name = "file.txt"): AttachmentRef {
+  return {
+    id,
+    name,
+    relativePath: `uploads/${id}-${name}`,
+    mimeType: "text/plain",
+    sizeBytes: 4,
+    createdAt: "2026-12-06T00:00:00Z",
+  };
+}
+
+function makeFile(content: string, name: string): File {
+  return new File([content], name, { type: "text/plain" });
+}
+
+function inputAck(
+  commandId: string,
+  overrides: Partial<SubmitInputResult> = {},
+): SubmitInputResult {
+  return {
+    commandId,
+    mode: "send",
+    accepted: true,
+    replayed: false,
+    deliveryAttemptId: "del-1",
+    deliveryState: "delivered",
+    ...overrides,
+  };
+}
+
+function mockCreateSession(sessionId = "sess-1") {
+  return vi.fn<ZavodApi["createSession"]>(async (_n, key) => ({
+    commandId: key,
+    created: true,
+    session: makeSession(sessionId),
+  }));
+}
+
+function mockSubmitInput(overrides: Partial<SubmitInputResult> = {}) {
+  return vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => inputAck(key, overrides));
+}
+
+function mockPutUpload() {
+  return vi.fn<ZavodApi["putSessionUpload"]>(async (_n, _s, id, file) =>
+    makeRef(id, file.name),
+  );
+}
+
+function makeMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
+  const unexpected = async () => {
+    throw new Error("Unexpected API call");
+  };
+  return {
+    listNodes: unexpected,
+    listKnownProjects: unexpected,
+    getSessionUpload: unexpected,
+    putSessionUpload: unexpected,
+    createSession: unexpected,
+    patchSession: unexpected,
+    deleteSession: unexpected,
+    submitInput: unexpected,
+    steerSession: unexpected,
+    updateQueuedMessageVersion: unexpected,
+    deleteQueuedMessageVersion: unexpected,
+    resumeQueueGuarded: unexpected,
+    stopSession: unexpected,
+    restartSession: unexpected,
+    respondDialog: unexpected,
+    attachProject: unexpected,
+    detachProject: unexpected,
+    inspectWorkspace: unexpected,
+    getLocalDiff: unexpected,
+    readSessionFile: unexpected,
+    listPeers: unexpected,
+    createPeerInvite: unexpected,
+    connectPeer: unexpected,
+    removePeer: unexpected,
+    ...overrides,
+  };
+}
+
+function createStore(opts: {
+  api?: Partial<ZavodApi>;
+  nodes?: Record<string, NodeInfo>;
+  isConnected?: () => boolean;
+}) {
+  const nodes = opts.nodes ?? { "work-mac": makeNode("work-mac") };
+  let seq = 0;
+  const store = new FirstSendStore({
+    api: makeMockApi(opts.api),
+    getNode: (id) => nodes[id],
+    isConnected: opts.isConnected,
+    generateId: () => `id-${++seq}`,
+  });
+  return { store, nodes };
+}
+
+function removeSessionFromShell(app: AppStores, nodeId: string, sessionId: string): void {
+  app.shell.handleFrame({
+    type: "shell.snapshot",
+    nodeId,
+    nodeEpoch: "e1",
+    seq: 1,
+    items: [
+      {
+        id: sessionId,
+        nodeId,
+        title: "First",
+        harness: "codex",
+        status: "idle",
+        queuePaused: false,
+        hasUncertain: false,
+        pendingDialogsCount: 0,
+        queuedCount: 0,
+        createdAt: "2026-12-06T00:00:00Z",
+        updatedAt: "2026-12-06T00:00:00Z",
+      },
+    ],
+  });
+  app.shell.handleFrame({
+    type: "shell.delta",
+    nodeId,
+    nodeEpoch: "e1",
+    seq: 2,
+    upserts: [],
+    removedIds: [sessionId],
+  });
+}
+
+describe("FirstSendStore: happy path, guards, node switch, and known projects", () => {
+  it("runs create -> sequential uploads -> direct send once and guards double click", async () => {
+    const order: string[] = [];
+    const createGate = deferred();
+
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key, body) => {
+      order.push(`create:${key}:${body.harness}`);
+      await createGate.promise;
+      return { commandId: key, created: true, session: makeSession("sess-1") };
+    });
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, sessId, attId, file) => {
+        order.push(`upload:${sessId}:${attId}:${file.name}`);
+        return makeRef(attId, file.name);
+      },
+    );
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, sessId, key, body) => {
+      order.push(`input:${sessId}:${key}:${body.mode}:${body.attachments?.length ?? 0}`);
+      return inputAck(key);
+    });
+
+    const { store } = createStore({
+      api: { createSession, putSessionUpload, submitInput },
+    });
+    store.setNodeId("work-mac");
+    store.setProjectPaths(["/srv/repo-a"]);
+    store.setTitle("Task title");
+    store.setText("Secret prompt");
+    store.setSelection({ start: 0, end: 6 });
+    store.addFiles([makeFile("aaaa", "a.txt"), makeFile("bbbb", "b.txt")]);
+
+    const first = store.submit();
+    expect(await store.submit()).toEqual({ kind: "busy" });
+    store.setText("Should not overwrite");
+    expect(store.draft.text).toBe("Secret prompt");
+
+    createGate.resolve();
+    expect(await first).toEqual({
+      kind: "completed",
+      target: { nodeId: "work-mac", sessionId: "sess-1" },
+      shouldNavigate: true,
+      deliveryState: "delivered",
+    });
+    expect(order).toEqual([
+      "create:id-3:codex",
+      "upload:sess-1:id-1:a.txt",
+      "upload:sess-1:id-2:b.txt",
+      "input:sess-1:id-4:send:2",
+    ]);
+    expect(store.draft).toMatchObject({
+      text: "",
+      nodeId: "work-mac",
+      projectPaths: [],
+      title: "",
+    });
+    expect(store.files).toEqual([]);
+    expect(store.attempt).toBeNull();
+  });
+
+  it("preserves last selected nodeId on clean reset without elevated params and requires file confirmation if attached before initial node selection", async () => {
+    const nodes = {
+      "node-remote": makeNode(
+        "node-remote",
+        { name: "Build VM", role: "node" },
+        {
+          permissionModes: ["on-request", "never"],
+          permissionModeKinds: {
+            "on-request": "workspace_on_request",
+            never: "unrestricted",
+          },
+        },
+      ),
+    };
+    const { store } = createStore({
+      api: {
+        createSession: mockCreateSession("sess-remote"),
+        putSessionUpload: mockPutUpload(),
+        submitInput: mockSubmitInput(),
+      },
+      nodes,
+    });
+
+    // Attaching a file before any node is confirmed must require confirmation once assigned.
+    store.addFiles([makeFile("abc", "early.txt")]);
+    expect(store.draft.nodeId).toBeNull();
+    expect((await store.submit()).kind).toBe("invalid");
+
+    store.setNodeId("node-remote");
+    expect(store.files[0].status).toBe("needs_node_confirmation");
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(store.confirmFileForCurrentNode(store.files[0].attachmentId)).toBe(true);
+
+    store.setProjectPaths(["/srv/app"]);
+    store.setTitle("Dangerous run");
+    store.setPermissionMode("never");
+    store.setText("Run on remote");
+
+    expect((await store.submit()).kind).toBe("completed");
+    expect(store.draft).toMatchObject({
+      nodeId: "node-remote",
+      text: "",
+      title: "",
+      projectPaths: [],
+      permissionMode: "on-request",
+    });
+    expect(store.files).toEqual([]);
+  });
+
+  it("switches nodes safely: preserves text, clears projects, requires file confirmation, and never escalates access", async () => {
+    const nodes = {
+      "node-a": makeNode("node-a"),
+      "node-b": makeNode(
+        "node-b",
+        {},
+        {
+          supportsThinking: false,
+          supportsSubagents: false,
+          models: [{ id: "gpt-5.4", displayName: "GPT-5.4" }],
+          permissionModes: ["full-access"],
+        },
+      ),
+    };
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, key, body) => {
+      expect(body.permissionMode).toBe("full-access");
+      expect(body.thinkingLevel).toBeUndefined();
+      return { commandId: key, created: true, session: makeSession("sess-b") };
+    });
+
+    const { store } = createStore({
+      api: { createSession, putSessionUpload: mockPutUpload(), submitInput: mockSubmitInput() },
+      nodes,
+    });
+    store.setNodeId("node-a");
+    store.setProjectPaths(["/a/repo"]);
+    store.setText("Keep my prompt");
+    store.addFiles([makeFile("data", "doc.txt")]);
+
+    store.setNodeId("node-b");
+    expect(store.draft).toMatchObject({
+      text: "Keep my prompt",
+      projectPaths: [],
+      permissionMode: null,
+      thinkingLevel: null,
+    });
+    expect(store.files[0].status).toBe("needs_node_confirmation");
+
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(createSession).not.toHaveBeenCalled();
+
+    // Even after confirming file, elevated-only node requires explicit access selection
+    expect(store.confirmFileForCurrentNode(store.files[0].attachmentId)).toBe(true);
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(createSession).not.toHaveBeenCalled();
+
+    store.setPermissionMode("full-access");
+    expect((await store.submit()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      reason: "disconnected",
+      apply: (ctx: { connected: boolean; nodes: Record<string, NodeInfo> }) => {
+        ctx.connected = false;
+      },
+    },
+    {
+      reason: "node offline",
+      apply: (ctx: { connected: boolean; nodes: Record<string, NodeInfo> }) => {
+        ctx.nodes["work-mac"] = makeNode("work-mac", { state: "offline" });
+      },
+    },
+    {
+      reason: "selected capability disappeared",
+      apply: (ctx: { connected: boolean; nodes: Record<string, NodeInfo> }) => {
+        ctx.nodes["work-mac"] = makeNode(
+          "work-mac",
+          {},
+          {
+            models: [{ id: "other-model", displayName: "Other" }],
+            permissionModes: ["workspace-write"],
+          },
+        );
+      },
+    },
+  ])("blocks submit when $reason", async ({ apply }) => {
+    const ctx = {
+      connected: true,
+      nodes: { "work-mac": makeNode("work-mac") } as Record<string, NodeInfo>,
+    };
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const { store } = createStore({
+      api: { createSession },
+      nodes: ctx.nodes,
+      isConnected: () => ctx.connected,
+    });
+
+    store.setNodeId("work-mac");
+    store.setText("Hello");
+    apply(ctx);
+
+    expect((await store.submit()).kind).toBe("invalid");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("does not force navigation on late success after leaving home view and preserves ordinary session drafts", async () => {
+    const inputGate = deferred();
+    const api = makeMockApi({
+      createSession: mockCreateSession("sess-new"),
+      submitInput: vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => {
+        await inputGate.promise;
+        return inputAck(key);
+      }),
+    });
+    const app = createAppStores({ api });
+    app.ws.status = "connected";
+    app.shell.nodes = { "work-mac": makeNode("work-mac") };
+
+    app.firstSend.setNodeId("work-mac");
+    app.firstSend.setText("Launch prompt");
+    const pending = app.firstSend.submit();
+
+    app.firstSend.setOnHomeView(false);
+    app.session.open("work-mac", "sess-other");
+    app.composer.setDraftText("work-mac", "sess-new", "Existing session draft");
+
+    inputGate.resolve();
+    expect(await pending).toEqual({
+      kind: "completed",
+      target: { nodeId: "work-mac", sessionId: "sess-new" },
+      shouldNavigate: false,
+      deliveryState: "delivered",
+    });
+    expect(app.firstSend.lastCompletedSession).toEqual({
+      nodeId: "work-mac",
+      sessionId: "sess-new",
+      deliveryState: "delivered",
+    });
+    expect(app.composer.getDraft("work-mac", "sess-new").text).toBe("Existing session draft");
+
+    removeSessionFromShell(app, "work-mac", "sess-new");
+    expect(app.firstSend.lastCompletedSession).toBeNull();
+    app.destroy();
+  });
+
+  it("cancels late known-projects responses on node switch, preserves isolation and cached paths on error, and reloads cleanly on return", async () => {
+    const firstA = deferred<string[]>();
+    let aCalls = 0;
+    const listKnownProjects = vi.fn<ZavodApi["listKnownProjects"]>((nodeId) => {
+      if (nodeId === "node-a") {
+        aCalls += 1;
+        if (aCalls === 1) return firstA.promise.then((paths) => ({ paths }));
+        if (aCalls === 2) return Promise.resolve({ paths: ["/a/fresh", "/a "] });
+        return Promise.reject(new ApiError(503, "node_offline", "Node offline"));
+      }
+      return Promise.resolve({ paths: ["/b/repo"] });
+    });
+    const { store } = createStore({
+      api: { listKnownProjects },
+      nodes: { "node-a": makeNode("node-a"), "node-b": makeNode("node-b") },
+    });
+
+    store.setNodeId("node-a");
+    store.setProjectPaths(["/a/repo"]);
+    const reqA = store.knownProjects.load("node-a");
+    expect(store.knownProjects.get("node-a").loading).toBe(true);
+
+    store.setNodeId("node-b");
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    expect(store.draft.projectPaths).toEqual([]);
+    await store.knownProjects.load("node-b");
+
+    firstA.resolve(["/a/late"]);
+    await expect(reqA).resolves.toBeNull();
+    expect(store.knownProjects.get("node-a").paths).toEqual([]);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    expect(store.knownProjects.get("node-b").paths).toEqual(["/b/repo"]);
+    expect(store.draft.nodeId).toBe("node-b");
+    expect(store.draft.projectPaths).toEqual([]);
+
+    // Returning to node-a must not be stuck loading and loads fresh verbatim paths
+    store.setNodeId("node-a");
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    await expect(store.knownProjects.load("node-a")).resolves.toEqual(["/a/fresh", "/a "]);
+    expect(store.knownProjects.get("node-a")).toEqual({
+      paths: ["/a/fresh", "/a "],
+      loading: false,
+      error: null,
+    });
+
+    // Transient error preserves last successful paths while surfacing error
+    await expect(store.knownProjects.load("node-a")).resolves.toBeNull();
+    expect(store.knownProjects.get("node-a").paths).toEqual(["/a/fresh", "/a "]);
+    expect(store.knownProjects.get("node-a").loading).toBe(false);
+    expect(store.knownProjects.get("node-a").error).toBeTruthy();
+  });
+
+  it("ignores stale same-node known-projects responses across newer load, cancel, and destroy", async () => {
+    let rejectReq1!: (err: Error) => void;
+    const req2 = deferred<string[]>();
+    const req3 = deferred<string[]>();
+    const req4 = deferred<string[]>();
+    const req5 = deferred<string[]>();
+    const listKnownProjects = vi
+      .fn<ZavodApi["listKnownProjects"]>()
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectReq1 = rej; }))
+      .mockImplementationOnce(() => req2.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req3.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req4.promise.then((paths) => ({ paths })))
+      .mockImplementationOnce(() => req5.promise.then((paths) => ({ paths })));
+    const { store } = createStore({ api: { listKnownProjects } });
+
+    const p1 = store.knownProjects.load("work-mac");
+    const p2 = store.knownProjects.load("work-mac");
+    req2.resolve(["/fresh"]);
+    await expect(p2).resolves.toEqual(["/fresh"]);
+    rejectReq1(new ApiError(503, "node_offline", "Stale failure"));
+    await expect(p1).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: ["/fresh"],
+      loading: false,
+      error: null,
+    });
+
+    const p3 = store.knownProjects.load("work-mac");
+    store.knownProjects.cancel("work-mac");
+    const p4 = store.knownProjects.load("work-mac");
+    req3.resolve(["/cancelled-stale"]);
+    await expect(p3).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: ["/fresh"],
+      loading: true,
+      error: null,
+    });
+    req4.resolve(["/after-cancel"]);
+    await expect(p4).resolves.toEqual(["/after-cancel"]);
+    expect(store.knownProjects.get("work-mac").paths).toEqual(["/after-cancel"]);
+
+    const p5 = store.knownProjects.load("work-mac");
+    store.destroy();
+    req5.resolve(["/after-destroy"]);
+    await expect(p5).resolves.toBeNull();
+    expect(store.knownProjects.get("work-mac")).toEqual({
+      paths: [],
+      loading: false,
+      error: null,
+    });
+  });
+
+  it("preserves trailing-space known project paths verbatim all the way to createSession API", async () => {
+    const listKnownProjects = vi
+      .fn<ZavodApi["listKnownProjects"]>()
+      .mockResolvedValue({ paths: ["/a", "/a "] });
+    const createSession = mockCreateSession("sess-space");
+    const { store } = createStore({
+      api: { listKnownProjects, createSession, submitInput: mockSubmitInput() },
+    });
+
+    store.setNodeId("work-mac");
+    expect(await store.knownProjects.load("work-mac")).toEqual(["/a", "/a "]);
+
+    store.setProjectPaths(["/a "]);
+    store.setText("Inspect trailing space project");
+    expect((await store.submit()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledWith(
+      "work-mac",
+      expect.any(String),
+      expect.objectContaining({ projectPaths: ["/a "] }),
+    );
+  });
+});
+
+describe("FirstSendStore: write uncertainty, conflicts, delivery states, and capability recovery", () => {
+  it("never clears form or drops key on 500, 404, mismatched response, or late rejection after uncertainty", async () => {
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(500, "internal_error", "boom /var/private"))
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "late rejection"))
+      .mockResolvedValueOnce({
+        commandId: "wrong-id",
+        created: true,
+        session: makeSession("sess-1"),
+      })
+      .mockResolvedValueOnce({
+        commandId: "id-1",
+        created: true,
+        session: makeSession("sess-1"),
+      });
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockResolvedValueOnce({
+        commandId: "id-2",
+        mode: "send",
+        accepted: false,
+        replayed: false,
+      })
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "proxy miss"))
+      .mockResolvedValueOnce(inputAck("id-2", { replayed: true }));
+
+    const { store } = createStore({ api: { createSession, submitInput } });
+    store.setNodeId("work-mac");
+    store.setText("Important prompt");
+
+    // 500 on create keeps attempt and key, sanitizing error details.
+    await store.submit();
+    expect(store.attempt?.createCommandId).toBe("id-1");
+    expect(store.attempt?.createUncertain).toBe(true);
+    expect(store.attempt?.issue?.message).not.toContain("/var/private");
+
+    // Late 400 after prior uncertainty STILL keeps key.
+    await store.continueAttempt();
+    expect(store.attempt?.createCommandId).toBe("id-1");
+
+    // Mismatched commandId in 200 response stays uncertain and keeps key.
+    await store.continueAttempt();
+    expect(store.attempt?.sessionId).toBeNull();
+    expect(store.attempt?.createCommandId).toBe("id-1");
+
+    // Create succeeds, then submitInput returns accepted: false -> stays uncertain with same key.
+    await store.continueAttempt();
+    expect(store.attempt?.sessionId).toBe("sess-1");
+    expect(store.attempt?.input).toMatchObject({ kind: "uncertain", commandId: "id-2" });
+
+    // 404 on write keeps same input key and text.
+    await store.continueAttempt();
+    expect(store.attempt?.input.kind).toBe("uncertain");
+    expect(store.draft.text).toBe("Important prompt");
+
+    // Final retry with exact same key succeeds.
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(submitInput).toHaveBeenLastCalledWith("work-mac", "sess-1", "id-2", {
+      mode: "send",
+      text: "Important prompt",
+    });
+  });
+
+  it("distinguishes not_sent and uncertain deliveryState and allows explicit abandon without deleting session", async () => {
+    const deleteSession = vi.fn<ZavodApi["deleteSession"]>();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockResolvedValueOnce(
+        inputAck("id-2", { deliveryAttemptId: "att-1", deliveryState: "not_sent" }),
+      )
+      .mockResolvedValueOnce(
+        inputAck("id-3", { deliveryAttemptId: "att-2", deliveryState: "uncertain" }),
+      );
+
+    const { store } = createStore({
+      api: { createSession: mockCreateSession(), submitInput, deleteSession },
+    });
+    store.setNodeId("work-mac");
+    store.setText("First try");
+
+    expect(await store.submit()).toEqual({
+      kind: "accepted_not_delivered",
+      target: { nodeId: "work-mac", sessionId: "sess-1" },
+      deliveryState: "not_sent",
+      deliveryAttemptId: "att-1",
+    });
+    expect(store.isTextLocked).toBe(false);
+
+    store.setText("Second try");
+    expect(await store.continueAttempt()).toEqual({
+      kind: "accepted_not_delivered",
+      target: { nodeId: "work-mac", sessionId: "sess-1" },
+      deliveryState: "uncertain",
+      deliveryAttemptId: "att-2",
+    });
+    expect(store.draft.text).toBe("Second try");
+    expect((await store.continueAttempt()).kind).toBe("needs_action");
+
+    expect(store.abandonAttempt()).toBe(true);
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(store.attempt).toBeNull();
+    expect(store.draft.text).toBe("Second try");
+  });
+
+  it("ignores late async results after in-flight session deletion without resurrecting attempt or overwriting text", async () => {
+    const inputGate = deferred();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, key) => {
+      await inputGate.promise;
+      return inputAck(key);
+    });
+
+    const { store } = createStore({
+      api: { createSession: mockCreateSession(), submitInput },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Original task");
+    const inflight = store.submit();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Session deleted while submitInput is in-flight.
+    store.clearSessions("work-mac", ["sess-1"]);
+    expect(store.attempt).toBeNull();
+    expect(store.draft.text).toBe("Original task");
+    store.setText("New draft after delete");
+
+    inputGate.resolve();
+    expect(await inflight).toEqual({ kind: "aborted" });
+    expect(store.attempt).toBeNull();
+    expect(store.lastCompletedSession).toBeNull();
+    expect(store.draft.text).toBe("New draft after delete");
+  });
+
+  it("blocks acknowledgeAndRemoveFile while input is frozen and blocks abandon while busy", async () => {
+    const submitStarted = deferred();
+    const inputGate = deferred<SubmitInputResult>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(() => {
+      submitStarted.resolve();
+      return inputGate.promise;
+    });
+    const { store } = createStore({
+      api: {
+        createSession: mockCreateSession(),
+        putSessionUpload: mockPutUpload(),
+        submitInput,
+      },
+    });
+
+    store.setNodeId("work-mac");
+    store.setText("Keep files locked");
+    store.addFiles([makeFile("abc", "doc.txt")]);
+    const fileId = store.files[0].attachmentId;
+
+    const pendingSubmit = store.submit();
+    await submitStarted.promise;
+
+    expect(store.busy).toBe(true);
+    expect(store.abandonAttempt()).toBe(false);
+    expect(store.isInputFrozen).toBe(true);
+    expect(store.acknowledgeAndRemoveFile(fileId)).toBe(false);
+
+    inputGate.resolve(inputAck("id-3"));
+    expect((await pendingSubmit).kind).toBe("completed");
+  });
+
+  it("keeps active attempt when shell list hides row and treats PUT 403 as integrity conflict with explicit replacement", async () => {
+    const createSession = mockCreateSession();
+    const putSessionUpload = vi
+      .fn<ZavodApi["putSessionUpload"]>()
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", "public copy tampered"));
+
+    const app = createAppStores({
+      api: makeMockApi({
+        createSession,
+        putSessionUpload,
+        submitInput: mockSubmitInput(),
+      }),
+    });
+    app.ws.status = "connected";
+    app.shell.nodes = { "work-mac": makeNode("work-mac") };
+
+    app.firstSend.setNodeId("work-mac");
+    app.firstSend.setText("Check upload conflict");
+    app.firstSend.addFiles([makeFile("v1", "orig.txt")]);
+
+    expect((await app.firstSend.submit()).kind).toBe("needs_action");
+    expect(app.firstSend.files[0].status).toBe("integrity_conflict");
+    expect(requiresExplicitRemoval(app.firstSend.files[0])).toBe(true);
+    expect(app.firstSend.removeFile(app.firstSend.files[0].attachmentId)).toBe(false);
+
+    // Hiding the session row from the shell list must NOT drop active attempt.
+    removeSessionFromShell(app, "work-mac", "sess-1");
+    expect(app.firstSend.attempt?.sessionId).toBe("sess-1");
+
+    // Explicit replacement assigns a fresh attachmentId and completes on the same session.
+    const oldId = app.firstSend.files[0].attachmentId;
+    expect(app.firstSend.replaceFile(oldId, makeFile("v2", "replacement.txt"))).toBe(true);
+    expect(app.firstSend.files[0].attachmentId).not.toBe(oldId);
+    putSessionUpload.mockResolvedValueOnce(
+      makeRef(app.firstSend.files[0].attachmentId, "replacement.txt"),
+    );
+
+    expect((await app.firstSend.continueAttempt()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledTimes(1);
+    app.destroy();
+  });
+
+  it("distinguishes initial session_busy 409 from session_busy after prior uncertainty", async () => {
+    const createSession = mockCreateSession("sess-busy");
+    const putSessionUpload = mockPutUpload();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
+      )
+      .mockImplementationOnce(async (_n, _s, key) => inputAck(key));
+
+    const { store } = createStore({ api: { createSession, putSessionUpload, submitInput } });
+    store.setNodeId("work-mac");
+    store.setText("First prompt");
+    store.addFiles([makeFile("body", "spec.txt")]);
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.input).toEqual({ kind: "rejected" });
+    expect(store.attempt?.issue?.conflictReason).toBe("session_busy");
+    expect(store.isTextLocked).toBe(false);
+
+    store.setText("First prompt refined");
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    expect(submitInput.mock.calls[1][2]).not.toBe(submitInput.mock.calls[0][2]);
+
+    // session_busy after prior 502 MUST keep uncertainty and reuse the same key on retry.
+    const uncertainSubmit = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "tunnel dropped"))
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "conflict: session is busy", { reason: "session_busy" }),
+      )
+      .mockImplementationOnce(async (_n, _s, key) => inputAck(key, { replayed: true }));
+    const { store: uStore } = createStore({
+      api: { createSession: mockCreateSession(), submitInput: uncertainSubmit },
+    });
+    uStore.setNodeId("work-mac");
+    uStore.setText("Uncertain prompt");
+    await uStore.submit();
+    const firstKey = uncertainSubmit.mock.calls[0][2];
+
+    expect((await uStore.continueAttempt()).kind).toBe("needs_action");
+    expect(uncertainSubmit.mock.calls[1][2]).toBe(firstKey);
+    expect(uStore.attempt?.input).toMatchObject({ kind: "uncertain", commandId: firstKey });
+    expect(uStore.isTextLocked).toBe(true);
+
+    expect((await uStore.continueAttempt()).kind).toBe("completed");
+    expect(uncertainSubmit.mock.calls[2][2]).toBe(firstKey);
+  });
+
+  it("allows identical create retry after opaque 409, blocks confirmed create collision, and preserves draft on abandon", async () => {
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "opaque conflict"))
+      .mockImplementationOnce(async (_n, key) => ({
+        commandId: key,
+        created: true,
+        session: makeSession("sess-proven"),
+      }));
+    const submitInput = mockSubmitInput();
+    const { store } = createStore({ api: { createSession, submitInput } });
+    store.setNodeId("work-mac");
+    store.setText("Proven after retry");
+
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.createConflict).toBe("opaque");
+    expect((await store.continueAttempt()).kind).toBe("completed");
+    expect(createSession.mock.calls[1][1]).toBe(createSession.mock.calls[0][1]);
+
+    // Confirmed idempotency_key_conflict blocks continueAttempt and preserves draft on abandon
+    const confirmedCreate = vi.fn<ZavodApi["createSession"]>().mockRejectedValueOnce(
+      new ApiError(409, "conflict", "body mismatch", { reason: "idempotency_key_conflict" }),
+    );
+    const { store: conflictStore } = createStore({
+      api: { createSession: confirmedCreate, putSessionUpload: mockPutUpload(), submitInput },
+    });
+    conflictStore.setNodeId("work-mac");
+    conflictStore.setText("Private local draft");
+    conflictStore.addFiles([makeFile("secret", "plan.txt")]);
+
+    expect((await conflictStore.submit()).kind).toBe("needs_action");
+    expect(conflictStore.attempt?.createConflict).toBe("confirmed");
+    expect((await conflictStore.continueAttempt()).kind).toBe("needs_action");
+    expect(confirmedCreate).toHaveBeenCalledTimes(1);
+
+    expect(conflictStore.abandonAttempt({ clearDraft: false })).toBe(true);
+    expect(conflictStore.draft.text).toBe("Private local draft");
+    expect(conflictStore.files).toHaveLength(1);
+  });
+
+  it("requires both status 409 and code conflict in readConflictReason and stays cautious on contradictory responses", async () => {
+    expect(readConflictReason(new ApiError(409, "conflict", "busy", { reason: "session_busy" }))).toBe("session_busy");
+    expect(readConflictReason(new ApiError(409, "conflict", "clash", { reason: "idempotency_key_conflict" }))).toBe("idempotency_key_conflict");
+    for (const contradictory of [
+      new ApiError(500, "conflict", "bad", { reason: "session_busy" }),
+      new ApiError(409, "internal_error", "bad", { reason: "session_busy" }),
+      new ApiError(409, "bad_request", "bad", { reason: "idempotency_key_conflict" }),
+      new ApiError(200, "conflict", "bad", { reason: "idempotency_key_conflict" }),
+    ]) {
+      expect(readConflictReason(contradictory)).toBeNull();
+    }
+
+    const { store } = createStore({
+      api: {
+        createSession: mockCreateSession("sess-1"),
+        submitInput: vi
+          .fn<ZavodApi["submitInput"]>()
+          .mockRejectedValueOnce(new ApiError(500, "conflict", "contradictory", { reason: "session_busy" })),
+      },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Keep uncertain");
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.input.kind).toBe("uncertain");
+    expect(store.attempt?.issue?.conflictReason).toBeUndefined();
+  });
+
+  it("handles per-parameter stale capability recovery reactively without cross-param resets, escalation, or draft loss", async () => {
+    const app = createAppStores({ api: makeMockApi() });
+    const setCaps = (capabilities: Capabilities[]) => {
+      app.shell.nodes = { "work-mac": makeNode("work-mac", { capabilities }) };
+      app.firstSend.syncCapabilities("work-mac", capabilities);
+    };
+
+    app.ws.status = "connected";
+    setCaps([makeCap()]);
+    app.firstSend.setNodeId("work-mac");
+    app.firstSend.setText("Keep draft text");
+    app.firstSend.setProjectPaths(["/srv/repo"]);
+    app.firstSend.setThinkingLevel("high");
+    app.firstSend.addFiles([makeFile("abc", "note.txt")]);
+
+    // Simultaneous loss of model (to []) and permission (to []): clearing model must not touch permissionMode
+    setCaps([makeCap({ models: [], permissionModes: [] })]);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(2);
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
+
+    app.firstSend.setModelId(null);
+    expect(app.firstSend.draft).toMatchObject({
+      harness: "codex",
+      modelId: null,
+      thinkingLevel: null,
+      permissionMode: "workspace-write",
+      text: "Keep draft text",
+      projectPaths: ["/srv/repo"],
+    });
+    expect(app.firstSend.files).toHaveLength(1);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(1);
+
+    // Clearing stale permissionMode when no alternatives remain leaves model/thinking untouched
+    app.firstSend.setPermissionMode(null);
+    expect(app.firstSend.draft.permissionMode).toBeNull();
+    expect(app.firstSend.capabilityConflicts).toEqual([]);
+
+    // Elevated-only alternatives: selecting a new model preserves stale permissionMode, and clearing cannot bypass explicit choice
+    setCaps([makeCap({ models: [{ id: "o3", displayName: "o3", thinkingLevels: ["medium"] }], permissionModes: ["workspace-write"] })]);
+    app.firstSend.setModelId("o3");
+    app.firstSend.setPermissionMode("workspace-write");
+    setCaps([makeCap({ models: [{ id: "gpt-5.5", displayName: "GPT-5.5" }], permissionModes: ["full-access"] })]);
+    app.firstSend.setModelId("gpt-5.5");
+    expect(app.firstSend.draft.modelId).toBe("gpt-5.5");
+    expect(app.firstSend.draft.permissionMode).toBe("workspace-write");
+    app.firstSend.setPermissionMode(null);
+    expect(app.firstSend.draft.permissionMode).toBeNull();
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
+
+    // Thinking-only disappearance allows clearing only thinkingLevel
+    setCaps([makeCap({ models: [{ id: "gpt-5.5", displayName: "GPT-5.5", thinkingLevels: ["high"] }] })]);
+    app.firstSend.setThinkingLevel("high");
+    setCaps([makeCap({ supportsThinking: false, models: [{ id: "gpt-5.5", displayName: "GPT-5.5" }] })]);
+    expect(app.firstSend.capabilityConflicts).toHaveLength(1);
+    app.firstSend.setThinkingLevel(null);
+    expect(app.firstSend.draft).toMatchObject({ modelId: "gpt-5.5", thinkingLevel: null });
+    expect(app.firstSend.capabilityConflicts).toEqual([]);
+
+    // Empty capabilities preserve params without reset and avoid contradictory "Выберите другую"
+    setCaps([]);
+    expect(app.firstSend.draft).toMatchObject({ harness: "codex", modelId: "gpt-5.5", text: "Keep draft text" });
+    expect(app.firstSend.capabilityConflicts[0]).toContain("нет доступных сред");
+    expect(app.firstSend.capabilityConflicts[0]).not.toContain("Выберите другую");
+    expect((await app.firstSend.submit()).kind).toBe("invalid");
+    app.destroy();
+
+    // Locked attempt ignores per-param clears
+    const { store: lockedStore } = createStore({
+      api: {
+        createSession: vi
+          .fn<ZavodApi["createSession"]>()
+          .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "drop")),
+      },
+    });
+    lockedStore.setNodeId("work-mac");
+    lockedStore.setText("Locked draft");
+    await lockedStore.submit();
+    const draftBefore = lockedStore.draft;
+    lockedStore.setModelId(null);
+    lockedStore.setThinkingLevel(null);
+    lockedStore.setPermissionMode(null);
+    expect(lockedStore.draft).toBe(draftBefore);
+  });
+});

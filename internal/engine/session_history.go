@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -42,6 +43,28 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 	}
 	if cause := context.Cause(historyCtx); cause != nil {
 		err = cause
+	}
+	if subErr := sub.Err(); subErr != nil {
+		sub.Close()
+		return nil, subErr
+	}
+	if errors.Is(err, errHistoryResync) {
+		reason := sub.resyncReason()
+		if reason == "" {
+			reason = domain.ResyncReasonSeqGap
+		}
+		sub.Close()
+		init := domain.SessionSyncInit{
+			NodeEpoch:    header.NodeEpoch,
+			ResyncReason: reason,
+		}
+		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
+			init.NodeID = meta.NodeID
+			if init.NodeEpoch == "" {
+				init.NodeEpoch = meta.NodeEpoch
+			}
+		}
+		return e.broker.newImmediateResyncSub(sessionID, init), nil
 	}
 	if err != nil {
 		sub.Close()

@@ -1,10 +1,11 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
@@ -19,12 +20,16 @@ const (
 	secretQuestionRejectionMsg = "secret Codex questions require a protected input surface"
 )
 
+var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
+
 func (s *Session) handleNotification(method string, params json.RawMessage) {
 	ctx := context.Background()
 
 	switch method {
 	case "thread/started":
 		s.onThreadStarted(ctx, params)
+	case "thread/settings/updated":
+		s.onThreadSettingsUpdated(params)
 	case "turn/started":
 		s.onTurnStarted(ctx, params)
 	case "turn/completed":
@@ -41,6 +46,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.onToolOutputDelta(ctx, params)
 	case "thread/tokenUsage/updated":
 		s.onTokenUsageUpdated(params)
+	case "turn/plan/updated":
+		s.onPlanUpdated(ctx, params)
 	case "serverRequest/resolved":
 		s.onServerRequestResolved(ctx, params)
 	case "error":
@@ -51,9 +58,30 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	ctx := context.Background()
 
+	s.eventMu.Lock()
+	if s.dialogsClosed {
+		s.eventMu.Unlock()
+		return
+	}
+	if _, occupied := s.pendingByRPCID[req.IDKey]; occupied {
+		canceled := s.abortPendingDialogsLocked()
+		s.eventMu.Unlock()
+		s.triggerBackgroundClose(errAmbiguousServerRequestID)
+		if s.sink != nil {
+			for _, id := range canceled {
+				_ = s.sink.OnDialogCancel(ctx, id)
+			}
+		}
+		return
+	}
+	s.eventMu.Unlock()
+
 	var hint serverRequestThreadHint
 	_ = json.Unmarshal(req.Params, &hint)
-	streamID := s.streamIDForThread(hint.ThreadID)
+	streamID, ok := s.streamIDForThread(hint.ThreadID)
+	if !ok {
+		streamID = "root"
+	}
 
 	if req.Method == "item/tool/requestUserInput" && hasSecretUserInputQuestion(req.Params) {
 		if err := s.sendSecretInputRejection(req.RawID); err != nil {
@@ -68,7 +96,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		return
 	}
 
-	kind, schema, payload := buildDialogSpec(req.Method, req.Params)
+	kind, schema, payload := s.buildDialogSpec(req.Method, req.Params, streamID)
 	if kind == "" {
 		if err := s.sendMethodNotFound(req); err != nil {
 			s.triggerBackgroundClose(fmt.Errorf("reject unsupported server request %s: %w", req.Method, err))
@@ -88,6 +116,10 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 	dialogID := uuid.NewString()
 
 	s.eventMu.Lock()
+	if s.dialogsClosed {
+		s.eventMu.Unlock()
+		return
+	}
 	s.pendingDialogs[dialogID] = pendingDialog{
 		rawID:  append(json.RawMessage(nil), req.RawID...),
 		idKey:  req.IDKey,
@@ -109,10 +141,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			CreatedAt:   time.Now().UTC(),
 		}); err != nil {
 			s.eventMu.Lock()
-			delete(s.pendingDialogs, dialogID)
-			if s.pendingByRPCID[req.IDKey] == dialogID {
-				delete(s.pendingByRPCID, req.IDKey)
-			}
+			s.removePendingDialogLocked(dialogID, req.IDKey)
 			s.eventMu.Unlock()
 
 			if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
@@ -163,10 +192,12 @@ func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr
 	switch req.Method {
 	case mcpElicitationMethod:
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"action": "decline"}, nil)
-	case "item/commandExecution/requestApproval":
-		var params map[string]any
-		_ = json.Unmarshal(req.Params, &params)
-		allowed := approvalDecisions(req.Method, params)
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		raw := req.Params
+		if len(raw) == 0 {
+			raw = json.RawMessage(`{}`)
+		}
+		_, allowed, _ := parseApprovalPayload(raw)
 		for _, decision := range []string{"decline", "cancel"} {
 			if _, matchErr := matchApprovalDecision(decision, allowed); matchErr == nil {
 				_, err := tr.Respond(respCtx, req.RawID, map[string]any{"decision": decision}, nil)
@@ -174,8 +205,6 @@ func (s *Session) sendNativeDialogRefusal(req transport.IncomingRequest, openErr
 			}
 		}
 		_, err = tr.RespondError(respCtx, req.RawID, -32000, "Unable to open command approval dialog", nil)
-	case "item/fileChange/requestApproval":
-		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "decline"}, nil)
 	case "execCommandApproval", "applyPatchApproval":
 		_, err = tr.Respond(respCtx, req.RawID, map[string]any{"decision": "abort"}, nil)
 	case "item/permissions/requestApproval":
@@ -205,28 +234,21 @@ func (s *Session) triggerBackgroundClose(reason error) {
 	}()
 }
 
-func hasSecretUserInputQuestion(rawParams json.RawMessage) bool {
-	var req struct {
-		Questions []struct {
-			IsSecret bool `json:"isSecret"`
-		} `json:"questions"`
-	}
-	if err := json.Unmarshal(rawParams, &req); err != nil {
-		return false
-	}
-	for _, q := range req.Questions {
-		if q.IsSecret {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Session) handleProcessExit(err error) {
+	// Close closeCh under turnMu so no new outcomeWG.Add can race with Wait,
+	// then release turnMu before waiting for in-flight turn/start or turn/steer
+	// resolution (including its sink calls) to finish before OnProcessExit.
+	s.turnMu.Lock()
 	s.signalClosing()
+	s.turnMu.Unlock()
+	s.outcomeWG.Wait()
+
 	s.turnMu.Lock()
 	turnErr := s.activeTurnError
-	turnID := s.nativeTurnToCanonical[s.activeTurnID]
+	var turnID string
+	if s.activeTurn != nil && s.activeTurn.nativeID != "" {
+		turnID = s.activeTurn.localTurnID
+	}
 	s.clearTurnLocked()
 	s.turnMu.Unlock()
 
@@ -262,8 +284,13 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 		return
 	}
 
-	parentStreamID := s.streamIDForThread(*n.Thread.ParentThreadID)
-	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), derefStr(n.Thread.Model), domain.StreamStatusRunning)
+	childModel := derefStr(n.Thread.Model)
+	parentStreamID, ok := s.streamIDForThread(*n.Thread.ParentThreadID)
+	if !ok {
+		return
+	}
+	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, domain.StreamStatusRunning)
+	s.seedObservedThreadModel(n.Thread.ID, childModel)
 }
 
 func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
@@ -271,13 +298,27 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 	if err := json.Unmarshal(params, &n); err != nil || n.Turn.ID == "" {
 		return
 	}
-	streamID := s.streamIDForThread(n.ThreadID)
-	if streamID == "root" && (n.ThreadID != s.NativeSessionID() || !s.observeTurnID(n.Turn.ID, 0)) {
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
 		return
 	}
+	var runtimeSettings *domain.RuntimeSettings
+	if streamID == "root" {
+		if n.ThreadID != s.NativeSessionID() {
+			return
+		}
+		sent, ok := s.onRootTurnStarted(n.Turn.ID)
+		if !ok {
+			return
+		}
+		runtimeSettings = s.rootRuntimeSettings(sent)
+	} else {
+		runtimeSettings = s.childRuntimeSettings(n.ThreadID)
+	}
 	s.emitTurn(ctx, streamID, n.Turn.ID, domain.TurnEventPayload{
-		Kind:   domain.StreamEventKindTurn,
-		Status: domain.TurnStatusStarted,
+		Kind:            domain.StreamEventKindTurn,
+		Status:          domain.TurnStatusStarted,
+		RuntimeSettings: runtimeSettings,
 	})
 }
 
@@ -290,17 +331,23 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	if status == "" {
 		return
 	}
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 	var turnErr *turnErrorWire
+	var runtimeSettings *domain.RuntimeSettings
 	if streamID == "root" {
 		if n.ThreadID == "" || n.ThreadID != s.NativeSessionID() {
 			return
 		}
+		var sent *domain.ExecutionSettings
 		var matched bool
-		turnErr, matched = s.onRootTurnCompleted(n.Turn.ID)
+		turnErr, sent, matched = s.onRootTurnCompleted(n.Turn.ID)
 		if !matched {
 			return
 		}
+		runtimeSettings = s.rootRuntimeSettings(sent)
 	} else {
 		s.eventMu.Lock()
 		if pending, ok := s.childTurnErrors[streamID]; ok && pending.turnID == n.Turn.ID {
@@ -308,12 +355,15 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 			delete(s.childTurnErrors, streamID)
 		}
 		s.eventMu.Unlock()
+		runtimeSettings = s.childRuntimeSettings(n.ThreadID)
 	}
 
 	payload := domain.TurnEventPayload{
-		Kind:   domain.StreamEventKindTurn,
-		Status: status,
-		Usage:  s.takeTurnUsage(n.Turn.ID),
+		Kind:              domain.StreamEventKindTurn,
+		Status:            status,
+		OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
+		Usage:             s.takeTurnUsage(n.ThreadID, n.Turn.ID),
+		RuntimeSettings:   runtimeSettings,
 	}
 	if n.Turn.Error != nil {
 		payload.ErrorMessage = n.Turn.Error.Message
@@ -336,11 +386,16 @@ func (s *Session) onAgentMessageDelta(ctx context.Context, params json.RawMessag
 	if err := json.Unmarshal(params, &n); err != nil || n.Delta == "" {
 		return
 	}
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind:  domain.StreamEventKindMessage,
-		Role:  "assistant",
-		Text:  n.Delta,
-		Delta: true,
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind:      domain.StreamEventKindMessage,
+		Role:      "assistant",
+		Text:      n.Delta,
+		MessageID: n.ItemID,
+		Delta:     true,
 	})
 }
 
@@ -349,7 +404,11 @@ func (s *Session) onReasoningDelta(ctx context.Context, params json.RawMessage) 
 	if err := json.Unmarshal(params, &n); err != nil || n.Delta == "" {
 		return
 	}
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 		Kind:  domain.StreamEventKindThinking,
 		Text:  n.Delta,
 		Delta: true,
@@ -361,12 +420,17 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 	if err := json.Unmarshal(params, &n); err != nil || n.ItemID == "" {
 		return
 	}
-
-	s.eventMu.Lock()
-	snap, ok := s.toolCalls[n.ItemID]
+	streamID, ok := s.streamIDForThread(n.ThreadID)
 	if !ok {
+		return
+	}
+
+	key := toolCallKey{threadID: n.ThreadID, itemID: n.ItemID}
+	s.eventMu.Lock()
+	snap, exists := s.toolCalls[key]
+	if !exists {
 		snap = &toolCallSnapshot{name: "bash", category: domain.ToolCallCategoryBash}
-		s.toolCalls[n.ItemID] = snap
+		s.toolCalls[key] = snap
 	}
 	snap.output += n.Delta
 	out, truncated := truncateOutput(snap.output)
@@ -377,6 +441,7 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 		Name:            snap.name,
 		Category:        snap.category,
 		Status:          domain.ToolCallStatusRunning,
+		StartedAt:       cloneTimePtr(snap.startedAt),
 		Cwd:             snap.cwd,
 		LineCount:       &lines,
 		Summary:         snap.summary,
@@ -386,7 +451,46 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 	}
 	s.eventMu.Unlock()
 
-	s.emitEvent(ctx, s.streamIDForThread(n.ThreadID), n.TurnID, domain.StreamEventKindToolCall, payload)
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindToolCall, payload)
+}
+
+func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
+	var n turnPlanUpdatedNotification
+	if err := json.Unmarshal(params, &n); err != nil {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	rawPlan := bytes.TrimSpace(n.Plan)
+	if len(rawPlan) == 0 || rawPlan[0] != '[' {
+		return
+	}
+	var steps []planStepWire
+	if err := json.Unmarshal(rawPlan, &steps); err != nil {
+		return
+	}
+	entries := make([]domain.PlanEntry, 0, len(steps))
+	for _, step := range steps {
+		text := strings.TrimSpace(step.Step)
+		if text == "" {
+			text = strings.TrimSpace(step.Text)
+		}
+		if text == "" {
+			continue
+		}
+		entries = append(entries, domain.PlanEntry{
+			Text:   text,
+			Status: mapCodexPlanStatus(step.Status),
+			StepID: strings.TrimSpace(step.ID),
+		})
+	}
+	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindPlan, domain.PlanEventPayload{
+		Kind:        domain.StreamEventKindPlan,
+		Entries:     entries,
+		Explanation: strings.TrimSpace(derefStr(n.Explanation)),
+	})
 }
 
 func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
@@ -394,18 +498,56 @@ func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
 	if err := json.Unmarshal(params, &n); err != nil || n.TurnID == "" {
 		return
 	}
-	b := n.TokenUsage.Last
-	if b.InputTokens == 0 && b.OutputTokens == 0 {
-		b = n.TokenUsage.Total
+	if _, ok := s.streamIDForThread(n.ThreadID); !ok {
+		return
 	}
+	key := turnUsageKey{threadID: n.ThreadID, turnID: n.TurnID}
+
 	s.eventMu.Lock()
-	s.turnUsage[n.TurnID] = &domain.TokenUsage{
-		InputTokens:      b.InputTokens,
-		OutputTokens:     b.OutputTokens,
-		CacheReadTokens:  b.CachedInputTokens,
-		CacheWriteTokens: b.CacheWriteInputTokens,
+	defer s.eventMu.Unlock()
+
+	var (
+		usage       *domain.TokenUsage
+		latestTotal *tokenUsageBreakdown
+	)
+	if n.TokenUsage.Total.hasCounts() {
+		total := cloneBreakdown(*n.TokenUsage.Total)
+		latestTotal = &total
+		base, hasBase := s.turnUsageBaseline[key]
+		if !hasBase {
+			if prev, hasPrev := s.threadTotalUsage[n.ThreadID]; hasPrev && breakdownCovers(total, prev) {
+				base = prev
+				hasBase = true
+				s.turnUsageBaseline[key] = base
+			} else if n.TokenUsage.Last.hasCounts() && breakdownCovers(total, *n.TokenUsage.Last) {
+				base = subBreakdown(total, *n.TokenUsage.Last)
+				hasBase = true
+				s.turnUsageBaseline[key] = base
+			}
+		}
+		if hasBase && breakdownCovers(total, base) {
+			delta := subBreakdown(total, base)
+			usage = tokenUsageFromBreakdown(delta, domain.TokenUsageScopeTurn)
+		} else {
+			usage = tokenUsageFromBreakdown(total, domain.TokenUsageScopeSession)
+		}
+	} else if n.TokenUsage.Last.hasCounts() {
+		usage = tokenUsageFromBreakdown(*n.TokenUsage.Last, domain.TokenUsageScopeRequest)
 	}
-	s.eventMu.Unlock()
+	if usage == nil {
+		return
+	}
+	if n.TokenUsage.ModelContextWindow != nil && *n.TokenUsage.ModelContextWindow > 0 && n.TokenUsage.Last != nil {
+		if ctxUsed, ok := contextUsedFromLast(*n.TokenUsage.Last); ok {
+			limit := *n.TokenUsage.ModelContextWindow
+			usage.ContextUsed = &ctxUsed
+			usage.ContextLimit = &limit
+		}
+	}
+	s.turnUsage[key] = turnUsageRecord{
+		usage:       usage,
+		latestTotal: latestTotal,
+	}
 }
 
 func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMessage) {
@@ -422,11 +564,10 @@ func (s *Session) onServerRequestResolved(ctx context.Context, params json.RawMe
 	dialogID, hasMapping := s.pendingByRPCID[reqIDKey]
 	stillPending := false
 	if hasMapping {
-		delete(s.pendingByRPCID, reqIDKey)
 		if _, exists := s.pendingDialogs[dialogID]; exists {
 			stillPending = true
-			delete(s.pendingDialogs, dialogID)
 		}
+		s.removePendingDialogLocked(dialogID, reqIDKey)
 	}
 	s.eventMu.Unlock()
 
@@ -441,13 +582,16 @@ func (s *Session) onErrorNotification(params json.RawMessage) {
 		return
 	}
 	// A non-retrying error provides diagnostics while the turn still owns its slot.
-	streamID := s.streamIDForThread(n.ThreadID)
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
 	if streamID == "root" {
 		if n.ThreadID != s.NativeSessionID() {
 			return
 		}
 		s.turnMu.Lock()
-		if s.activeTurnID == n.TurnID {
+		if s.activeTurn != nil && s.activeTurn.nativeID == n.TurnID {
 			s.activeTurnError = &n.Error
 		}
 		s.turnMu.Unlock()
@@ -534,27 +678,151 @@ func (s *Session) emitTurn(ctx context.Context, streamID, turnID string, payload
 	}
 }
 
-func (s *Session) streamIDForThread(threadID string) string {
+func (s *Session) streamIDForThread(threadID string) (string, bool) {
 	if threadID == "" {
-		return "root"
+		return "", false
+	}
+	if rootID := s.NativeSessionID(); rootID != "" && threadID == rootID {
+		return "root", true
 	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	if id, ok := s.streamByThread[threadID]; ok {
-		return id
+		return id, true
 	}
-	return "root"
+	return "", false
 }
 
-func (s *Session) takeTurnUsage(turnID string) *domain.TokenUsage {
+func (s *Session) takeTurnUsage(threadID, turnID string) *domain.TokenUsage {
 	if turnID == "" {
 		return nil
 	}
+	key := turnUsageKey{threadID: threadID, turnID: turnID}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
-	u := s.turnUsage[turnID]
-	delete(s.turnUsage, turnID)
+	rec, ok := s.turnUsage[key]
+	delete(s.turnUsage, key)
+	delete(s.turnUsageBaseline, key)
+	if !ok {
+		return nil
+	}
+	if rec.latestTotal != nil {
+		s.threadTotalUsage[threadID] = *rec.latestTotal
+	}
+	return rec.usage
+}
+
+func cloneInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	out := *t
+	return &out
+}
+
+func cloneBreakdown(b tokenUsageBreakdown) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		InputTokens:           cloneInt64Ptr(b.InputTokens),
+		CachedInputTokens:     cloneInt64Ptr(b.CachedInputTokens),
+		CacheWriteInputTokens: cloneInt64Ptr(b.CacheWriteInputTokens),
+		OutputTokens:          cloneInt64Ptr(b.OutputTokens),
+		TotalTokens:           cloneInt64Ptr(b.TotalTokens),
+	}
+}
+
+func breakdownCovers(cur, prev tokenUsageBreakdown) bool {
+	check := func(a, b *int64) bool {
+		if b == nil {
+			return true
+		}
+		if a == nil {
+			return false
+		}
+		return *a >= *b
+	}
+	return check(cur.InputTokens, prev.InputTokens) &&
+		check(cur.OutputTokens, prev.OutputTokens) &&
+		check(cur.CachedInputTokens, prev.CachedInputTokens) &&
+		check(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens) &&
+		check(cur.TotalTokens, prev.TotalTokens)
+}
+
+func subOptInt64(cur, prev *int64) *int64 {
+	if cur == nil {
+		return nil
+	}
+	val := *cur
+	if prev != nil {
+		val -= *prev
+	}
+	if val < 0 {
+		return nil
+	}
+	return &val
+}
+
+func subBreakdown(cur, prev tokenUsageBreakdown) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		InputTokens:           subOptInt64(cur.InputTokens, prev.InputTokens),
+		CachedInputTokens:     subOptInt64(cur.CachedInputTokens, prev.CachedInputTokens),
+		CacheWriteInputTokens: subOptInt64(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens),
+		OutputTokens:          subOptInt64(cur.OutputTokens, prev.OutputTokens),
+		TotalTokens:           subOptInt64(cur.TotalTokens, prev.TotalTokens),
+	}
+}
+
+func tokenUsageFromBreakdown(b tokenUsageBreakdown, scope domain.TokenUsageScope) *domain.TokenUsage {
+	if !b.hasCounts() {
+		return nil
+	}
+	u := &domain.TokenUsage{
+		CacheReadTokens:  cloneInt64Ptr(b.CachedInputTokens),
+		CacheWriteTokens: cloneInt64Ptr(b.CacheWriteInputTokens),
+		TotalTokens:      cloneInt64Ptr(b.TotalTokens),
+		UsageScope:       scope,
+	}
+	if b.InputTokens != nil && *b.InputTokens >= 0 {
+		u.InputTokens = *b.InputTokens
+	}
+	if b.OutputTokens != nil && *b.OutputTokens >= 0 {
+		u.OutputTokens = *b.OutputTokens
+	}
 	return u
+}
+
+func contextUsedFromLast(last tokenUsageBreakdown) (int64, bool) {
+	if last.TotalTokens != nil && *last.TotalTokens >= 0 {
+		return *last.TotalTokens, true
+	}
+	if last.InputTokens != nil && *last.InputTokens >= 0 {
+		used := *last.InputTokens
+		if last.OutputTokens != nil && *last.OutputTokens > 0 {
+			used += *last.OutputTokens
+		}
+		return used, true
+	}
+	return 0, false
+}
+
+func mapCodexPlanStatus(status string) domain.PlanEntryStatus {
+	switch status {
+	case "inProgress", "in_progress":
+		return domain.PlanEntryStatusInProgress
+	case "completed":
+		return domain.PlanEntryStatusCompleted
+	case "cancelled", "canceled":
+		return domain.PlanEntryStatusCancelled
+	default:
+		return domain.PlanEntryStatusPending
+	}
 }
 
 func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) time.Time {
@@ -576,275 +844,6 @@ func (s *Session) emitEvent(ctx context.Context, streamID, turnID string, kind d
 		return time.Time{}
 	}
 	return at
-}
-
-const mcpElicitationMethod = "mcpServer/elicitation/request"
-
-func buildDialogSpec(method string, rawParams json.RawMessage) (string, json.RawMessage, json.RawMessage) {
-	payload := rawParams
-	if len(payload) == 0 {
-		payload = json.RawMessage(`{}`)
-	}
-
-	switch method {
-	case "item/tool/requestUserInput":
-		return "user_input",
-			json.RawMessage(`{"type":"object","required":["answers"],"properties":{"answers":{"type":"object","additionalProperties":{"type":"object","required":["answers"],"properties":{"answers":{"type":"array","items":{"type":"string"}}}}}}}`),
-			payload
-
-	case mcpElicitationMethod:
-		return domain.DialogKindMCPElicitation,
-			json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"enum":["accept","decline","cancel"]},"content":{"type":"object"}}}`),
-			payload
-
-	case "item/permissions/requestApproval":
-		return "permissions",
-			json.RawMessage(`{"type":"object","required":["permissions","scope"],"properties":{"permissions":{"type":"object"},"scope":{"type":"string","enum":["turn","session"]}}}`),
-			payload
-
-	case "execCommandApproval", "applyPatchApproval":
-		var payloadObj map[string]any
-		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
-			payloadObj = map[string]any{}
-		}
-		payloadObj["availableDecisions"] = []any{
-			"approved",
-			"approved_for_session",
-			map[string]any{"denied": map[string]any{"rejection": ""}},
-			"abort",
-		}
-		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
-			payload = normalizedPayload
-		}
-		schemaBytes := json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"oneOf":[{"type":"string","enum":["approved","approved_for_session","abort"]},{"type":"object","required":["denied"],"additionalProperties":false,"properties":{"denied":{"type":"object","required":["rejection"],"additionalProperties":false,"properties":{"rejection":{"type":"string"}}}}}]}}}`)
-		return "confirm", schemaBytes, payload
-
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		var payloadObj map[string]any
-		if err := json.Unmarshal(payload, &payloadObj); err != nil || payloadObj == nil {
-			payloadObj = map[string]any{}
-		}
-		avail := approvalDecisions(method, payloadObj)
-		payloadObj["availableDecisions"] = avail
-		if normalizedPayload, err := json.Marshal(payloadObj); err == nil {
-			payload = normalizedPayload
-		}
-
-		decisionProp := map[string]any{
-			"enum": avail,
-		}
-		allStrings := true
-		for _, item := range avail {
-			if _, ok := item.(string); !ok {
-				allStrings = false
-				break
-			}
-		}
-		if allStrings {
-			decisionProp["type"] = "string"
-		}
-		schemaObj := map[string]any{
-			"type":     "object",
-			"required": []string{"decision"},
-			"properties": map[string]any{
-				"decision": decisionProp,
-			},
-		}
-		schemaBytes, _ := json.Marshal(schemaObj)
-		return "confirm", schemaBytes, payload
-	default:
-		return "", nil, nil
-	}
-}
-
-func approvalDecisions(method string, payload map[string]any) []any {
-	if method == "item/commandExecution/requestApproval" {
-		if choices, ok := payload["availableDecisions"].([]any); ok {
-			return choices
-		}
-	}
-	return []any{"accept", "acceptForSession", "decline", "cancel"}
-}
-
-func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
-	if len(answer) == 0 {
-		return nil, fmt.Errorf("%w: empty dialog answer", domain.ErrBadRequest)
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(answer, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
-	}
-
-	switch dlg.method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		decision, ok := obj["decision"]
-		if !ok {
-			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
-		}
-		var params map[string]any
-		_ = json.Unmarshal(dlg.params, &params)
-		avail := approvalDecisions(dlg.method, params)
-		matched, err := matchApprovalDecision(decision, avail)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"decision": matched}, nil
-
-	case "execCommandApproval", "applyPatchApproval":
-		decision, ok := obj["decision"]
-		if !ok {
-			return nil, fmt.Errorf("%w: legacy approval answer requires decision field", domain.ErrBadRequest)
-		}
-		matched, err := matchLegacyReviewDecision(decision)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"decision": matched}, nil
-
-	case "item/permissions/requestApproval":
-		perms, ok := obj["permissions"].(map[string]any)
-		if !ok || perms == nil {
-			return nil, fmt.Errorf("%w: permissions answer requires permissions object", domain.ErrBadRequest)
-		}
-		scope, ok := obj["scope"].(string)
-		if !ok || (scope != "turn" && scope != "session") {
-			return nil, fmt.Errorf("%w: permissions answer requires scope \"turn\" or \"session\"", domain.ErrBadRequest)
-		}
-		if err := validatePermissionsSubset(dlg.params, perms); err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"permissions": perms,
-			"scope":       scope,
-		}, nil
-
-	case "item/tool/requestUserInput":
-		return buildUserInputResponse(dlg.params, obj)
-
-	case mcpElicitationMethod:
-		var params map[string]any
-		_ = json.Unmarshal(dlg.params, &params)
-		if err := domain.ValidateMCPElicitationAnswer(params, obj); err != nil {
-			return nil, err
-		}
-		return obj, nil
-
-	default:
-		return nil, fmt.Errorf("%w: unsupported dialog method %q", domain.ErrBadRequest, dlg.method)
-	}
-}
-
-func matchLegacyReviewDecision(decision any) (any, error) {
-	switch d := decision.(type) {
-	case string:
-		switch d {
-		case "approved", "approved_for_session", "abort":
-			return d, nil
-		default:
-			return nil, fmt.Errorf("%w: unsupported legacy review decision %q", domain.ErrBadRequest, d)
-		}
-	case map[string]any:
-		if len(d) != 1 {
-			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
-		}
-		rawDenied, ok := d["denied"]
-		if !ok {
-			return nil, fmt.Errorf("%w: unsupported legacy review decision object", domain.ErrBadRequest)
-		}
-		deniedObj, ok := rawDenied.(map[string]any)
-		if !ok || deniedObj == nil || len(deniedObj) != 1 {
-			return nil, fmt.Errorf("%w: legacy denied decision requires object with rejection string", domain.ErrBadRequest)
-		}
-		rejection, ok := deniedObj["rejection"].(string)
-		if !ok {
-			return nil, fmt.Errorf("%w: legacy denied decision rejection must be a string", domain.ErrBadRequest)
-		}
-		return map[string]any{
-			"denied": map[string]any{
-				"rejection": rejection,
-			},
-		}, nil
-	default:
-		return nil, fmt.Errorf("%w: legacy review decision must be a string or denied object", domain.ErrBadRequest)
-	}
-}
-
-func validatePermissionsSubset(reqParams json.RawMessage, granted map[string]any) error {
-	if len(granted) == 0 {
-		return nil
-	}
-	var parsedReq struct {
-		Permissions map[string]any `json:"permissions"`
-	}
-	if err := json.Unmarshal(reqParams, &parsedReq); err != nil {
-		return fmt.Errorf("%w: invalid requested permissions: %w", domain.ErrBadRequest, err)
-	}
-	return domain.ValidatePermissionGrant(granted, parsedReq.Permissions)
-}
-
-func isAllowedDecisionString(s string) bool {
-	switch s {
-	case "accept", "acceptForSession", "decline", "cancel":
-		return true
-	default:
-		return false
-	}
-}
-
-func isAllowedPolicyDecisionObject(m map[string]any) bool {
-	if len(m) != 1 {
-		return false
-	}
-	if v, ok := m["acceptWithExecpolicyAmendment"]; ok {
-		sub, isObj := v.(map[string]any)
-		return isObj && sub != nil
-	}
-	if v, ok := m["applyNetworkPolicyAmendment"]; ok {
-		sub, isObj := v.(map[string]any)
-		return isObj && sub != nil
-	}
-	return false
-}
-
-func matchApprovalDecision(decision any, available []any) (any, error) {
-	switch d := decision.(type) {
-	case string:
-		if !isAllowedDecisionString(d) {
-			return nil, fmt.Errorf("%w: unsupported approval decision %q", domain.ErrBadRequest, d)
-		}
-		for _, candidate := range available {
-			if cs, ok := candidate.(string); ok && cs == d {
-				return cs, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: decision %q is not in availableDecisions", domain.ErrBadRequest, d)
-
-	case map[string]any:
-		if !isAllowedPolicyDecisionObject(d) {
-			return nil, fmt.Errorf("%w: unsupported policy decision object", domain.ErrBadRequest)
-		}
-		for _, candidate := range available {
-			if cm, ok := candidate.(map[string]any); ok && reflect.DeepEqual(d, cm) {
-				return cm, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: policy decision is not in availableDecisions", domain.ErrBadRequest)
-
-	default:
-		return nil, fmt.Errorf("%w: approval decision must be a string or policy object", domain.ErrBadRequest)
-	}
-}
-
-func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(reqParams, &payload); err != nil {
-		return nil, fmt.Errorf("%w: invalid question payload: %w", domain.ErrBadRequest, err)
-	}
-	normalized, err := domain.NormalizeQuestionAnswers(payload, obj)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"answers": normalized}, nil
 }
 
 func mapTurnStatus(status string) domain.TurnStatus {

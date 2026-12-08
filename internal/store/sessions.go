@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,7 +31,7 @@ func (s *Store) CountActiveSessions(ctx context.Context) (int, error) {
 func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	var res domain.CreateSessionResult
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeCreate, func(q *db.Queries) error {
 		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash)
 		if err != nil {
 			return err
@@ -80,6 +82,9 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 		}); err != nil {
 			return mapSQLiteErr(err, "insert root stream")
 		}
+		if err := q.InitSessionResultProjection(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "init session result projection")
+		}
 
 		for _, p := range cmd.Projects {
 			addedAt := p.AddedAt
@@ -116,7 +121,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			return err
 		}
 
-		if cmd.CommandID != "" {
+		if cmd.Intake == nil && cmd.CommandID != "" {
 			rawSess, err := json.Marshal(sess)
 			if err != nil {
 				return fmt.Errorf("marshal create session receipt: %w", err)
@@ -141,6 +146,8 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			Event:     &ev,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: res.Session.ID, ResultID: res.Session.ID, Seq: res.Event.Seq}
 	})
 	return res, err
 }
@@ -197,12 +204,16 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 }
 
 func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
+	if err := cmd.Validate(); err != nil {
+		return domain.Session{}, domain.StreamEvent{}, err
+	}
+
 	var (
 		sess domain.Session
 		ev   domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakePatch, func(q *db.Queries) error {
 		current, err := getSessionTx(ctx, q, cmd.SessionID)
 		if err != nil {
 			return err
@@ -221,15 +232,8 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if cmd.PermissionMode != nil {
 			current.PermissionMode = *cmd.PermissionMode
 		}
-		if cmd.Archived != nil {
-			if *cmd.Archived {
-				if current.ArchivedAt == nil {
-					t := now
-					current.ArchivedAt = &t
-				}
-			} else {
-				current.ArchivedAt = nil
-			}
+		if err := applyArchivePatchTx(ctx, q, cmd, &current, now); err != nil {
+			return err
 		}
 
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
@@ -258,9 +262,99 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			Action:  domain.SessionMutationUpdated,
 			Session: &sess,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if cmd.MutatesArchive() {
+			rev := ev.Seq
+			sess.ArchiveRevision = &rev
+		}
+		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: cmd.SessionID, Seq: ev.Seq}
 	})
 	return sess, ev, err
+}
+
+// applyArchivePatchTx validates and applies either guardedArchive or legacy
+// archived transitions through a single block/confirmation policy check.
+func applyArchivePatchTx(
+	ctx context.Context,
+	q *db.Queries,
+	cmd domain.PatchSessionCmd,
+	current *domain.Session,
+	now time.Time,
+) error {
+	if !cmd.MutatesArchive() {
+		return nil
+	}
+	var (
+		hide             bool
+		confirm          bool
+		checkRevision    bool
+		expectedRevision int64
+	)
+	if cmd.GuardedArchive != nil {
+		hide = cmd.GuardedArchive.Action == domain.GuardedArchiveActionHide
+		confirm = cmd.GuardedArchive.Confirm
+		checkRevision = true
+		expectedRevision = cmd.GuardedArchive.ExpectedRevision
+	} else {
+		hide = *cmd.Archived
+	}
+
+	if checkRevision || hide {
+		policy, err := getArchivePolicyTx(ctx, q, cmd.SessionID)
+		if err != nil {
+			return err
+		}
+		if checkRevision && policy.Revision != expectedRevision {
+			return fmt.Errorf(
+				"archive revision mismatch (expected %d, current %d): %w",
+				expectedRevision,
+				policy.Revision,
+				domain.ErrConflict,
+			)
+		}
+		if hide {
+			if err := checkArchiveHidePolicy(policy, confirm); err != nil {
+				return err
+			}
+		}
+	}
+
+	if hide {
+		if current.ArchivedAt == nil {
+			t := now
+			current.ArchivedAt = &t
+		}
+	} else {
+		current.ArchivedAt = nil
+	}
+	return nil
+}
+
+func checkArchiveHidePolicy(policy domain.ArchivePolicy, confirmed bool) error {
+	if policy.BlockedBy != "" {
+		return fmt.Errorf("session cannot be archived while %s: %w", policy.BlockedBy, domain.ErrConflict)
+	}
+	if policy.RequiresConfirmation && !confirmed {
+		return fmt.Errorf("archiving session requires explicit confirmation: %w", domain.ErrConflict)
+	}
+	return nil
+}
+
+// restoreSessionFromArchiveTx atomically clears archived_at inside an active
+// write transaction and reports whether the session actually transitioned from archived.
+func restoreSessionFromArchiveTx(ctx context.Context, q *db.Queries, sessionID, updatedAt string) (bool, error) {
+	affected, err := q.ClearSessionArchivedAt(ctx, db.ClearSessionArchivedAtParams{
+		UpdatedAt: updatedAt,
+		ID:        sessionID,
+	})
+	if err != nil {
+		return false, mapSQLiteErr(err, "restore session from archive")
+	}
+	return affected > 0, nil
 }
 
 func (s *Store) UpdateSessionRuntime(
@@ -351,11 +445,25 @@ func (s *Store) updateSessionRuntime(
 }
 
 func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.DeleteResult, error) {
+	return s.DeleteSessionCommand(ctx, sessionID, nil)
+}
+
+func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) (domain.DeleteResult, error) {
 	var res domain.DeleteResult
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeDelete, func(q *db.Queries) error {
 		if err := q.PreserveDeletedCreateCommands(ctx, sessionID); err != nil {
 			return fmt.Errorf("preserve deleted create commands: %w", err)
+		}
+		if err := q.PreserveDeletedCommandKeys(ctx, sessionID); err != nil {
+			return fmt.Errorf("preserve deleted command keys: %w", err)
+		}
+		if err := q.MarkCommandTargetsDeleted(ctx, sessionID); err != nil {
+			return fmt.Errorf("preserve command outcomes on deletion: %w", err)
+		}
+		secretStorageNames, err := q.ListSessionSecretStorageNames(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list session secret files before delete: %w", err)
 		}
 		affected, err := q.DeleteSessionByID(ctx, sessionID)
 		if err != nil {
@@ -371,12 +479,18 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 		}
 
 		res = domain.DeleteResult{
-			SessionID: sessionID,
-			Deleted:   true,
-			Seq:       seq,
+			SessionID:          sessionID,
+			Deleted:            true,
+			Seq:                seq,
+			SecretStorageNames: secretStorageNames,
 		}
 		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, Seq: res.Seq, TargetDeleted: true}
 	})
+	if err == nil {
+		s.clearSessionVolatileSecrets(sessionID)
+	}
 	return res, err
 }
 
@@ -388,6 +502,20 @@ func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash stri
 		return err
 	})
 	return result, err
+}
+
+func (s *Store) LookupCreateReceipt(ctx context.Context, commandID string) (string, error) {
+	if strings.TrimSpace(commandID) == "" {
+		return "", fmt.Errorf("%w: commandId is required", domain.ErrBadRequest)
+	}
+	receipt, err := findReceiptTx(ctx, db.New(s.readers), commandID, opCreateSession, "")
+	if err != nil {
+		return "", err
+	}
+	if receipt == nil {
+		return "", fmt.Errorf("create command receipt %q: %w", commandID, domain.ErrNotFound)
+	}
+	return receipt.SessionID, nil
 }
 
 func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
@@ -429,6 +557,23 @@ func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.
 	return sessionFromRow(row)
 }
 
+func getSessionInputSettingsTx(
+	ctx context.Context,
+	q *db.Queries,
+	sessionID string,
+) (*domain.ExecutionSettings, bool, error) {
+	row, err := q.GetSessionInputSettings(ctx, sessionID)
+	if err != nil {
+		return nil, false, mapSQLiteErr(err, "get session input settings")
+	}
+	return &domain.ExecutionSettings{
+		Harness:        row.Harness,
+		ModelID:        row.ModelID,
+		ThinkingLevel:  row.ThinkingLevel,
+		PermissionMode: row.PermissionMode,
+	}, row.QueuePaused != 0, nil
+}
+
 func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
@@ -465,35 +610,5 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		DeletedAt:              deletedAt,
 		CreatedAt:              createdAt,
 		UpdatedAt:              updatedAt,
-	}, nil
-}
-
-func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.SessionSummary, error) {
-	createdAt, err := parseTime(r.CreatedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)
-	}
-	updatedAt, err := parseTime(r.UpdatedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary updated_at: %w", err)
-	}
-	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
-	if err != nil {
-		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
-	}
-
-	return domain.SessionSummary{
-		ID:                  r.ID,
-		NodeID:              nodeID,
-		Title:               r.Title,
-		Harness:             r.Harness,
-		Status:              domain.SessionStatus(r.Status),
-		QueuePaused:         r.QueuePaused != 0,
-		HasUncertain:        r.HasUncertain != 0,
-		PendingDialogsCount: int(r.PendingDialogsCount),
-		QueuedCount:         int(r.QueuedCount),
-		ArchivedAt:          archivedAt,
-		CreatedAt:           createdAt,
-		UpdatedAt:           updatedAt,
 	}, nil
 }

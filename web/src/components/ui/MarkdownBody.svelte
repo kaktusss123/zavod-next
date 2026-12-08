@@ -4,14 +4,32 @@
   interface Props {
     content: string;
     class?: string;
+    onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
   }
 
-  let { content, class: className = "" }: Props = $props();
+  let { content, class: className = "", onOpenFileLink }: Props = $props();
 
   let html = $derived(renderMarkdown(content));
+
+  function handleClick(event: MouseEvent): void {
+    if (!onOpenFileLink) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest<HTMLAnchorElement>("a[data-zavod-file-href]");
+    if (!anchor) return;
+    const fileHref = anchor.getAttribute("data-zavod-file-href");
+    if (!fileHref) return;
+    event.preventDefault();
+    onOpenFileLink(fileHref, anchor);
+  }
 </script>
 
-<div class="markdown-body break-words text-[13px] leading-relaxed text-text-primary {className}">
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  onclick={handleClick}
+  class="markdown-body break-words text-[16px] leading-[1.64] text-text-primary {className}"
+>
   {@html html}
 </div>
 
@@ -100,7 +118,7 @@
 
   .markdown-body :global(pre) {
     margin: 0.65rem 0;
-    padding: 0.75rem 0.875rem;
+    padding: 10px 12px;
     overflow-x: auto;
     border-radius: 0.5rem;
     background-color: var(--zavod-bg-code);

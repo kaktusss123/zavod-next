@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 )
@@ -36,8 +37,8 @@ func printAuthUsage(w io.Writer) {
   zavod auth <subcommand> [flags]
 
 Subcommands:
-  link      Create a revocable operator auth session and print login URL
-  revoke    Revoke an operator auth session in SQLite
+  link      Create a one-time operator login link (valid 5m)
+  revoke    Revoke an operator auth session or pending login link in SQLite
 `)
 }
 
@@ -73,18 +74,23 @@ func runAuthLink(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	defer func() { _ = st.Close() }()
 
 	svc := auth.NewService(auth.Config{Store: st})
-	sess, rawToken, err := svc.CreateAuthSession(ctx, strings.TrimSpace(*label))
+	sess, rawCode, err := svc.CreateAuthLink(ctx, strings.TrimSpace(*label), auth.DefaultAuthLinkTTL)
 	if err != nil {
 		return err
 	}
 
-	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/api/auth/redeem"
-	q := parsed.Query()
-	q.Set("token", rawToken)
-	parsed.RawQuery = q.Encode()
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/"
+	q := url.Values{
+		"id":   {sess.ID},
+		"code": {rawCode},
+	}
+	parsed.Fragment = "/auth/redeem?" + q.Encode()
 
 	_, _ = fmt.Fprintf(stdout, "Session ID: %s\n", sess.ID)
 	_, _ = fmt.Fprintf(stdout, "Label:      %s\n", sess.Label)
+	if sess.ExchangeExpiresAt != nil {
+		_, _ = fmt.Fprintf(stdout, "Expires At: %s\n", sess.ExchangeExpiresAt.UTC().Format(time.RFC3339))
+	}
 	_, _ = fmt.Fprintf(stdout, "Login URL:  %s\n", parsed.String())
 	return nil
 }

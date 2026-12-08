@@ -42,6 +42,27 @@ func TestCapabilitiesHonest(t *testing.T) {
 	if len(caps.Models) == 0 || len(caps.PermissionModes) == 0 {
 		t.Fatalf("expected non-empty models and permissionModes, got %+v", caps)
 	}
+	wantKinds := map[string]domain.PermissionModeKind{
+		"on-request": domain.PermissionModeKindWorkspaceOnRequest,
+		"untrusted":  domain.PermissionModeKindWorkspaceUntrusted,
+		"never":      domain.PermissionModeKindUnrestricted,
+	}
+	if len(caps.PermissionModeKinds) != len(wantKinds) {
+		t.Fatalf("permissionModeKinds = %+v, want %+v", caps.PermissionModeKinds, wantKinds)
+	}
+	for mode, want := range wantKinds {
+		if got := caps.PermissionModeKinds[mode]; got != want {
+			t.Fatalf("permissionModeKinds[%q] = %q, want %q", mode, got, want)
+		}
+	}
+	caps.PermissionModeKinds["never"] = domain.PermissionModeKindManual
+	caps2, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("second Capabilities failed: %v", err)
+	}
+	if caps2.PermissionModeKinds["never"] != domain.PermissionModeKindUnrestricted {
+		t.Fatalf("expected fresh permissionModeKinds map per call, got %+v", caps2.PermissionModeKinds)
+	}
 }
 
 func TestStartOnSpawnedErrorKillsBeforeInitialize(t *testing.T) {
@@ -632,7 +653,7 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 	dlgs := append([]domain.Dialog(nil), sink.dialogs...)
 	sink.mu.Unlock()
 
-	// 1. Two server requests with identical JSON-RPC id: 1 must receive distinct UUID RequestIDs.
+	// 1. Concurrent server requests must receive distinct UUID RequestIDs.
 	dlgCmd := dlgs[0]
 	dlgFile := dlgs[1]
 	dlgPerm := dlgs[2]
@@ -644,7 +665,7 @@ func TestDialogsUUIDUniquenessAndStrictCodexProtocolValidation(t *testing.T) {
 		}
 	}
 	if dlgCmd.RequestID == dlgFile.RequestID {
-		t.Fatalf("two dialogs with same JSON-RPC id:1 collided on RequestID %q", dlgCmd.RequestID)
+		t.Fatalf("two dialogs collided on RequestID %q", dlgCmd.RequestID)
 	}
 
 	// Verify default availableDecisions injected on dlgFile when omitted.

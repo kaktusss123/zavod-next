@@ -73,6 +73,11 @@ UPDATE sessions
 SET updated_at = ?
 WHERE id = ?;
 
+-- name: ClearSessionArchivedAt :execrows
+UPDATE sessions
+SET archived_at = NULL, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL AND archived_at IS NOT NULL;
+
 -- name: SetSessionSandboxRestartRequired :exec
 UPDATE sessions
 SET sandbox_restart_required = ?, updated_at = ?
@@ -97,6 +102,7 @@ WHERE id = ? AND deleted_at IS NULL;
 UPDATE sessions
 SET
     active_launch_id = active_launch_id + 1,
+    intake_fence = intake_fence + 1,
     queue_paused = CASE WHEN sqlc.arg(pause_queue) THEN 1 ELSE queue_paused END,
     status = CASE
         WHEN status IN ('running', 'stopping', 'waiting_input')
@@ -117,20 +123,46 @@ SELECT queue_paused
 FROM sessions
 WHERE id = ? AND deleted_at IS NULL;
 
+-- name: GetSessionInputSettings :one
+SELECT
+    harness,
+    model_id,
+    thinking_level,
+    permission_mode,
+    queue_paused
+FROM sessions
+WHERE id = ? AND deleted_at IS NULL;
+
 -- name: GetRuntimeLeaseLaunchBySession :one
 SELECT launch_attempt_id
 FROM runtime_leases
 WHERE session_id = ?;
 
+-- name: GetRuntimeLeaseBySession :one
+SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq
+FROM runtime_leases
+WHERE session_id = ?;
+
 -- name: UpsertRuntimeLease :exec
-INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO runtime_leases (session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     launch_attempt_id = excluded.launch_attempt_id,
     pid = excluded.pid,
     pgid = excluded.pgid,
     process_identity = excluded.process_identity,
-    started_at = excluded.started_at;
+    started_at = excluded.started_at,
+    safe_through_seq = CASE
+        WHEN runtime_leases.launch_attempt_id = excluded.launch_attempt_id
+        THEN runtime_leases.safe_through_seq
+        ELSE excluded.safe_through_seq
+    END;
+
+-- name: AdvanceRuntimeLeaseSafeThroughSeq :exec
+UPDATE runtime_leases
+SET safe_through_seq = sqlc.arg(safe_through_seq)
+WHERE session_id = sqlc.arg(session_id)
+  AND safe_through_seq < sqlc.arg(safe_through_seq);
 
 -- name: DeleteRuntimeLeaseByLaunch :execrows
 DELETE FROM runtime_leases
@@ -146,7 +178,7 @@ SELECT CAST(
 AS INTEGER) AS has_lease;
 
 -- name: ListRuntimeLeases :many
-SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at
+SELECT session_id, launch_attempt_id, pid, pgid, process_identity, started_at, safe_through_seq
 FROM runtime_leases
 ORDER BY started_at ASC, session_id ASC;
 
@@ -169,3 +201,97 @@ WHERE session_id = ? AND operation = 'create_session' AND target_id = '';
 
 -- name: GetDeletedCreateCommandHash :one
 SELECT body_hash FROM deleted_create_commands WHERE command_id = ?;
+
+-- name: InitSessionResultProjection :exec
+INSERT OR IGNORE INTO session_result_projections (session_id)
+VALUES (?);
+
+-- name: GetSessionResultProjection :one
+SELECT
+    session_id,
+    last_processed_seq,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+FROM session_result_projections
+WHERE session_id = ?;
+
+-- name: UpsertSessionResultProjection :exec
+INSERT INTO session_result_projections (
+    session_id,
+    last_processed_seq,
+    active_turn_id,
+    active_turn_first_seq,
+    active_turn_closed,
+    draft_text,
+    draft_streaming,
+    draft_truncated,
+    result_turn_id,
+    result_status,
+    result_text
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?
+)
+ON CONFLICT(session_id) DO UPDATE SET
+    last_processed_seq = excluded.last_processed_seq,
+    active_turn_id = excluded.active_turn_id,
+    active_turn_first_seq = excluded.active_turn_first_seq,
+    active_turn_closed = excluded.active_turn_closed,
+    draft_text = excluded.draft_text,
+    draft_streaming = excluded.draft_streaming,
+    draft_truncated = excluded.draft_truncated,
+    result_turn_id = excluded.result_turn_id,
+    result_status = excluded.result_status,
+    result_text = excluded.result_text;
+
+-- name: HasEarlierRootTurnEvent :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE stream_id = ?
+          AND turn_id = ?
+          AND seq < ?
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_earlier;
+
+-- name: ListRootResultEventsPage :many
+SELECT
+    seq,
+    turn_id,
+    kind,
+    CAST(
+        CASE WHEN kind IN ('message', 'turn') THEN payload_json ELSE '' END
+    AS TEXT) AS payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND stream_id = ?
+  AND seq > ?
+  AND kind IN ('message', 'thinking', 'tool_call', 'turn')
+ORDER BY seq ASC
+LIMIT ?;
+
+-- name: ListSessionsNeedingResultProjectionSync :many
+SELECT s.id
+FROM sessions s
+LEFT JOIN session_result_projections rp ON rp.session_id = s.id
+WHERE s.deleted_at IS NULL
+  AND (
+      rp.session_id IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM stream_events se
+          WHERE se.stream_id = s.id || ':root'
+            AND se.seq > rp.last_processed_seq
+            AND se.kind IN ('message', 'thinking', 'tool_call', 'turn')
+      )
+  )
+ORDER BY s.created_at ASC, s.id ASC;

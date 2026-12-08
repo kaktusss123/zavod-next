@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
 
 const (
@@ -24,35 +25,35 @@ const (
 
 // ClientConfig configures the outbound peer tunnel client running on a remote node.
 type ClientConfig struct {
-	HubURL       string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
-	Credential   string
-	Engine       domain.EngineService
+	HubURL           string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
+	Credential       string
+	Engine           domain.EngineService
 	Hub              *Hub   // Optional local Hub to register the remote peer bidirectionally
 	PeerName         string // Optional fallback display name for the remote peer
 	OnRemoteNodeInfo func(info domain.NodeInfo)
 	HTTPClient       *http.Client
-	BaseBackoff  time.Duration
-	MaxBackoff   time.Duration
-	DialTimeout  time.Duration
-	WriteTimeout time.Duration
-	Logger       *slog.Logger
+	BaseBackoff      time.Duration
+	MaxBackoff       time.Duration
+	DialTimeout      time.Duration
+	WriteTimeout     time.Duration
+	Logger           *slog.Logger
 }
 
 // Client maintains an outbound WebSocket tunnel to the Hub with exponential backoff
 // and serves incoming RPC commands and shell/session subscriptions against the local EngineService.
 type Client struct {
-	wsURL        string
-	credential   string
-	engine       domain.EngineService
+	wsURL            string
+	credential       string
+	engine           domain.EngineService
 	hub              *Hub
 	peerName         string
 	onRemoteNodeInfo func(info domain.NodeInfo)
 	httpClient       *http.Client
-	baseBackoff  time.Duration
-	maxBackoff   time.Duration
-	dialTimeout  time.Duration
-	writeTimeout time.Duration
-	logger       *slog.Logger
+	baseBackoff      time.Duration
+	maxBackoff       time.Duration
+	dialTimeout      time.Duration
+	writeTimeout     time.Duration
+	logger           *slog.Logger
 
 	mu               sync.Mutex
 	activeConn       *websocket.Conn
@@ -94,20 +95,20 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		logger = slog.Default()
 	}
 	return &Client{
-		wsURL:          wsURL,
-		credential:     strings.TrimSpace(cfg.Credential),
-		engine:         cfg.Engine,
+		wsURL:            wsURL,
+		credential:       strings.TrimSpace(cfg.Credential),
+		engine:           cfg.Engine,
 		hub:              cfg.Hub,
 		peerName:         strings.TrimSpace(cfg.PeerName),
 		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
 		httpClient:       cfg.HTTPClient,
-		baseBackoff:    baseBackoff,
-		maxBackoff:     maxBackoff,
-		dialTimeout:    dialTimeout,
-		writeTimeout:   writeTimeout,
-		logger:         logger,
-		connectCh:      make(chan struct{}),
-		firstAttemptCh: make(chan struct{}),
+		baseBackoff:      baseBackoff,
+		maxBackoff:       maxBackoff,
+		dialTimeout:      dialTimeout,
+		writeTimeout:     writeTimeout,
+		logger:           logger,
+		connectCh:        make(chan struct{}),
+		firstAttemptCh:   make(chan struct{}),
 	}, nil
 }
 
@@ -274,11 +275,14 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	defer connCancel()
 
 	var writeMu sync.Mutex
-	writeFrameFn := func(wCtx context.Context, messageType websocket.MessageType, raw []byte) error {
+	writeFrameFn := func(wCtx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		if wCtx.Err() != nil {
 			return wCtx.Err()
+		}
+		if history.IsInvalidated(gate) {
+			return errDeliveryInvalidated
 		}
 		// A subscription may be canceled while its write is in flight. Its context
 		// fences new writes, while only the connection context can abort the socket.
@@ -305,7 +309,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFrameFn(ctx, websocket.MessageText, helloRaw); err != nil {
+	if err := writeFrameFn(ctx, nil, websocket.MessageText, helloRaw); err != nil {
 		return err
 	}
 
@@ -388,7 +392,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 				continue
 			}
 			header, data, err := decodeBinaryFrame(raw)
-			if err != nil || header.Type != FrameRPCRequest || header.Method != MethodSaveUpload || header.Total != 0 || header.Offset != 0 {
+			if err != nil || !isBinaryUploadRPC(header) {
 				continue
 			}
 			responder.handleBinaryRPC(connCtx, header.Envelope, data, &wg)

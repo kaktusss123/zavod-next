@@ -1,10 +1,29 @@
-import { mount } from "svelte";
+import { mount, unmount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
+import { bootstrapOperatorApp } from "./lib/authLink";
 
 const target = document.getElementById("app");
 if (!target) {
   throw new Error("Missing #app mount container");
 }
 
-mount(App, { target });
+let mountedApp: Record<string, unknown> | undefined;
+
+bootstrapOperatorApp({
+  hideUi() {
+    target.hidden = true;
+    if (mountedApp) {
+      const app = mountedApp;
+      mountedApp = undefined;
+      void unmount(app);
+    }
+    target.replaceChildren();
+  },
+  mountApp() {
+    mountedApp = mount(App, { target });
+  },
+  showError(message) {
+    target.textContent = message;
+  },
+});

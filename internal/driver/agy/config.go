@@ -23,7 +23,6 @@ type Config struct {
 	ModelListFailureCooldown time.Duration
 	ModelListTimeout         time.Duration
 	InterruptTimeout         time.Duration
-	SteerSettleTimeout       time.Duration
 	CloseGrace               time.Duration
 	MaxFrameBytes            int
 	// Models, when non-nil, overrides discovery and is safe to use without agy.
@@ -50,9 +49,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.InterruptTimeout <= 0 {
 		c.InterruptTimeout = 5 * time.Second
-	}
-	if c.SteerSettleTimeout <= 0 {
-		c.SteerSettleTimeout = 3 * time.Minute
 	}
 	if c.CloseGrace <= 0 {
 		c.CloseGrace = 500 * time.Millisecond

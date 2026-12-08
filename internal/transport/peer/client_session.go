@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/history"
 )
+
+var errDeliveryInvalidated = errors.New("session delivery invalidated")
 
 type clientSubEntry struct {
 	cancel     context.CancelFunc
@@ -25,7 +28,7 @@ type clientSubEntry struct {
 type localResponder struct {
 	ctx          context.Context
 	engine       domain.EngineService
-	writeFrameFn func(ctx context.Context, messageType websocket.MessageType, raw []byte) error
+	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error
 	closeNowFn   func()
 	writeTimeout time.Duration
 	binaryFrames bool
@@ -40,7 +43,7 @@ type localResponder struct {
 func newLocalResponder(
 	ctx context.Context,
 	engine domain.EngineService,
-	writeFrameFn func(ctx context.Context, messageType websocket.MessageType, raw []byte) error,
+	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error,
 	closeNowFn func(),
 	writeTimeout time.Duration,
 	binaryFrames bool,
@@ -61,7 +64,17 @@ func newLocalResponder(
 	}
 }
 
+func (s *localResponder) isStopped() bool {
+	s.subMu.Lock()
+	stopped := s.stopped
+	s.subMu.Unlock()
+	return stopped
+}
+
 func (s *localResponder) handleFrame(ctx context.Context, env Envelope, wg *sync.WaitGroup) bool {
+	if s.isStopped() {
+		return false
+	}
 	switch env.Type {
 	case FrameRPCRequest:
 		wg.Add(1)
@@ -97,6 +110,9 @@ func (s *localResponder) handleFrame(ctx context.Context, env Envelope, wg *sync
 }
 
 func (s *localResponder) handleBinaryRPC(ctx context.Context, env Envelope, uploadData []byte, wg *sync.WaitGroup) {
+	if s.isStopped() {
+		return
+	}
 	wg.Add(1)
 	go func(req Envelope, data []byte) {
 		defer wg.Done()
@@ -105,27 +121,40 @@ func (s *localResponder) handleBinaryRPC(ctx context.Context, env Envelope, uplo
 }
 
 func (s *localResponder) writeEnvelope(ctx context.Context, env Envelope) error {
+	return s.writeEnvelopeGated(ctx, nil, env)
+}
+
+func (s *localResponder) writeEnvelopeGated(ctx context.Context, gate <-chan struct{}, env Envelope) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if history.IsInvalidated(gate) {
+		return errDeliveryInvalidated
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		return err
 	}
-	return s.writeFrame(ctx, websocket.MessageText, raw)
+	return s.writeFrame(ctx, gate, websocket.MessageText, raw)
 }
 
-func (s *localResponder) writeFrame(ctx context.Context, messageType websocket.MessageType, raw []byte) error {
+func (s *localResponder) writeFrame(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error {
 	if len(raw) > defaultTunnelReadLimit {
 		return domain.ErrPayloadTooLarge
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.writeFrameFn(ctx, messageType, raw)
+	if history.IsInvalidated(gate) {
+		return errDeliveryInvalidated
+	}
+	return s.writeFrameFn(ctx, gate, messageType, raw)
 }
 
 func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData []byte) {
+	if s.isStopped() {
+		return
+	}
 	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
 		Type: FrameRPCResponse,
@@ -153,6 +182,18 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 	switch method {
 	case MethodNodeInfo:
 		return eng.NodeInfo(ctx)
+	case methodAcceptCommand, methodGetCommandReceipt, methodAcceptCommandUpload:
+		return s.dispatchCommandRPC(ctx, method, raw, uploadData)
+
+	case MethodListProjectPaths:
+		paths, err := eng.ListProjectPaths(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if paths == nil {
+			paths = []string{}
+		}
+		return knownProjectsResp{Paths: paths}, nil
 
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
@@ -170,12 +211,34 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.CreateSession(ctx, cmd)
 
+	case MethodLookupCreateReceipt:
+		var req createReceiptReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		sessionID, err := eng.LookupCreateReceipt(ctx, req.CommandID)
+		if err != nil {
+			return nil, err
+		}
+		return createReceiptResp{SessionID: sessionID}, nil
+
 	case MethodPatchSession:
 		var cmd domain.PatchSessionCmd
 		if err := json.Unmarshal(raw, &cmd); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return eng.PatchSession(ctx, cmd)
+
+	case MethodGuardedArchive:
+		var req guardedArchiveReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		guarded := req.GuardedArchive
+		return eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID:      req.SessionID,
+			GuardedArchive: &guarded,
+		})
 
 	case MethodDeleteSession:
 		var req sessionIDReq
@@ -185,11 +248,50 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		return nil, eng.DeleteSession(ctx, req.SessionID)
 
 	case MethodSubmitInput:
-		var cmd domain.SubmitInputCmd
-		if err := json.Unmarshal(raw, &cmd); err != nil {
+		var req struct {
+			domain.SubmitInputCmd
+			ExpectedTurnID json.RawMessage `json:"expectedTurnId"`
+			QueuedMessage  json.RawMessage `json:"queuedMessage"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
+		if len(req.ExpectedTurnID) > 0 {
+			return nil, fmt.Errorf("%w: expectedTurnId is not supported on %s; use %s", domain.ErrBadRequest, MethodSubmitInput, MethodSteerSession)
+		}
+		if len(req.QueuedMessage) > 0 {
+			return nil, fmt.Errorf("%w: queuedMessage is not supported on %s; use %s", domain.ErrBadRequest, MethodSubmitInput, MethodSteerSession)
+		}
+		cmd := req.SubmitInputCmd
+		cmd.BodyHash = ""
 		return eng.SubmitInput(ctx, cmd)
+
+	case MethodSteerSession:
+		var req struct {
+			domain.SteerSessionCmd
+			Mode json.RawMessage `json:"mode"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if len(req.Mode) > 0 {
+			var mode domain.InputMode
+			if err := json.Unmarshal(req.Mode, &mode); err != nil || mode != domain.InputModeSteer {
+				return nil, fmt.Errorf("%w: mode on %s must be omitted or %q", domain.ErrBadRequest, MethodSteerSession, domain.InputModeSteer)
+			}
+		}
+		cmd := req.SteerSessionCmd
+		if err := cmd.Validate(); err != nil {
+			return nil, err
+		}
+		return eng.SteerSession(ctx, cmd)
+
+	case MethodLookupInputReceipt:
+		var req inputReceiptReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.LookupInputReceipt(ctx, req.SessionID, req.CommandID)
 
 	case MethodUpdateQueuedMessage:
 		var req updateQueuedReq
@@ -198,6 +300,13 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.UpdateQueuedMessage(ctx, req.SessionID, req.MsgID, req.Text)
 
+	case MethodUpdateQueuedMessageVersion:
+		var req updateQueuedVersionReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.UpdateQueuedMessageVersion(ctx, req.SessionID, req.MsgID, req.ExpectedVersion, req.Text)
+
 	case MethodDeleteQueuedMessage:
 		var req deleteQueuedReq
 		if err := json.Unmarshal(raw, &req); err != nil {
@@ -205,12 +314,29 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return nil, eng.DeleteQueuedMessage(ctx, req.SessionID, req.MsgID)
 
+	case MethodDeleteQueuedMessageVersion:
+		var req deleteQueuedVersionReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return nil, eng.DeleteQueuedMessageVersion(ctx, req.SessionID, req.MsgID, req.ExpectedVersion)
+
 	case MethodResumeQueue:
 		var req sessionIDReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return nil, eng.ResumeQueue(ctx, req.SessionID)
+
+	case MethodResumeQueueGuarded:
+		var cmd domain.ResumeQueueGuardedCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if err := cmd.Validate(); err != nil {
+			return nil, err
+		}
+		return nil, eng.ResumeQueueGuarded(ctx, cmd)
 
 	case MethodStopSession:
 		var req sessionIDReq
@@ -268,7 +394,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.ReadFile(ctx, req.SessionID, req.ReqPath)
 
-	case MethodSaveUpload:
+	case MethodSaveUpload, MethodPutUpload:
 		var req saveUploadReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
@@ -276,7 +402,34 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if uploadData != nil {
 			req.Data = uploadData
 		}
+		if method == MethodPutUpload {
+			if strings.TrimSpace(req.AttachmentID) == "" {
+				return nil, fmt.Errorf("%w: attachmentId is required", domain.ErrBadRequest)
+			}
+			return eng.PutUpload(ctx, req.SessionID, req.AttachmentID, req.Filename, req.MimeType, bytes.NewReader(req.Data))
+		}
+		if strings.TrimSpace(req.AttachmentID) != "" {
+			return nil, fmt.Errorf("%w: attachmentId is not allowed for %s", domain.ErrBadRequest, MethodSaveUpload)
+		}
 		return eng.SaveUpload(ctx, req.SessionID, req.Filename, req.MimeType, bytes.NewReader(req.Data))
+
+	case MethodGetUpload:
+		var req getUploadReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return eng.GetUpload(ctx, req.SessionID, req.AttachmentID)
+
+	case MethodListSecretFiles:
+		svc, ok := eng.(domain.SecretFileService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.ListSecretFiles(ctx, req.SessionID)
 
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)
@@ -304,55 +457,72 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 	}()
 }
 
+const peerShellResyncDelay = 100 * time.Millisecond
+
 func (s *localResponder) runShellSub(subCtx context.Context, entry *clientSubEntry) {
 	defer func() {
-		entry.cancel()
 		s.subMu.Lock()
+		lostLive := !s.stopped && s.shellSub == entry && subCtx.Err() == nil
 		if s.shellSub == entry {
 			s.shellSub = nil
 		}
 		s.subMu.Unlock()
+		entry.cancel()
+		if lostLive && s.closeNowFn != nil {
+			s.closeNowFn()
+		}
 	}()
 
+	for subCtx.Err() == nil && s.forwardShellSub(subCtx) {
+		if subCtx.Err() != nil {
+			return
+		}
+		// Limit the retry rate if the broker overflows again while rebuilding the feed.
+		timer := time.NewTimer(peerShellResyncDelay)
+		select {
+		case <-subCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bool) {
 	sub, err := s.engine.SubscribeShell(subCtx)
 	if err != nil {
-		return
+		return false
 	}
 	defer sub.Close()
 
 	snapPayload, err := marshalPayload(sub.Snapshot())
 	if err != nil {
-		return
+		return false
 	}
 	if err := s.writeEnvelope(subCtx, Envelope{
 		Type:    FrameShellSnapshot,
 		Payload: snapPayload,
 	}); err != nil {
-		return
+		return false
 	}
 
 	for {
 		select {
 		case <-subCtx.Done():
-			return
+			return false
 		case delta, ok := <-sub.Events():
 			if !ok {
-				if subCtx.Err() == nil && s.closeNowFn != nil {
-					// The broker may have dropped shell deltas for this subscription.
-					// Reconnect so the remote hub gets a fresh snapshot and reissues its feeds.
-					s.closeNowFn()
-				}
-				return
+				return sub.NeedsResync()
 			}
 			raw, err := marshalPayload(delta)
 			if err != nil {
-				continue
+				return false
 			}
 			if err := s.writeEnvelope(subCtx, Envelope{
 				Type:    FrameShellDelta,
 				Payload: raw,
 			}); err != nil {
-				return
+				return false
 			}
 		}
 	}
@@ -443,6 +613,7 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 		return
 	}
 
+	invalidated := history.Invalidated(sub)
 	init := sub.Initial()
 	nodeID, nodeEpoch := init.NodeID, init.NodeEpoch
 	if init.Snapshot != nil {
@@ -458,7 +629,12 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 		return
 	}
 	if !req.HistoryPages || !s.historyPages {
-		if err = s.writeSessionInitial(subCtx, env.ID, init); err != nil {
+		if writeErr := s.writeSessionInitial(subCtx, invalidated, env.ID, init); writeErr != nil {
+			if errors.Is(writeErr, errDeliveryInvalidated) {
+				s.sendPendingSessionResync(subCtx, sub, env.ID, nodeID, nodeEpoch)
+				return
+			}
+			err = writeErr
 			return
 		}
 	}
@@ -496,12 +672,16 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 			if err != nil {
 				continue
 			}
-			if err := s.writeEnvelope(subCtx, Envelope{
+			if writeErr := s.writeEnvelopeGated(subCtx, invalidated, Envelope{
 				Type:    FrameSessionEvents,
 				ID:      env.ID,
 				Payload: raw,
-			}); err != nil {
-				if errors.Is(err, domain.ErrPayloadTooLarge) {
+			}); writeErr != nil {
+				if errors.Is(writeErr, errDeliveryInvalidated) {
+					s.sendPendingSessionResync(subCtx, sub, env.ID, nodeID, nodeEpoch)
+					return
+				}
+				if errors.Is(writeErr, domain.ErrPayloadTooLarge) {
 					s.sendSessionResync(subCtx, env.ID, nodeID, nodeEpoch, domain.ResyncReasonBackpressure)
 				}
 				return
@@ -510,7 +690,21 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 	}
 }
 
-func (s *localResponder) writeSessionInitial(ctx context.Context, id string, init domain.SessionSyncInit) error {
+func (s *localResponder) sendPendingSessionResync(ctx context.Context, sub domain.SessionSubscription, subID, nodeID, nodeEpoch string) {
+	if reason := sub.Initial().ResyncReason; reason != "" {
+		s.sendSessionResync(ctx, subID, nodeID, nodeEpoch, reason)
+		return
+	}
+	select {
+	case reason, ok := <-sub.Resync():
+		if ok && reason != "" {
+			s.sendSessionResync(ctx, subID, nodeID, nodeEpoch, reason)
+		}
+	case <-ctx.Done():
+	}
+}
+
+func (s *localResponder) writeSessionInitial(ctx context.Context, gate <-chan struct{}, id string, init domain.SessionSyncInit) error {
 	kind := FrameSessionSnapshot
 	var payload any = init.Snapshot
 	if init.Snapshot == nil {
@@ -529,15 +723,15 @@ func (s *localResponder) writeSessionInitial(ctx context.Context, id string, ini
 		return sessionInitTooLarge()
 	}
 	if !s.binaryFrames || len(raw) <= sessionChunkBytes {
-		return s.writeEnvelope(ctx, Envelope{Type: kind, ID: id, Payload: raw})
+		return s.writeEnvelopeGated(ctx, gate, Envelope{Type: kind, ID: id, Payload: raw})
 	}
 
 	// Each part takes the socket lock independently, so other subscriptions
 	// and RPC responses can proceed before a large history finishes.
-	return s.writeSessionParts(ctx, id, kind, raw)
+	return s.writeSessionParts(ctx, gate, id, kind, raw)
 }
 
-func (s *localResponder) writeSessionParts(ctx context.Context, id string, kind FrameType, raw []byte) error {
+func (s *localResponder) writeSessionParts(ctx context.Context, gate <-chan struct{}, id string, kind FrameType, raw []byte) error {
 	header := binaryHeader{Envelope: Envelope{Type: kind, ID: id}, Total: len(raw)}
 	for header.Offset = 0; header.Offset < len(raw); header.Offset += sessionChunkBytes {
 		end := min(header.Offset+sessionChunkBytes, len(raw))
@@ -545,7 +739,7 @@ func (s *localResponder) writeSessionParts(ctx context.Context, id string, kind 
 		if err != nil {
 			return err
 		}
-		if err := s.writeFrame(ctx, websocket.MessageBinary, frame); err != nil {
+		if err := s.writeFrame(ctx, gate, websocket.MessageBinary, frame); err != nil {
 			return err
 		}
 	}
@@ -561,7 +755,7 @@ func (s *localResponder) writeHistoryPage(ctx context.Context, id string, page d
 		return fmt.Errorf("%w: a session history page exceeds %d bytes", domain.ErrPayloadTooLarge, maxSessionInitBytes)
 	}
 	if len(raw) > sessionChunkBytes {
-		return s.writeSessionParts(ctx, id, FrameSessionHistory, raw)
+		return s.writeSessionParts(ctx, nil, id, FrameSessionHistory, raw)
 	}
 	return s.writeEnvelope(ctx, Envelope{Type: FrameSessionHistory, ID: id, Payload: raw})
 }

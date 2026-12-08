@@ -1,0 +1,634 @@
+import type { AttachmentRef, Capabilities, NodeInfo } from "../gen/client.js";
+import type { ZavodApi } from "../lib/api.js";
+import {
+  createEmptyFirstSendDraft,
+  createPendingFile,
+  deduplicatePaths,
+  findDraftCapabilityConflicts,
+  freezePendingInput,
+  getAllowedThinkingLevels,
+  hasUnverifiedActiveFiles,
+  populateMissingDraftCapabilities,
+  reconcileDraftWithCapabilities,
+  requiresExplicitRemoval,
+  resolveThinkingLevelForModel,
+  validateLaunchDraft,
+  type CompletedSessionNotice,
+  type FirstSendActionResult,
+  type FirstSendAttempt,
+  type FirstSendDraft,
+  type FirstSendFile,
+  type TextSelection,
+} from "../lib/firstSendState.js";
+import {
+  acceptedDeliveryIssue,
+  applyCreateFailure,
+  applyInputFailure,
+  applyUploadFailure,
+  assertCreateSessionResponse,
+  assertSubmitInputResponse,
+  assertUploadResponse,
+  findContinuationBlocker,
+  INTEGRITY_CONFLICT_MESSAGE,
+} from "../lib/firstSendTransitions.js";
+import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
+import { getPermissionModeKind } from "../lib/permissionModes.js";
+import { uuidv7 } from "../lib/uuidv7.js";
+
+export interface FirstSendStoreOptions {
+  readonly api: ZavodApi;
+  readonly getNode: (nodeId: string) => NodeInfo | undefined;
+  readonly isConnected?: () => boolean;
+  readonly generateId?: () => string;
+}
+
+const DISCONNECTED_REASON =
+  "Нет связи с сервером. Текст остался в этой вкладке, повторите после восстановления связи.";
+
+const REPLACEABLE_STATUSES = new Set<FirstSendFile["status"]>([
+  "failed",
+  "needs_node_confirmation",
+  "integrity_conflict",
+  "uncertain",
+]);
+
+/**
+ * Single in-memory owner of the home first-send draft and sequential
+ * create -> upload -> send pipeline. Cross-reload command reconciliation is
+ * owned solely by `CommandIntake`.
+ */
+export class FirstSendStore {
+  draft = $state<FirstSendDraft>(createEmptyFirstSendDraft());
+  files = $state<FirstSendFile[]>([]);
+  attempt = $state<FirstSendAttempt | null>(null);
+  activity = $state<"idle" | "submitting">("idle");
+  onHomeView = $state(true);
+  lastCompletedSession = $state<CompletedSessionNotice | null>(null);
+  recoveryNotice = $state<string | null>(null);
+  readonly knownProjects: KnownProjectsCatalog;
+
+  private attemptNeedsRecovery = $state(false);
+  private readonly api: ZavodApi;
+  private readonly getNode: (nodeId: string) => NodeInfo | undefined;
+  private readonly isConnected: () => boolean;
+  private readonly generateId: () => string;
+  private attemptEpoch = 0;
+
+  constructor(options: FirstSendStoreOptions) {
+    this.api = options.api;
+    this.getNode = options.getNode;
+    this.isConnected = options.isConnected ?? (() => true);
+    this.generateId = options.generateId ?? uuidv7;
+    this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
+  }
+
+  busy = $derived(this.activity !== "idle");
+  isLaunchLocked = $derived(this.busy || this.attempt !== null);
+  showRecoveryPanel = $derived(
+    this.attempt !== null &&
+      (this.attemptNeedsRecovery || this.activity !== "submitting"),
+  );
+
+  isInputFrozen = $derived.by<boolean>(() => {
+    const cur = this.attempt;
+    return Boolean(
+      cur &&
+        (cur.input.kind === "uncertain" ||
+          (cur.input.kind === "accepted" && cur.input.deliveryState !== "not_sent")),
+    );
+  });
+
+  isTextLocked = $derived.by<boolean>(() => {
+    if (this.busy) return true;
+    const cur = this.attempt;
+    if (!cur) return false;
+    if (cur.sessionId === null) return true;
+    if (cur.input.kind === "uncertain") return cur.input.pending !== null;
+    if (cur.input.kind === "accepted") return cur.input.deliveryState !== "not_sent";
+    return false;
+  });
+
+  acceptedAttachments = $derived.by<AttachmentRef[]>(() =>
+    this.files.flatMap((item) =>
+      item.status === "accepted" && item.ref !== null ? [item.ref] : [],
+    ),
+  );
+
+  capabilityConflicts = $derived.by<string[]>(() => {
+    if (this.attempt !== null || !this.draft.nodeId) return [];
+    const node = this.getNode(this.draft.nodeId);
+    if (!node || node.state !== "online") return [];
+    return findDraftCapabilityConflicts(this.draft, node.capabilities);
+  });
+
+  setOnHomeView(active: boolean): void {
+    this.onHomeView = active;
+  }
+
+  dismissCompletedSession(): void {
+    this.lastCompletedSession = null;
+  }
+
+  setText(text: string): void {
+    if (!this.isTextLocked) this.draft = { ...this.draft, text };
+  }
+
+  setSelection(selection: TextSelection | null): void {
+    this.draft = { ...this.draft, selection };
+  }
+
+  setTitle(title: string): void {
+    if (!this.isLaunchLocked) this.draft = { ...this.draft, title };
+  }
+
+  setNodeId(nodeId: string | null): void {
+    if (this.isLaunchLocked || this.draft.nodeId === nodeId) return;
+    this.knownProjects.cancel(this.draft.nodeId);
+    const node = nodeId ? this.getNode(nodeId) : undefined;
+    const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
+    this.draft = node
+      ? reconcileDraftWithCapabilities(base, node.capabilities)
+      : {
+          ...base,
+          harness: null,
+          modelId: null,
+          thinkingLevel: null,
+          permissionMode: null,
+          permissionModeKind: null,
+        };
+    if (nodeId !== null && this.files.length > 0) {
+      this.files = this.files.map((item) =>
+        item.status === "removed"
+          ? item
+          : { ...item, status: "needs_node_confirmation", issue: null },
+      );
+    }
+  }
+
+  setProjectPaths(paths: readonly string[]): void {
+    if (!this.isLaunchLocked) {
+      this.draft = { ...this.draft, projectPaths: deduplicatePaths(paths) };
+    }
+  }
+
+  setHarness(harness: string | null): void {
+    if (this.isLaunchLocked) return;
+    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+    this.draft =
+      node && harness
+        ? reconcileDraftWithCapabilities({ ...this.draft, harness }, node.capabilities)
+        : {
+            ...this.draft,
+            harness,
+            modelId: null,
+            thinkingLevel: null,
+            permissionMode: null,
+            permissionModeKind: null,
+          };
+  }
+
+  setModelId(modelId: string | null): void {
+    if (this.isLaunchLocked) return;
+    if (modelId === null) {
+      this.draft = { ...this.draft, modelId: null, thinkingLevel: null };
+      return;
+    }
+    const cap = this.selectedCapability();
+    const model = cap?.models.find((m) => m.id === modelId);
+    if (!cap || !model) return;
+    this.draft = {
+      ...this.draft,
+      modelId: model.id,
+      thinkingLevel: resolveThinkingLevelForModel(cap, model, this.draft.thinkingLevel),
+    };
+  }
+
+  setThinkingLevel(thinkingLevel: string | null): void {
+    if (this.isLaunchLocked) return;
+    if (
+      thinkingLevel !== null &&
+      !getAllowedThinkingLevels(this.selectedCapability(), this.draft.modelId).includes(
+        thinkingLevel,
+      )
+    ) {
+      return;
+    }
+    this.draft = { ...this.draft, thinkingLevel };
+  }
+
+  setPermissionMode(permissionMode: string | null): void {
+    if (this.isLaunchLocked) return;
+    if (permissionMode === null) {
+      this.draft = {
+        ...this.draft,
+        permissionMode: null,
+        permissionModeKind: null,
+      };
+      return;
+    }
+    const cap = this.selectedCapability();
+    if (!cap || !cap.permissionModes.includes(permissionMode)) return;
+    this.draft = {
+      ...this.draft,
+      permissionMode,
+      permissionModeKind: getPermissionModeKind(cap.permissionModeKinds, permissionMode),
+    };
+  }
+
+  syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
+    if (this.isLaunchLocked || this.draft.nodeId !== nodeId) return;
+    const next = populateMissingDraftCapabilities(this.draft, capabilities);
+    if (next !== this.draft) this.draft = next;
+  }
+
+  addFiles(newFiles: readonly File[]): void {
+    if (this.busy || newFiles.length === 0 || this.isInputFrozen) return;
+    this.files = [
+      ...this.files,
+      ...newFiles.map((file) => createPendingFile(this.generateId(), file)),
+    ];
+  }
+
+  confirmFileForCurrentNode(attachmentId: string): boolean {
+    if (this.busy || this.attempt !== null) return false;
+    const item = this.files.find((f) => f.attachmentId === attachmentId);
+    if (!item || item.status !== "needs_node_confirmation") return false;
+    this.updateFile(attachmentId, { status: "pending", issue: null });
+    return true;
+  }
+
+  confirmAllFilesForCurrentNode(): void {
+    if (this.busy || this.attempt !== null) return;
+    this.files = this.files.map((item) =>
+      item.status === "needs_node_confirmation"
+        ? { ...item, status: "pending", issue: null }
+        : item,
+    );
+  }
+
+  removeFile(attachmentId: string): boolean {
+    if (this.busy || this.isInputFrozen) return false;
+    const item = this.files.find((f) => f.attachmentId === attachmentId);
+    if (!item || requiresExplicitRemoval(item)) return false;
+    if (this.attempt) {
+      this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
+      return true;
+    }
+    this.files = this.files.filter((f) => f.attachmentId !== attachmentId);
+    return true;
+  }
+
+  acknowledgeAndRemoveFile(attachmentId: string): boolean {
+    if (this.busy || this.isInputFrozen) return false;
+    const item = this.files.find((f) => f.attachmentId === attachmentId);
+    if (!item || !requiresExplicitRemoval(item)) return false;
+    this.updateFile(attachmentId, {
+      status: "removed",
+      file: null,
+      ref: null,
+      issue: null,
+    });
+    return true;
+  }
+
+  replaceFile(attachmentId: string, newFile: File): boolean {
+    if (this.busy || this.isInputFrozen) return false;
+    const item = this.files.find((f) => f.attachmentId === attachmentId);
+    if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
+    const replacement = createPendingFile(this.generateId(), newFile);
+    this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
+    return true;
+  }
+
+  async submit(): Promise<FirstSendActionResult> {
+    if (this.activity !== "idle") return { kind: "busy" };
+    if (this.attempt) return this.continueAttempt();
+    if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
+
+    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+    const checked = validateLaunchDraft(this.draft, node, this.files);
+    if (!checked.ok) return { kind: "invalid", reason: checked.reason };
+
+    this.attempt = {
+      nodeId: node!.nodeId,
+      createCommandId: this.generateId(),
+      createRequest: checked.request,
+      sessionId: null,
+      createUncertain: false,
+      createConflict: null,
+      input: { kind: "idle" },
+      issue: null,
+    };
+    this.recoveryNotice = null;
+    return this.continueAttempt();
+  }
+
+  async continueAttempt(): Promise<FirstSendActionResult> {
+    if (this.activity !== "idle") return { kind: "busy" };
+    const cur = this.attempt;
+    if (!cur) return { kind: "invalid", reason: "Нет активной попытки запуска." };
+    const targetError = this.checkTargetOnline(cur.nodeId);
+    if (targetError) return { kind: "needs_action", reason: targetError, sessionId: cur.sessionId };
+    const blocker = findContinuationBlocker(cur, this.files);
+    if (blocker) return { kind: "needs_action", reason: blocker, sessionId: cur.sessionId };
+
+    return this.runActivity(async (epoch) => {
+      if (!this.isActive(epoch)) return { kind: "aborted" };
+      if (this.attempt!.sessionId === null) {
+        const stop = await this.executeCreateStep(epoch);
+        if (stop) return stop;
+      }
+      if (!this.isActive(epoch) || !this.attempt!.sessionId) return { kind: "aborted" };
+      const uploadStop = await this.executeUploadSteps(epoch);
+      if (uploadStop) return uploadStop;
+      if (!this.isActive(epoch) || !this.attempt!.sessionId) return { kind: "aborted" };
+      return this.executeInputStep(epoch);
+    });
+  }
+
+  abandonAttempt(options?: { readonly clearDraft?: boolean }): boolean {
+    if (this.busy) return false;
+    this.attemptEpoch++;
+    this.resetAttemptState(Boolean(options?.clearDraft));
+    return true;
+  }
+
+  /** Clears only completed-session notices when rows are hidden/removed from the shell list. */
+  clearCompletedSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (
+      removedIds.length > 0 &&
+      this.lastCompletedSession?.nodeId === nodeId &&
+      removedIds.includes(this.lastCompletedSession.sessionId)
+    ) {
+      this.lastCompletedSession = null;
+    }
+  }
+
+  /** Clears both completed notice and active attempt on confirmed session deletion. */
+  clearSessions(nodeId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    this.clearCompletedSessions(nodeId, removedIds);
+    if (
+      this.attempt?.nodeId === nodeId &&
+      this.attempt.sessionId !== null &&
+      removedIds.includes(this.attempt.sessionId)
+    ) {
+      this.attemptEpoch++;
+      this.activity = "idle";
+      this.resetAttemptState(false);
+      this.recoveryNotice = "Созданная сессия была удалена. Текст остался в этой вкладке.";
+    }
+  }
+
+  destroy(): void {
+    this.attemptEpoch++;
+    this.activity = "idle";
+    this.knownProjects.destroy();
+  }
+
+  private selectedCapability(): Capabilities | undefined {
+    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+    return node?.capabilities.find((c) => c.harness === this.draft.harness);
+  }
+
+  private isActive(epoch: number): boolean {
+    return epoch === this.attemptEpoch && this.attempt !== null;
+  }
+
+  private checkTargetOnline(nodeId: string): string | null {
+    if (!this.isConnected()) return DISCONNECTED_REASON;
+    const node = this.getNode(nodeId);
+    if (!node) return "Исходная машина недоступна.";
+    return node.state === "online"
+      ? null
+      : "Исходная машина не в сети. Текст остался в этой вкладке.";
+  }
+
+  private resetAttemptState(
+    clearDraft: boolean,
+    preservedNodeId?: string | null,
+  ): void {
+    this.attempt = null;
+    this.attemptNeedsRecovery = false;
+    this.recoveryNotice = null;
+    if (clearDraft) {
+      const nextNodeId =
+        preservedNodeId !== undefined ? preservedNodeId : this.draft.nodeId;
+      const base: FirstSendDraft = { ...createEmptyFirstSendDraft(), nodeId: nextNodeId };
+      const node = nextNodeId ? this.getNode(nextNodeId) : undefined;
+      this.draft = node ? reconcileDraftWithCapabilities(base, node.capabilities) : base;
+      this.files = [];
+    } else {
+      this.files = this.files.flatMap((item) =>
+        item.status !== "removed" && item.file !== null
+          ? [createPendingFile(this.generateId(), item.file)]
+          : [],
+      );
+    }
+  }
+
+  private async runActivity(
+    fn: (epoch: number) => Promise<FirstSendActionResult>,
+  ): Promise<FirstSendActionResult> {
+    const epoch = this.attemptEpoch;
+    this.activity = "submitting";
+    try {
+      return await fn(epoch);
+    } finally {
+      if (epoch === this.attemptEpoch) {
+        if (this.attempt !== null) this.attemptNeedsRecovery = true;
+        this.activity = "idle";
+      }
+    }
+  }
+
+  private async executeCreateStep(epoch: number): Promise<FirstSendActionResult | null> {
+    const cur = this.attempt;
+    if (!cur) return null;
+    this.attempt = { ...cur, issue: null };
+    try {
+      const res = await this.api.createSession(cur.nodeId, cur.createCommandId, cur.createRequest);
+      if (!this.isActive(epoch)) return { kind: "aborted" };
+      const sessionId = assertCreateSessionResponse(res, cur.createCommandId);
+      this.attempt = {
+        ...this.attempt!,
+        sessionId,
+        createUncertain: false,
+        createConflict: null,
+        issue: null,
+      };
+      return null;
+    } catch (err) {
+      if (!this.isActive(epoch)) return { kind: "aborted" };
+      const outcome = applyCreateFailure(this.attempt!, err);
+      if (outcome.nextAttempt) {
+        this.attempt = outcome.nextAttempt;
+      } else {
+        this.attempt = null;
+        this.attemptNeedsRecovery = false;
+        this.recoveryNotice = outcome.reason;
+      }
+      return { kind: "needs_action", reason: outcome.reason, sessionId: null };
+    }
+  }
+
+  private async executeUploadSteps(epoch: number): Promise<FirstSendActionResult | null> {
+    const cur = this.attempt;
+    if (!cur?.sessionId) return null;
+    const sessionId = cur.sessionId;
+
+    for (const item of this.files) {
+      if (item.status === "removed" || item.status === "accepted") continue;
+      if (item.status === "integrity_conflict") {
+        return {
+          kind: "needs_action",
+          reason: item.issue?.message ?? INTEGRITY_CONFLICT_MESSAGE,
+          sessionId,
+        };
+      }
+      if (!item.file) {
+        return { kind: "needs_action", reason: "Отсутствует локальный файл для загрузки.", sessionId };
+      }
+      const prevStatus = item.status;
+      this.updateFile(item.attachmentId, { status: "uploading", issue: null });
+      try {
+        const rawRef = await this.api.putSessionUpload(
+          cur.nodeId,
+          sessionId,
+          item.attachmentId,
+          item.file,
+        );
+        if (!this.isActive(epoch)) return { kind: "aborted" };
+        const ref = assertUploadResponse(rawRef, item.attachmentId);
+        this.updateFile(item.attachmentId, {
+          status: "accepted",
+          ref,
+          issue: null,
+        });
+      } catch (err) {
+        if (!this.isActive(epoch)) return { kind: "aborted" };
+        const failure = applyUploadFailure(prevStatus, err);
+        this.updateFile(item.attachmentId, failure.patch);
+        return { kind: "needs_action", reason: failure.reason, sessionId };
+      }
+    }
+    return null;
+  }
+
+  private async executeInputStep(epoch: number): Promise<FirstSendActionResult> {
+    const cur = this.attempt;
+    if (!cur?.sessionId) {
+      return { kind: "invalid", reason: "Сессия ещё не готова к отправке сообщения." };
+    }
+    const sessionId = cur.sessionId;
+    if (hasUnverifiedActiveFiles(this.files)) {
+      return {
+        kind: "needs_action",
+        reason: "Не все вложения подтверждены. Сверьте файлы перед отправкой сообщения.",
+        sessionId,
+      };
+    }
+
+    const pending =
+      cur.input.kind === "uncertain" && cur.input.pending !== null
+        ? cur.input.pending
+        : freezePendingInput(
+            this.generateId(),
+            this.draft.text,
+            this.acceptedAttachments,
+          );
+    if (!pending.request.text.trim() && (pending.request.attachments?.length ?? 0) === 0) {
+      return { kind: "invalid", reason: "Введите сообщение или прикрепите файл перед отправкой." };
+    }
+
+    const prevInput = cur.input;
+    this.attempt = {
+      ...cur,
+      input: {
+        kind: "uncertain",
+        commandId: pending.commandId,
+        pending,
+      },
+      issue: null,
+    };
+
+    try {
+      const res = await this.api.submitInput(
+        cur.nodeId,
+        sessionId,
+        pending.commandId,
+        pending.request,
+      );
+      if (!this.isActive(epoch)) return { kind: "aborted" };
+      assertSubmitInputResponse(res, pending.commandId);
+      return this.applyAcceptedInput(
+        cur.nodeId,
+        sessionId,
+        pending.commandId,
+        res.deliveryAttemptId ?? null,
+        res.deliveryState ?? null,
+        pending.request.text,
+      );
+    } catch (err) {
+      if (!this.isActive(epoch)) return { kind: "aborted" };
+      const failure = applyInputFailure(this.attempt!, prevInput, pending, err);
+      this.attempt = failure.nextAttempt;
+      return { kind: "needs_action", reason: failure.reason, sessionId };
+    }
+  }
+
+  private applyAcceptedInput(
+    nodeId: string,
+    sessionId: string,
+    commandId: string,
+    deliveryAttemptId: string | null,
+    deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain" | null,
+    confirmedText: string,
+  ): FirstSendActionResult {
+    const cur = this.attempt;
+
+    if (deliveryState === "delivered") {
+      const shouldNavigate = this.onHomeView;
+      this.resetAttemptState(true, nodeId);
+      if (!shouldNavigate) {
+        this.lastCompletedSession = {
+          nodeId,
+          sessionId,
+          deliveryState,
+        };
+      }
+      return {
+        kind: "completed",
+        target: { nodeId, sessionId },
+        shouldNavigate,
+        deliveryState,
+      };
+    }
+
+    if (cur) {
+      this.attempt = {
+        ...cur,
+        input: {
+          kind: "accepted",
+          commandId,
+          deliveryAttemptId,
+          deliveryState,
+          sentText: confirmedText,
+        },
+        issue: acceptedDeliveryIssue(deliveryState),
+      };
+    }
+    return {
+      kind: "accepted_not_delivered",
+      target: { nodeId, sessionId },
+      deliveryState,
+      deliveryAttemptId,
+    };
+  }
+
+  private updateFile(attachmentId: string, patch: Partial<FirstSendFile>): void {
+    this.files = this.files.map((item) =>
+      item.attachmentId === attachmentId ? { ...item, ...patch } : item,
+    );
+  }
+}

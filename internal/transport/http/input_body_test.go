@@ -25,7 +25,9 @@ func TestInputBodyLimit(t *testing.T) {
 		method, path, body string
 	}{
 		{http.MethodPost, "/input", `{"mode":"queue","text":` + escaped + `,"attachments":[{"id":"picture","name":"pic.png","relativePath":"uploads/pic.png","sizeBytes":64,"mimeType":"image/png","createdAt":"2026-12-01T10:00:00Z"}]}`},
+		{http.MethodPost, "/steer", `{"expectedTurnId":"turn-1","text":` + escaped + `,"attachments":[{"id":"picture","name":"pic.png","relativePath":"uploads/pic.png","sizeBytes":64,"mimeType":"image/png","createdAt":"2026-12-01T10:00:00Z"}]}`},
 		{http.MethodPatch, "/queue/message", `{"text":` + escaped + `}`},
+		{http.MethodPatch, "/queue/message/versions/1", `{"text":` + escaped + `}`},
 	} {
 		atLimit := operation.body + strings.Repeat(" ", limit-len(operation.body))
 		longText := strings.Replace(operation.body, escaped, `"`+strings.Repeat("a", limit+50)+`"`, 1)
@@ -89,14 +91,23 @@ func TestInputBodyLimit(t *testing.T) {
 					if engine.calls != 1 || other.calls != 0 {
 						t.Fatalf("input reached wrong handlers: local=%d, remote=%d", local.calls, remote.engine.calls)
 					}
-					if operation.method == http.MethodPost {
+					switch operation.path {
+					case "/input":
 						cmd := engine.submitted
 						if cmd.Text != text || cmd.CommandID != "input-command" || cmd.SessionID != "session" || cmd.Mode != domain.InputModeQueue ||
 							len(cmd.Attachments) != 1 || cmd.Attachments[0].ID != "picture" || cmd.Attachments[0].RelativePath != "uploads/pic.png" {
 							t.Fatalf("unexpected submitted input: %+v", cmd)
 						}
-					} else if engine.updated.Text != text || engine.updated.ID != "message" || engine.updated.SessionID != "session" {
-						t.Fatalf("unexpected queue update: %+v", engine.updated)
+					case "/steer":
+						cmd := engine.steered
+						if cmd.TextValue() != text || cmd.CommandID != "input-command" || cmd.SessionID != "session" || cmd.ExpectedTurnID != "turn-1" ||
+							len(cmd.Attachments) != 1 || cmd.Attachments[0].ID != "picture" || cmd.Attachments[0].RelativePath != "uploads/pic.png" {
+							t.Fatalf("unexpected steered input: %+v", cmd)
+						}
+					default:
+						if engine.updated.Text != text || engine.updated.ID != "message" || engine.updated.SessionID != "session" {
+							t.Fatalf("unexpected queue update: %+v", engine.updated)
+						}
 					}
 				})
 			}
@@ -163,6 +174,7 @@ type inputTestEngine struct {
 	domain.EngineService
 	calls     int
 	submitted domain.SubmitInputCmd
+	steered   domain.SteerSessionCmd
 	updated   domain.QueuedMessage
 	upload    string
 }
@@ -181,9 +193,21 @@ func (e *inputTestEngine) SubmitInput(_ context.Context, cmd domain.SubmitInputC
 	return domain.SubmitInputResult{CommandID: cmd.CommandID, Mode: cmd.Mode, Accepted: true}, nil
 }
 
+func (e *inputTestEngine) SteerSession(_ context.Context, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
+	e.calls++
+	e.steered = cmd
+	return domain.SubmitInputResult{CommandID: cmd.CommandID, Mode: domain.InputModeSteer, Accepted: true}, nil
+}
+
 func (e *inputTestEngine) UpdateQueuedMessage(_ context.Context, sessionID, msgID, text string) (domain.QueuedMessage, error) {
 	e.calls++
 	e.updated = domain.QueuedMessage{ID: msgID, SessionID: sessionID, Text: text}
+	return e.updated, nil
+}
+
+func (e *inputTestEngine) UpdateQueuedMessageVersion(_ context.Context, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	e.calls++
+	e.updated = domain.QueuedMessage{ID: msgID, SessionID: sessionID, Version: expectedVersion + 1, Text: text}
 	return e.updated, nil
 }
 
@@ -204,7 +228,17 @@ func (p *inputTestPeer) SubmitInput(ctx context.Context, nodeID string, cmd doma
 	return p.engine.SubmitInput(ctx, cmd)
 }
 
+func (p *inputTestPeer) SteerSession(ctx context.Context, nodeID string, cmd domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
+	p.nodeID = nodeID
+	return p.engine.SteerSession(ctx, cmd)
+}
+
 func (p *inputTestPeer) UpdateQueuedMessage(ctx context.Context, nodeID, sessionID, msgID, text string) (domain.QueuedMessage, error) {
 	p.nodeID = nodeID
 	return p.engine.UpdateQueuedMessage(ctx, sessionID, msgID, text)
+}
+
+func (p *inputTestPeer) UpdateQueuedMessageVersion(ctx context.Context, nodeID, sessionID, msgID string, expectedVersion int64, text string) (domain.QueuedMessage, error) {
+	p.nodeID = nodeID
+	return p.engine.UpdateQueuedMessageVersion(ctx, sessionID, msgID, expectedVersion, text)
 }

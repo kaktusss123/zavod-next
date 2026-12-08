@@ -1,0 +1,1183 @@
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import type { Stream, StreamEvent } from "../../gen/client.js";
+import {
+  NO_AUTO_RETRY_NOTE,
+  RESTART_PROCESS_HINT,
+} from "../../lib/deliveryPresentation.js";
+import { formatSessionHash } from "../../lib/sessionRoute.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import { ReadingStateStore } from "../../stores/readingState.svelte.js";
+import StreamFeed from "../feed/StreamFeed.svelte";
+import {
+  createConnectedTestStores,
+  deliverSnapshot,
+  installReadingGeometryMock,
+  settleFrames,
+  type ReadingGeometryMock,
+} from "./readingFixtures.js";
+import { flushAll, makeRootStream } from "./shellFixtures.js";
+
+function makeStream(id = "stream-root", sessionId = "sess-1"): Stream {
+  return makeRootStream({ id, sessionId });
+}
+
+describe("Feed delivery rendering and steer placement", () => {
+  let host: HTMLDivElement;
+  let geometry: ReadingGeometryMock | null = null;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    geometry?.restore();
+    geometry = null;
+    vi.restoreAllMocks();
+  });
+
+  it("renders a clean right-aligned user bubble without technical noise and supports copying with feedback", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Check the latest build output",
+          inputMode: "send",
+          commandId: "cmd-clean-1",
+          deliveryAttemptId: "att-clean-1",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-clean-1",
+          deliveryEvidence: "acknowledged",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:05Z",
+        payload: { kind: "message", role: "assistant", text: "Build is green." },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:06Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "idle",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const userSeg = host.querySelector<HTMLElement>(
+        '[data-segment-kind="user_message"]',
+      )!;
+      expect(userSeg).not.toBeNull();
+      expect(userSeg.dataset.messageId).toBe("attempt-att-clean-1");
+      expect(userSeg.dataset.commandId).toBe("cmd-clean-1");
+      expect(userSeg.textContent).not.toContain("Operator");
+      expect(userSeg.textContent).not.toContain("#1");
+      expect(userSeg.querySelector('[data-delivery-notice="true"]')).toBeNull();
+      expect(userSeg.querySelector("time")).not.toBeNull();
+
+      const copyBtn = userSeg.querySelector<HTMLButtonElement>(
+        '[data-copy-message="true"]',
+      )!;
+      expect(copyBtn).not.toBeNull();
+      copyBtn.click();
+      await flushAll();
+
+      expect(writeText).toHaveBeenCalledWith("Check the latest build output");
+      expect(userSeg.textContent).toContain("Скопировано");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("keeps a not_sent attempt readable with attachments, copy, safe reason, and no fake working spinner", () => {
+    const longUnbroken = "https://example.test/" + "a".repeat(120);
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-fail",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: `Deploy ${longUnbroken}`,
+          inputMode: "send",
+          commandId: "cmd-fail-1",
+          attachments: [
+            {
+              id: "att-file-1",
+              name: "very-long-attachment-name-for-phone-layout-check.log",
+              relativePath: "uploads/check.log",
+              mimeType: "text/plain",
+              sizeBytes: 128,
+              createdAt: "2026-06-01T10:15:00Z",
+            },
+          ],
+          deliveryAttemptId: "att-fail-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-fail",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-fail-1",
+          deliveryState: "not_sent",
+          errorCode: "launch_superseded",
+        },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const userSeg = host.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-fail-1"]',
+      )!;
+      expect(userSeg).not.toBeNull();
+      expect(userSeg.textContent).toContain(longUnbroken);
+      expect(userSeg.textContent).toContain(
+        "very-long-attachment-name-for-phone-layout-check.log",
+      );
+      expect(userSeg.querySelector('[data-copy-message="true"]')).not.toBeNull();
+
+      const body = userSeg.querySelector<HTMLElement>('[data-message-body="true"]')!;
+      expect(body.className).toContain("[overflow-wrap:anywhere]");
+
+      const notice = userSeg.querySelector<HTMLElement>('[data-delivery-notice="true"]')!;
+      expect(notice.getAttribute("role")).toBe("alert");
+      expect(notice.textContent).toContain("Сообщение не принято");
+      expect(notice.textContent).toContain("Запуск отменили новой командой.");
+      expect(notice.textContent).not.toContain("launch_superseded");
+      expect(notice.textContent).toContain(NO_AUTO_RETRY_NOTE);
+
+      // Refusal before start must not render a fake running turn spinner.
+      expect(host.textContent).not.toContain("Выполняется...");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("shows delivered + left_pending, rejected, and owner uncertain + late facts after turn completion", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Start task",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Left pending steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-lp",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-lp",
+          deliveryEvidence: "left_pending",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-lp",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:04Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Rejected steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-rej",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:05Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-rej",
+          deliveryEvidence: "rejected",
+          errorCode: "turn_ended",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:06Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Owner uncertain steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-unc",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:07Z",
+        payload: {
+          kind: "turn",
+          status: "uncertain",
+          deliveryAttemptId: "att-unc",
+          deliveryState: "uncertain",
+          errorCode: "process_restarted",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:08Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-unc",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:09Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "idle",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+
+      const lpSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-lp"]')!;
+      expect(lpSeg.textContent).toContain(
+        "Уточнение осталось во внутренней очереди исполнителя",
+      );
+      expect(lpSeg.textContent).toContain(RESTART_PROCESS_HINT);
+      expect(lpSeg.textContent).toContain(NO_AUTO_RETRY_NOTE);
+
+      const rejSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-rej"]')!;
+      expect(rejSeg.textContent).toContain("Исполнитель отклонил сообщение");
+      expect(rejSeg.textContent).toContain("Ход уже завершился.");
+      expect(rejSeg.textContent).not.toContain("turn_ended");
+      expect(rejSeg.textContent).toContain(NO_AUTO_RETRY_NOTE);
+
+      const uncSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-unc"]')!;
+      expect(uncSeg.textContent).toContain("Позже в журнале отмечена регистрация в ходе");
+      expect(uncSeg.textContent).toContain("Квитанция отправки была неопределённой.");
+      expect(uncSeg.textContent).not.toContain("Неизвестно, дошло ли сообщение");
+      expect(uncSeg.textContent).not.toContain(RESTART_PROCESS_HINT);
+      expect(uncSeg.textContent).not.toContain("владельцем");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("moves a live waiting steer to its registered position, removes dashed styling, preserves ID and expanded action group", async () => {
+    geometry = installReadingGeometryMock();
+    const stores = createConnectedTestStores();
+    window.history.replaceState(
+      null,
+      "",
+      formatSessionHash("node-local", "sess-1"),
+    );
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      deliverSnapshot(stores, {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        title: "Steer live task",
+        nodeEpoch: "epoch-1",
+        seq: 4,
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:01Z",
+            payload: {
+              kind: "message",
+              role: "user",
+              text: "Read files",
+              inputMode: "send",
+              deliveryAttemptId: "att-main",
+              deliveryState: "delivered",
+            },
+          },
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:02Z",
+            payload: {
+              kind: "tool_call",
+              toolCallId: "tc-1",
+              name: "read_file",
+              category: "read",
+              status: "completed",
+            },
+          },
+          {
+            seq: 3,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:03Z",
+            payload: {
+              kind: "message",
+              role: "user",
+              text: "Also check tests",
+              inputMode: "steer",
+              deliveryAttemptId: "att-steer",
+              deliveryState: "dispatching",
+            },
+          },
+          {
+            seq: 4,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:04Z",
+            payload: {
+              kind: "tool_call",
+              toolCallId: "tc-2",
+              name: "run_bash",
+              category: "bash",
+              status: "running",
+            },
+          },
+        ],
+      });
+      await settleFrames();
+
+      const turnEl = host.querySelector<HTMLElement>('[data-turn-id="t1"]')!;
+      const getSegmentIds = () =>
+        Array.from(turnEl.querySelectorAll<HTMLElement>("[data-segment-id]")).map(
+          (el) => el.dataset.segmentId,
+        );
+
+      expect(getSegmentIds()).toEqual([
+        "attempt-att-main",
+        "grp-2",
+        "attempt-att-steer",
+      ]);
+
+      const pendingSteerEl = turnEl.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-steer"]',
+      )!;
+      expect(pendingSteerEl.dataset.steerPending).toBe("true");
+      expect(
+        pendingSteerEl.querySelector<HTMLElement>('[data-user-bubble="true"]')!
+          .className,
+      ).toContain("border-dashed");
+
+      // Expand grp-2 before registration arrives.
+      const grp2Toggle = turnEl.querySelector<HTMLButtonElement>(
+        '[data-action-group-id="grp-2"] [data-action-group-toggle="true"]',
+      )!;
+      grp2Toggle.click();
+      await flushAll();
+      expect(grp2Toggle.getAttribute("aria-expanded")).toBe("true");
+
+      // Deliver registered evidence (seq 5) and subsequent tool call (seq 6).
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: stores.session.activeSubId!,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 5,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:05Z",
+            payload: {
+              kind: "turn",
+              status: "started",
+              deliveryAttemptId: "att-steer",
+              deliveryEvidence: "registered",
+            },
+          },
+          {
+            seq: 6,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t1",
+            createdAt: "2026-06-01T10:15:06Z",
+            payload: {
+              kind: "tool_call",
+              toolCallId: "tc-3",
+              name: "edit_file",
+              category: "edit",
+              status: "completed",
+            },
+          },
+        ],
+      });
+      await settleFrames();
+
+      expect(getSegmentIds()).toEqual([
+        "attempt-att-main",
+        "grp-2",
+        "attempt-att-steer",
+        "grp-6",
+      ]);
+
+      const registeredSteerEl = turnEl.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-steer"]',
+      )!;
+      expect(registeredSteerEl.dataset.steerPending).toBeUndefined();
+      expect(
+        registeredSteerEl.querySelector<HTMLElement>('[data-user-bubble="true"]')!
+          .className,
+      ).not.toContain("border-dashed");
+      const registeredCaption = registeredSteerEl.querySelector<HTMLElement>(
+        '[data-delivery-notice="true"]',
+      )!;
+      expect(registeredCaption.textContent).toContain(
+        "Уточнение зарегистрировано в ходе",
+      );
+      expect(registeredCaption.className).not.toContain("border ");
+      expect(registeredCaption.className).toContain("text-text-secondary");
+
+      // grp-2 disclosure remains expanded after steer registration.
+      const grp2ToggleAfter = turnEl.querySelector<HTMLButtonElement>(
+        '[data-action-group-id="grp-2"] [data-action-group-toggle="true"]',
+      )!;
+      expect(grp2ToggleAfter.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders interrupted turn with written+delivered steer honestly and supports legacy messages without delivery IDs", () => {
+    const readingState = new ReadingStateStore();
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-legacy",
+        createdAt: "2026-06-01T10:10:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Legacy message without attempt ID",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-legacy",
+        createdAt: "2026-06-01T10:10:05Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-stop",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Long work",
+          inputMode: "send",
+          deliveryAttemptId: "att-long",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-stop",
+        createdAt: "2026-06-01T10:15:02Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Written before stop",
+          inputMode: "steer",
+          deliveryAttemptId: "att-written",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-stop",
+        createdAt: "2026-06-01T10:15:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-written",
+          deliveryEvidence: "written",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-stop",
+        createdAt: "2026-06-01T10:15:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-written",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-stop",
+        createdAt: "2026-06-01T10:15:05Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        readingState,
+        events,
+        streams: [makeStream()],
+        sessionStatus: "interrupted",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const legacyEl = host.querySelector<HTMLElement>('[data-message-id="msg-1"]')!;
+      expect(legacyEl).not.toBeNull();
+      expect(legacyEl.querySelector('[data-delivery-notice="true"]')).toBeNull();
+
+      const writtenEl = host.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-written"]',
+      )!;
+      expect(writtenEl.dataset.steerPending).toBeUndefined();
+      expect(
+        writtenEl.querySelector<HTMLElement>('[data-user-bubble="true"]')!.className,
+      ).not.toContain("border-dashed");
+      expect(writtenEl.textContent).toContain(
+        "Уточнение передано, но место в ходе неизвестно",
+      );
+      expect(host.textContent).toContain("Прервано");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("hides raw server codes, explains dialog-wait rejection, shows restart hint for uncertain restart code, and keeps completed turn clean", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Main request",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer with raw rpc error",
+          inputMode: "steer",
+          deliveryAttemptId: "att-rpc",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-rpc",
+          deliveryEvidence: "rejected",
+          errorCode: "rpc_error_-32600",
+          errorMessage: "raw jsonrpc stack trace",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer while dialog open",
+          inputMode: "steer",
+          deliveryAttemptId: "att-dialog",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:04Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-dialog",
+          deliveryEvidence: "rejected",
+          errorCode: "agy_prompt_waiting_dialog",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:05Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer uncertain restart",
+          inputMode: "steer",
+          deliveryAttemptId: "att-unc-restart",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:06Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-unc-restart",
+          deliveryEvidence: "uncertain",
+          errorCode: "steer_state_uncertain_restart_required",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:07Z",
+        payload: { kind: "message", role: "assistant", text: "Main task done." },
+      },
+      {
+        seq: 9,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:08Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "idle",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+
+      const rpcEl = host.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-rpc"]',
+      )!;
+      expect(rpcEl.textContent).toContain("Исполнитель отклонил сообщение");
+      expect(rpcEl.textContent).toContain("Код отказа: rpc_error_-32600");
+      expect(rpcEl.textContent).not.toContain("raw jsonrpc stack trace");
+
+      const dialogEl = host.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-dialog"]',
+      )!;
+      expect(dialogEl.textContent).toContain(
+        "Исполнитель ждёт ответа на вопрос или разрешения.",
+      );
+      expect(dialogEl.textContent).not.toContain("agy_prompt_waiting_dialog");
+
+      const uncRestartEl = host.querySelector<HTMLElement>(
+        '[data-message-id="attempt-att-unc-restart"]',
+      )!;
+      expect(uncRestartEl.textContent).toContain(RESTART_PROCESS_HINT);
+      expect(uncRestartEl.textContent).not.toContain(
+        "steer_state_uncertain_restart_required",
+      );
+
+      // Steer errors must not mark the completed main turn as failed.
+      expect(host.textContent).not.toContain("Ошибка");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders merged text and visible uncertainty alert for legacy user delta frames without deliveryAttemptId", () => {
+    for (const firstState of ["dispatching", "delivered"] as const) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-delta",
+          createdAt: "2026-06-01T10:15:00Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "First chunk ",
+            delta: true,
+            inputMode: "send",
+            deliveryState: firstState,
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-delta",
+          createdAt: "2026-06-01T10:15:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "second chunk",
+            delta: true,
+            inputMode: "send",
+            deliveryState: "uncertain",
+          },
+        },
+      ];
+
+      const component = mount(StreamFeed, {
+        target: host,
+        props: {
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          events,
+          streams: [makeStream()],
+          sessionStatus: "running",
+          nested: true,
+        },
+      });
+
+      try {
+        flushSync();
+        const userSeg = host.querySelector<HTMLElement>(
+          '[data-segment-kind="user_message"]',
+        )!;
+        expect(userSeg).not.toBeNull();
+        expect(userSeg.textContent).toContain("First chunk second chunk");
+
+        const notice = userSeg.querySelector<HTMLElement>(
+          '[data-delivery-notice="true"]',
+        )!;
+        expect(notice).not.toBeNull();
+        expect(notice.getAttribute("role")).toBe("alert");
+        expect(notice.textContent).toContain("Неизвестно, дошло ли сообщение");
+        expect(notice.textContent).not.toContain("Отправляется...");
+        expect(host.textContent).not.toContain("Выполняется...");
+      } finally {
+        unmount(component);
+      }
+    }
+  });
+
+  it("renders a single merged inline user message and one uncertainty alert when a steer registration receipt interleaves between deltas", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer note",
+          inputMode: "steer",
+          deliveryAttemptId: "att-steer-1",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:01Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part2",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer-1",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-interleave",
+        createdAt: "2026-06-01T10:15:03Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "part4",
+          delta: true,
+          inputMode: "send",
+          deliveryState: "uncertain",
+        },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const userSegs = Array.from(
+        host.querySelectorAll<HTMLElement>('[data-segment-kind="user_message"]'),
+      );
+      expect(userSegs.map((el) => el.dataset.messageId)).toEqual([
+        "msg-2",
+        "attempt-att-steer-1",
+      ]);
+      expect(userSegs[0].textContent).toContain("part2part4");
+      expect(userSegs[1].textContent).toContain("Steer note");
+      expect(userSegs[1].textContent).toContain(
+        "Уточнение зарегистрировано в ходе",
+      );
+
+      const alerts = host.querySelectorAll<HTMLElement>(
+        '[data-delivery-notice="true"][role="alert"]',
+      );
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toContain("Неизвестно, дошло ли сообщение");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders a conflict alert instead of endless dispatching when a turnless attempt gets receipts for different turnIds in either order", () => {
+    for (const firstTurnFirst of [true, false]) {
+      const events: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-06-01T10:15:00Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Ambiguous turnless send",
+            inputMode: "send",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: firstTurnFirst ? 2 : 3,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-1",
+          createdAt: "2026-06-01T10:15:01Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        },
+        {
+          seq: firstTurnFirst ? 3 : 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "t-2",
+          createdAt: "2026-06-01T10:15:02Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-ambig",
+            deliveryState: "delivered",
+          },
+        },
+      ];
+
+      const component = mount(StreamFeed, {
+        target: host,
+        props: {
+          nodeId: "node-local",
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          events,
+          streams: [makeStream()],
+          sessionStatus: "running",
+          nested: true,
+        },
+      });
+
+      try {
+        flushSync();
+        const notice = host.querySelector<HTMLElement>(
+          '[data-delivery-notice="true"]',
+        )!;
+        expect(notice).not.toBeNull();
+        expect(notice.getAttribute("role")).toBe("alert");
+        expect(notice.textContent).toContain(
+          "Противоречивые сведения о доставке",
+        );
+        expect(notice.textContent).toContain(
+          "Сведения о доставке противоречат друг другу.",
+        );
+        expect(notice.textContent).toContain(NO_AUTO_RETRY_NOTE);
+        expect(notice.textContent).not.toContain("Отправляется...");
+        expect(notice.textContent).not.toContain("Сообщение не отправлено");
+        expect(notice.textContent).not.toContain("Сообщение не принято");
+        expect(notice.textContent).not.toContain("Неизвестно, дошло ли сообщение");
+        expect(host.textContent).not.toContain("Выполняется...");
+      } finally {
+        unmount(component);
+      }
+    }
+  });
+
+  it("renders executor rejection with safe rpc code and uncertain ack end-to-end while keeping original text copyable", () => {
+    const mk = (seq: number, payload: StreamEvent["payload"], streamId = "stream-root"): StreamEvent => ({
+      seq,
+      sessionId: "sess-1",
+      streamId,
+      turnId: "t-rej",
+      createdAt: "2026-06-01T10:15:00Z",
+      payload,
+    });
+    const events: StreamEvent[] = [
+      mk(1, { kind: "message", role: "user", text: "Send rejected by RPC", inputMode: "send", deliveryAttemptId: "att-send-rej", deliveryState: "dispatching" }),
+      mk(2, { kind: "turn", status: "started", deliveryAttemptId: "att-send-rej", deliveryEvidence: "written" }),
+      mk(3, { kind: "turn", status: "failed", deliveryAttemptId: "att-send-rej", deliveryEvidence: "rejected", errorCode: "rpc_error_-32600" }),
+      mk(4, { kind: "turn", status: "failed", deliveryAttemptId: "att-send-rej", deliveryState: "not_sent" }, ""),
+      mk(5, { kind: "message", role: "user", text: "Uncertain then acked", inputMode: "steer", deliveryAttemptId: "att-unc-ack", deliveryState: "dispatching" }),
+      mk(6, { kind: "turn", status: "started", deliveryAttemptId: "att-unc-ack", deliveryEvidence: "acknowledged" }),
+      mk(7, { kind: "turn", status: "uncertain", deliveryAttemptId: "att-unc-ack", deliveryState: "uncertain" }, ""),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { nodeId: "node-local", sessionId: "sess-1", streamId: "stream-root", events, streams: [makeStream()], sessionStatus: "running", nested: true },
+    });
+
+    try {
+      flushSync();
+      const sendRejEl = host.querySelector<HTMLElement>('[data-message-id="attempt-att-send-rej"]')!;
+      expect(sendRejEl.textContent).toContain("Send rejected by RPC");
+      expect(sendRejEl.querySelector('[data-copy-message="true"]')).not.toBeNull();
+      expect(sendRejEl.textContent).toContain("Исполнитель отклонил сообщение");
+      expect(sendRejEl.textContent).toContain("Код отказа: rpc_error_-32600");
+      expect(sendRejEl.textContent).toContain(NO_AUTO_RETRY_NOTE);
+      expect(sendRejEl.textContent).not.toContain("противоречат");
+      expect(host.textContent).not.toContain("Выполняется...");
+
+      const uncAckEl = host.querySelector<HTMLElement>('[data-message-id="attempt-att-unc-ack"]')!;
+      expect(uncAckEl.textContent).toContain("Исполнитель подтвердил получение сообщения");
+      expect(uncAckEl.textContent).toContain("Применение сообщения этим не доказано.");
+      expect(uncAckEl.textContent).toContain("Квитанция отправки была неопределённой.");
+      expect(uncAckEl.textContent).not.toMatch(/Неизвестно, дошло ли|;/);
+    } finally {
+      unmount(component);
+    }
+  });
+});

@@ -48,6 +48,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
 		Models:               d.resolveModels(ctx),
 		PermissionModes:      DefaultPermissionModes(),
+		PermissionModeKinds:  DefaultPermissionModeKinds(),
 	}, nil
 }
 
@@ -228,6 +229,10 @@ func (d *Driver) handshake(
 		return fmt.Errorf("codex thread/resume returned thread %q, want %q", threadID, spec.NativeSessionID)
 	}
 
+	confirmedModel := strings.TrimSpace(opened.Model)
+	if confirmedModel == "" && opened.Thread.Model != nil {
+		confirmedModel = strings.TrimSpace(*opened.Thread.Model)
+	}
 	modelID := opened.Model
 	if modelID == "" {
 		modelID = spec.ModelID
@@ -238,6 +243,7 @@ func (d *Driver) handshake(
 	}
 
 	sess.setNativeThread(threadID, modelID)
+	sess.seedObservedThreadModel(threadID, confirmedModel)
 	sess.emitRootStream(ctx, modelID)
 	return nil
 }

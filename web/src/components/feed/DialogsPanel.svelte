@@ -1,542 +1,312 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    Check,
     MessageSquareWarning,
     RotateCcw,
-    Send,
-    ShieldCheck,
-    X,
   } from "lucide-svelte";
   import type { Dialog } from "../../gen/client.js";
+  import { isAddressedQuestionDialog } from "../../lib/dialogAnswers.js";
   import {
-    buildConfirmAnswer,
-    buildDefaultRawDialogAnswer,
-    buildPermissionsAnswer,
-    buildUserInputAnswer,
-    classifyDialog,
-    extractConfirmDecisions,
-    extractDialogPrompt,
-    extractPermissionsRequest,
-    hasSecretUserInputQuestion,
-    inspectUserInputDialog,
-    isUserInputSecretBlocked,
-    parseRawDialogAnswer,
-    SECRET_INPUT_BLOCKED_MESSAGE,
-    validateUserInputAnswers,
-    type ConfirmDecisionValue,
-    type PermissionsDecisionAction,
-    type UserInputDraftValue,
-    type UserInputQuestion,
-  } from "../../lib/dialogs.js";
-  import { inspectMCPElicitation } from "../../lib/mcp-elicitation.js";
+    isDialogInFlight,
+    isDialogReadyForDecision,
+    makeDialogKey,
+  } from "../../lib/dialogReconciliation.js";
+  import { extractDialogPrompt } from "../../lib/dialogs.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    inspectMCPElicitation,
+    isMCPElicitation,
+  } from "../../lib/mcp-elicitation.js";
+  import { isPermissionDialog } from "../../lib/permissionDialogs.js";
+  import type { ClarificationTarget } from "../../lib/steerTarget.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import type { ComposerStore } from "../../stores/composer.svelte.js";
+  import type { DialogStore } from "../../stores/dialogs.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import MCPElicitationForm from "./MCPElicitationForm.svelte";
+  import PermissionDock from "./PermissionDock.svelte";
+  import QuestionDock from "./QuestionDock.svelte";
+  import QuestionNotices, {
+    type QuestionNoticeItem,
+  } from "./QuestionNotices.svelte";
 
   interface Props {
     nodeId: string;
     sessionId: string;
     dialogs: readonly Dialog[];
+    allDialogs?: readonly Dialog[];
     composer: ComposerStore;
+    dialogStore: DialogStore;
     nodeOnline: boolean;
+    writeDisabledReason?: string | null;
+    clarificationTarget?: ClarificationTarget;
+    isPhone?: boolean;
+    focusGeneration?: number;
+    onPermissionCloseFocus?: (nodeId: string, sessionId: string, generation: number, gate: HTMLElement | null) => void;
   }
 
-  let { nodeId, sessionId, dialogs, composer, nodeOnline }: Props = $props();
+  let {
+    nodeId,
+    sessionId,
+    dialogs,
+    allDialogs,
+    composer,
+    dialogStore,
+    nodeOnline,
+    writeDisabledReason = null,
+    clarificationTarget = { kind: "send" },
+    isPhone = false,
+    focusGeneration,
+    onPermissionCloseFocus,
+  }: Props = $props();
 
-  let rawModeByRequest = $state<Record<string, boolean>>({});
-  let rawTextByRequest = $state<Record<string, string>>({});
-  let formErrorByRequest = $state<Record<string, string | null>>({});
-  let userInputStateByRequest = $state<
-    Record<string, Record<string, UserInputDraftValue>>
-  >({});
+  let noticesEl = $state<HTMLElement | null>(null);
 
-  function getQuestionDraft(
-    requestId: string,
-    questionId: string,
-  ): UserInputDraftValue {
-    return userInputStateByRequest[requestId]?.[questionId] ?? {};
-  }
+  const touchBtnClass = $derived(
+    isPhone
+      ? "min-h-[44px] px-3"
+      : "[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:px-3",
+  );
+  const allSessionDialogs = $derived(allDialogs ?? dialogs);
 
-  function updateQuestionDraft(
-    dialog: Dialog,
-    questions: readonly UserInputQuestion[],
-    questionId: string,
-    patch: Partial<UserInputDraftValue>,
-  ): void {
-    if (hasSecretUserInputQuestion(questions)) {
-      return;
+  const userInputDialogs = $derived(
+    allSessionDialogs.filter((d) => isAddressedQuestionDialog(d)),
+  );
+
+  const permissionDialogs = $derived(
+    allSessionDialogs.filter((d) => isPermissionDialog(d)),
+  );
+
+  const mcpDialogs = $derived(
+    dialogs.filter((d) => {
+      if (!isMCPElicitation(d)) return false;
+      const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
+      return op?.kind !== "accepted";
+    }),
+  );
+
+  const readyQuestions = $derived(
+    userInputDialogs.filter((d) =>
+      isDialogReadyForDecision(
+        d,
+        dialogStore.getOperation(nodeId, sessionId, d.requestId),
+      ),
+    ),
+  );
+
+  const readyPermissions = $derived(
+    permissionDialogs.filter((d) =>
+      isDialogReadyForDecision(
+        d,
+        dialogStore.getOperation(nodeId, sessionId, d.requestId),
+      ),
+    ),
+  );
+
+  const inFlightPermissions = $derived(
+    permissionDialogs.filter((d) =>
+      isDialogInFlight(
+        d,
+        dialogStore.getOperation(nodeId, sessionId, d.requestId),
+      ),
+    ),
+  );
+
+  const activeReadyId = $derived.by(() => {
+    if (readyQuestions.length === 0) return null;
+    const stored = dialogStore.getActiveQuestionId(nodeId, sessionId);
+    if (stored && readyQuestions.some((d) => d.requestId === stored)) {
+      return stored;
     }
-    const reqId = dialog.requestId;
-    const prevReq = userInputStateByRequest[reqId] ?? {};
-    const nextReq: Record<string, UserInputDraftValue> = {
-      ...prevReq,
-      [questionId]: {
-        ...(prevReq[questionId] ?? {}),
-        ...patch,
-      },
-    };
-    userInputStateByRequest = {
-      ...userInputStateByRequest,
-      [reqId]: nextReq,
-    };
-    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
-    const built = buildUserInputAnswer(questions, nextReq);
-    composer.setDialogAnswer(
-      nodeId,
-      sessionId,
-      reqId,
-      built as unknown as Record<string, unknown>,
-    );
-  }
+    return readyQuestions[0].requestId;
+  });
 
-  async function submitUserInput(
-    dialog: Dialog,
-    questions: readonly UserInputQuestion[],
-  ): Promise<void> {
-    if (hasSecretUserInputQuestion(questions)) {
-      formErrorByRequest = {
-        ...formErrorByRequest,
-        [dialog.requestId]: SECRET_INPUT_BLOCKED_MESSAGE,
-      };
-      return;
-    }
-    if (!nodeOnline) return;
-    const reqId = dialog.requestId;
-    const values = userInputStateByRequest[reqId] ?? {};
-    const validationError = validateUserInputAnswers(questions, values);
-    if (validationError) {
-      formErrorByRequest = {
-        ...formErrorByRequest,
-        [reqId]: validationError,
-      };
-      return;
-    }
-    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
-    const answer = buildUserInputAnswer(questions, values);
-    await composer.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      reqId,
-      answer as unknown as Record<string, unknown>,
-    );
-  }
+  const openedPermissionId = $derived(
+    dialogStore.getOpenedPermissionId(nodeId, sessionId),
+  );
 
-  async function submitPermissions(
-    dialog: Dialog,
-    requestedPermissions: Record<string, unknown>,
-    action: PermissionsDecisionAction,
-  ): Promise<void> {
-    if (!nodeOnline) return;
-    formErrorByRequest = { ...formErrorByRequest, [dialog.requestId]: null };
-    const answer = buildPermissionsAnswer(requestedPermissions, action);
-    await composer.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      answer as unknown as Record<string, unknown>,
-    );
-  }
+  const isDeferred = $derived(dialogStore.isDeferred(nodeId, sessionId));
 
-  async function submitConfirm(
-    dialog: Dialog,
-    decision: ConfirmDecisionValue,
-  ): Promise<void> {
-    if (!nodeOnline) return;
-    formErrorByRequest = { ...formErrorByRequest, [dialog.requestId]: null };
-    const answer = buildConfirmAnswer(decision);
-    await composer.submitDialogAnswer(
-      nodeId,
-      sessionId,
-      dialog.requestId,
-      answer as unknown as Record<string, unknown>,
-    );
-  }
+  const dialogNotices = $derived.by<QuestionNoticeItem[]>(() => {
+    const items: QuestionNoticeItem[] = [];
+    const tracked = [...userInputDialogs, ...permissionDialogs];
+    for (const d of tracked) {
+      const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
+      const dismissed = dialogStore.isNoticeDismissed(
+        nodeId,
+        sessionId,
+        d.requestId,
+      );
+      if (op?.kind === "network_uncertain") {
+        items.push({ dialog: d, operation: op, kind: "network_uncertain" });
+        continue;
+      }
+      if (
+        (d.state === "uncertain" || op?.kind === "owner_uncertain") &&
+        !dismissed
+      ) {
+        items.push({ dialog: d, operation: op, kind: "owner_uncertain" });
+        continue;
+      }
+      if ((d.state === "pending" || d.state === "failed") && op?.kind === "failed") {
+        const isPermission = isPermissionDialog(d);
+        const isHidden = isPermission
+          ? d.requestId !== openedPermissionId
+          : isDeferred || d.requestId !== activeReadyId;
+        if (isHidden) {
+          items.push({ dialog: d, operation: op, kind: "failed_background" });
+          continue;
+        }
+      }
+      if (op?.kind === "closed" && !dismissed) {
+        items.push({ dialog: d, operation: op, kind: "closed_unaccepted" });
+      }
+    }
+    return items;
+  });
 
-  async function submitRawJson(dialog: Dialog): Promise<void> {
-    if (isUserInputSecretBlocked(dialog)) {
-      formErrorByRequest = {
-        ...formErrorByRequest,
-        [dialog.requestId]: SECRET_INPUT_BLOCKED_MESSAGE,
-      };
-      return;
-    }
-    if (!nodeOnline) return;
-    const reqId = dialog.requestId;
-    const raw =
-      rawTextByRequest[reqId] ??
-      formatJsonSafe(buildDefaultRawDialogAnswer(dialog));
-    const parsed = parseRawDialogAnswer(raw);
-    if (!parsed.ok) {
-      formErrorByRequest = {
-        ...formErrorByRequest,
-        [reqId]: parsed.error,
-      };
-      return;
-    }
-    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
-    await composer.submitDialogAnswer(nodeId, sessionId, reqId, parsed.value);
-  }
+  const noticeCount = $derived(dialogNotices.length);
 
-  function toggleRawMode(dialog: Dialog): void {
-    if (isUserInputSecretBlocked(dialog)) {
-      return;
-    }
-    const reqId = dialog.requestId;
-    const next = !rawModeByRequest[reqId];
-    rawModeByRequest = { ...rawModeByRequest, [reqId]: next };
-    formErrorByRequest = { ...formErrorByRequest, [reqId]: null };
-    if (next && rawTextByRequest[reqId] === undefined) {
-      const draft = composer.getDialogDraft(nodeId, sessionId, reqId);
-      const initial =
-        Object.keys(draft.answer).length > 0
-          ? draft.answer
-          : buildDefaultRawDialogAnswer(dialog);
-      rawTextByRequest = {
-        ...rawTextByRequest,
-        [reqId]: formatJsonSafe(initial),
-      };
-    }
+  function revealNoticesStart(): void {
+    if (!noticesEl || !noticesEl.isConnected) return;
+    noticesEl.scrollIntoView?.({ block: "start" });
+    restoreFocusWithoutTooltip(noticesEl);
   }
 </script>
 
-{#if dialogs.length > 0}
-  <section class="border-t border-border-subtle bg-bg-panel/95 px-4 py-2.5">
-    <div class="mx-auto max-w-4xl space-y-2">
+<PermissionDock
+  {nodeId}
+  {sessionId}
+  {readyPermissions}
+  {inFlightPermissions}
+  {dialogStore}
+  {focusGeneration}
+  {onPermissionCloseFocus}
+  canWrite={nodeOnline}
+  {writeDisabledReason}
+  {isPhone}
+/>
+
+<QuestionDock
+  {nodeId}
+  {sessionId}
+  {readyQuestions}
+  {dialogStore}
+  canWrite={nodeOnline}
+  {writeDisabledReason}
+  {isPhone}
+  {noticeCount}
+  onJumpToNotices={revealNoticesStart}
+/>
+
+<QuestionNotices
+  bind:noticesEl
+  {nodeId}
+  {sessionId}
+  notices={dialogNotices}
+  {dialogStore}
+  {composer}
+  canWrite={nodeOnline}
+  {clarificationTarget}
+  {isPhone}
+/>
+
+{#if mcpDialogs.length > 0}
+  <section class="zavod-column-track mt-1.5 border-t border-border-subtle bg-bg-panel/95 py-2">
+    <div class="zavod-column-shell space-y-2">
       <div class="flex items-center gap-1.5 text-[11px] font-medium text-status-waiting">
         <MessageSquareWarning class="h-3.5 w-3.5" />
-        <span>Open dialogs ({dialogs.length})</span>
+        <span>Запросы MCP ({mcpDialogs.length})</span>
       </div>
 
-      {#each dialogs as dialog (dialog.requestId)}
-        {@const draft = composer.getDialogDraft(nodeId, sessionId, dialog.requestId)}
-        {@const formKind = classifyDialog(dialog)}
-        {@const userInputSpec =
-          formKind === "user_input" ? inspectUserInputDialog(dialog) : null}
-        {@const questions = userInputSpec ? userInputSpec.questions : []}
-        {@const secretBlocked = Boolean(userInputSpec?.secretBlocked)}
-        {@const permissionsReq = formKind === "permissions" ? extractPermissionsRequest(dialog) : null}
-        {@const mcpElicitation = formKind === "mcp_elicitation" ? inspectMCPElicitation(dialog) : null}
-        {@const confirmDecisions = formKind === "confirm" ? extractConfirmDecisions(dialog) : []}
-        {@const effectiveRawMode =
-          !secretBlocked &&
-          (Boolean(rawModeByRequest[dialog.requestId]) ||
-            formKind === "raw" ||
-            (formKind === "user_input" && questions.length === 0))}
+      {#each mcpDialogs as dialog (makeDialogKey(nodeId, sessionId, dialog.requestId))}
+        {@const op = dialogStore.getOperation(nodeId, sessionId, dialog.requestId)}
+        {@const submitting = op?.kind === "submitting"}
+        {@const opError =
+          op?.kind === "network_uncertain"
+            ? (op.serverStateNote ?? op.message)
+            : op?.kind === "owner_uncertain" || op?.kind === "failed"
+              ? op.message
+              : op?.kind === "closed"
+                ? op.reason
+                : null}
+        {@const mcpElicitation = inspectMCPElicitation(dialog)}
         <div
           data-dialog-id={dialog.requestId}
-          class="rounded-md border border-status-waiting/35 bg-bg-surface p-3"
+          class="rounded-md border border-status-waiting/35 bg-bg-surface p-2.5"
         >
-          <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0 space-y-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge tone="waiting" mono>{dialog.kind}</Badge>
-                <Badge
-                  tone={dialog.state === "uncertain"
-                    ? "uncertain"
-                    : dialog.state === "failed"
-                      ? "danger"
-                      : "neutral"}
-                >
-                  {dialog.state}
-                </Badge>
-                <span class="font-mono text-[10px] text-text-faint">
-                  {dialog.requestId}
-                </span>
-              </div>
-              <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
-            </div>
-
-            {#if !secretBlocked && formKind !== "raw" && formKind !== "mcp_elicitation" && !(formKind === "user_input" && questions.length === 0)}
-              <button
-                type="button"
-                onclick={() => toggleRawMode(dialog)}
-                class="shrink-0 rounded border border-border-subtle px-1.5 py-0.5 font-mono text-[10px] text-text-muted hover:text-text-primary cursor-pointer"
+          <div class="min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge tone="waiting" mono>{dialog.kind}</Badge>
+              <Badge
+                tone={dialog.state === "uncertain"
+                  ? "uncertain"
+                  : dialog.state === "failed"
+                    ? "danger"
+                    : "neutral"}
               >
-                {effectiveRawMode ? "form" : "json"}
-              </button>
-            {/if}
+                {dialog.state}
+              </Badge>
+            </div>
+            <p class="text-xs text-text-primary">{extractDialogPrompt(dialog)}</p>
           </div>
 
           {#if Object.keys(dialog.payloadJson).length > 0}
-            <details class="mt-2">
-              <summary class="cursor-pointer text-[11px] text-text-muted hover:text-text-secondary">
-                Request payload
+            <details class="mt-1.5">
+              <summary class="cursor-pointer text-[11px] text-text-secondary hover:text-text-primary">
+                Данные запроса
               </summary>
-              <pre class="mt-1 max-h-36 overflow-auto rounded border border-border-subtle bg-bg-code p-2 font-mono text-[10px] text-text-secondary">{formatJsonSafe(dialog.payloadJson)}</pre>
+              <pre class="mt-1 max-h-32 overflow-auto rounded border border-border-subtle bg-bg-code p-2 font-mono text-[10px] text-text-secondary">{formatJsonSafe(dialog.payloadJson)}</pre>
             </details>
           {/if}
 
-          <div class="mt-2.5">
-            {#if effectiveRawMode}
-              <div class="space-y-1.5">
-                <textarea
-                  rows="3"
-                  value={rawTextByRequest[dialog.requestId] ??
-                    formatJsonSafe(buildDefaultRawDialogAnswer(dialog))}
-                  oninput={(e) => {
-                    rawTextByRequest = {
-                      ...rawTextByRequest,
-                      [dialog.requestId]: e.currentTarget.value,
-                    };
-                  }}
-                  disabled={!nodeOnline || draft.submitting}
-                  class="w-full rounded border border-border-default bg-bg-code p-2 font-mono text-xs text-text-primary focus:border-accent focus:outline-none"
-                ></textarea>
-                {#if formErrorByRequest[dialog.requestId]}
-                  <div class="text-[11px] text-status-danger">
-                    {formErrorByRequest[dialog.requestId]}
-                  </div>
-                {/if}
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={!nodeOnline || draft.submitting}
-                  onclick={() => submitRawJson(dialog)}
-                >
-                  <Send class="h-3 w-3" />
-                  Submit JSON answer
-                </Button>
-              </div>
-            {:else if mcpElicitation}
-              <MCPElicitationForm
-                elicitation={mcpElicitation}
-                disabled={!nodeOnline || draft.submitting}
-                onAnswer={(answer) => void composer.submitDialogAnswer(nodeId, sessionId, dialog.requestId, answer)}
-              />
-            {:else if formKind === "user_input" && secretBlocked}
-              <div
-                role="alert"
-                data-secret-blocked="true"
-                class="space-y-2 rounded-md border border-status-danger/40 bg-status-danger-soft p-2.5 text-xs text-status-danger"
-              >
-                <div class="flex items-start gap-2">
-                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <div class="space-y-1">
-                    <p class="font-medium">
-                      {userInputSpec?.blockedReason ?? SECRET_INPUT_BLOCKED_MESSAGE}
-                    </p>
-                    <p class="text-[11px] opacity-90">
-                      Plaintext submission is disabled for dialogs containing secret questions.
-                    </p>
-                  </div>
-                </div>
-
-                {#if questions.length > 0}
-                  <ul class="space-y-1 pl-5 text-[11px] text-text-secondary">
-                    {#each questions as q (q.id)}
-                      <li class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-medium text-text-primary">{q.header ?? q.id}:</span>
-                        <span>{q.question}</span>
-                        {#if q.isSecret}
-                          <Badge tone="danger">secret</Badge>
-                        {/if}
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-              </div>
-            {:else if formKind === "user_input"}
-              <form
-                onsubmit={(e) => {
-                  e.preventDefault();
-                  void submitUserInput(dialog, questions);
-                }}
-                class="space-y-3"
-              >
-                {#each questions as q (q.id)}
-                  {@const qDraft = getQuestionDraft(dialog.requestId, q.id)}
-                  <fieldset class="space-y-1.5 rounded border border-border-subtle/80 bg-bg-panel/60 p-2.5">
-                    <legend class="px-1 text-[11px] font-medium text-text-secondary">
-                      {q.header ?? q.id}
-                    </legend>
-                    <p class="text-xs text-text-primary">{q.question}</p>
-
-                    {#if q.options.length > 0}
-                      <div class="space-y-1">
-                        {#each q.options as opt (opt.label)}
-                          <label class="flex items-start gap-2 rounded px-1.5 py-1 text-xs hover:bg-bg-hover cursor-pointer">
-                            <input
-                              type="radio"
-                              name={`dlg-${dialog.requestId}-${q.id}`}
-                              checked={!qDraft.useOther && qDraft.selected === opt.label}
-                              onchange={() =>
-                                updateQuestionDraft(dialog, questions, q.id, {
-                                  selected: opt.label,
-                                  useOther: false,
-                                })}
-                              disabled={!nodeOnline || draft.submitting}
-                              class="mt-0.5"
-                            />
-                            <span class="min-w-0">
-                              <span class="block font-medium text-text-primary">
-                                {opt.label}
-                              </span>
-                              {#if opt.description}
-                                <span class="block text-[11px] text-text-muted">
-                                  {opt.description}
-                                </span>
-                              {/if}
-                            </span>
-                          </label>
-                        {/each}
-
-                        {#if q.isOther}
-                          <div class="space-y-1 rounded px-1.5 py-1">
-                            <label class="flex items-center gap-2 text-xs cursor-pointer">
-                              <input
-                                type="radio"
-                                name={`dlg-${dialog.requestId}-${q.id}`}
-                                checked={Boolean(qDraft.useOther)}
-                                onchange={() =>
-                                  updateQuestionDraft(dialog, questions, q.id, {
-                                    useOther: true,
-                                  })}
-                                disabled={!nodeOnline || draft.submitting}
-                              />
-                              <span class="font-medium text-text-primary">Other</span>
-                            </label>
-                            {#if qDraft.useOther}
-                              <input
-                                type="text"
-                                value={qDraft.otherText ?? ""}
-                                oninput={(e) =>
-                                  updateQuestionDraft(dialog, questions, q.id, {
-                                    useOther: true,
-                                    otherText: e.currentTarget.value,
-                                  })}
-                                disabled={!nodeOnline || draft.submitting}
-                                placeholder="Enter custom response..."
-                                class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-                              />
-                            {/if}
-                          </div>
-                        {/if}
-                      </div>
-                    {:else}
-                      <input
-                        type="text"
-                        value={qDraft.otherText ?? qDraft.selected ?? ""}
-                        oninput={(e) =>
-                          updateQuestionDraft(dialog, questions, q.id, {
-                            otherText: e.currentTarget.value,
-                          })}
-                        disabled={!nodeOnline || draft.submitting}
-                        placeholder="Enter response..."
-                        class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-                      />
-                    {/if}
-                  </fieldset>
-                {/each}
-
-                {#if formErrorByRequest[dialog.requestId]}
-                  <div class="text-[11px] text-status-danger">
-                    {formErrorByRequest[dialog.requestId]}
-                  </div>
-                {/if}
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="xs"
-                  disabled={!nodeOnline || draft.submitting}
-                >
-                  <Send class="h-3 w-3" />
-                  Submit answers
-                </Button>
-              </form>
-            {:else if formKind === "permissions" && permissionsReq}
-              <div class="space-y-2">
-                <div class="rounded border border-border-subtle bg-bg-code p-2">
-                  <div class="mb-1 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-muted">
-                    <ShieldCheck class="h-3 w-3" />
-                    <span>Requested permissions</span>
-                  </div>
-                  <pre class="max-h-32 overflow-auto font-mono text-[11px] text-text-primary">{formatJsonSafe(permissionsReq.permissions)}</pre>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() =>
-                      submitPermissions(dialog, permissionsReq.permissions, "allow_turn")}
-                  >
-                    <Check class="h-3 w-3" />
-                    Allow for turn
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() =>
-                      submitPermissions(dialog, permissionsReq.permissions, "allow_session")}
-                  >
-                    <ShieldCheck class="h-3 w-3" />
-                    Allow for session
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="xs"
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() =>
-                      submitPermissions(dialog, permissionsReq.permissions, "deny")}
-                  >
-                    <X class="h-3 w-3" />
-                    Deny
-                  </Button>
-                </div>
-              </div>
-            {:else}
-              <div class="flex flex-wrap items-center gap-1.5">
-                {#each confirmDecisions as opt (opt.key)}
-                  <Button
-                    variant={opt.tone}
-                    size="xs"
-                    title={opt.description}
-                    disabled={!nodeOnline || draft.submitting}
-                    onclick={() => submitConfirm(dialog, opt.value)}
-                  >
-                    {#if opt.value === "accept" || opt.value === "approved"}
-                      <Check class="h-3 w-3" />
-                    {:else if opt.value === "decline" || opt.value === "denied" || (typeof opt.value === "object" && opt.value !== null && "denied" in opt.value)}
-                      <X class="h-3 w-3" />
-                    {/if}
-                    {opt.label}
-                  </Button>
-                {/each}
-              </div>
-            {/if}
+          <div class="mt-2">
+            <MCPElicitationForm
+              elicitation={mcpElicitation}
+              disabled={!nodeOnline || submitting}
+              onAnswer={(answer) =>
+                void dialogStore.submitDialogAnswer(
+                  nodeId,
+                  sessionId,
+                  dialog.requestId,
+                  answer,
+                  { streamId: dialog.streamId },
+                )}
+            />
           </div>
 
-          {#if draft.error}
-            <div class="mt-2 flex items-center justify-between gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[11px] text-status-uncertain">
-              <div class="flex items-center gap-1.5">
-                <AlertTriangle class="h-3 w-3 shrink-0" />
-                <span>
-                  {draft.error}
-                  {#if draft.pendingCommandId}
-                    <code class="ml-1 opacity-80">({draft.pendingCommandId.slice(0, 8)})</code>
+          {#if opError}
+            <div
+              class="mt-2 flex {isPhone
+                ? 'flex-col items-stretch'
+                : 'flex-wrap items-center justify-between'} gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[11px] text-status-uncertain"
+            >
+              <div class="flex min-w-0 flex-1 basis-52 items-start gap-1.5">
+                <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />
+                <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+                  {opError}
+                  {#if op?.kind === "network_uncertain"}
+                    <code class="ml-1 opacity-80">({op.attempt.commandId.slice(0, 8)})</code>
                   {/if}
                 </span>
               </div>
-              {#if draft.outcomeUncertain && draft.pendingCommandId}
+              {#if op?.kind === "network_uncertain"}
                 <Button
                   variant="warning"
                   size="xs"
-                  disabled={!nodeOnline || draft.submitting}
+                  data-testid="dialog-retry-same-key-btn"
+                  class={touchBtnClass}
+                  disabled={!nodeOnline || submitting}
                   onclick={() =>
-                    composer.retryDialogAnswer(
+                    dialogStore.retryDialogAnswer(
                       nodeId,
                       sessionId,
                       dialog.requestId,
                     )}
                 >
                   <RotateCcw class="h-3 w-3" />
-                  Retry
+                  Повторить ответ тем же ключом
                 </Button>
               {/if}
             </div>

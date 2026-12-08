@@ -15,13 +15,16 @@ func (e *Engine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, 
 		return nil, err
 	}
 	if snap.NodeID == "" || snap.NodeEpoch == "" {
-		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
-			if snap.NodeID == "" {
-				snap.NodeID = meta.NodeID
-			}
-			if snap.NodeEpoch == "" {
-				snap.NodeEpoch = meta.NodeEpoch
-			}
+		meta, mErr := e.nodeMeta(ctx)
+		if mErr != nil {
+			sub.Close()
+			return nil, mErr
+		}
+		if snap.NodeID == "" {
+			snap.NodeID = meta.NodeID
+		}
+		if snap.NodeEpoch == "" {
+			snap.NodeEpoch = meta.NodeEpoch
 		}
 	}
 	e.broker.activateShellSub(sub, snap)

@@ -52,8 +52,12 @@ type sessionOptions struct {
 }
 
 func (m sessionMetadata) options() sessionOptions {
+	return parseConfigOptions(m.ConfigOptions)
+}
+
+func parseConfigOptions(rawOptions []json.RawMessage) sessionOptions {
 	var options sessionOptions
-	for _, raw := range m.ConfigOptions {
+	for _, raw := range rawOptions {
 		var option configOption
 		if err := json.Unmarshal(raw, &option); err != nil {
 			// Other ACP config options can have non-string values.
@@ -210,6 +214,28 @@ func (c catalog) clone() catalog {
 
 func fallbackCatalog() catalog {
 	return catalog{modes: []string{"default", "accept-edits", "auto", "plan"}}
+}
+
+var knownPermissionModeKinds = map[string]domain.PermissionModeKind{
+	"default": domain.PermissionModeKindManual,
+	"auto":    domain.PermissionModeKindAutomatic,
+	"plan":    domain.PermissionModeKindPlan,
+}
+
+// permissionModeKinds classifies only advertised ACP modes with verified runtime semantics.
+func permissionModeKinds(modes []string) map[string]domain.PermissionModeKind {
+	var kinds map[string]domain.PermissionModeKind
+	for _, mode := range modes {
+		kind, ok := knownPermissionModeKinds[mode]
+		if !ok {
+			continue
+		}
+		if kinds == nil {
+			kinds = make(map[string]domain.PermissionModeKind, len(knownPermissionModeKinds))
+		}
+		kinds[mode] = kind
+	}
+	return kinds
 }
 
 type catalogFetch struct {

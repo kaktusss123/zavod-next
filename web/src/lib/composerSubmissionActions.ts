@@ -1,0 +1,259 @@
+import {
+  ApiError,
+  type ApiErrorCode,
+  type ValidatedSubmitInputResponse,
+  type ZavodApi,
+} from "./api.js";
+import {
+  classifySubmissionResponse,
+  dispatchSessionSubmission,
+  isCommandConfirmedInHistory,
+  normalizeSubmissionError,
+  shouldClearDraftAfterConfirm,
+  type ClarificationResult,
+  type HistoryCommandIndex,
+  type PendingSubmission,
+} from "./sessionSubmission.js";
+import {
+  getAcceptedAttachments,
+  hasIncompleteSessionUploads,
+  type SessionUploadItem,
+} from "./sessionUploads.js";
+
+export interface SessionDraft {
+  text: string;
+  uploads: SessionUploadItem[];
+  selectedSecretFileIds: string[];
+  pendingSubmission: PendingSubmission | null;
+  submitting: boolean;
+  deliveryAttemptId: string | null;
+  error: string | null;
+  errorCode: ApiErrorCode | null;
+  outcomeUncertain: boolean;
+  ownerUncertain: boolean;
+  notSent: boolean;
+  restartRequired: boolean;
+  stopEpoch: number;
+  draftEditSeq: number;
+}
+
+export const IDLE_SUBMISSION_FIELDS = {
+  pendingSubmission: null,
+  submitting: false,
+  deliveryAttemptId: null,
+  error: null,
+  errorCode: null,
+  outcomeUncertain: false,
+  ownerUncertain: false,
+  notSent: false,
+  restartRequired: false,
+} as const satisfies Partial<SessionDraft>;
+
+export function defaultSessionDraft(): SessionDraft {
+  return {
+    text: "",
+    uploads: [],
+    selectedSecretFileIds: [],
+    ...IDLE_SUBMISSION_FIELDS,
+    stopEpoch: 0,
+    draftEditSeq: 0,
+  };
+}
+
+export interface ComposerSubmissionHost {
+  readonly api: ZavodApi;
+  readDraft(key: string): SessionDraft | undefined;
+  writeDraft(key: string, next: SessionDraft): void;
+  getGeneration(key: string): number;
+  getRestartEpoch?(nodeId: string, sessionId: string): number;
+  onClarificationSettled?(
+    submission: PendingSubmission,
+    result: ClarificationResult,
+  ): void;
+}
+
+function readMatchingPending(
+  host: ComposerSubmissionHost,
+  key: string,
+  gen: number,
+  commandId: string,
+  requestSeq: number,
+): SessionDraft | null {
+  if (host.getGeneration(key) !== gen) return null;
+  const latest = host.readDraft(key);
+  if (!latest || !latest.submitting) return null;
+  if (
+    latest.pendingSubmission?.commandId !== commandId ||
+    latest.pendingSubmission?.requestSeq !== requestSeq
+  ) {
+    return null;
+  }
+  return latest;
+}
+
+function notifyClarificationSettled(
+  host: ComposerSubmissionHost,
+  submission: PendingSubmission,
+  result: ClarificationResult,
+): void {
+  if (!submission.dialogRequestId) return;
+  host.onClarificationSettled?.(submission, result);
+}
+
+function clearConfirmedSubmission(
+  host: ComposerSubmissionHost,
+  key: string,
+  draft: SessionDraft,
+  submission: PendingSubmission,
+): void {
+  const latestAttachments = getAcceptedAttachments(draft.uploads);
+  const shouldClearDraft = shouldClearDraftAfterConfirm(
+    submission,
+    draft,
+    latestAttachments,
+    hasIncompleteSessionUploads(draft.uploads),
+  );
+  host.writeDraft(key, {
+    ...draft,
+    ...IDLE_SUBMISSION_FIELDS,
+    text: shouldClearDraft ? "" : draft.text,
+    uploads: shouldClearDraft ? [] : draft.uploads,
+    selectedSecretFileIds: shouldClearDraft ? [] : draft.selectedSecretFileIds,
+  });
+  notifyClarificationSettled(
+    host,
+    submission,
+    submission.mode === "queue"
+      ? { kind: "queued", mode: "queue" }
+      : { kind: "accepted", mode: submission.mode },
+  );
+}
+
+export function reconcilePendingDraftWithHistory(
+  host: ComposerSubmissionHost,
+  key: string,
+  index: HistoryCommandIndex,
+): void {
+  const draft = host.readDraft(key);
+  const pending = draft?.pendingSubmission;
+  if (
+    !draft ||
+    !pending ||
+    !isCommandConfirmedInHistory(index, pending.commandId, draft.deliveryAttemptId)
+  ) {
+    return;
+  }
+  clearConfirmedSubmission(host, key, draft, pending);
+}
+
+export async function executeSessionSubmission(
+  host: ComposerSubmissionHost,
+  key: string,
+  submission: PendingSubmission,
+): Promise<ValidatedSubmitInputResponse | null> {
+  const gen = host.getGeneration(key);
+  const startRestartEpoch =
+    host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0;
+  const current = host.readDraft(key) ?? defaultSessionDraft();
+  const wasUncertain = current.outcomeUncertain;
+
+  host.writeDraft(key, {
+    ...current,
+    ...IDLE_SUBMISSION_FIELDS,
+    pendingSubmission: submission,
+    submitting: true,
+    deliveryAttemptId: current.deliveryAttemptId,
+    outcomeUncertain: current.outcomeUncertain,
+  });
+
+  try {
+    const res = await dispatchSessionSubmission(host.api, submission);
+    const latest = readMatchingPending(
+      host,
+      key,
+      gen,
+      submission.commandId,
+      submission.requestSeq,
+    );
+    if (!latest) return res;
+
+    const outcome = classifySubmissionResponse(res);
+    if (outcome.kind === "not_sent") {
+      host.writeDraft(key, {
+        ...latest,
+        ...IDLE_SUBMISSION_FIELDS,
+        error: outcome.message,
+        notSent: true,
+      });
+      notifyClarificationSettled(host, submission, {
+        kind: "not_sent",
+        mode: submission.mode,
+        message: outcome.message,
+      });
+      return res;
+    }
+
+    if (outcome.kind === "owner_uncertain") {
+      host.writeDraft(key, {
+        ...latest,
+        ...IDLE_SUBMISSION_FIELDS,
+        pendingSubmission: submission,
+        deliveryAttemptId: res.deliveryAttemptId ?? latest.deliveryAttemptId,
+        error: outcome.message,
+        outcomeUncertain: true,
+        ownerUncertain: true,
+      });
+      return res;
+    }
+
+    clearConfirmedSubmission(host, key, latest, submission);
+    return res;
+  } catch (err) {
+    const latest = readMatchingPending(
+      host,
+      key,
+      gen,
+      submission.commandId,
+      submission.requestSeq,
+    );
+    if (!latest) return null;
+
+    const parsed = normalizeSubmissionError(err);
+    const isKeyConflict =
+      err instanceof ApiError &&
+      err.isConflict &&
+      err.details?.reason === "idempotency_key_conflict";
+    const outcomeUncertain = !isKeyConflict && (wasUncertain || parsed.isUncertain);
+
+    const staleRestartRejection =
+      Boolean(parsed.restartRequired) &&
+      (host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0) !==
+        startRestartEpoch;
+    if (staleRestartRejection) {
+      host.writeDraft(key, {
+        ...latest,
+        ...IDLE_SUBMISSION_FIELDS,
+      });
+      return null;
+    }
+    const keepPending = outcomeUncertain || parsed.code === "node_offline";
+    host.writeDraft(key, {
+      ...latest,
+      ...IDLE_SUBMISSION_FIELDS,
+      pendingSubmission: keepPending ? submission : null,
+      deliveryAttemptId: latest.deliveryAttemptId,
+      error: parsed.message,
+      errorCode: parsed.code,
+      outcomeUncertain,
+      restartRequired: Boolean(parsed.restartRequired),
+    });
+    if (!keepPending) {
+      notifyClarificationSettled(host, submission, {
+        kind: "rejected",
+        mode: submission.mode,
+        message: parsed.message,
+      });
+    }
+    return null;
+  }
+}

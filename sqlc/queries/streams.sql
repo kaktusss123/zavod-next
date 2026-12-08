@@ -63,32 +63,183 @@ INSERT INTO stream_events (
     ?, ?, ?, ?, ?, ?, ?
 );
 
+-- name: InsertSecretStreamEvent :exec
+INSERT INTO stream_events (
+    seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
+    secret_tool_call_id, secret_uncertain_after_seq
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?
+);
+
+-- name: ListSecretMarksBySession :many
+SELECT se.stream_id AS stream_id,
+       se.turn_id AS turn_id,
+       se.secret_tool_call_id AS tool_call_id,
+       CAST(CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
+FROM stream_events se
+WHERE se.session_id = sqlc.arg(session_id)
+  AND se.secret_tool_call_id <> ''
+GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id;
+
+-- name: ListSecretUncertainWindowsBySession :many
+SELECT secret_uncertain_after_seq, seq, payload_json
+FROM stream_events
+WHERE session_id = ?
+  AND secret_uncertain_after_seq >= 0
+ORDER BY seq ASC;
+
+-- name: HasSecretToolCall :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events se
+        WHERE se.session_id = sqlc.arg(session_id)
+          AND se.secret_tool_call_id <> ''
+          AND se.secret_tool_call_id = sqlc.arg(tool_call_id)
+          AND se.stream_id = sqlc.arg(stream_id)
+          AND se.turn_id = sqlc.arg(turn_id)
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS is_secret;
+
+-- name: HasPotentiallySecretEventsAfter :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE session_id = ?
+          AND seq > ?
+          AND kind IN ('tool_call', 'dialog', 'stream')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_events;
+
+-- name: HasRunningSubagentStreams :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM streams
+        WHERE session_id = ?
+          AND role = 'subagent'
+          AND status = 'running'
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_running;
+
+-- name: HasSubagentStreams :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM streams
+        WHERE session_id = ?
+          AND role = 'subagent'
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_subagents;
+
+-- name: GetLatestToolCallPayloadByAddress :one
+SELECT se.payload_json
+FROM stream_events se
+WHERE se.stream_id = sqlc.arg(stream_id)
+  AND se.session_id = sqlc.arg(session_id)
+  AND se.turn_id = sqlc.arg(turn_id)
+  AND se.kind = 'tool_call'
+  AND CASE WHEN json_valid(se.payload_json)
+      THEN json_extract(se.payload_json, '$.toolCallId') = sqlc.arg(tool_call_id)
+      ELSE 0 END
+ORDER BY se.seq DESC
+LIMIT 1;
+
+-- name: ListChildStreamsByToolCallAddress :many
+SELECT DISTINCT CAST(json_extract(se.payload_json, '$.childStreamId') AS TEXT) AS child_stream_id
+FROM stream_events se
+WHERE se.stream_id = sqlc.arg(stream_id)
+  AND se.session_id = sqlc.arg(session_id)
+  AND se.turn_id = sqlc.arg(turn_id)
+  AND se.kind = 'tool_call'
+  AND CASE WHEN json_valid(se.payload_json) THEN
+      json_extract(se.payload_json, '$.toolCallId') = sqlc.arg(tool_call_id)
+      AND COALESCE(json_extract(se.payload_json, '$.childStreamId'), '') <> ''
+  ELSE 0 END;
+
+-- name: ListToolCallChildStreamsInSeqRange :many
+SELECT DISTINCT CAST(json_extract(se.payload_json, '$.childStreamId') AS TEXT) AS child_stream_id
+FROM stream_events se
+WHERE se.session_id = sqlc.arg(session_id)
+  AND se.seq > sqlc.arg(after_seq)
+  AND se.seq < sqlc.arg(before_seq)
+  AND se.kind = 'tool_call'
+  AND CASE WHEN json_valid(se.payload_json)
+      THEN COALESCE(json_extract(se.payload_json, '$.childStreamId'), '') <> ''
+      ELSE 0 END;
+
+-- name: ListDialogEventsInSeqRange :many
+SELECT seq, payload_json
+FROM stream_events
+WHERE session_id = sqlc.arg(session_id)
+  AND seq > sqlc.arg(after_seq)
+  AND seq < sqlc.arg(before_seq)
+  AND kind = 'dialog'
+ORDER BY seq ASC;
+
+-- name: ListSubagentLifecycleStreamsInSeqRange :many
+SELECT DISTINCT stream_id
+FROM stream_events
+WHERE session_id = sqlc.arg(session_id)
+  AND seq > sqlc.arg(after_seq)
+  AND seq < sqlc.arg(before_seq)
+  AND kind = 'stream'
+  AND stream_id <> sqlc.arg(root_stream_id);
+
 -- name: ListStreamEventsBySession :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
+       secret_tool_call_id, secret_uncertain_after_seq
 FROM stream_events
 WHERE session_id = ?
 ORDER BY seq ASC;
 
 -- name: ListStreamEventsAfter :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
+       secret_tool_call_id, secret_uncertain_after_seq
 FROM stream_events
 WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC;
 
 -- name: ListStreamEventsAfterLimit :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
+       secret_tool_call_id, secret_uncertain_after_seq
 FROM stream_events
 WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC
 LIMIT ?;
 
+-- name: HasSessionOrQueueEventsAfter :one
+SELECT CAST(
+    CASE WHEN EXISTS (
+        SELECT 1
+        FROM stream_events
+        WHERE session_id = ?
+          AND seq > ?
+          AND kind IN ('session', 'queue')
+    ) THEN 1 ELSE 0 END
+AS INTEGER) AS has_newer;
+
 -- name: GetMessageEventTurnByAttempt :one
-SELECT stream_id, turn_id, payload_json
+SELECT seq, stream_id, turn_id, payload_json
 FROM stream_events
 WHERE session_id = ?
   AND kind = 'message'
   AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
 ORDER BY seq DESC
+LIMIT 1;
+
+-- name: GetRegisteredDeliveryEvidenceSeq :one
+SELECT seq
+FROM stream_events
+WHERE session_id = sqlc.arg(session_id)
+  AND seq > sqlc.arg(after_seq)
+  AND stream_id = sqlc.arg(stream_id)
+  AND turn_id = sqlc.arg(turn_id)
+  AND kind = 'turn'
+  AND CAST(json_extract(payload_json, '$.deliveryAttemptId') AS TEXT) = CAST(sqlc.arg(attempt_id) AS TEXT)
+  AND json_extract(payload_json, '$.deliveryEvidence') = 'registered'
+ORDER BY seq ASC
 LIMIT 1;
 
 -- name: ListSubagentTurnsAheadOfLifecycle :many
@@ -104,6 +255,7 @@ JOIN stream_events native ON native.seq = (
       AND event.turn_id <> ''
       AND CASE WHEN json_valid(event.payload_json) THEN
           json_extract(event.payload_json, '$.deliveryAttemptId') IS NULL
+          AND json_extract(event.payload_json, '$.deliveryEvidence') IS NULL
           AND json_extract(event.payload_json, '$.status') IN ('started', 'completed', 'interrupted', 'failed')
       ELSE 0 END
     ORDER BY event.seq DESC
@@ -134,6 +286,7 @@ WITH last_started AS (
       AND turn_id <> ''
       AND kind = 'turn'
       AND json_extract(payload_json, '$.deliveryAttemptId') IS NULL
+      AND json_extract(payload_json, '$.deliveryEvidence') IS NULL
       AND json_extract(payload_json, '$.status') = 'started'
     ORDER BY seq DESC
     LIMIT 1
@@ -171,6 +324,7 @@ WHERE se.session_id = sqlc.arg(session_id)
   AND se.turn_id = (SELECT last_turn.turn_id FROM last_turn)
   AND se.kind = 'turn'
   AND json_extract(se.payload_json, '$.status') = 'started'
+  AND json_extract(se.payload_json, '$.deliveryEvidence') IS NULL
   AND (
       json_extract(se.payload_json, '$.deliveryAttemptId') IS NULL
       OR json_extract(se.payload_json, '$.deliveryState') = 'delivered'

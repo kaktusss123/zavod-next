@@ -66,6 +66,7 @@ func runFakeCodexServer(scenario string) {
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 	threadID := "thread-fake-1"
 	var firstTurnStartID json.RawMessage
+	reusedDialogSent := false
 
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -79,6 +80,19 @@ func runFakeCodexServer(scenario string) {
 
 			// Handle client response to our server-initiated approval request.
 			if req.Method == "" && len(req.ID) > 0 {
+				if scenario == "reuse_dialog_id" && !reusedDialogSent {
+					reusedDialogSent = true
+					writeFrame(map[string]any{
+						"id":     402,
+						"method": "item/commandExecution/requestApproval",
+						"params": map[string]any{
+							"threadId": threadID,
+							"turnId":   "turn-reuse",
+							"itemId":   "cmd-reuse-2",
+							"command":  "echo second",
+						},
+					})
+				}
 				continue
 			}
 
@@ -101,12 +115,16 @@ func runFakeCodexServer(scenario string) {
 				handleFakeModelList(scenario, req, releasePath, writeFrame)
 
 			case "thread/start":
+				res := map[string]any{
+					"thread": map[string]any{"id": threadID},
+					"model":  "gpt-5.3-codex",
+				}
+				if scenario == "runtime_settings_seam" {
+					delete(res, "model")
+				}
 				writeFrame(map[string]any{
-					"id": req.ID,
-					"result": map[string]any{
-						"thread": map[string]any{"id": threadID},
-						"model":  "gpt-5.3-codex",
-					},
+					"id":     req.ID,
+					"result": res,
 				})
 
 			case "thread/resume":
@@ -384,7 +402,7 @@ func handleFakeTurnStart(
 			"id":     req.ID,
 			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
 		})
-		// Two server requests with identical JSON-RPC id: 1 to verify per-dialog UUID uniqueness.
+		// Distinct server requests receive distinct UUID RequestIDs.
 		writeFrame(map[string]any{
 			"id":     1,
 			"method": "item/commandExecution/requestApproval",
@@ -407,7 +425,7 @@ func handleFakeTurnStart(
 			},
 		})
 		writeFrame(map[string]any{
-			"id":     1,
+			"id":     4,
 			"method": "item/fileChange/requestApproval",
 			"params": map[string]any{
 				"threadId":    threadID,
@@ -441,6 +459,54 @@ func handleFakeTurnStart(
 					map[string]any{"id": "q1", "question": "Choose mode"},
 					map[string]any{"id": "q2", "question": "Provide note"},
 				},
+			},
+		})
+
+	case "duplicate_active_dialog_id":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-dup")
+		writeFrame(map[string]any{
+			"id":     401,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID, "turnId": "turn-dup", "itemId": "cmd-dup-1", "command": "echo first",
+			},
+		})
+		if releasePath != "" {
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		switch {
+		case bytes.Contains(req.Params, []byte("unknown")):
+			writeFrame(map[string]any{"id": 401, "method": "item/tool/call", "params": map[string]any{}})
+		case bytes.Contains(req.Params, []byte("secret")):
+			writeFrame(map[string]any{
+				"id": 401, "method": "item/tool/requestUserInput",
+				"params": map[string]any{
+					"threadId": threadID, "turnId": "turn-dup",
+					"questions": []any{map[string]any{"id": "tok", "question": "Token", "isSecret": true}},
+				},
+			})
+		default:
+			writeFrame(map[string]any{
+				"id":     401,
+				"method": "item/commandExecution/requestApproval",
+				"params": map[string]any{
+					"threadId": threadID, "turnId": "turn-dup", "itemId": "cmd-dup-2", "command": "echo second",
+				},
+			})
+		}
+
+	case "reuse_dialog_id":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-reuse")
+		writeFrame(map[string]any{
+			"id":     402,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID, "turnId": "turn-reuse", "itemId": "cmd-reuse-1", "command": "echo first",
 			},
 		})
 
@@ -639,6 +705,60 @@ func handleFakeTurnStart(
 		}
 		time.Sleep(60 * time.Second)
 		os.Exit(0)
+
+	case "runtime_settings_seam":
+		switch {
+		case bytes.Contains(req.Params, []byte("turn-2")):
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-2")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-2", "completed")
+		case bytes.Contains(req.Params, []byte("turn-3")):
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId":       threadID,
+					"threadSettings": map[string]any{"model": "gpt-5.4-mini"},
+				},
+			})
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-3")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-3", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-3", "completed")
+		default:
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId": threadID,
+					"threadSettings": map[string]any{
+						"model":          "gpt-5.4",
+						"effort":         "high",
+						"approvalPolicy": "on-request",
+						"sandboxPolicy": map[string]any{
+							"type":          "workspaceWrite",
+							"writableRoots": []string{"/repo"},
+							"networkAccess": false,
+						},
+						"unknownFutureField": map[string]any{"v": 1},
+					},
+				},
+			})
+			writeFakeTurnStartResult(writeFrame, req.ID, "turn-1")
+			writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-1", "inProgress")
+			writeFrame(map[string]any{
+				"method": "thread/started",
+				"params": map[string]any{
+					"thread": map[string]any{"id": "sub-thread-rs", "parentThreadId": threadID},
+				},
+			})
+			writeFrame(map[string]any{
+				"method": "thread/settings/updated",
+				"params": map[string]any{
+					"threadId":       "sub-thread-rs",
+					"threadSettings": map[string]any{"model": "gpt-5.3-codex", "effort": "low"},
+				},
+			})
+			writeFakeTurnNotification(writeFrame, "turn/started", "sub-thread-rs", "sub-turn-1", "inProgress")
+			writeFakeTurnNotification(writeFrame, "turn/completed", "sub-thread-rs", "sub-turn-1", "completed")
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-1", "completed")
+		}
 
 	default:
 		writeFrame(map[string]any{

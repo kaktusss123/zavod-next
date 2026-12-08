@@ -20,38 +20,103 @@ type usageWire struct {
 	CachedWriteTokens *int64 `json:"cachedWriteTokens"`
 	CacheReadTokens   *int64 `json:"cacheReadTokens"`
 	CacheWriteTokens  *int64 `json:"cacheWriteTokens"`
+	TotalTokens       *int64 `json:"totalTokens"`
 }
 
-// Prompt responses report turn usage. Some agents also send snapshots with
-// the same fields. Context occupancy (used/size) is not per-turn usage.
+func firstNonNegInt64(values ...*int64) *int64 {
+	for _, v := range values {
+		if v != nil && *v >= 0 {
+			val := *v
+			return &val
+		}
+	}
+	return nil
+}
+
+func addOptInt64(dst **int64, val *int64) {
+	if val == nil || *val < 0 {
+		return
+	}
+	if *dst == nil {
+		v := *val
+		*dst = &v
+		return
+	}
+	v := **dst + *val
+	*dst = &v
+}
+
+// apply merges snapshot usage fields reported on ACP session/update frames
+// without overwriting previously known fields with absent ones.
 func (u usageWire) apply(dst **domain.TokenUsage) {
 	usage := domain.TokenUsage{}
 	if *dst != nil {
 		usage = **dst
 	}
 	observed := false
-	update := func(out *int64, values ...*int64) {
-		for _, v := range values {
-			if v != nil && *v >= 0 {
-				*out = *v
-				observed = true
-				return
-			}
-		}
+	if v := firstNonNegInt64(u.InputTokens); v != nil {
+		usage.InputTokens = *v
+		observed = true
 	}
-	update(&usage.InputTokens, u.InputTokens)
-	update(&usage.OutputTokens, u.OutputTokens)
-	update(&usage.CacheReadTokens, u.CachedReadTokens, u.CacheReadTokens)
-	update(&usage.CacheWriteTokens, u.CachedWriteTokens, u.CacheWriteTokens)
+	if v := firstNonNegInt64(u.OutputTokens); v != nil {
+		usage.OutputTokens = *v
+		observed = true
+	}
+	if v := firstNonNegInt64(u.CachedReadTokens, u.CacheReadTokens); v != nil {
+		usage.CacheReadTokens = v
+		observed = true
+	}
+	if v := firstNonNegInt64(u.CachedWriteTokens, u.CacheWriteTokens); v != nil {
+		usage.CacheWriteTokens = v
+		observed = true
+	}
+	if v := firstNonNegInt64(u.TotalTokens); v != nil {
+		usage.TotalTokens = v
+		observed = true
+	}
 	if observed {
+		usage.UsageScope = domain.TokenUsageScopeTurn
 		*dst = &usage
 	}
 }
 
+// accumulate sums disjoint usage reported by each settled session/prompt RPC
+// within one turn (e.g. primary prompt + follow-up steer prompt).
+func (u usageWire) accumulate(dst **domain.TokenUsage) {
+	in := firstNonNegInt64(u.InputTokens)
+	out := firstNonNegInt64(u.OutputTokens)
+	cacheRead := firstNonNegInt64(u.CachedReadTokens, u.CacheReadTokens)
+	cacheWrite := firstNonNegInt64(u.CachedWriteTokens, u.CacheWriteTokens)
+	total := firstNonNegInt64(u.TotalTokens)
+	if in == nil && out == nil && cacheRead == nil && cacheWrite == nil && total == nil {
+		return
+	}
+	usage := domain.TokenUsage{}
+	if *dst != nil {
+		usage = **dst
+	}
+	if in != nil {
+		usage.InputTokens += *in
+	}
+	if out != nil {
+		usage.OutputTokens += *out
+	}
+	addOptInt64(&usage.CacheReadTokens, cacheRead)
+	addOptInt64(&usage.CacheWriteTokens, cacheWrite)
+	addOptInt64(&usage.TotalTokens, total)
+	usage.UsageScope = domain.TokenUsageScopeTurn
+	*dst = &usage
+}
+
 type sessionUpdate struct {
-	Type    string          `json:"sessionUpdate"`
-	Content json.RawMessage `json:"content"`
-	Usage   usageWire       `json:"usage"`
+	Type          string            `json:"sessionUpdate"`
+	Content       json.RawMessage   `json:"content"`
+	Entries       json.RawMessage   `json:"entries"`
+	ConfigOptions []json.RawMessage `json:"configOptions"`
+	CurrentModeID string            `json:"currentModeId"`
+	Used          *int64            `json:"used"`
+	Size          *int64            `json:"size"`
+	Usage         usageWire         `json:"usage"`
 	usageWire
 	toolUpdate
 }
@@ -74,8 +139,18 @@ type toolUpdate struct {
 }
 
 type toolSnapshot struct {
-	payload domain.ToolCallEventPayload
-	kind    string
+	payload           domain.ToolCallEventPayload
+	kind              string
+	secret            bool
+	capturedSecret    bool
+	hasStartRawInput  bool
+	startRawInputHash [32]byte
+	startTitle        string
+	startRawInputObj  map[string]any
+	startRawInputRaw  json.RawMessage
+	planSteps         []domain.PlanEntry
+	hasPlanSteps      bool
+	planEmitted       bool
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -92,21 +167,56 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	update := params.Update
+	switch update.Type {
+	case "config_option_update", "current_mode_update":
+		s.applyObservedUpdate(params.SessionID, update)
+		return
+	}
 	s.mu.Lock()
 	turn := s.turn
-	if turn == nil || params.SessionID != s.nativeID {
+	nativeID := s.nativeID
+	s.mu.Unlock()
+	if params.SessionID != nativeID {
+		return
+	}
+	if turn == nil {
 		// ACP replays earlier messages during session/load. This node already
 		// owns its durable event history and never appends the replay.
-		s.mu.Unlock()
+		// Between turns in the same native session, a late secret tool frame
+		// uses the same attribution decision as active turns.
+		if (update.Type == "tool_call" || update.Type == "tool_call_update") && update.ID != "" {
+			kind := acpToolSignalUpdate
+			if update.Type == "tool_call" {
+				kind = acpToolSignalStart
+			}
+			s.mu.Lock()
+			decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), nil, false, [32]byte{})
+			s.mu.Unlock()
+			switch decision.action {
+			case acpActionExactExisting:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
+					_ = s.captureMarkedToolSecret(ctx, "root", decision.existingTurnID, update.ID, safeSecretToolLabel(update.Meta.ToolName, update.Name), data)
+				}
+				s.emitExistingSecretMark(ctx, "root", decision.existingTurnID, update.ID)
+			case acpActionUncertain:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s.emitUncertainSecretMark(ctx, decision.targets)
+			}
+		}
 		return
 	}
 	turnID := turn.id
-	s.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	switch update.Type {
 	case "agent_message_chunk", "agent_thought_chunk":
+		if domain.HasSecretMarkerJSON(raw) {
+			return
+		}
 		text := blockText(update.Content)
 		if text == "" {
 			return
@@ -115,12 +225,12 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Lock()
 			turn.thinking = true
 			s.mu.Unlock()
-			s.emit(ctx, "root", turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 				Kind: domain.StreamEventKindThinking, Text: text, Delta: true,
 			})
 		} else {
 			s.endThinking(ctx, turn)
-			s.emit(ctx, "root", turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: text, Delta: true,
 			})
 		}
@@ -128,26 +238,128 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		s.endThinking(ctx, turn)
+		kind := acpToolSignalUpdate
+		if update.Type == "tool_call" {
+			kind = acpToolSignalStart
+		}
 		tool := turn.tools[update.ID]
+		s.mu.Lock()
+		decision := s.classifyToolSignalLocked(kind, update.ID, domain.HasSecretMarkerJSON(raw), turn, false, [32]byte{})
+		canCaptureFollowup := decision.action == acpActionDrop && tool.secret && !tool.capturedSecret && len(s.completedToolTurns[update.ID]) == 0
+		s.mu.Unlock()
+		switch decision.action {
+		case acpActionDrop:
+			if canCaptureFollowup {
+				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
+					ref := s.captureMarkedToolSecret(ctx, "root", turnID, update.ID, safeSecretToolLabel(tool.payload.Name, update.Meta.ToolName, update.Name), data)
+					if ref != nil {
+						s.mu.Lock()
+						cur := turn.tools[update.ID]
+						cur.capturedSecret = true
+						turn.tools[update.ID] = cur
+						s.mu.Unlock()
+						s.emitSecretToolCall(ctx, "root", turnID, update.ID, tool.payload.ChildStreamID, mapToolCallStatus(update.Status, tool.payload.Status), ref)
+					}
+				}
+			}
+			return
+		case acpActionUncertain:
+			s.emitUncertainSecretMark(ctx, decision.targets)
+			for _, dlg := range decision.cancelDialogs {
+				go s.cancelNativeDialog(dlg)
+			}
+			return
+		case acpActionExactActive:
+			s.endThinking(ctx, turn)
+			var secretRef *domain.SecretFileRef
+			if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
+				secretRef = s.captureMarkedToolSecret(ctx, "root", turnID, update.ID, safeSecretToolLabel(tool.payload.Name, update.Meta.ToolName, update.Name), data)
+				if secretRef != nil {
+					s.mu.Lock()
+					cur := turn.tools[update.ID]
+					cur.capturedSecret = true
+					turn.tools[update.ID] = cur
+					s.mu.Unlock()
+				}
+			}
+			s.emitSecretToolCall(ctx, "root", turnID, update.ID, tool.payload.ChildStreamID, mapToolCallStatus(update.Status, tool.payload.Status), secretRef)
+			for _, dlg := range decision.cancelDialogs {
+				go s.cancelNativeDialog(dlg)
+			}
+			return
+		}
+		s.endThinking(ctx, turn)
+		if kind == acpToolSignalStart {
+			if hash, obj, ok := fingerprintNonEmptyJSONObject(update.RawInput); ok {
+				tool.hasStartRawInput = true
+				tool.startRawInputHash = hash
+				tool.startTitle = update.Title
+				tool.startRawInputObj = obj
+				tool.startRawInputRaw = append(json.RawMessage(nil), update.RawInput...)
+			} else {
+				tool.hasStartRawInput = false
+				tool.startRawInputHash = [32]byte{}
+				tool.startTitle = ""
+				tool.startRawInputObj = nil
+				tool.startRawInputRaw = nil
+			}
+		}
 		tool.apply(update.toolUpdate, update.Content)
+		var startChild func(linked bool)
 		if tool.payload.Category == domain.ToolCallCategorySubagent && tool.payload.ChildStreamID == "" {
 			id := conversationID(update.RawOutput)
 			if id == "" {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID = s.observeChild(id, update.ID, tool.payload.Summary)
+				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, tool.payload.Summary)
 			}
 		}
+		emitPlan := tool.payload.Name == "update_steps" &&
+			tool.payload.Status == domain.ToolCallStatusCompleted &&
+			tool.hasPlanSteps &&
+			!tool.planEmitted
+		if emitPlan {
+			tool.planEmitted = true
+		}
 		turn.tools[update.ID] = tool
-		s.emit(ctx, "root", turnID, domain.StreamEventKindToolCall, tool.payload)
-	case "plan", "usage_update":
-		// ACP plan entries have no canonical event shape. Preserve any
-		// per-turn usage fields supplied alongside plan or usage metadata.
+		emitErr := s.emit(ctx, "root", turnID, domain.StreamEventKindToolCall, tool.payload)
+		if startChild != nil {
+			startChild(emitErr == nil)
+		} else if emitErr == nil && tool.payload.Category == domain.ToolCallCategorySubagent &&
+			tool.payload.ChildStreamID == "" && tool.payload.Status == domain.ToolCallStatusCompleted {
+			s.triggerParentJournalDiscovery(nativeID)
+		}
+		if emitErr == nil && emitPlan {
+			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindPlan, domain.PlanEventPayload{
+				Kind:       domain.StreamEventKindPlan,
+				Entries:    tool.planSteps,
+				ToolCallID: tool.payload.ToolCallID,
+			})
+		}
+	case "plan":
+		if !domain.HasSecretMarkerJSON(raw) {
+			if entries, ok := parsePlanEntries(update.Entries); ok {
+				_ = s.emit(ctx, "root", turnID, domain.StreamEventKindPlan, domain.PlanEventPayload{
+					Kind:    domain.StreamEventKindPlan,
+					Entries: entries,
+				})
+			}
+		}
 		s.mu.Lock()
-		update.usageWire.apply(&turn.usage)
-		update.Usage.apply(&turn.usage)
+		update.apply(&turn.snapshotUsage)
+		update.Usage.apply(&turn.snapshotUsage)
+		s.mu.Unlock()
+	case "usage_update":
+		s.mu.Lock()
+		if update.Used != nil && update.Size != nil && *update.Used >= 0 && *update.Size > 0 {
+			used := *update.Used
+			size := *update.Size
+			turn.contextUsed = &used
+			turn.contextLimit = &size
+		}
+		update.apply(&turn.snapshotUsage)
+		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
 	}
 }
@@ -158,13 +370,21 @@ func (s *Session) endThinking(ctx context.Context, turn *activeTurn) {
 	turn.thinking = false
 	s.mu.Unlock()
 	if thinking {
-		s.emit(ctx, "root", turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+		_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 			Kind: domain.StreamEventKindThinking, Delta: true, Finished: true,
 		})
 	}
 }
 
 func (t *toolSnapshot) apply(update toolUpdate, content json.RawMessage) {
+	t.applyWithClock(update, content, true)
+}
+
+func (t *toolSnapshot) applyObserved(update toolUpdate, content json.RawMessage) {
+	t.applyWithClock(update, content, false)
+}
+
+func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage, trackStartTime bool) {
 	p := &t.payload
 	p.Kind = domain.StreamEventKindToolCall
 	p.ToolCallID = update.ID
@@ -178,20 +398,36 @@ func (t *toolSnapshot) apply(update toolUpdate, content json.RawMessage) {
 	} else if p.Summary == "" && len(update.Locations) > 0 {
 		p.Summary = boundedText(update.Locations[0].Path, 4096)
 	}
-	switch update.Status {
-	case "pending", "in_progress":
-		p.Status = domain.ToolCallStatusRunning
-	case "completed":
-		p.Status = domain.ToolCallStatusCompleted
-	case "failed", "cancelled", "canceled":
-		p.Status = domain.ToolCallStatusFailed
-	default:
-		if p.Status == "" {
-			p.Status = domain.ToolCallStatusRunning
+	if trackStartTime {
+		switch update.Status {
+		case "pending":
+			// Waiting for permission or scheduling is not active execution.
+			p.StartedAt = nil
+		case "in_progress":
+			if p.StartedAt == nil {
+				now := time.Now().UTC()
+				p.StartedAt = &now
+			}
 		}
 	}
+	switch update.Status {
+	case "cancelled", "canceled":
+		p.StatusReason = "cancelled"
+	case "completed", "in_progress", "pending":
+		p.StatusReason = ""
+	}
+	p.Status = mapToolCallStatus(update.Status, p.Status)
 	if input := firstText(rawValue(update.RawInput), rawValue(update.Args)); input != "" {
 		p.RawArguments = boundedText(input, maxToolOutputBytes)
+	}
+	if p.Name == "update_steps" {
+		if entries, ok := parseUpdateStepsInput(update.RawInput); ok {
+			t.planSteps = entries
+			t.hasPlanSteps = true
+		} else if entries, ok := parseUpdateStepsInput(update.Args); ok {
+			t.planSteps = entries
+			t.hasPlanSteps = true
+		}
 	}
 	var rawOutput struct {
 		Stdout           string `json:"stdout"`
@@ -343,13 +579,208 @@ func boundedText(text string, limit int) string {
 	return text[:limit]
 }
 
-func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) {
+func mapACPPlanStatus(raw string) domain.PlanEntryStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "in_progress", "inprogress":
+		return domain.PlanEntryStatusInProgress
+	case "completed", "done":
+		return domain.PlanEntryStatusCompleted
+	case "cancelled", "canceled":
+		return domain.PlanEntryStatusCancelled
+	default:
+		return domain.PlanEntryStatusPending
+	}
+}
+
+func parsePlanEntries(raw json.RawMessage) ([]domain.PlanEntry, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+	var items []struct {
+		ID      string `json:"id"`
+		StepID  string `json:"stepId"`
+		Content string `json:"content"`
+		Title   string `json:"title"`
+		Text    string `json:"text"`
+		Status  string `json:"status"`
+	}
+	if json.Unmarshal(trimmed, &items) != nil {
+		return nil, false
+	}
+	entries := make([]domain.PlanEntry, 0, len(items))
+	for _, it := range items {
+		text := strings.TrimSpace(firstText(it.Content, it.Title, it.Text))
+		if text == "" {
+			continue
+		}
+		entries = append(entries, domain.PlanEntry{
+			Text:   text,
+			Status: mapACPPlanStatus(it.Status),
+			StepID: strings.TrimSpace(firstText(it.StepID, it.ID)),
+		})
+	}
+	return entries, true
+}
+
+func parseUpdateStepsInput(raw json.RawMessage) ([]domain.PlanEntry, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
+	var body struct {
+		Steps json.RawMessage `json:"steps"`
+	}
+	if json.Unmarshal(trimmed, &body) != nil {
+		return nil, false
+	}
+	return parsePlanEntries(body.Steps)
+}
+
+func mapToolCallStatus(rawStatus string, prev domain.ToolCallStatus) domain.ToolCallStatus {
+	switch rawStatus {
+	case "pending", "in_progress":
+		return domain.ToolCallStatusRunning
+	case "completed":
+		return domain.ToolCallStatusCompleted
+	case "failed", "cancelled", "canceled":
+		return domain.ToolCallStatusFailed
+	default:
+		if prev != "" {
+			return prev
+		}
+		return domain.ToolCallStatusRunning
+	}
+}
+
+func (s *Session) emitSecretToolCall(ctx context.Context, streamID, turnID, toolCallID, childStreamID string, status domain.ToolCallStatus, secretFile *domain.SecretFileRef) {
 	if s.sink == nil {
 		return
 	}
-	raw, err := json.Marshal(payload)
+	category := domain.ToolCallCategoryOther
+	if childStreamID != "" {
+		category = domain.ToolCallCategorySubagent
+	}
+	raw, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind:          domain.StreamEventKindToolCall,
+		ToolCallID:    toolCallID,
+		Name:          "tool",
+		Category:      category,
+		Status:        status,
+		ChildStreamID: childStreamID,
+		SecretFile:    secretFile,
+	})
 	if err != nil {
 		return
 	}
-	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: streamID, TurnID: turnID, Kind: kind, PayloadJSON: raw})
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:         streamID,
+		TurnID:           turnID,
+		Kind:             domain.StreamEventKindToolCall,
+		PayloadJSON:      raw,
+		SecretToolCallID: toolCallID,
+	})
+}
+
+func (s *Session) captureMarkedToolSecret(ctx context.Context, streamID, turnID, toolCallID, label string, data []byte) *domain.SecretFileRef {
+	if len(data) == 0 || streamID == "" || turnID == "" || toolCallID == "" {
+		return nil
+	}
+	capture, ok := s.sink.(domain.SecretFileCaptureSink)
+	if !ok {
+		return nil
+	}
+	sourceRef := streamID + "/" + turnID + "/" + toolCallID
+	ref, err := capture.CaptureSecretToolOutput(ctx, label, sourceRef, data)
+	if err != nil {
+		return nil
+	}
+	return &ref
+}
+
+// extractMarkedSecretOutput returns explicit tool result bytes from a marked
+// ACP payload without falling back to metadata JSON, arguments, or titles.
+func extractMarkedSecretOutput(rawOutput, content json.RawMessage) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(rawOutput)
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '"':
+			var decoded string
+			if json.Unmarshal(trimmed, &decoded) == nil && decoded != "" {
+				return []byte(decoded), true
+			}
+		case '{':
+			var fields struct {
+				AggregatedOutput string `json:"aggregatedOutput"`
+				Output           string `json:"output"`
+				Text             string `json:"text"`
+				Stdout           string `json:"stdout"`
+				Stderr           string `json:"stderr"`
+				Value            string `json:"value"`
+				Secret           string `json:"secret"`
+				Result           string `json:"result"`
+			}
+			if json.Unmarshal(trimmed, &fields) == nil {
+				out := firstText(fields.AggregatedOutput, fields.Output, fields.Text, fields.Value, fields.Secret, fields.Result, fields.Stdout)
+				if fields.Stderr != "" {
+					out = strings.Join(nonempty(out, fields.Stderr), "\n")
+				}
+				if out != "" {
+					return []byte(out), true
+				}
+			}
+		}
+	}
+	if text := blockText(content); text != "" {
+		return []byte(text), true
+	}
+	return nil, false
+}
+
+func isSafeSecretToolLabelRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == '/'
+}
+
+func safeSecretToolLabel(candidates ...string) string {
+	for _, raw := range candidates {
+		name := strings.TrimSpace(raw)
+		if name == "" || len(name) > 48 {
+			continue
+		}
+		valid := true
+		for _, r := range name {
+			if !isSafeSecretToolLabelRune(r) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return "Tool output: " + name
+		}
+	}
+	return "Tool output"
+}
+
+func (s *Session) emitExistingSecretMark(ctx context.Context, streamID, turnID, toolCallID string) {
+	if s.sink == nil {
+		return
+	}
+	_ = s.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:               streamID,
+		TurnID:                 turnID,
+		Kind:                   domain.StreamEventKindToolCall,
+		SecretToolCallID:       toolCallID,
+		SecretMarkExistingOnly: true,
+	})
+}
+
+func (s *Session) emit(ctx context.Context, streamID, turnID string, kind domain.StreamEventKind, payload any) error {
+	if s.sink == nil {
+		return nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return s.sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: streamID, TurnID: turnID, Kind: kind, PayloadJSON: raw})
 }

@@ -9,12 +9,32 @@ import (
 )
 
 type AuthSession struct {
-	ID         string
-	Label      string
-	TokenHash  string
-	CreatedAt  string
-	LastUsedAt string
-	RevokedAt  sql.NullString
+	ID                  string
+	Label               string
+	TokenHash           string
+	CreatedAt           string
+	LastUsedAt          string
+	RevokedAt           sql.NullString
+	ExchangeExpiresAtNs sql.NullInt64
+}
+
+type CommandIntake struct {
+	CommandID     string
+	NodeID        string
+	NodeEpoch     string
+	Operation     string
+	SessionID     string
+	Fingerprint   string
+	State         string
+	ResultID      string
+	AttemptID     string
+	DeliveryState string
+	Seq           int64
+	TargetDeleted int64
+	Reason        string
+	WritePossible int64
+	CreatedAt     string
+	Fence         int64
 }
 
 type CommandReceipt struct {
@@ -25,6 +45,12 @@ type CommandReceipt struct {
 	BodyHash   string
 	ResultJson string
 	CreatedAt  string
+}
+
+type DeletedCommandKey struct {
+	CommandID string
+	Operation string
+	TargetID  string
 }
 
 type DeletedCreateCommand struct {
@@ -99,6 +125,7 @@ type QueuedMessage struct {
 	State           string
 	CreatedAt       string
 	UpdatedAt       string
+	SecretFilesJson string
 }
 
 type RuntimeLease struct {
@@ -108,6 +135,20 @@ type RuntimeLease struct {
 	Pgid            int64
 	ProcessIdentity string
 	StartedAt       string
+	SafeThroughSeq  int64
+}
+
+type SecretFile struct {
+	ID               string
+	SessionID        string
+	Name             string
+	SourceKind       string
+	SourceRef        string
+	StorageName      string
+	SizeBytes        int64
+	KeepUntilDeleted int64
+	CreatedAt        string
+	ExpiresAt        sql.NullString
 }
 
 type Session struct {
@@ -127,6 +168,7 @@ type Session struct {
 	DeletedAt              sql.NullString
 	CreatedAt              string
 	UpdatedAt              string
+	IntakeFence            int64
 }
 
 type SessionProject struct {
@@ -136,6 +178,21 @@ type SessionProject struct {
 	Kind            string
 	AgentKitTaskRef string
 	AddedAt         string
+	BindingID       string
+}
+
+type SessionResultProjection struct {
+	SessionID          string
+	LastProcessedSeq   int64
+	ActiveTurnID       string
+	ActiveTurnFirstSeq int64
+	ActiveTurnClosed   int64
+	DraftText          string
+	DraftStreaming     int64
+	DraftTruncated     int64
+	ResultTurnID       string
+	ResultStatus       string
+	ResultText         string
 }
 
 type ShellSessionSummary struct {
@@ -150,6 +207,17 @@ type ShellSessionSummary struct {
 	HasUncertain        int64
 	PendingDialogsCount int64
 	QueuedCount         int64
+	ArchiveRevision     int64
+	HasLiveDialog       int64
+	HasDispatching      int64
+	HasQueuedMessage    int64
+	HasNonRunnableQueue int64
+	ProjectCount        int64
+	FirstProjectName    string
+	ResultTurnID        string
+	ResultStatus        string
+	ResultText          string
+	RunningSubagents    int64
 }
 
 type Stream struct {
@@ -167,11 +235,13 @@ type Stream struct {
 }
 
 type StreamEvent struct {
-	Seq         int64
-	SessionID   string
-	StreamID    string
-	TurnID      string
-	Kind        string
-	PayloadJson string
-	CreatedAt   string
+	Seq                     int64
+	SessionID               string
+	StreamID                string
+	TurnID                  string
+	Kind                    string
+	PayloadJson             string
+	CreatedAt               string
+	SecretToolCallID        string
+	SecretUncertainAfterSeq int64
 }

@@ -6,13 +6,35 @@ import {
   type ErrorResponse,
   type FileContent,
   type QueuedMessage,
+  type ResumeQueueGuardedRequest,
   type Schemas,
   type Session,
   type WorkspaceDiff,
   type WorkspaceView,
 } from "../gen/client.js";
+import {
+  validateAttachmentRef,
+  validateKnownProjectsResponse,
+  type ValidatedCreateSessionResponse,
+  type ValidatedSubmitInputResponse,
+  type ValidationResult,
+} from "./firstSendApi.js";
+import {
+  IntakeRouteError,
+  type CommandIntake,
+  type IntakeAddress,
+  type IntakeReceipt,
+  type IntakeRequest,
+} from "./commandIntake.svelte.js";
+import { createIntakeApiAdapter } from "./commandIntakeTransport.js";
 
-export type ApiErrorCode = ErrorCode | "network_error";
+export type { ValidatedCreateSessionResponse, ValidatedSubmitInputResponse };
+
+export type ApiErrorCode =
+  | ErrorCode
+  | "network_error"
+  | "invalid_response"
+  | "node_catalog_pending";
 
 export interface PeerLocalNode {
   nodeId: string;
@@ -21,6 +43,7 @@ export interface PeerLocalNode {
 }
 
 export interface InboundPeerInfo {
+  bindingId?: string;
   peerId: string;
   name: string;
   online: boolean;
@@ -28,6 +51,7 @@ export interface InboundPeerInfo {
 }
 
 export interface OutboundPeerInfo {
+  bindingId?: string;
   id: string;
   peerId: string;
   hubNodeId: string;
@@ -77,8 +101,10 @@ export class ApiError extends Error {
   get isUncertain(): boolean {
     return (
       this.status === 502 ||
+      this.status === 504 ||
       this.code === "peer_outcome_uncertain" ||
-      this.code === "network_error"
+      this.code === "network_error" ||
+      this.code === "invalid_response"
     );
   }
 
@@ -89,20 +115,63 @@ export class ApiError extends Error {
   get isConflict(): boolean {
     return this.status === 409 || this.code === "conflict";
   }
+
+  get isNotFound(): boolean {
+    return this.status === 404 || this.code === "not_found";
+  }
+
+  get isForbidden(): boolean {
+    return this.status === 403 || this.code === "forbidden";
+  }
 }
+
+export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt">;
 
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
+  listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
+  getSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<AttachmentRef>;
+  putSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+    file: File,
+  ): Promise<AttachmentRef>;
+  listSecretFiles?(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Schemas["SecretFile"][]>;
+  createSecretFile?(
+    nodeId: string,
+    sessionId: string,
+    body: Schemas["CreateSecretFileCommandBody"],
+    commandId?: string,
+  ): Promise<IntakeReceipt>;
+  updateSecretFileRetention?(
+    nodeId: string,
+    sessionId: string,
+    secretId: string,
+    keepUntilDeleted: boolean,
+  ): Promise<IntakeReceipt>;
+  deleteSecretFile?(
+    nodeId: string,
+    sessionId: string,
+    secretId: string,
+  ): Promise<IntakeReceipt>;
   createSession(
     nodeId: string,
     idempotencyKey: string,
     body: Schemas["CreateSessionRequest"],
-  ): Promise<Schemas["CreateSessionResponse"]>;
+  ): Promise<ValidatedCreateSessionResponse>;
   patchSession(
     nodeId: string,
     sessionId: string,
     body: Schemas["PatchSessionRequest"],
-  ): Promise<Session>;
+  ): Promise<SessionMutationResult>;
   deleteSession(
     nodeId: string,
     sessionId: string,
@@ -112,19 +181,31 @@ export interface ZavodApi {
     sessionId: string,
     idempotencyKey: string,
     body: Schemas["SubmitInputRequest"],
-  ): Promise<Schemas["SubmitInputResponse"]>;
-  updateQueuedMessage(
+  ): Promise<ValidatedSubmitInputResponse>;
+  steerSession(
+    nodeId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    body: Schemas["SteerSessionRequest"],
+  ): Promise<ValidatedSubmitInputResponse>;
+  updateQueuedMessageVersion(
     nodeId: string,
     sessionId: string,
     msgId: string,
+    version: number,
     text: string,
-  ): Promise<QueuedMessage>;
-  deleteQueuedMessage(
+  ): Promise<QueuedMessage | IntakeReceipt>;
+  deleteQueuedMessageVersion(
     nodeId: string,
     sessionId: string,
     msgId: string,
+    version: number,
   ): Promise<Schemas["AckResponse"]>;
-  resumeQueue(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  resumeQueueGuarded(
+    nodeId: string,
+    sessionId: string,
+    body: ResumeQueueGuardedRequest,
+  ): Promise<Schemas["AckResponse"]>;
   stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   restartSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   respondDialog(
@@ -133,17 +214,19 @@ export interface ZavodApi {
     requestId: string,
     idempotencyKey: string,
     answer: Record<string, unknown>,
+    exactAnswerJson?: string,
   ): Promise<Schemas["RespondDialogResponse"]>;
   attachProject(
     nodeId: string,
     sessionId: string,
     path: string,
-  ): Promise<Schemas["ProjectMutationResponse"]>;
+  ): Promise<Schemas["ProjectMutationResponse"] | IntakeReceipt>;
   detachProject(
     nodeId: string,
     sessionId: string,
     name: string,
-  ): Promise<Schemas["DetachProjectResponse"]>;
+    bindingId?: string,
+  ): Promise<Schemas["DetachProjectResponse"] | IntakeReceipt>;
   inspectWorkspace(nodeId: string, sessionId: string): Promise<WorkspaceView>;
   getLocalDiff(
     nodeId: string,
@@ -155,22 +238,29 @@ export interface ZavodApi {
     sessionId: string,
     path: string,
   ): Promise<FileContent>;
-  uploadSessionFile(
-    nodeId: string,
-    sessionId: string,
-    file: File,
-  ): Promise<AttachmentRef>;
   listPeers(): Promise<PeersListResponse>;
   createPeerInvite(body: {
     name: string;
     ttlSeconds?: number;
   }): Promise<CreatePeerInviteResponse>;
+  revokePeerInvite?(
+    inviteId: string,
+    owner?: IntakeAddress,
+  ): Promise<void>;
   connectPeer(body: ConnectPeerRequest): Promise<OutboundPeerInfo>;
   removePeer(
     peerId: string,
     direction?: "inbound" | "outbound",
+    bindingId?: string,
   ): Promise<{ ok: boolean }>;
 }
+
+const DIALOG_RECEIPT_STATE = {
+  accepted: "answering",
+  applied: "answered",
+  failed: "failed",
+  uncertain: "uncertain",
+} as const;
 
 function toApiError(
   error: ErrorResponse | undefined,
@@ -180,11 +270,13 @@ function toApiError(
   if (error && typeof error === "object" && "code" in error) {
     return new ApiError(status, error.code, error.message, error.details);
   }
-  if (status === 502) {
+  if (status === 502 || status === 504) {
     return new ApiError(
-      502,
+      status,
       "peer_outcome_uncertain",
-      "Peer outcome uncertain: connection dropped before confirmation.",
+      status === 504
+        ? "Gateway timeout: outcome uncertain."
+        : "Peer outcome uncertain: connection dropped before confirmation.",
     );
   }
   if (status === 503) {
@@ -204,6 +296,11 @@ function wrapNetworkError(err: unknown): ApiError {
   if (err instanceof ApiError) {
     return err;
   }
+  if (err instanceof IntakeRouteError) {
+    return err.kind === "unknown_node"
+      ? new ApiError(0, "node_catalog_pending", err.message)
+      : new ApiError(400, "bad_request", err.message);
+  }
   const message =
     err instanceof Error ? err.message : "Network error while contacting server";
   return new ApiError(0, "network_error", message);
@@ -214,22 +311,53 @@ function unwrap<T>(res: {
   error?: ErrorResponse;
   response: Response;
 }): T {
-  if (res.error !== undefined || !res.response.ok || res.data === undefined) {
+  if (res.error !== undefined || !res.response.ok) {
     throw toApiError(res.error, res.response);
   }
+  if (res.data === undefined) {
+    throw new ApiError(
+      res.response.status,
+      "invalid_response",
+      "Invalid or empty success response from server.",
+    );
+  }
   return res.data;
+}
+
+function unwrapValidated<T>(
+  res: {
+    data?: unknown;
+    error?: ErrorResponse;
+    response: Response;
+  },
+  validate: (data: unknown) => ValidationResult<T>,
+): T {
+  const raw = unwrap(res);
+  const checked = validate(raw);
+  if (!checked.ok) {
+    throw new ApiError(res.response.status, "invalid_response", checked.reason);
+  }
+  return checked.value;
+}
+
+function unknownNodeError(): IntakeRouteError {
+  return new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
 }
 
 export function createZavodApi(
   client: ApiClient = createApiClient(),
   baseUrl = "",
+  fetchImpl?: typeof fetch,
+  intake?: CommandIntake,
 ): ZavodApi {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
+  const getFetch = (): typeof fetch => fetchImpl ?? globalThis.fetch;
+  let localNodeId: string | undefined;
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const url = `${normalizedBaseUrl}${path}`;
     try {
-      const response = await fetch(url, init);
+      const response = await getFetch()(url, init);
       if (!response.ok) {
         let errBody: ErrorResponse | undefined;
         try {
@@ -239,274 +367,384 @@ export function createZavodApi(
         }
         throw toApiError(errBody, response);
       }
-      return (await response.json()) as T;
+      try {
+        return (await response.json()) as T;
+      } catch {
+        throw new ApiError(
+          response.status,
+          "invalid_response",
+          "Invalid JSON response from server.",
+        );
+      }
     } catch (err) {
       throw wrapNetworkError(err);
     }
   }
 
+  const intakeAdapter = intake
+    ? createIntakeApiAdapter(intake, {
+        requestJson,
+        errorStatus: (error) => (error instanceof ApiError ? error.status : 0),
+        createConflictError: (message) => new ApiError(409, "conflict", message),
+        createUncertainError: (message) => new ApiError(502, "peer_outcome_uncertain", message),
+      })
+    : undefined;
+
+  async function run<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      throw wrapNetworkError(err);
+    }
+  }
+
+  function requireIntake(): CommandIntake {
+    if (!intake) throw unknownNodeError();
+    return intake;
+  }
+
+  function requireAddressedRoute(nodeId: string | undefined): CommandIntake {
+    const activeIntake = requireIntake();
+    if (!nodeId || activeIntake.routeFor(nodeId).kind === "unknown") {
+      throw unknownNodeError();
+    }
+    return activeIntake;
+  }
+
+  function submitCommand(
+    nodeId: string,
+    request: IntakeRequest,
+    commandId?: string,
+  ): Promise<IntakeReceipt> {
+    return requireIntake().submit(nodeId, request, commandId);
+  }
+
+  async function applyCommand(
+    nodeId: string,
+    request: IntakeRequest,
+    commandId?: string,
+  ): Promise<IntakeReceipt> {
+    return intakeAdapter!.applied(await submitCommand(nodeId, request, commandId));
+  }
+
+  async function fetchSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<AttachmentRef> {
+    return unwrapValidated(
+      await client.GET("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", {
+        params: { path: { nodeId, id: sessionId, attachmentId } },
+      }),
+      (data) => validateAttachmentRef(data, attachmentId),
+    );
+  }
+
   return {
-    async listNodes() {
-      try {
-        return unwrap(await client.GET("/api/nodes"));
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    listNodes() {
+      return run(async () => {
+        const catalog = unwrap(await client.GET("/api/nodes"));
+        localNodeId = catalog.localNodeId;
+        return catalog;
+      });
     },
 
-    async createSession(nodeId, idempotencyKey, body) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions", {
-            params: {
-              path: { nodeId },
-              header: { "Idempotency-Key": idempotencyKey },
-            },
-            body,
+    listKnownProjects(nodeId) {
+      return run(async () =>
+        unwrapValidated(
+          await client.GET("/api/nodes/{nodeId}/known-projects", {
+            params: { path: { nodeId } },
           }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+          validateKnownProjectsResponse,
+        ),
+      );
     },
 
-    async patchSession(nodeId, sessionId, body) {
-      try {
-        return unwrap(
-          await client.PATCH("/api/nodes/{nodeId}/sessions/{id}", {
-            params: { path: { nodeId, id: sessionId } },
-            body,
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    createSession(nodeId, idempotencyKey, body) {
+      return run(async () => {
+        const current = await applyCommand(nodeId, { operation: "create_session", body }, idempotencyKey);
+        if (!current.sessionId || current.targetDeleted) {
+          throw new ApiError(404, "not_found", "Созданная задача удалена.");
+        }
+        return {
+          commandId: idempotencyKey,
+          created: !current.replayed,
+          session: { id: current.sessionId },
+        };
+      });
     },
 
-    async deleteSession(nodeId, sessionId) {
-      try {
-        return unwrap(
-          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}", {
-            params: { path: { nodeId, id: sessionId } },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    patchSession(nodeId, sessionId, body) {
+      return run(async () => {
+        const current = await applyCommand(nodeId, { operation: "patch_session", sessionId, body });
+        return {
+          id: sessionId,
+          ...(body.guardedArchive ? { archiveRevision: current.seq } : {}),
+          ...(body.guardedArchive?.action === "hide" ? { archivedAt: current.acceptedAt } : {}),
+        };
+      });
     },
 
-    async submitInput(nodeId, sessionId, idempotencyKey, body) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/input", {
-            params: {
-              path: { nodeId, id: sessionId },
-              header: { "Idempotency-Key": idempotencyKey },
-            },
-            body,
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    deleteSession(nodeId, sessionId) {
+      return run(async () => {
+        const current = await applyCommand(nodeId, { operation: "delete_session", sessionId });
+        return { sessionId, deleted: current.targetDeleted === true, seq: current.seq };
+      });
     },
 
-    async updateQueuedMessage(nodeId, sessionId, msgId, text) {
-      try {
-        return unwrap(
-          await client.PATCH("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
-            params: { path: { nodeId, id: sessionId, msgId } },
-            body: { text },
-          }),
+    submitInput(nodeId, sessionId, idempotencyKey, body) {
+      return run(async () => {
+        const receipt = await submitCommand(
+          nodeId,
+          { operation: "submit_input", sessionId, body },
+          idempotencyKey,
         );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        return intakeAdapter!.submissionReceipt(receipt, body.mode);
+      });
     },
 
-    async deleteQueuedMessage(nodeId, sessionId, msgId) {
-      try {
-        return unwrap(
-          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/queue/{msgId}", {
-            params: { path: { nodeId, id: sessionId, msgId } },
-          }),
+    steerSession(nodeId, sessionId, idempotencyKey, body) {
+      return run(async () => {
+        const receipt = await submitCommand(
+          nodeId,
+          { operation: "steer_session", sessionId, body },
+          idempotencyKey,
         );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        return intakeAdapter!.submissionReceipt(receipt, "steer");
+      });
     },
 
-    async resumeQueue(nodeId, sessionId) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/queue/resume", {
-            params: { path: { nodeId, id: sessionId } },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    updateQueuedMessageVersion(nodeId, sessionId, msgId, version, text) {
+      return run(() =>
+        applyCommand(nodeId, {
+          operation: "edit_queued_message",
+          sessionId,
+          body: { id: msgId, version, text },
+        }),
+      );
     },
 
-    async stopSession(nodeId, sessionId) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/stop", {
-            params: { path: { nodeId, id: sessionId } },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    deleteQueuedMessageVersion(nodeId, sessionId, msgId, version) {
+      return run(async () => {
+        await applyCommand(nodeId, {
+          operation: "delete_queued_message",
+          sessionId,
+          body: { id: msgId, version },
+        });
+        return { ok: true };
+      });
     },
 
-    async restartSession(nodeId, sessionId) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/restart", {
-            params: { path: { nodeId, id: sessionId } },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    resumeQueueGuarded(nodeId, sessionId, body) {
+      return run(async () => {
+        await applyCommand(nodeId, { operation: "resume_queue", sessionId, body });
+        return { ok: true };
+      });
     },
 
-    async respondDialog(nodeId, sessionId, requestId, idempotencyKey, answer) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", {
-            params: {
-              path: { nodeId, id: sessionId, requestId },
-              header: { "Idempotency-Key": idempotencyKey },
-            },
-            body: { answer },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    stopSession(nodeId, sessionId) {
+      return run(async () => {
+        await applyCommand(nodeId, { operation: "stop_session", sessionId });
+        return { ok: true };
+      });
     },
 
-    async attachProject(nodeId, sessionId, path) {
-      try {
-        return unwrap(
-          await client.POST("/api/nodes/{nodeId}/sessions/{id}/projects", {
-            params: { path: { nodeId, id: sessionId } },
-            body: { path },
-          }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    restartSession(nodeId, sessionId) {
+      return run(async () => {
+        await applyCommand(nodeId, { operation: "restart_session", sessionId });
+        return { ok: true };
+      });
     },
 
-    async detachProject(nodeId, sessionId, name) {
-      try {
-        return unwrap(
-          await client.DELETE("/api/nodes/{nodeId}/sessions/{id}/projects", {
-            params: { path: { nodeId, id: sessionId }, query: { name } },
-          }),
+    respondDialog(nodeId, sessionId, requestId, idempotencyKey, answer, exactAnswerJson) {
+      return run(async () => {
+        const receipt = await submitCommand(
+          nodeId,
+          {
+            operation: "respond_dialog",
+            sessionId,
+            body: { requestId, answerJson: exactAnswerJson ?? JSON.stringify(answer) },
+          },
+          idempotencyKey,
         );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        return {
+          commandId: receipt.commandId,
+          requestId,
+          replayed: receipt.replayed,
+          state: DIALOG_RECEIPT_STATE[receipt.state],
+          deliveryAttemptId: receipt.deliveryAttemptId,
+          deliveryState: receipt.deliveryState,
+        };
+      });
     },
 
-    async inspectWorkspace(nodeId, sessionId) {
-      try {
-        return unwrap(
+    attachProject(nodeId, sessionId, path) {
+      return run(() =>
+        applyCommand(nodeId, { operation: "attach_project", sessionId, body: { path } }),
+      );
+    },
+
+    detachProject(nodeId, sessionId, _name, bindingId) {
+      return run(() => {
+        requireAddressedRoute(nodeId);
+        if (!bindingId) {
+          throw new ApiError(409, "conflict", "Обновите список привязок проекта.");
+        }
+        return applyCommand(nodeId, {
+          operation: "detach_project",
+          sessionId,
+          body: { bindingId },
+        });
+      });
+    },
+
+    inspectWorkspace(nodeId, sessionId) {
+      return run(async () =>
+        unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/workspace", {
             params: { path: { nodeId, id: sessionId } },
           }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        ),
+      );
     },
 
-    async getLocalDiff(nodeId, sessionId, opts) {
-      try {
-        return unwrap(
+    getLocalDiff(nodeId, sessionId, opts) {
+      return run(async () =>
+        unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
-            params: {
-              path: { nodeId, id: sessionId },
-              query: opts,
-            },
+            params: { path: { nodeId, id: sessionId }, query: opts },
           }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        ),
+      );
     },
 
-    async readSessionFile(nodeId, sessionId, path) {
-      try {
-        return unwrap(
+    readSessionFile(nodeId, sessionId, path) {
+      return run(async () =>
+        unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/file", {
-            params: {
-              path: { nodeId, id: sessionId },
-              query: { path },
-            },
+            params: { path: { nodeId, id: sessionId }, query: { path } },
           }),
-        );
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+        ),
+      );
     },
 
-    async uploadSessionFile(nodeId, sessionId, file) {
-      const formData = new FormData();
-      formData.append("file", file);
-      const url = `${normalizedBaseUrl}/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads`;
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          body: formData,
-        });
-        if (!response.ok) {
-          let errBody: ErrorResponse | undefined;
-          try {
-            errBody = (await response.json()) as ErrorResponse;
-          } catch {
-            errBody = undefined;
-          }
-          throw toApiError(errBody, response);
-        }
-        return (await response.json()) as AttachmentRef;
-      } catch (err) {
-        throw wrapNetworkError(err);
-      }
+    getSessionUpload(nodeId, sessionId, attachmentId) {
+      return run(() => fetchSessionUpload(nodeId, sessionId, attachmentId));
+    },
+
+    putSessionUpload(nodeId, sessionId, attachmentId, file) {
+      return run(async () => {
+        const receipt = await requireIntake().upload(
+          nodeId,
+          { sessionId, attachmentId, file },
+          attachmentId,
+        );
+        await intakeAdapter!.applied(receipt);
+        return fetchSessionUpload(nodeId, sessionId, attachmentId);
+      });
+    },
+
+    listSecretFiles(nodeId, sessionId) {
+      return run(async () => {
+        const res = unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/secrets", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        );
+        return res.items ?? [];
+      });
+    },
+
+    createSecretFile(nodeId, sessionId, body, commandId) {
+      return run(async () =>
+        applyCommand(
+          nodeId,
+          {
+            operation: "create_secret_file",
+            sessionId,
+            body,
+          },
+          commandId,
+        ),
+      );
+    },
+
+    updateSecretFileRetention(nodeId, sessionId, secretId, keepUntilDeleted) {
+      return run(async () =>
+        applyCommand(nodeId, {
+          operation: "update_secret_file",
+          sessionId,
+          body: { secretId, keepUntilDeleted },
+        }),
+      );
+    },
+
+    deleteSecretFile(nodeId, sessionId, secretId) {
+      return run(async () =>
+        applyCommand(nodeId, {
+          operation: "delete_secret_file",
+          sessionId,
+          body: { secretId },
+        }),
+      );
     },
 
     async listPeers() {
-      return requestJson<PeersListResponse>("/api/peers", {
-        method: "GET",
+      const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
+      localNodeId = peers.localNode.nodeId;
+      return peers;
+    },
+
+    createPeerInvite(body) {
+      return run(async () => {
+        if (!localNodeId) throw unknownNodeError();
+        const receipt = await submitCommand(localNodeId, { operation: "create_peer_invite", body });
+        await intakeAdapter!.applied(receipt);
+        if (receipt.peerInvite) return receipt.peerInvite;
+        throw new ApiError(
+          502,
+          "peer_outcome_uncertain",
+          "Приглашение выдано. Утерянный секрет можно отозвать из квитанции.",
+        );
       });
     },
 
-    async createPeerInvite(body) {
-      return requestJson<CreatePeerInviteResponse>("/api/peer/invites", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+    revokePeerInvite(inviteId, owner) {
+      return run(async () => {
+        const activeIntake = requireIntake();
+        const receipt = owner
+          ? await activeIntake.revokeRecoveredInvite(inviteId, owner)
+          : await submitCommand(
+              localNodeId ?? (() => { throw unknownNodeError(); })(),
+              { operation: "revoke_peer_invite", body: { inviteId } },
+            );
+        await intakeAdapter!.applied(receipt);
       });
     },
 
-    async connectPeer(body) {
-      return requestJson<OutboundPeerInfo>("/api/peers/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+    connectPeer(body) {
+      return run(async () => {
+        if (!localNodeId) throw unknownNodeError();
+        const current = await applyCommand(localNodeId, { operation: "connect_peer", body });
+        const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
+        const saved = peers.outbound.find((entry) => entry.id === current.resultId);
+        if (!saved) throw new ApiError(409, "conflict", "Это подключение уже изменилось.");
+        return saved;
       });
     },
 
-    async removePeer(peerId, direction) {
-      const query = direction ? `?direction=${encodeURIComponent(direction)}` : "";
-      return requestJson<{ ok: boolean }>(
-        `/api/peers/${encodeURIComponent(peerId)}${query}`,
-        { method: "DELETE" },
-      );
+    removePeer(peerId, direction, bindingId) {
+      return run(async () => {
+        requireAddressedRoute(localNodeId);
+        if (!direction || !bindingId) {
+          throw new ApiError(409, "conflict", "Обновите список подключений.");
+        }
+        await applyCommand(localNodeId!, {
+          operation: "disconnect_peer",
+          body: { peerId, direction, bindingId },
+        });
+        return { ok: true };
+      });
     },
   };
 }

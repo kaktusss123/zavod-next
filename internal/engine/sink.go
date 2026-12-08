@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-var _ domain.DriverEventSink = (*driverSink)(nil)
+var (
+	_ domain.DriverEventSink       = (*driverSink)(nil)
+	_ domain.SecretFileCaptureSink = (*driverSink)(nil)
+)
 
 type driverSink struct {
 	engine          *Engine
@@ -34,6 +38,13 @@ func (s *driverSink) isStale() bool {
 	return s.rt.deleted || s.rt.activeLaunchID != s.launchAttemptID
 }
 
+func (s *driverSink) CaptureSecretToolOutput(ctx context.Context, name, sourceRef string, data []byte) (domain.SecretFileRef, error) {
+	if s.isStale() {
+		return domain.SecretFileRef{}, domain.ErrLaunchSuperseded
+	}
+	return s.engine.CaptureToolOutputSecret(ctx, s.sessionID, name, sourceRef, data)
+}
+
 func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) error {
 	s.engine.commitPublishMu.Lock()
 	defer s.engine.commitPublishMu.Unlock()
@@ -48,7 +59,7 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 	}
 	if event != nil {
 		s.trackSubagentStream(stream)
-		s.engine.broker.PublishSessionEvent(*event)
+		s.engine.publishSessionAndShell(*event)
 	}
 	return nil
 }
@@ -66,34 +77,156 @@ func (s *driverSink) trackSubagentStream(stream domain.Stream) {
 	}
 }
 
+func isSecretMarkEvent(event domain.NewStreamEvent) bool {
+	return (strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != "") ||
+		len(event.SecretUncertainTargets) > 0
+}
+
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
 	s.engine.commitPublishMu.Lock()
 	defer s.engine.commitPublishMu.Unlock()
 	event.StreamID = normalizeStreamID(s.sessionID, event.StreamID)
 	if s.isStale() {
+		if isSecretMarkEvent(event) {
+			return s.recordClosingSecretMarkLocked(ctx, event)
+		}
 		return s.recordClosingTurn(ctx, event)
 	}
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
 
-	committed, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
+	var (
+		rootTurn   domain.TurnEventPayload
+		isRootTurn bool
+	)
+	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
+		rootTurn, isRootTurn = decodeRootLifecycleTurn(event.PayloadJSON)
+	}
+	if isRootTurn && isTerminalTurnStatus(rootTurn.Status) {
+		if err := s.pauseQueueBeforeTerminalLocked(ctx, event.TurnID); err != nil {
+			return err
+		}
+	}
+
+	isSecretMark := isSecretMarkEvent(event)
+	committed, err := s.appendEventLocked(ctx, event, isSecretMark)
 	if err != nil {
+		if isSecretMark {
+			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+		}
 		return err
 	}
+	invalidate := (isSecretMark && len(committed) > 0) || slices.ContainsFunc(committed, func(ev domain.StreamEvent) bool {
+		return ev.SecretMarkRecorded
+	})
+	var shellSyncSeq int64
 	for _, ev := range committed {
 		if ev.Kind == domain.StreamEventKindStream {
 			var lifecycle domain.StreamLifecycleEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &lifecycle) == nil {
 				s.trackSubagentStream(lifecycle.Stream)
 			}
+			shellSyncSeq = ev.Seq
 		}
-		s.engine.broker.PublishSessionEvent(ev)
+		if !invalidate {
+			s.engine.broker.PublishSessionEvent(ev)
+		}
+	}
+	if invalidate {
+		// Force active and activating subscribers to reload the redacted projection
+		// instead of keeping pre-mark fields in their cached history or technical JSON.
+		s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
 	}
 
-	if event.Kind == domain.StreamEventKindTurn && event.StreamID == rootStreamID(s.sessionID) {
-		s.handleRootTurnEvent(ctx, event.TurnID, event.PayloadJSON)
+	publishedShell := false
+	if isRootTurn {
+		publishedShell = s.handleRootTurnEvent(ctx, event.TurnID, rootTurn)
+		if !publishedShell && len(committed) > 0 {
+			shellSyncSeq = committed[len(committed)-1].Seq
+		}
 	}
+	if !publishedShell && shellSyncSeq > 0 {
+		s.engine.publishShellUpsert(s.sessionID, shellSyncSeq)
+	}
+	return nil
+}
+
+func (s *driverSink) appendEventLocked(ctx context.Context, event domain.NewStreamEvent, retrySecret bool) ([]domain.StreamEvent, error) {
+	attempts := 1
+	if retrySecret {
+		attempts = 3
+	}
+	var err error
+	for attempt := range attempts {
+		var committed []domain.StreamEvent
+		committed, err = s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
+		if err == nil || !retrySecret || attempt+1 == attempts ||
+			errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrBadRequest) {
+			return committed, err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		case <-timer.C:
+		}
+	}
+	return nil, err
+}
+
+// A closing launch may still deliver a late secret mark for an address it
+// already persisted before Stop completed. Never relay the stale payload, open
+// new records, or mutate runtime status.
+func (s *driverSink) recordClosingSecretMarkLocked(ctx context.Context, event domain.NewStreamEvent) error {
+	s.rt.mu.Lock()
+	ownsClosing := !s.rt.deleted && s.rt.closingLaunchID == s.launchAttemptID
+	s.rt.mu.Unlock()
+	if !ownsClosing {
+		return nil
+	}
+
+	if len(event.SecretUncertainTargets) > 0 {
+		mark := domain.NewStreamEvent{
+			StreamID:               event.StreamID,
+			Kind:                   domain.StreamEventKindSession,
+			CreatedAt:              event.CreatedAt,
+			SecretUncertainTargets: event.SecretUncertainTargets,
+		}
+		if mark.CreatedAt.IsZero() {
+			mark.CreatedAt = time.Now().UTC()
+		}
+		committed, err := s.appendEventLocked(ctx, mark, true)
+		if err != nil {
+			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+			return err
+		}
+		if len(committed) > 0 {
+			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+		}
+		return nil
+	}
+
+	mark := domain.NewStreamEvent{
+		StreamID:               event.StreamID,
+		TurnID:                 event.TurnID,
+		Kind:                   domain.StreamEventKindToolCall,
+		CreatedAt:              event.CreatedAt,
+		SecretToolCallID:       event.SecretToolCallID,
+		SecretMarkExistingOnly: true,
+	}
+	if mark.CreatedAt.IsZero() {
+		mark.CreatedAt = time.Now().UTC()
+	}
+	if _, err := s.appendEventLocked(ctx, mark, true); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+		return err
+	}
+	s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
 	return nil
 }
 
@@ -103,13 +236,8 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	if event.Kind != domain.StreamEventKindTurn || event.StreamID != rootStreamID(s.sessionID) {
 		return nil
 	}
-	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(event.PayloadJSON, &payload); err != nil || payload.DeliveryAttemptID != "" {
-		return nil
-	}
-	switch payload.Status {
-	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
-	default:
+	payload, ok := decodeRootLifecycleTurn(event.PayloadJSON)
+	if !ok || !isTerminalTurnStatus(payload.Status) {
 		return nil
 	}
 
@@ -130,23 +258,62 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	s.rt.mu.Lock()
 	s.rt.closingTurnID = ""
 	s.rt.mu.Unlock()
-	for _, ev := range events {
-		s.engine.broker.PublishSessionEvent(ev)
-	}
+	s.engine.publishSessionAndShell(events...)
 	return nil
 }
 
-func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw json.RawMessage) {
+func decodeRootLifecycleTurn(raw json.RawMessage) (domain.TurnEventPayload, bool) {
 	var payload domain.TurnEventPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
+	if err := json.Unmarshal(raw, &payload); err != nil ||
+		payload.DeliveryAttemptID != "" || payload.DeliveryEvidence != "" || payload.DeliveryState != "" {
+		return domain.TurnEventPayload{}, false
+	}
+	return payload, true
+}
+
+func isTerminalTurnStatus(status domain.TurnStatus) bool {
+	switch status {
+	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *driverSink) isApplicableRootTurnLocked(turnID string) bool {
+	return !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
+		(turnID == "" || s.rt.turnID == turnID)
+}
+
+// pauseQueueBeforeTerminalLocked durably pauses the queue before appending or
+// publishing a terminal root turn event when the live process needs a restart.
+// Caller must hold commitPublishMu and must not hold rt.mu.
+func (s *driverSink) pauseQueueBeforeTerminalLocked(ctx context.Context, turnID string) error {
+	s.rt.mu.Lock()
+	shouldPause := s.isApplicableRootTurnLocked(turnID) &&
+		driverNeedsRestart(s.rt.driverSession) &&
+		!s.rt.queuePaused
+	s.rt.mu.Unlock()
+	if !shouldPause {
+		return nil
 	}
 
+	pauseEv, err := s.engine.store.SetQueuePaused(ctx, s.sessionID, true)
+	if err != nil {
+		return err
+	}
+	s.rt.mu.Lock()
+	s.rt.queuePaused = true
+	s.rt.mu.Unlock()
+	s.engine.publishSessionAndShell(pauseEv)
+	return nil
+}
+
+func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, payload domain.TurnEventPayload) bool {
 	switch payload.Status {
 	case domain.TurnStatusStarted:
 		s.rt.mu.Lock()
-		updateToRunning := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
-			(turnID == "" || s.rt.turnID == turnID)
+		updateToRunning := s.isApplicableRootTurnLocked(turnID)
 		if updateToRunning {
 			s.rt.turnActive = true
 			if s.rt.status == domain.SessionStatusRunning {
@@ -157,7 +324,8 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 		}
 		s.rt.mu.Unlock()
 		if updateToRunning {
-			_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
+			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
+			return err == nil
 		}
 
 	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
@@ -172,24 +340,27 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, raw
 		}
 
 		s.rt.lockWriteState()
-		applicable := !s.rt.deleted && !s.rt.stopping && s.rt.activeLaunchID == s.launchAttemptID &&
-			(turnID == "" || s.rt.turnID == turnID)
+		applicable := s.isApplicableRootTurnLocked(turnID)
 		var shouldDispatch bool
 		if applicable {
 			s.rt.turnActive = false
 			s.rt.turnID = ""
 			s.rt.status = nextStatus
-			shouldDispatch = !s.rt.queuePaused
+			shouldDispatch = !s.rt.queuePaused && !driverNeedsRestart(s.rt.driverSession)
 		}
 		s.rt.unlockWriteState()
 
+		published := false
 		if applicable {
-			_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
+			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
+			published = err == nil
 		}
 		if shouldDispatch {
 			s.engine.triggerQueueDispatch(s.sessionID)
 		}
+		return published
 	}
+	return false
 }
 
 func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) error {
@@ -224,7 +395,7 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	}
 	s.rt.mu.Unlock()
 
-	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.publishSessionAndShell(ev)
 
 	if shouldWait {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusWaitingInput)
@@ -265,7 +436,7 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 	}
 	s.rt.mu.Unlock()
 
-	s.engine.publishSessionAndShell(ctx, ev, nil)
+	s.engine.publishSessionAndShell(ev)
 
 	if shouldUpdate {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
@@ -401,13 +572,6 @@ func (e *Engine) finalizeRuntimeLocked(ctx context.Context, req domain.RuntimeFi
 		e.cfg.Logger.Error("finalize driver runtime", "sessionId", req.SessionID, "err", err)
 		return err
 	}
-	for _, event := range events {
-		switch event.Kind {
-		case domain.StreamEventKindTurn, domain.StreamEventKindStream:
-			e.broker.PublishSessionEvent(event)
-		default:
-			e.publishSessionAndShell(ctx, event, nil)
-		}
-	}
+	e.publishSessionAndShell(events...)
 	return nil
 }

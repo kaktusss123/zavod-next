@@ -130,9 +130,12 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 		t.Fatal(err)
 	}
 	defer vp.close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	snapshot, err := i.snapshotGitProject(ctx, vp)
+	opCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(t.Context(), 5*time.Second)
+	}
+	snapCtx, cancelSnap := opCtx()
+	snapshot, err := i.snapshotGitProject(snapCtx, vp)
+	cancelSnap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +147,8 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 
 	check := func(want string, args ...string) {
 		t.Helper()
+		ctx, cancel := opCtx()
+		defer cancel()
 		if err := snapshot.prepare(ctx, gitBin, vp, args); err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +180,9 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 		t.Fatalf("want empty marker for out-of-page file, got %v (%v)", marker, err)
 	}
 	projects := []domain.ProjectRef{ref}
-	view, err := i.InspectWorkspace(ctx, projects)
+	inspectCtx, cancelInspect := opCtx()
+	view, err := i.InspectWorkspace(inspectCtx, projects)
+	cancelInspect()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,14 +190,18 @@ func testVerifiedGitSnapshot(t *testing.T, refFormat string) {
 		status.StagedCount != 2 || status.UnstagedCount != 3 || status.UntrackedCount != 4 {
 		t.Fatalf("want linked worktree status, got %+v", status)
 	}
-	page, err := i.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: "7", Limit: 1})
+	diffCtx1, cancelDiff1 := opCtx()
+	page, err := i.LocalDiff(diffCtx1, projects, domain.DiffOpts{Cursor: "7", Limit: 1})
+	cancelDiff1()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Files) != 1 || page.Files[0].Path != "untracked" || !strings.Contains(page.Files[0].Patch, "+untracked\n") || page.NextCursor != "8" {
 		t.Fatalf("want first page with untracked contents, got %+v", page)
 	}
-	page, err = i.LocalDiff(ctx, projects, domain.DiffOpts{Cursor: page.NextCursor, Limit: 1})
+	diffCtx2, cancelDiff2 := opCtx()
+	page, err = i.LocalDiff(diffCtx2, projects, domain.DiffOpts{Cursor: page.NextCursor, Limit: 1})
+	cancelDiff2()
 	if err != nil {
 		t.Fatal(err)
 	}

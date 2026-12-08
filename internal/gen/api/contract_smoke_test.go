@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,13 +17,49 @@ import (
 
 // Compile-time + runtime smoke stub for the transport consumer (internal/transport).
 type stubTransportServer struct {
-	inputHandler func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+	inputHandler          func(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error)
+	steerHandler          func(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error)
+	updateQueueVerHandler func(ctx context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error)
+	deleteQueueVerHandler func(ctx context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error)
+	resumeGuardedHandler  func(ctx context.Context, req api.ResumeQueueGuardedRequestObject) (api.ResumeQueueGuardedResponseObject, error)
 }
 
 var _ api.StrictServerInterface = (*stubTransportServer)(nil)
 
 func (s *stubTransportServer) ListNodes(context.Context, api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
 	return api.ListNodes200JSONResponse{LocalNodeId: "local", Nodes: []api.NodeInfo{}}, nil
+}
+
+func (s *stubTransportServer) AcceptCommand(_ context.Context, req api.AcceptCommandRequestObject) (api.AcceptCommandResponseObject, error) {
+	operation, err := req.Body.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	return api.AcceptCommand200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: operation, State: "applied",
+	}}, nil
+}
+
+func (s *stubTransportServer) GetCommandReceipt(_ context.Context, req api.GetCommandReceiptRequestObject) (api.GetCommandReceiptResponseObject, error) {
+	return api.GetCommandReceipt200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: "create_session", State: "applied", Replayed: true,
+	}}, nil
+}
+
+func (s *stubTransportServer) AcceptCommandUpload(_ context.Context, req api.AcceptCommandUploadRequestObject) (api.AcceptCommandUploadResponseObject, error) {
+	attachmentID := req.AttachmentId
+	return api.AcceptCommandUpload200JSONResponse{IntakeReceiptJSONResponse: api.IntakeReceiptJSONResponse{
+		NodeId: req.NodeId, NodeEpoch: req.NodeEpoch, CommandId: req.CommandId, Operation: "upload_attachment",
+		State: "accepted", SessionId: &req.Id, ResultId: &attachmentID,
+	}}, nil
+}
+
+func (s *stubTransportServer) ListKnownProjects(context.Context, api.ListKnownProjectsRequestObject) (api.ListKnownProjectsResponseObject, error) {
+	return api.ListKnownProjects200JSONResponse{Paths: []string{}}, nil
+}
+
+func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
+	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }
 
 func (s *stubTransportServer) CreateSession(context.Context, api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
@@ -49,6 +86,10 @@ func (s *stubTransportServer) ReadSessionFile(context.Context, api.ReadSessionFi
 	return api.ReadSessionFile200JSONResponse{}, nil
 }
 
+func (s *stubTransportServer) ListSecretFiles(context.Context, api.ListSecretFilesRequestObject) (api.ListSecretFilesResponseObject, error) {
+	return api.ListSecretFiles200JSONResponse{Items: []api.SecretFile{}}, nil
+}
+
 func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInputRequestObject) (api.SubmitInputResponseObject, error) {
 	if s.inputHandler != nil {
 		return s.inputHandler(ctx, req)
@@ -58,6 +99,26 @@ func (s *stubTransportServer) SubmitInput(ctx context.Context, req api.SubmitInp
 		Mode:      req.Body.Mode,
 		Accepted:  true,
 		Replayed:  false,
+	}, nil
+}
+
+func (s *stubTransportServer) SteerSession(ctx context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+	if s.steerHandler != nil {
+		return s.steerHandler(ctx, req)
+	}
+	return api.SteerSession200JSONResponse{
+		CommandId: req.Params.IdempotencyKey,
+		Mode:      api.InputModeSteer,
+		Accepted:  true,
+		Replayed:  false,
+	}, nil
+}
+
+func (s *stubTransportServer) GetInputReceipt(context.Context, api.GetInputReceiptRequestObject) (api.GetInputReceiptResponseObject, error) {
+	return api.GetInputReceipt200JSONResponse{
+		SessionId:         "s-1",
+		DeliveryAttemptId: "att-1",
+		DeliveryState:     api.DeliveryStateDelivered,
 	}, nil
 }
 
@@ -73,12 +134,33 @@ func (s *stubTransportServer) ResumeQueue(context.Context, api.ResumeQueueReques
 	return api.ResumeQueue200JSONResponse{Ok: true}, nil
 }
 
+func (s *stubTransportServer) ResumeQueueGuarded(ctx context.Context, req api.ResumeQueueGuardedRequestObject) (api.ResumeQueueGuardedResponseObject, error) {
+	if s.resumeGuardedHandler != nil {
+		return s.resumeGuardedHandler(ctx, req)
+	}
+	return api.ResumeQueueGuarded200JSONResponse{Ok: true}, nil
+}
+
 func (s *stubTransportServer) DeleteQueuedMessage(context.Context, api.DeleteQueuedMessageRequestObject) (api.DeleteQueuedMessageResponseObject, error) {
 	return api.DeleteQueuedMessage200JSONResponse{Ok: true}, nil
 }
 
 func (s *stubTransportServer) UpdateQueuedMessage(context.Context, api.UpdateQueuedMessageRequestObject) (api.UpdateQueuedMessageResponseObject, error) {
 	return api.UpdateQueuedMessage200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) DeleteQueuedMessageVersion(ctx context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error) {
+	if s.deleteQueueVerHandler != nil {
+		return s.deleteQueueVerHandler(ctx, req)
+	}
+	return api.DeleteQueuedMessageVersion200JSONResponse{Ok: true}, nil
+}
+
+func (s *stubTransportServer) UpdateQueuedMessageVersion(ctx context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error) {
+	if s.updateQueueVerHandler != nil {
+		return s.updateQueueVerHandler(ctx, req)
+	}
+	return api.UpdateQueuedMessageVersion200JSONResponse{}, nil
 }
 
 func (s *stubTransportServer) StopSession(context.Context, api.StopSessionRequestObject) (api.StopSessionResponseObject, error) {
@@ -93,8 +175,56 @@ func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessi
 	return api.UploadSessionFile201JSONResponse{}, nil
 }
 
+func (s *stubTransportServer) GetSessionUpload(context.Context, api.GetSessionUploadRequestObject) (api.GetSessionUploadResponseObject, error) {
+	return api.GetSessionUpload200JSONResponse{}, nil
+}
+
+func (s *stubTransportServer) PutSessionUpload(context.Context, api.PutSessionUploadRequestObject) (api.PutSessionUploadResponseObject, error) {
+	return api.PutSessionUpload200JSONResponse{}, nil
+}
+
 func (s *stubTransportServer) InspectWorkspace(context.Context, api.InspectWorkspaceRequestObject) (api.InspectWorkspaceResponseObject, error) {
 	return api.InspectWorkspace200JSONResponse{Projects: []api.WorkspaceProjectStatus{}}, nil
+}
+
+func TestAddressedCommandRoutes(t *testing.T) {
+	const key = "0195a3b0-7c1d-7e2f-8a3b-4c5d6e7f8a9b"
+	const attachment = "0195a3b0-7c1e-7001-9abc-def012345678"
+	address := "/api/nodes/work/commands/epoch-1/" + key
+	handler := api.HandlerFromMux(api.NewStrictHandler(&stubTransportServer{}, nil), chi.NewRouter())
+
+	var file bytes.Buffer
+	form := multipart.NewWriter(&file)
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, contentType, operation, state string
+		body                                        []byte
+		replayed                                    bool
+	}{
+		{http.MethodPost, address, "application/json", "create_session", "applied", []byte(`{"operation":"create_session","body":{"harness":"codex"}}`), false},
+		{http.MethodGet, address, "", "create_session", "applied", nil, true},
+		{http.MethodPut, address + "/uploads/session-1/" + attachment, form.FormDataContentType(), "upload_attachment", "accepted", file.Bytes(), false},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.contentType)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		var receipt api.CommandIntakeReceipt
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &receipt) != nil {
+			t.Fatalf("%s %s returned %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if receipt.NodeId != "work" || receipt.NodeEpoch != "epoch-1" || receipt.CommandId.String() != key ||
+			receipt.Operation != tc.operation || string(receipt.State) != tc.state || receipt.Replayed != tc.replayed {
+			t.Fatalf("%s %s returned %+v", tc.method, tc.path, receipt)
+		}
+		if tc.method == http.MethodPut && (receipt.SessionId == nil || *receipt.SessionId != "session-1" ||
+			receipt.ResultId == nil || *receipt.ResultId != attachment) {
+			t.Fatalf("upload target was not carried into the receipt: %+v", receipt)
+		}
+	}
 }
 
 func TestTransportStrictServerErrorSemantics(t *testing.T) {
@@ -161,6 +291,285 @@ func TestTransportStrictServerErrorSemantics(t *testing.T) {
 				if errResp.Code != tc.wantCode {
 					t.Fatalf("error code mismatch: got %q, want %q", errResp.Code, tc.wantCode)
 				}
+			}
+		})
+	}
+}
+
+func TestQueuedMessageVersionRoutes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv := &stubTransportServer{
+		updateQueueVerHandler: func(_ context.Context, req api.UpdateQueuedMessageVersionRequestObject) (api.UpdateQueuedMessageVersionResponseObject, error) {
+			switch {
+			case req.Version < 1:
+				return api.UpdateQueuedMessageVersion400JSONResponse{Code: api.ErrorCodeBadRequest, Message: "invalid version"}, nil
+			case req.Version == 1:
+				return api.UpdateQueuedMessageVersion409JSONResponse{Code: api.ErrorCodeConflict, Message: "stale version"}, nil
+			default:
+				return api.UpdateQueuedMessageVersion200JSONResponse{
+					Id: req.MsgId, SessionId: req.Id, Position: 1, IntakeCommandId: "cmd-1",
+					Version: req.Version + 1, Text: req.Body.Text, State: api.QueuedMessageStateQueued,
+					CreatedAt: now, UpdatedAt: now,
+				}, nil
+			}
+		},
+		deleteQueueVerHandler: func(_ context.Context, req api.DeleteQueuedMessageVersionRequestObject) (api.DeleteQueuedMessageVersionResponseObject, error) {
+			switch {
+			case req.MsgId == "missing":
+				return api.DeleteQueuedMessageVersion404JSONResponse{Code: api.ErrorCodeNotFound, Message: "not found"}, nil
+			case req.Version == 1:
+				return api.DeleteQueuedMessageVersion409JSONResponse{Code: api.ErrorCodeConflict, Message: "stale version"}, nil
+			default:
+				return api.DeleteQueuedMessageVersion200JSONResponse{Ok: true}, nil
+			}
+		},
+	}
+
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), chi.NewRouter())
+
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		wantStatus int
+		wantCode   api.ErrorCode
+		checkOK    func(t *testing.T, body []byte)
+	}{
+		{
+			name: "patch ok", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/2", body: `{"text":"edited"}`,
+			wantStatus: http.StatusOK,
+			checkOK: func(t *testing.T, body []byte) {
+				var msg api.QueuedMessage
+				if err := json.Unmarshal(body, &msg); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if msg.Id != "m-1" || msg.SessionId != "s-1" || msg.Version != 3 || msg.Text != "edited" {
+					t.Fatalf("unexpected updated queued message: %+v", msg)
+				}
+			},
+		},
+		{
+			name: "patch conflict", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/1", body: `{"text":"stale"}`,
+			wantStatus: http.StatusConflict, wantCode: api.ErrorCodeConflict,
+		},
+		{
+			name: "patch bad version", method: http.MethodPatch,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/0", body: `{"text":"bad"}`,
+			wantStatus: http.StatusBadRequest, wantCode: api.ErrorCodeBadRequest,
+		},
+		{
+			name: "delete ok", method: http.MethodDelete,
+			path: "/api/nodes/local/sessions/s-1/queue/m-1/versions/3", wantStatus: http.StatusOK,
+			checkOK: func(t *testing.T, body []byte) {
+				var ack api.AckResponse
+				if err := json.Unmarshal(body, &ack); err != nil {
+					t.Fatalf("decode ack: %v", err)
+				}
+				if !ack.Ok {
+					t.Fatal("ack.Ok = false, want true")
+				}
+			},
+		},
+		{
+			name: "delete conflict", method: http.MethodDelete,
+			path:       "/api/nodes/local/sessions/s-1/queue/m-1/versions/1",
+			wantStatus: http.StatusConflict, wantCode: api.ErrorCodeConflict,
+		},
+		{
+			name: "delete not found", method: http.MethodDelete,
+			path:       "/api/nodes/local/sessions/s-1/queue/missing/versions/2",
+			wantStatus: http.StatusNotFound, wantCode: api.ErrorCodeNotFound,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodyReader *bytes.Reader
+			if tc.body != "" {
+				bodyReader = bytes.NewReader([]byte(tc.body))
+			} else {
+				bodyReader = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyReader)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error response: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("error code = %q, want %q", errResp.Code, tc.wantCode)
+				}
+			}
+			if tc.checkOK != nil {
+				tc.checkOK(t, rec.Body.Bytes())
+			}
+		})
+	}
+}
+
+func TestSteerSessionRouteContract(t *testing.T) {
+	srv := &stubTransportServer{
+		steerHandler: func(_ context.Context, req api.SteerSessionRequestObject) (api.SteerSessionResponseObject, error) {
+			switch req.NodeId {
+			case "offline":
+				return api.SteerSession503JSONResponse{Code: api.ErrorCodeNodeOffline, Message: "offline"}, nil
+			case "uncertain":
+				return api.SteerSession502JSONResponse{Code: api.ErrorCodePeerOutcomeUncertain, Message: "uncertain"}, nil
+			case "conflict":
+				return api.SteerSession409JSONResponse{Code: api.ErrorCodeConflict, Message: "turn mismatch"}, nil
+			case "forbidden":
+				return api.SteerSession403JSONResponse{Code: api.ErrorCodeForbidden, Message: "forbidden"}, nil
+			case "missing":
+				return api.SteerSession404JSONResponse{Code: api.ErrorCodeNotFound, Message: "not found"}, nil
+			default:
+				if req.Body == nil || req.Body.ExpectedTurnId == "" {
+					return api.SteerSession400JSONResponse{Code: api.ErrorCodeBadRequest, Message: "expectedTurnId required"}, nil
+				}
+				attID := "att-steer-1"
+				state := api.DeliveryStateDelivered
+				return api.SteerSession200JSONResponse{
+					CommandId:         req.Params.IdempotencyKey,
+					Mode:              api.InputModeSteer,
+					Accepted:          true,
+					Replayed:          false,
+					DeliveryAttemptId: &attID,
+					DeliveryState:     &state,
+				}, nil
+			}
+		},
+	}
+
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), chi.NewRouter())
+
+	cases := []struct {
+		name       string
+		nodeID     string
+		body       string
+		wantStatus int
+		wantCode   api.ErrorCode
+	}{
+		{"direct text ok", "local", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusOK, ""},
+		{"queuedMessage ok", "local", `{"expectedTurnId":"turn-1","queuedMessage":{"id":"m-1","version":2}}`, http.StatusOK, ""},
+		{"missing expectedTurnId", "local", `{"text":"adjust"}`, http.StatusBadRequest, api.ErrorCodeBadRequest},
+		{"conflict", "conflict", `{"expectedTurnId":"turn-stale","text":"adjust"}`, http.StatusConflict, api.ErrorCodeConflict},
+		{"forbidden", "forbidden", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusForbidden, api.ErrorCodeForbidden},
+		{"not found", "missing", `{"expectedTurnId":"turn-1","queuedMessage":{"id":"m-1","version":1}}`, http.StatusNotFound, api.ErrorCodeNotFound},
+		{"peer uncertain", "uncertain", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusBadGateway, api.ErrorCodePeerOutcomeUncertain},
+		{"node offline", "offline", `{"expectedTurnId":"turn-1","text":"adjust"}`, http.StatusServiceUnavailable, api.ErrorCodeNodeOffline},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/nodes/"+tc.nodeID+"/sessions/s-1/steer", bytes.NewReader([]byte(tc.body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "cmd-steer-1")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("code = %q, want %q", errResp.Code, tc.wantCode)
+				}
+				return
+			}
+			var resp api.SubmitInputResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.CommandId != "cmd-steer-1" || resp.Mode != api.InputModeSteer || !resp.Accepted {
+				t.Fatalf("unexpected steer response: %+v", resp)
+			}
+		})
+	}
+}
+
+func TestResumeQueueGuardedRouteContract(t *testing.T) {
+	srv := &stubTransportServer{
+		resumeGuardedHandler: func(_ context.Context, req api.ResumeQueueGuardedRequestObject) (api.ResumeQueueGuardedResponseObject, error) {
+			switch req.NodeId {
+			case "offline":
+				return api.ResumeQueueGuarded503JSONResponse{Code: api.ErrorCodeNodeOffline, Message: "offline"}, nil
+			case "uncertain":
+				return api.ResumeQueueGuarded502JSONResponse{Code: api.ErrorCodePeerOutcomeUncertain, Message: "uncertain"}, nil
+			case "missing":
+				return api.ResumeQueueGuarded404JSONResponse{Code: api.ErrorCodeNotFound, Message: "not found"}, nil
+			case "stale":
+				return api.ResumeQueueGuarded409JSONResponse{Code: api.ErrorCodeConflict, Message: "stale cursor"}, nil
+			case "restart":
+				return api.ResumeQueueGuarded409JSONResponse{
+					Code:    api.ErrorCodeConflict,
+					Message: "restart required",
+					Details: map[string]any{"reason": "restart_required"},
+				}, nil
+			default:
+				if req.Body == nil || req.Body.NodeEpoch == "" || req.Body.Seq < 1 {
+					return api.ResumeQueueGuarded400JSONResponse{Code: api.ErrorCodeBadRequest, Message: "nodeEpoch and seq are required"}, nil
+				}
+				return api.ResumeQueueGuarded200JSONResponse{Ok: true}, nil
+			}
+		},
+	}
+
+	handler := api.HandlerFromMux(api.NewStrictHandler(srv, nil), chi.NewRouter())
+
+	cases := []struct {
+		name       string
+		nodeID     string
+		body       string
+		wantStatus int
+		wantCode   api.ErrorCode
+		wantReason string
+	}{
+		{"ok", "local", `{"nodeEpoch":"ep-1","seq":5}`, http.StatusOK, "", ""},
+		{"missing fields", "local", `{}`, http.StatusBadRequest, api.ErrorCodeBadRequest, ""},
+		{"not found", "missing", `{"nodeEpoch":"ep-1","seq":5}`, http.StatusNotFound, api.ErrorCodeNotFound, ""},
+		{"stale conflict", "stale", `{"nodeEpoch":"ep-1","seq":4}`, http.StatusConflict, api.ErrorCodeConflict, ""},
+		{"restart_required conflict", "restart", `{"nodeEpoch":"ep-1","seq":5}`, http.StatusConflict, api.ErrorCodeConflict, "restart_required"},
+		{"peer uncertain", "uncertain", `{"nodeEpoch":"ep-1","seq":5}`, http.StatusBadGateway, api.ErrorCodePeerOutcomeUncertain, ""},
+		{"node offline", "offline", `{"nodeEpoch":"ep-1","seq":5}`, http.StatusServiceUnavailable, api.ErrorCodeNodeOffline, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/nodes/"+tc.nodeID+"/sessions/s-1/queue/resume-guarded", bytes.NewReader([]byte(tc.body)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp api.ErrorResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error: %v", err)
+				}
+				if errResp.Code != tc.wantCode {
+					t.Fatalf("code = %q, want %q", errResp.Code, tc.wantCode)
+				}
+				if tc.wantReason != "" && errResp.Details["reason"] != tc.wantReason {
+					t.Fatalf("details.reason = %v, want %q", errResp.Details["reason"], tc.wantReason)
+				}
+				return
+			}
+			var ack api.AckResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil || !ack.Ok {
+				t.Fatalf("unexpected ack response: %+v (%v)", ack, err)
 			}
 		})
 	}

@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import {
+  ACTION_GROUP_DEFAULT_STORAGE_KEY,
+  BUSY_SUBMIT_PREFERENCE_STORAGE_KEY,
+  PreferencesStore,
+  type PreferencesStorage,
+} from "../preferences.svelte.js";
+
+function createMemoryStorage(initial?: Record<string, string>): PreferencesStorage & {
+  data: Map<string, string>;
+} {
+  const data = new Map<string, string>(Object.entries(initial ?? {}));
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+  };
+}
+
+describe("PreferencesStore browser preferences, section reset, and concurrent undo", () => {
+  it("defaults to steer/collapsed and persists only changed keys", () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    expect(prefs.busySubmitMode).toBe("steer");
+    expect(prefs.actionGroupDefault).toBe("collapsed");
+    expect(storage.data.size).toBe(0);
+
+    prefs.setBusySubmitMode("queue");
+    expect(prefs.busySubmitMode).toBe("queue");
+    expect(storage.data.get(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY)).toBe("queue");
+    expect(storage.data.size).toBe(1);
+
+    prefs.setActionGroupDefault("expanded");
+    expect(prefs.actionGroupDefault).toBe("expanded");
+    expect(storage.data.get(ACTION_GROUP_DEFAULT_STORAGE_KEY)).toBe("expanded");
+
+    const reloaded = new PreferencesStore({ storage });
+    expect(reloaded.busySubmitMode).toBe("queue");
+    expect(reloaded.actionGroupDefault).toBe("expanded");
+  });
+
+  it("falls back to defaults on invalid stored data", () => {
+    const storage = createMemoryStorage({
+      [BUSY_SUBMIT_PREFERENCE_STORAGE_KEY]: "invalid-mode",
+      [ACTION_GROUP_DEFAULT_STORAGE_KEY]: "invalid-group",
+    });
+    const prefs = new PreferencesStore({ storage });
+    expect(prefs.busySubmitMode).toBe("steer");
+    expect(prefs.actionGroupDefault).toBe("collapsed");
+  });
+
+  it("handles blocked localStorage reads and writes without throwing and reports storageError", () => {
+    const blockedStorage: PreferencesStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    const prefs = new PreferencesStore({ storage: blockedStorage });
+    expect(prefs.busySubmitMode).toBe("steer");
+    expect(() => prefs.setBusySubmitMode("queue")).not.toThrow();
+    expect(prefs.busySubmitMode).toBe("queue");
+    expect(prefs.storageError).not.toBeNull();
+  });
+
+  it("resets only modified fields of the target section and protects concurrent tab edits on undo", () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    prefs.setBusySubmitMode("queue");
+    prefs.setActionGroupDefault("expanded");
+
+    const deliveryBatch = prefs.resetSection("delivery");
+    expect(deliveryBatch?.changes).toHaveLength(1);
+    expect(prefs.busySubmitMode).toBe("steer");
+    // Unrelated display section must stay untouched.
+    expect(prefs.actionGroupDefault).toBe("expanded");
+
+    // Normal undo restores queue when nothing else modified storage.
+    expect(prefs.undoSectionReset(deliveryBatch!)).toEqual({
+      restored: ["busySubmitMode"],
+      skippedConcurrent: [],
+    });
+    expect(prefs.busySubmitMode).toBe("queue");
+
+    // Reset again, then simulate another tab concurrently changing busySubmitMode to queue.
+    const batch2 = prefs.resetSection("delivery")!;
+    expect(prefs.busySubmitMode).toBe("steer");
+    storage.setItem(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY, "queue");
+
+    const undoResult = prefs.undoSectionReset(batch2);
+    expect(undoResult).toEqual({
+      restored: [],
+      skippedConcurrent: ["busySubmitMode"],
+    });
+    // Concurrent edit is preserved and synced rather than clobbered.
+    expect(prefs.busySubmitMode).toBe("queue");
+  });
+});

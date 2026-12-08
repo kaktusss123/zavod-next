@@ -139,33 +139,157 @@ func openChildJournal(appDir, childID string) (*os.File, error) {
 	return f, nil
 }
 
-func (s *Session) observeChild(id, parentToolID, title string) string {
-	if s.sink == nil || s.journalDir == "" || (s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
-		return ""
+// prepareChild reserves the child stream ID before the parent tool_call is
+// emitted and returns a starter so OnStreamUpsert cannot race ahead of the
+// parent tool_call row that proves the (stream, turn, toolCallId) -> childStreamId link.
+// If the parent tool_call failed to persist (linked == false), the child stream
+// still starts with a neutral title so unlinked summary text is never exposed.
+func (s *Session) prepareChild(id, parentToolID, title string) (string, func(linked bool)) {
+	if !validChildID(id) || s.sink == nil || s.journalDir == "" || (s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
+		return "", nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || id == s.nativeID {
-		return ""
+		return "", nil
 	}
 	if stream := s.journals[id]; stream != "" {
-		return stream
+		return stream, nil
 	}
 	if len(s.journals) >= maxObservedChildren {
-		return ""
+		return "", nil
 	}
 	streamID := "agy-" + id
 	s.journals[id] = streamID
+	stream := domain.Stream{
+		ID: streamID, SessionID: s.spec.SessionID, ParentStreamID: "root", ParentToolCallID: parentToolID,
+		Role: domain.StreamRoleSubagent, Title: firstText(title, "Subagent"), Harness: HarnessName,
+		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+	}
+	return streamID, func(linked bool) {
+		if !linked {
+			stream.Title = "Subagent"
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		s.journalWG.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.journalWG.Done()
+			s.readChild(s.journalCtx, id, stream)
+		}()
+	}
+}
+
+func (s *Session) triggerParentJournalDiscovery(parentNativeID string) {
+	if !validChildID(parentNativeID) || s.sink == nil || s.journalDir == "" ||
+		(s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	s.journalWG.Add(1)
+	s.mu.Unlock()
 	go func() {
 		defer s.journalWG.Done()
-		s.readChild(s.journalCtx, id, domain.Stream{
-			ID: streamID, SessionID: s.spec.SessionID, ParentStreamID: "root", ParentToolCallID: parentToolID,
-			Role: domain.StreamRoleSubagent, Title: firstText(title, "Subagent"), Harness: HarnessName,
-			Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
-		})
+		ids := discoverParentJournalChildren(s.journalDir, parentNativeID)
+		for _, id := range ids {
+			// Parent journal records do not carry the ACP toolCallId, so leave
+			// ParentToolCallID empty instead of fabricating an unproved link.
+			if _, start := s.prepareChild(id, "", "Subagent"); start != nil {
+				start(true)
+			}
+		}
 	}()
-	return streamID
+}
+
+// discoverParentJournalChildren scans the owning parent session's pinned
+// transcript.jsonl for confirmed subagent-creation envelopes immediately
+// following a model invoke_subagent/spawn_agent tool call. Arbitrary text and
+// embedded filesystem paths (such as logAbsoluteUri) are never trusted.
+func discoverParentJournalChildren(appDir, parentNativeID string) []string {
+	f, err := openChildJournal(appDir, parentNativeID)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	reader := bufio.NewReaderSize(io.LimitReader(f, maxJournalBytes), 64<<10)
+	var (
+		out             []string
+		seen            = make(map[string]struct{})
+		pendingSubagent bool
+	)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > maxJournalRecord {
+			break
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && trimmed[0] == '{' && !domain.HasSecretMarkerJSON(trimmed) {
+			var row journalRecord
+			if json.Unmarshal(trimmed, &row) == nil {
+				entryType := strings.ToUpper(row.Type)
+				source := strings.ToUpper(row.Source)
+				switch {
+				case entryType == "PLANNER_RESPONSE" || source == "MODEL" && len(row.ToolCalls) > 0:
+					pendingSubagent = false
+					for _, tc := range row.ToolCalls {
+						if toolCategory(tc.Name, "") == domain.ToolCallCategorySubagent {
+							pendingSubagent = true
+							break
+						}
+					}
+				case pendingSubagent && (entryType == "GENERIC" || entryType == "TOOL_RESULT"):
+					pendingSubagent = false
+					if id := extractCreatedSubagentID(row.Content); id != "" && id != parentNativeID {
+						if _, dup := seen[id]; !dup {
+							seen[id] = struct{}{}
+							out = append(out, id)
+						}
+					}
+				default:
+					if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
+						pendingSubagent = false
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	return out
+}
+
+func extractCreatedSubagentID(raw json.RawMessage) string {
+	text := rawValue(raw)
+	if text == "" {
+		return ""
+	}
+	const marker = "Created the following subagent:"
+	before, after, found := strings.Cut(strings.TrimSpace(text), marker)
+	if !found || (before != "" && !strings.HasPrefix(before, "Created At: ")) {
+		return ""
+	}
+	var payload struct {
+		ConversationID      string `json:"conversationId"`
+		SnakeConversationID string `json:"conversation_id"`
+	}
+	if json.NewDecoder(strings.NewReader(after)).Decode(&payload) != nil {
+		return ""
+	}
+	id := firstText(payload.ConversationID, payload.SnakeConversationID)
+	if !validChildID(id) {
+		return ""
+	}
+	return id
 }
 
 func (s *Session) readChild(ctx context.Context, id string, stream domain.Stream) {
@@ -256,12 +380,13 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 }
 
 type childJournal struct {
-	session  *Session
-	streamID string
-	turnID   string
-	turnSeq  int
-	nextID   int
-	tools    []childTool
+	session          *Session
+	streamID         string
+	turnID           string
+	turnSeq          int
+	nextID           int
+	hasModelActivity bool
+	tools            []childTool
 }
 
 type childTool struct {
@@ -307,53 +432,89 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 	if err := json.Unmarshal(line, &row); err != nil {
 		return err
 	}
+	secret := domain.HasSecretMarkerJSON(line)
 	entryType := strings.ToUpper(row.Type)
 	source := strings.ToUpper(row.Source)
 	switch {
 	case entryType == "USER_INPUT" || entryType == "USER_MESSAGE" || source == "USER":
-		c.message(ctx, "user", rawValue(row.Content))
+		c.rotateTurnOnUserBoundary(ctx)
+		if !secret {
+			c.message(ctx, "user", rawValue(row.Content))
+		}
 	case entryType == "SYSTEM_MESSAGE" && source == "SYSTEM":
-		c.message(ctx, "user", journalDeliveredMessage(rawValue(row.Content)))
+		if !secret {
+			if delivered := journalDeliveredMessage(rawValue(row.Content)); delivered != "" {
+				c.rotateTurnOnUserBoundary(ctx)
+				c.message(ctx, "user", delivered)
+			}
+		}
 	case entryType == "PLANNER_RESPONSE" || source == "MODEL" && (row.Thinking != "" || row.Response != "" || row.Text != "" || len(row.ToolCalls) != 0):
-		if row.Thinking != "" {
-			c.beginTurn(ctx)
-			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
-				Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
-			})
-		}
+		c.hasModelActivity = true
 		text := firstText(row.Response, row.Text, rawValue(row.Content))
-		c.message(ctx, "assistant", text)
-		for _, call := range row.ToolCalls {
-			if call.Name == "" {
-				continue
+		if secret {
+			for _, call := range row.ToolCalls {
+				step := call.StepIndex
+				if step == nil {
+					step = row.StepIndex
+				}
+				c.tools = append(c.tools, childTool{
+					snapshot: toolSnapshot{
+						payload: domain.ToolCallEventPayload{ToolCallID: firstText(call.ID, call.CallID, call.ToolCallID)},
+						secret:  true,
+					},
+					step: step,
+				})
 			}
-			id := firstText(call.ID, call.CallID, call.ToolCallID)
-			if id == "" {
-				c.nextID++
-				id = fmt.Sprintf("tool-%d", c.nextID)
+		} else {
+			if row.Thinking != "" {
+				c.beginTurn(ctx)
+				_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
+					Kind: domain.StreamEventKindThinking, Text: row.Thinking, Finished: true,
+				})
 			}
-			args := call.Args
-			if len(args) == 0 {
-				args = call.Arguments
+			c.message(ctx, "assistant", text)
+			for _, call := range row.ToolCalls {
+				if call.Name == "" {
+					continue
+				}
+				id := firstText(call.ID, call.CallID, call.ToolCallID)
+				if id == "" {
+					c.nextID++
+					id = fmt.Sprintf("tool-%d", c.nextID)
+				}
+				args := call.Args
+				if len(args) == 0 {
+					args = call.Arguments
+				}
+				if len(args) == 0 {
+					args = call.Input
+				}
+				tool := toolSnapshot{}
+				tool.applyObserved(toolUpdate{ID: id, Name: call.Name, Status: "in_progress", RawInput: args}, nil)
+				step := call.StepIndex
+				if step == nil {
+					step = row.StepIndex
+				}
+				c.beginTurn(ctx)
+				c.tools = append(c.tools, childTool{snapshot: tool, step: step})
+				_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 			}
-			if len(args) == 0 {
-				args = call.Input
-			}
-			tool := toolSnapshot{}
-			tool.apply(toolUpdate{ID: id, Name: call.Name, Status: "in_progress", RawInput: args}, nil)
-			step := call.StepIndex
-			if step == nil {
-				step = row.StepIndex
-			}
-			c.beginTurn(ctx)
-			c.tools = append(c.tools, childTool{snapshot: tool, step: step})
-			c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
 		}
-		if text != "" && len(row.ToolCalls) == 0 && len(c.tools) == 0 {
-			c.endTurn(ctx, domain.TurnStatusCompleted, "")
+		switch strings.ToUpper(row.Status) {
+		case "CANCELLED", "CANCELED":
+			c.tools = nil
+			c.endTurn(ctx, domain.TurnStatusInterrupted, "cancelled")
+		case "ERROR", "FAILED":
+			c.tools = nil
+			c.endTurn(ctx, domain.TurnStatusFailed, "agy_child_failed")
+		default:
+			if text != "" && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
+				c.tools = nil
+				c.endTurn(ctx, domain.TurnStatusCompleted, "")
+			}
 		}
 	case entryType == "TOOL_RESULT" || entryType == "GENERIC" || entryType == "RUN_COMMAND":
-		c.toolResult(ctx, row)
+		c.toolResult(ctx, row, secret)
 	}
 	return nil
 }
@@ -369,7 +530,7 @@ func journalDeliveredMessage(content string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
 }
 
-func (c *childJournal) resultTool(row journalRecord) int {
+func (c *childJournal) resultTool(row journalRecord, exactOnly bool) int {
 	id := firstText(row.CallID, row.ToolCallID, row.ACPCallID)
 	for _, value := range []string{row.CallID, row.ToolCallID, row.ACPCallID} {
 		if value != "" && value != id {
@@ -398,6 +559,9 @@ func (c *childJournal) resultTool(row journalRecord) int {
 		}
 		return index
 	}
+	if exactOnly || slices.ContainsFunc(c.tools, func(t childTool) bool { return t.snapshot.secret }) {
+		return -1
+	}
 	// A bare step_index can name the result's row instead of its call.
 	if row.StepIndex != nil {
 		for i, tool := range c.tools {
@@ -406,36 +570,57 @@ func (c *childJournal) resultTool(row journalRecord) int {
 			}
 		}
 	}
-	if len(c.tools) == 0 {
-		return -1
+	if len(c.tools) > 0 {
+		return 0
 	}
-	return 0
+	return -1
 }
 
-func (c *childJournal) toolResult(ctx context.Context, row journalRecord) {
-	index := c.resultTool(row)
+func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret bool) {
+	index := c.resultTool(row, secret)
 	if index == -1 {
 		return
 	}
 	tool := c.tools[index].snapshot
 	c.tools = slices.Delete(c.tools, index, index+1)
+	if tool.secret {
+		return
+	}
 	status := "completed"
 	switch strings.ToUpper(row.Status) {
-	case "ERROR", "FAILED", "CANCELLED":
+	case "CANCELLED", "CANCELED":
+		status = "cancelled"
+	case "ERROR", "FAILED":
 		status = "failed"
+	}
+	if secret {
+		var secretRef *domain.SecretFileRef
+		if data, ok := extractMarkedSecretOutput(row.Output, row.Content); ok {
+			secretRef = c.session.captureMarkedToolSecret(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, safeSecretToolLabel(tool.payload.Name), data)
+		}
+		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, "", mapToolCallStatus(status, tool.payload.Status), secretRef)
+		return
 	}
 	output := row.Output
 	if len(output) == 0 {
 		output = row.Content
 	}
-	tool.apply(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: output}, nil)
-	c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+	tool.applyObserved(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: output}, nil)
+	c.hasModelActivity = true
+	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+}
+
+func (c *childJournal) rotateTurnOnUserBoundary(ctx context.Context) {
+	if c.turnID != "" && c.hasModelActivity {
+		c.tools = nil
+		c.endTurn(ctx, domain.TurnStatusCompleted, "")
+	}
 }
 
 func (c *childJournal) message(ctx context.Context, role, text string) {
 	if text != "" {
 		c.beginTurn(ctx)
-		c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage, Role: role, Text: text,
 		})
 	}
@@ -444,20 +629,29 @@ func (c *childJournal) message(ctx context.Context, role, text string) {
 func (c *childJournal) beginTurn(ctx context.Context) {
 	if c.turnID == "" {
 		c.turnSeq++
-		c.turnID = fmt.Sprintf("%s-turn-%d", c.streamID, c.turnSeq)
-		c.turn(ctx, domain.TurnStatusStarted, "")
+		if c.session != nil && c.session.spec.LaunchAttemptID > 0 {
+			c.turnID = fmt.Sprintf("%s-launch-%d-turn-%d", c.streamID, c.session.spec.LaunchAttemptID, c.turnSeq)
+		} else {
+			c.turnID = fmt.Sprintf("%s-turn-%d", c.streamID, c.turnSeq)
+		}
+		c.hasModelActivity = false
+		c.turn(ctx, domain.TurnStatusStarted, "", "")
 	}
 }
 
 func (c *childJournal) endTurn(ctx context.Context, status domain.TurnStatus, errorCode string) {
 	if c.turnID != "" {
-		c.turn(ctx, status, errorCode)
+		c.turn(ctx, status, errorCode, domain.TurnOutcomeConfidenceObserved)
 		c.turnID = ""
+		c.hasModelActivity = false
 	}
 }
 
-func (c *childJournal) turn(ctx context.Context, status domain.TurnStatus, errorCode string) {
-	c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
-		Kind: domain.StreamEventKindTurn, Status: status, ErrorCode: errorCode,
+func (c *childJournal) turn(ctx context.Context, status domain.TurnStatus, errorCode string, confidence domain.TurnOutcomeConfidence) {
+	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		Status:            status,
+		OutcomeConfidence: confidence,
+		ErrorCode:         errorCode,
 	})
 }
