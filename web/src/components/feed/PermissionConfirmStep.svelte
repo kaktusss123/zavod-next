@@ -60,6 +60,11 @@
   const answer = $derived(
     pending.kind === "option" ? pending.option.answer : pending.answer,
   );
+  const payloadText = $derived(
+    pending.kind === "option" && pending.option.exactAnswerJson !== undefined
+      ? pending.option.exactAnswerJson
+      : formatJsonSafe(answer),
+  );
   const title = $derived(
     pending.kind === "option"
       ? pending.option.verified
@@ -111,7 +116,7 @@
   <pre
     data-testid="permission-confirm-payload"
     class="max-h-36 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code p-2 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-  >{formatJsonSafe(answer)}</pre>
+  >{payloadText}</pre>
 
   <div class="flex flex-wrap items-center gap-2 pt-0.5">
     <Button

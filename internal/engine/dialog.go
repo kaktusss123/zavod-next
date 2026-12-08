@@ -23,12 +23,13 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 
 	e.commitPublishMu.Lock()
 	lease, err := e.store.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
-		CommandID:  cmd.CommandID,
-		BodyHash:   bodyHash,
-		SessionID:  cmd.SessionID,
-		RequestID:  cmd.RequestID,
-		AttemptID:  newID(),
-		AnswerJSON: cmd.AnswerJSON,
+		CommandID:    cmd.CommandID,
+		BodyHash:     bodyHash,
+		SessionID:    cmd.SessionID,
+		RequestID:    cmd.RequestID,
+		AttemptID:    newID(),
+		AnswerJSON:   cmd.AnswerJSON,
+		ExactNumbers: cmd.ExactNumbers,
 	})
 	if err != nil {
 		e.commitPublishMu.Unlock()

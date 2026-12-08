@@ -823,4 +823,59 @@ describe("permissionHistory projection and toolCallId correlation", () => {
     expect(plainSecretEntry.prompt).toBe("Dialog request (user_input)");
     expect(JSON.stringify(plainSecretEntry)).not.toContain("never-leak-plain");
   });
+
+  it("correlates numeric composite permission answers only by exact lexeme and refuses float-rounded guesses", () => {
+    const anyOf = [
+      { const: "accept", "x-zavod-option": { kind: "allow_once", optionId: "opt-accept" } },
+      { const: { limit: 1 }, "x-zavod-option": { kind: "unknown", optionId: "opt-float", name: "Limit 1.0" } },
+      { const: { limit: 1 }, "x-zavod-option": { kind: "unknown", optionId: "opt-int", name: "Limit 1" } },
+    ];
+    const sidecar = { "1": '{"limit":1.0}', "2": '{"limit":1}' };
+
+    const exactDlg: Dialog = {
+      ...makeVerifiedDialog({
+        requestId: "perm-num-exact",
+        anyOf,
+        answerJson: { decision: { limit: 1 } },
+      }),
+      permissionDecisionExactJson: sidecar,
+      answerExactJson: '{"decision":{"limit":1}}',
+    };
+    const exactPerms = collectPerms(
+      projectStreamTurns([makeDialogEvent(1, exactDlg)], "root", { sessionId: "sess-1" }),
+    );
+    expect(exactPerms[0].entry.decision?.label).toBe("Limit 1");
+    expect(exactPerms[0].entry.decision?.optionMeta).toContain("opt-int");
+    expect(exactPerms[0].entry.recordedAckMode).toBe("protocol_acked");
+
+    // Without answerExactJson, numeric answers never guess the first float-equal option.
+    const noLexemeDlg: Dialog = {
+      ...makeVerifiedDialog({
+        requestId: "perm-num-ambig",
+        anyOf,
+        answerJson: { decision: { limit: 1 } },
+      }),
+      permissionDecisionExactJson: sidecar,
+    };
+    const ambigPerms = collectPerms(
+      projectStreamTurns([makeDialogEvent(2, noLexemeDlg)], "root", { sessionId: "sess-1" }),
+    );
+    expect(ambigPerms[0].entry.decision?.kind).toBe("unmatched");
+    expect(ambigPerms[0].entry.recordedAckMode).toBeUndefined();
+
+    // Non-numeric string answer still correlates normally without answerExactJson.
+    const textDlg: Dialog = {
+      ...makeVerifiedDialog({
+        requestId: "perm-num-text",
+        anyOf,
+        answerJson: { decision: "accept" },
+      }),
+      permissionDecisionExactJson: sidecar,
+    };
+    const textPerms = collectPerms(
+      projectStreamTurns([makeDialogEvent(3, textDlg)], "root", { sessionId: "sess-1" }),
+    );
+    expect(textPerms[0].entry.decision?.kind).toBe("allow_once");
+    expect(textPerms[0].entry.recordedAckMode).toBe("protocol_acked");
+  });
 });

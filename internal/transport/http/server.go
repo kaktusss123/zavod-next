@@ -386,18 +386,37 @@ func (s *Server) RestartSession(ctx context.Context, req api.RestartSessionReque
 }
 
 func (s *Server) RespondDialog(ctx context.Context, req api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {
-	if req.Body == nil || req.Body.Answer == nil {
-		return nil, fmt.Errorf("%w: answer is required", domain.ErrBadRequest)
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: answer or answerJson is required", domain.ErrBadRequest)
 	}
-	rawAnswer, err := json.Marshal(req.Body.Answer)
+	hasAnswer := req.Body.Answer != nil
+	hasAnswerJSON := req.Body.AnswerJson != nil
+	if hasAnswer == hasAnswerJSON {
+		if !hasAnswer {
+			return nil, fmt.Errorf("%w: answer or answerJson is required", domain.ErrBadRequest)
+		}
+		return nil, fmt.Errorf("%w: answer and answerJson are mutually exclusive", domain.ErrBadRequest)
+	}
+	var answer json.RawMessage
+	if hasAnswerJSON {
+		answer = json.RawMessage(*req.Body.AnswerJson)
+	} else {
+		answer = *req.Body.Answer
+	}
+	obj, present, err := domain.DecodeJSONObjectWithNumbers(answer)
+	if err != nil || !present {
+		return nil, fmt.Errorf("%w: dialog answer must be a single JSON object", domain.ErrBadRequest)
+	}
+	rawAnswer, err := json.Marshal(obj)
 	if err != nil {
-		return nil, fmt.Errorf("%w: marshal answer: %w", domain.ErrBadRequest, err)
+		return nil, fmt.Errorf("%w: marshal dialog answer: %w", domain.ErrBadRequest, err)
 	}
 	cmd := domain.RespondDialogCmd{
-		CommandID:  req.Params.IdempotencyKey,
-		SessionID:  req.Id,
-		RequestID:  req.RequestId,
-		AnswerJSON: rawAnswer,
+		CommandID:    req.Params.IdempotencyKey,
+		SessionID:    req.Id,
+		RequestID:    req.RequestId,
+		AnswerJSON:   rawAnswer,
+		ExactNumbers: hasAnswerJSON,
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)

@@ -169,12 +169,13 @@ type RuntimeFinalization struct {
 }
 
 type BeginDialogAnswerReq struct {
-	CommandID  string
-	BodyHash   string
-	SessionID  string
-	RequestID  string
-	AttemptID  string
-	AnswerJSON json.RawMessage
+	CommandID    string
+	BodyHash     string
+	SessionID    string
+	RequestID    string
+	AttemptID    string
+	AnswerJSON   json.RawMessage
+	ExactNumbers bool
 }
 
 type DialogAnswerLease struct {
@@ -376,6 +377,9 @@ type RespondDialogCmd struct {
 	SessionID  string
 	RequestID  string
 	AnswerJSON json.RawMessage
+	// ExactNumbers indicates that the client selected a value without a
+	// binary64 JSON round trip. Old peers omit it.
+	ExactNumbers bool `json:"ExactNumbers,omitempty"`
 }
 
 type RespondDialogResult struct {

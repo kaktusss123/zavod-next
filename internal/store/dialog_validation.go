@@ -3,9 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,7 +11,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
+func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage, exactNumbers bool) error {
 	if domain.HasSecretMarkerJSON(dlg.PayloadJSON) || domain.HasSecretMarkerJSON(dlg.SchemaJSON) {
 		return fmt.Errorf("secret-marked dialog cannot be answered in plaintext store: %w", domain.ErrForbidden)
 	}
@@ -25,8 +23,8 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage) error {
 	kind := strings.ToLower(strings.TrimSpace(dlg.Kind))
 	isExplicitMCP := kind == domain.DialogKindMCPElicitation
 	if !isExplicitMCP && kind != "user_input" && kind != "permissions" && isApprovalKind(kind) {
-		if schemaNum, present, err := decodeJSONObjectWithNumbers(dlg.SchemaJSON); err == nil && present && hasPermissionSchemaExtension(schemaNum) {
-			return validatePermissionSchemaAnswer(schemaNum, dlg.PayloadJSON, trimmed)
+		if schemaNum, present, err := domain.DecodeJSONObjectWithNumbers(dlg.SchemaJSON); err == nil && present && domain.HasPermissionSchemaExtension(schemaNum) {
+			return validatePermissionSchemaAnswer(schemaNum, dlg.PayloadJSON, trimmed, exactNumbers)
 		}
 	}
 
@@ -144,57 +142,8 @@ func validateApprovalAnswer(answer, schema, payload map[string]any) error {
 	}
 }
 
-func hasPermissionSchemaExtension(schema map[string]any) bool {
-	if schema == nil {
-		return false
-	}
-	if _, ok := schema["x-zavod-permission"]; ok {
-		return true
-	}
-	props, _ := schema["properties"].(map[string]any)
-	decision, _ := props["decision"].(map[string]any)
-	anyOf, _ := decision["anyOf"].([]any)
-	for _, item := range anyOf {
-		if branch, ok := item.(map[string]any); ok {
-			if _, hasOpt := branch["x-zavod-option"]; hasOpt {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// permissionSchemaDecisionConsts enforces the closed structural key grammar
-// emitted by domain.BuildPermissionDialog; descriptive x-* metadata are only
-// checked to be JSON objects (display field typing is validated in the browser).
-func permissionSchemaDecisionConsts(schema map[string]any) ([]any, error) {
-	typ, _ := schema["type"].(string)
-	req, _ := schema["required"].([]any)
-	props, _ := schema["properties"].(map[string]any)
-	meta, _ := schema["x-zavod-permission"].(map[string]any)
-	if len(schema) != 4 || typ != "object" || len(req) != 1 || req[0] != "decision" || len(props) != 1 || meta == nil {
-		return nil, fmt.Errorf("permission dialog schema is invalid: %w", domain.ErrBadRequest)
-	}
-	decision, _ := props["decision"].(map[string]any)
-	rawAnyOf, _ := decision["anyOf"].([]any)
-	if len(decision) != 1 || len(rawAnyOf) == 0 {
-		return nil, fmt.Errorf("permission dialog schema decision is invalid: %w", domain.ErrBadRequest)
-	}
-	consts := make([]any, 0, len(rawAnyOf))
-	for _, item := range rawAnyOf {
-		branch, _ := item.(map[string]any)
-		optMeta, _ := branch["x-zavod-option"].(map[string]any)
-		constVal := branch["const"]
-		if len(branch) != 2 || constVal == nil || optMeta == nil {
-			return nil, fmt.Errorf("permission dialog schema anyOf branch is invalid: %w", domain.ErrBadRequest)
-		}
-		consts = append(consts, constVal)
-	}
-	return consts, nil
-}
-
-func validatePermissionSchemaAnswer(schema map[string]any, rawPayload, rawAnswer json.RawMessage) error {
-	answer, present, err := decodeJSONObjectWithNumbers(rawAnswer)
+func validatePermissionSchemaAnswer(schema map[string]any, rawPayload, rawAnswer json.RawMessage, exactNumbers bool) error {
+	answer, present, err := domain.DecodeJSONObjectWithNumbers(rawAnswer)
 	if err != nil || !present {
 		return fmt.Errorf("dialog answer must be a JSON object: %w", domain.ErrBadRequest)
 	}
@@ -209,34 +158,61 @@ func validatePermissionSchemaAnswer(schema map[string]any, rawPayload, rawAnswer
 		return fmt.Errorf("permission dialog answer.decision must not be empty: %w", domain.ErrBadRequest)
 	}
 
-	consts, err := permissionSchemaDecisionConsts(schema)
+	consts, err := domain.PermissionSchemaDecisionConsts(schema)
 	if err != nil {
 		return err
 	}
-	if countDeepEqual(decisionVal, consts) != 1 {
+	if domain.CountExactJSONMatches(decisionVal, consts) != 1 {
 		return fmt.Errorf("permission dialog decision does not uniquely match schema const: %w", domain.ErrBadRequest)
 	}
 
-	payload, _, err := decodeJSONObjectWithNumbers(rawPayload)
+	payload, _, err := domain.DecodeJSONObjectWithNumbers(rawPayload)
 	if err != nil {
 		return fmt.Errorf("permission dialog payload is invalid: %w", domain.ErrBadRequest)
 	}
-	if rawAvail, exists := payload["availableDecisions"]; exists {
-		avail, ok := rawAvail.([]any)
-		if !ok || len(avail) == 0 {
-			return fmt.Errorf("permission dialog availableDecisions must be a non-empty array: %w", domain.ErrBadRequest)
-		}
-		for _, item := range avail {
-			if item == nil {
-				return fmt.Errorf("permission dialog availableDecisions contains null option: %w", domain.ErrBadRequest)
-			}
-		}
-		if countDeepEqual(decisionVal, avail) != 1 {
-			return fmt.Errorf("permission dialog decision does not uniquely match availableDecisions: %w", domain.ErrBadRequest)
+	available, err := domain.PermissionAvailableDecisions(payload)
+	if err != nil {
+		return err
+	}
+	if available != nil && domain.CountExactJSONMatches(decisionVal, available) != 1 {
+		return fmt.Errorf("permission dialog decision does not uniquely match availableDecisions: %w", domain.ErrBadRequest)
+	}
+	if !exactNumbers && domain.ContainsJSONNumber(decisionVal) {
+		rounded, ok := legacyPermissionValue(decisionVal)
+		if !ok || hasLegacyPermissionCollision(rounded, consts) || hasLegacyPermissionCollision(rounded, available) {
+			return fmt.Errorf("numeric permission decision requires an exact JSON answer: %w", domain.ErrBadRequest)
 		}
 	}
 
 	return nil
+}
+
+// Legacy clients can collapse distinct JSON numbers into the same binary64
+// value before sending an answer. This comparison only rejects collisions.
+func hasLegacyPermissionCollision(rounded any, candidates []any) bool {
+	matches := 0
+	for _, candidate := range candidates {
+		value, ok := legacyPermissionValue(candidate)
+		if ok && reflect.DeepEqual(rounded, value) {
+			matches++
+			if matches > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func legacyPermissionValue(value any) (any, bool) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	var rounded any
+	if err := json.Unmarshal(encoded, &rounded); err != nil {
+		return nil, false
+	}
+	return rounded, true
 }
 
 func matchesApprovalDecision(decisionVal any, allowed []any) bool {
@@ -294,28 +270,6 @@ func decodeOptionalJSONObject(raw json.RawMessage) map[string]any {
 	return obj
 }
 
-func decodeJSONObjectWithNumbers(raw json.RawMessage) (map[string]any, bool, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, false, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var val any
-	if err := dec.Decode(&val); err != nil {
-		return nil, true, err
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, true, fmt.Errorf("trailing JSON data")
-	}
-	obj, ok := val.(map[string]any)
-	if !ok || obj == nil {
-		return nil, true, fmt.Errorf("expected JSON object")
-	}
-	return obj, true, nil
-}
-
 func stringSliceField(obj map[string]any, key string) []string {
 	if obj == nil {
 		return nil
@@ -353,15 +307,5 @@ func schemaPropertyEnum(schema map[string]any, prop string) []any {
 }
 
 func matchesAnyJSONValue(val any, allowed []any) bool {
-	return countDeepEqual(val, allowed) > 0
-}
-
-func countDeepEqual(val any, candidates []any) int {
-	matches := 0
-	for _, candidate := range candidates {
-		if reflect.DeepEqual(val, candidate) {
-			matches++
-		}
-	}
-	return matches
+	return domain.CountExactJSONMatches(val, allowed) > 0
 }

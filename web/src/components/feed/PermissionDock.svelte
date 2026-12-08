@@ -315,6 +315,7 @@
     summaryText: string,
     advanceFromId: string,
     coords: ClickCoords,
+    exactAnswerJson?: string,
   ): void {
     setRawJsonError(dialog.requestId, null);
     pendingConfirmation = null;
@@ -326,7 +327,12 @@
       sessionId,
       dialog.requestId,
       answer,
-      { streamId: dialog.streamId, summaryText, isSecret: false },
+      {
+        streamId: dialog.streamId,
+        summaryText,
+        isSecret: false,
+        ...(exactAnswerJson !== undefined ? { exactAnswerJson } : {}),
+      },
     );
   }
 
@@ -349,7 +355,14 @@
     if (!live) return;
 
     if (!option.requiresConfirmation) {
-      dispatchAnswer(live, option.answer, option.label, live.requestId, guard.coords);
+      dispatchAnswer(
+        live,
+        option.answer,
+        option.label,
+        live.requestId,
+        guard.coords,
+        option.exactAnswerJson,
+      );
       return;
     }
 
@@ -425,6 +438,7 @@
       pc.kind === "option" ? pc.option.label : pc.summaryText,
       `${pc.requestId}:confirm:${optKey}`,
       guard.coords,
+      pc.kind === "option" ? pc.option.exactAnswerJson : undefined,
     );
   }
 

@@ -196,8 +196,8 @@ func legacyApprovalSchema(avail []any) json.RawMessage {
 }
 
 func parseApprovalPayload(raw json.RawMessage) (map[string]any, []any, bool) {
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+	payload, present, err := domain.DecodeJSONObjectWithNumbers(raw)
+	if err != nil || !present {
 		return map[string]any{}, []any{}, false
 	}
 	v, exists := payload["availableDecisions"]
@@ -306,13 +306,13 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 	if len(answer) == 0 {
 		return nil, fmt.Errorf("%w: empty dialog answer", domain.ErrBadRequest)
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(answer, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
-	}
 
 	switch dlg.method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		obj, present, err := domain.DecodeJSONObjectWithNumbers(answer)
+		if err != nil || !present {
+			return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
+		}
 		decision, ok := obj["decision"]
 		if !ok {
 			return nil, fmt.Errorf("%w: approval answer requires decision field", domain.ErrBadRequest)
@@ -323,7 +323,14 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"decision": matched}, nil
+	}
 
+	var obj map[string]any
+	if err := json.Unmarshal(answer, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("%w: dialog answer must be a JSON object", domain.ErrBadRequest)
+	}
+
+	switch dlg.method {
 	case "execCommandApproval", "applyPatchApproval":
 		decision, ok := obj["decision"]
 		if !ok {
@@ -457,12 +464,18 @@ func matchApprovalDecision(decision any, available []any) (any, error) {
 		if !isAllowedPolicyDecisionObject(d) {
 			return nil, fmt.Errorf("%w: unsupported policy decision object", domain.ErrBadRequest)
 		}
+		var matched map[string]any
+		matchCount := 0
 		for _, candidate := range available {
 			if cm, ok := candidate.(map[string]any); ok && reflect.DeepEqual(d, cm) {
-				return cm, nil
+				matched = cm
+				matchCount++
 			}
 		}
-		return nil, fmt.Errorf("%w: policy decision is not in availableDecisions", domain.ErrBadRequest)
+		if matchCount != 1 {
+			return nil, fmt.Errorf("%w: policy decision does not uniquely match availableDecisions", domain.ErrBadRequest)
+		}
+		return matched, nil
 
 	default:
 		return nil, fmt.Errorf("%w: approval decision must be a string or policy object", domain.ErrBadRequest)

@@ -422,7 +422,7 @@ func TestValidatePermissionSchemaAnswer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := validateDialogAnswer(tc.dlg, json.RawMessage(tc.answer))
+			err := validateDialogAnswer(tc.dlg, json.RawMessage(tc.answer), false)
 			if tc.wantErr == nil {
 				if err != nil {
 					t.Fatalf("expected nil error, got %v", err)
@@ -431,6 +431,50 @@ func TestValidatePermissionSchemaAnswer(t *testing.T) {
 			}
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestExactPermissionChoiceRejectsLegacyNumericCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		legacy      string
+		other       string
+		payloadOnly bool
+	}{
+		{name: "decimal spellings", legacy: "1", other: "1.0"},
+		{name: "large neighboring integers", legacy: "9007199254740992", other: "9007199254740993"},
+		{name: "payload collision only", legacy: "1", other: "1.0", payloadOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			option := func(number string) domain.PermissionDecisionOption {
+				return domain.PermissionDecisionOption{
+					Const:  map[string]any{"limits": []any{json.Number(number)}},
+					Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindUnknown},
+				}
+			}
+			answer := func(number string) json.RawMessage {
+				return json.RawMessage(`{"decision":{"limits":[` + number + `]}}`)
+			}
+			unique := mustBuildPermissionDialog(t, []domain.PermissionDecisionOption{option(tc.legacy)})
+			if err := validateDialogAnswer(unique, answer(tc.legacy), false); err != nil {
+				t.Fatalf("unique legacy answer: %v", err)
+			}
+			colliding := mustBuildPermissionDialog(t, []domain.PermissionDecisionOption{option(tc.legacy), option(tc.other)})
+			if tc.payloadOnly {
+				colliding.SchemaJSON = unique.SchemaJSON
+			}
+			if err := validateDialogAnswer(colliding, answer(tc.legacy), false); !errors.Is(err, domain.ErrBadRequest) {
+				t.Fatalf("lossy legacy answer = %v, want ErrBadRequest", err)
+			}
+			if err := validateDialogAnswer(colliding, answer(tc.legacy), true); err != nil {
+				t.Fatalf("explicit exact answer: %v", err)
+			}
+			if !tc.payloadOnly {
+				if err := validateDialogAnswer(colliding, answer(tc.other), true); err != nil {
+					t.Fatalf("explicit exact neighboring answer: %v", err)
+				}
 			}
 		})
 	}

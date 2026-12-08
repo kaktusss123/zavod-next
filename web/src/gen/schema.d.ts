@@ -669,6 +669,12 @@ export interface components {
             answerJson?: {
                 [key: string]: unknown;
             };
+            /** @description Optional exact-JSON sidecar emitted for specialized `PermissionSchema` dialogs. Maps a 0-based `properties.decision.anyOf` branch index (decimal string) to the exact canonical JSON of its `const` decision value, only for branches containing a JSON number at any depth that uniquely match both schema `const` and `payloadJson.availableDecisions` (when present) by exact numeric token. */
+            permissionDecisionExactJson?: {
+                [key: string]: string;
+            };
+            /** @description Optional exact canonical JSON string of `answerJson` emitted for specialized `PermissionSchema` dialogs whose recorded answer contains a JSON number, enabling exact history correlation without IEEE-754 precision loss. */
+            answerExactJson?: string;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -844,10 +850,13 @@ export interface components {
              */
             seq: number;
         };
+        /** @description Dialog answer payload. Provide either `answer` (a JSON object) or `answerJson` (a string containing a single JSON object preserving exact numeric tokens); the two fields are mutually exclusive. */
         RespondDialogRequest: {
-            answer: {
+            answer?: {
                 [key: string]: unknown;
             };
+            /** @description Exact JSON object string for answers that must preserve numeric tokens (such as `1.0` vs `1` or integers beyond IEEE-754 safe range). Mutually exclusive with `answer`. */
+            answerJson?: string;
         };
         RespondDialogResponse: {
             commandId: string;

@@ -103,6 +103,9 @@ describe("permissionDialogs invariants", () => {
           "cancel",
         ],
       },
+      permissionDecisionExactJson: {
+        "2": '{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git","status"],"extra":{"a":2,"z":1}}}',
+      },
     });
 
     const spec = inspectPermissionDialog(dialog);
@@ -877,5 +880,87 @@ describe("permissionDialogs invariants", () => {
     expect(isDialogInFlight(answering, orphanOp[makeDialogKey("n1", "sess-1", "perm-old")])).toBe(false);
     expect(hasActivePermissionSurface([p1], () => closedOp)).toBe(false);
     expect(hasActivePermissionSurface([answering], () => null)).toBe(true);
+  });
+
+  it("preserves exact numeric composite tokens via sidecar, invalidates fingerprint on lexeme change, and blocks unverified numeric or Infinity values", () => {
+    const schema = makeVerifiedSchema([
+      { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+      { const: { limit: 1 }, "x-zavod-option": { kind: "unknown" } },
+      { const: { limit: 1 }, "x-zavod-option": { kind: "unknown" } },
+      { const: { id: 9007199254740992 }, "x-zavod-option": { kind: "unknown" } },
+      { const: { id: 9007199254740992 }, "x-zavod-option": { kind: "unknown" } },
+    ]);
+    const payload = {
+      availableDecisions: [
+        "accept",
+        { limit: 1 },
+        { limit: 1 },
+        { id: 9007199254740992 },
+        { id: 9007199254740992 },
+      ],
+    };
+
+    const withSidecar = makeDialog({
+      schemaJson: schema,
+      payloadJson: payload,
+      permissionDecisionExactJson: {
+        "1": '{"limit":1.0}',
+        "2": '{"limit":1}',
+        "3": '{"id":9007199254740993}',
+        "4": '{"id":9007199254740992}',
+      },
+    });
+    const spec = inspectPermissionDialog(withSidecar);
+    expect(spec.mode).toBe("verified_confirm");
+    expect(spec.hasDiscrepancy).toBe(false);
+    expect(spec.options.map((o) => o.exactAnswerJson)).toEqual([
+      undefined,
+      '{"decision":{"limit":1.0}}',
+      '{"decision":{"limit":1}}',
+      '{"decision":{"id":9007199254740993}}',
+      '{"decision":{"id":9007199254740992}}',
+    ]);
+    expect(new Set(spec.options.map((o) => o.label)).size).toBe(5);
+
+    // Changing only the exact numeric lexeme changes proposal fingerprint.
+    const singleFloat = makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+        { const: { limit: 1 }, "x-zavod-option": { kind: "unknown" } },
+      ]),
+      payloadJson: { availableDecisions: ["accept", { limit: 1 }] },
+      permissionDecisionExactJson: { "1": '{"limit":1.0}' },
+    });
+    const singleInt = {
+      ...singleFloat,
+      permissionDecisionExactJson: { "1": '{"limit":1}' },
+    };
+    expect(computeDialogProposalFingerprint(singleFloat)).not.toBe(
+      computeDialogProposalFingerprint(singleInt),
+    );
+
+    // Missing or mismatched sidecar drops the numeric option while keeping neighboring text option.
+    const missingSidecar = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: singleFloat.schemaJson,
+        payloadJson: singleFloat.payloadJson,
+      }),
+    );
+    expect(missingSidecar.mode).toBe("verified_confirm");
+    expect(missingSidecar.hasDiscrepancy).toBe(true);
+    expect(missingSidecar.options.map((o) => o.answer["decision"])).toEqual(["accept"]);
+
+    // Super-representable number (1e400 -> Infinity) is safely blocked and never coerced to null.
+    const overflowSpec = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema([
+          { const: { limit: Number.POSITIVE_INFINITY }, "x-zavod-option": { kind: "unknown" } },
+        ]),
+        payloadJson: { availableDecisions: [{ limit: Number.POSITIVE_INFINITY }] },
+        permissionDecisionExactJson: { "0": '{"limit":1e400}' },
+      }),
+    );
+    expect(overflowSpec.mode).toBe("blocked");
+    expect(overflowSpec.options).toEqual([]);
   });
 });

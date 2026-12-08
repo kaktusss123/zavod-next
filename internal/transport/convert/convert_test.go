@@ -470,3 +470,109 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 		t.Fatalf("expected permissionModeKinds omitted for legacy capabilities, got %s", rawLegacy)
 	}
 }
+
+func TestDialogToAPIExactNumericSidecar(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	schema := json.RawMessage(`{
+		"type":"object",
+		"required":["decision"],
+		"properties":{"decision":{"anyOf":[
+			{"const":"accept","x-zavod-option":{"kind":"allow_once"}},
+			{"const":{"limit":1.0,"z":"ok"},"x-zavod-option":{"kind":"unknown"}},
+			{"const":{"limit":1,"z":"ok"},"x-zavod-option":{"kind":"unknown"}},
+			{"const":{"id":9007199254740993},"x-zavod-option":{"kind":"unknown"}},
+			{"const":{"id":9007199254740992},"x-zavod-option":{"kind":"unknown"}}
+		]}},
+		"x-zavod-permission":{"command":"curl https://example.com"}
+	}`)
+	payload := json.RawMessage(`{
+		"availableDecisions":[
+			"accept",
+			{"z":"ok","limit":1.0},
+			{"z":"ok","limit":1},
+			{"id":9007199254740993},
+			{"id":9007199254740992}
+		]
+	}`)
+	answer := json.RawMessage(`{"decision":{"z":"ok","limit":1.0}}`)
+
+	got := convert.DialogToAPI(domain.Dialog{
+		RequestID:   "req-num-1",
+		SessionID:   "sess-1",
+		StreamID:    "root",
+		Kind:        "confirm",
+		SchemaJSON:  schema,
+		PayloadJSON: payload,
+		State:       domain.DialogStateAnswered,
+		AnswerJSON:  answer,
+		CreatedAt:   now,
+	})
+
+	wantSidecar := map[string]string{
+		"1": `{"limit":1.0,"z":"ok"}`,
+		"2": `{"limit":1,"z":"ok"}`,
+		"3": `{"id":9007199254740993}`,
+		"4": `{"id":9007199254740992}`,
+	}
+	if len(got.PermissionDecisionExactJson) != len(wantSidecar) {
+		t.Fatalf("sidecar = %+v, want %+v", got.PermissionDecisionExactJson, wantSidecar)
+	}
+	for k, want := range wantSidecar {
+		if got.PermissionDecisionExactJson[k] != want {
+			t.Fatalf("sidecar[%s] = %q, want %q", k, got.PermissionDecisionExactJson[k], want)
+		}
+	}
+	if got.AnswerExactJson == nil || *got.AnswerExactJson != `{"decision":{"limit":1.0,"z":"ok"}}` {
+		t.Fatalf("AnswerExactJson = %v, want exact canonical JSON", got.AnswerExactJson)
+	}
+
+	// Mismatch (1.0 vs 1) and duplicate numeric entries are excluded from sidecar.
+	mismatch := convert.DialogToAPI(domain.Dialog{
+		RequestID: "req-num-mismatch",
+		SessionID: "sess-1",
+		StreamID:  "root",
+		Kind:      "confirm",
+		SchemaJSON: json.RawMessage(`{
+			"type":"object",
+			"required":["decision"],
+			"properties":{"decision":{"anyOf":[
+				{"const":"accept","x-zavod-option":{"kind":"allow_once"}},
+				{"const":{"limit":1.0},"x-zavod-option":{"kind":"unknown"}},
+				{"const":{"dup":2.0},"x-zavod-option":{"kind":"unknown"}},
+				{"const":{"dup":2.0},"x-zavod-option":{"kind":"unknown"}}
+			]}},
+			"x-zavod-permission":{"command":"curl https://example.com"}
+		}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":["accept",{"limit":1},{"dup":2.0}]}`),
+		State:       domain.DialogStatePending,
+		CreatedAt:   now,
+	})
+	if len(mismatch.PermissionDecisionExactJson) != 0 {
+		t.Fatalf("expected empty sidecar on mismatch/duplicate, got %+v", mismatch.PermissionDecisionExactJson)
+	}
+
+	// Super-representable number (1e400) does not drop schema/payload or coerce to null.
+	overflow := convert.DialogToAPI(domain.Dialog{
+		RequestID: "req-num-overflow",
+		SessionID: "sess-1",
+		StreamID:  "root",
+		Kind:      "confirm",
+		SchemaJSON: json.RawMessage(`{
+			"type":"object",
+			"required":["decision"],
+			"properties":{"decision":{"anyOf":[
+				{"const":{"limit":1e400},"x-zavod-option":{"kind":"unknown"}}
+			]}},
+			"x-zavod-permission":{"command":"curl https://example.com"}
+		}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":[{"limit":1e400}]}`),
+		State:       domain.DialogStatePending,
+		CreatedAt:   now,
+	})
+	if overflow.PermissionDecisionExactJson["0"] != `{"limit":1e400}` {
+		t.Fatalf("overflow sidecar = %+v, want 1e400", overflow.PermissionDecisionExactJson)
+	}
+	if rawOverflow, err := json.Marshal(overflow); err != nil || !json.Valid(rawOverflow) {
+		t.Fatalf("marshal overflow dialog failed: err=%v raw=%s", err, rawOverflow)
+	}
+}

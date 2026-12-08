@@ -209,6 +209,7 @@ export interface ZavodApi {
     requestId: string,
     idempotencyKey: string,
     answer: Record<string, unknown>,
+    exactAnswerJson?: string,
   ): Promise<Schemas["RespondDialogResponse"]>;
   attachProject(
     nodeId: string,
@@ -546,7 +547,14 @@ export function createZavodApi(
       }
     },
 
-    async respondDialog(nodeId, sessionId, requestId, idempotencyKey, answer) {
+    async respondDialog(
+      nodeId,
+      sessionId,
+      requestId,
+      idempotencyKey,
+      answer,
+      exactAnswerJson,
+    ) {
       try {
         return unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", {
@@ -554,7 +562,10 @@ export function createZavodApi(
               path: { nodeId, id: sessionId, requestId },
               header: { "Idempotency-Key": idempotencyKey },
             },
-            body: { answer },
+            body:
+              exactAnswerJson !== undefined
+                ? { answerJson: exactAnswerJson }
+                : { answer },
           }),
         );
       } catch (err) {

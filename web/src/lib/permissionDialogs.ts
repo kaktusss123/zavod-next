@@ -73,6 +73,7 @@ export interface PermissionActionOption {
   readonly label: string;
   readonly tone: "primary" | "secondary" | "danger" | "ghost";
   readonly answer: Readonly<Record<string, unknown>>;
+  readonly exactAnswerJson?: string;
   readonly meta?: PermissionOptionMetadata;
   readonly disclosure: PermissionOptionDisclosure;
 }
@@ -248,11 +249,15 @@ export function formatOptionMeta(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function compactTextSnippet(text: string): string {
+  return text.length > 64 ? `${text.slice(0, 61)}…` : text;
+}
+
 function compactValueSnippet(value: unknown): string {
   if (typeof value === "string") return value;
   const serialized = canonicalJson(value);
   if (!serialized) return "объект";
-  return serialized.length > 64 ? `${serialized.slice(0, 61)}…` : serialized;
+  return compactTextSnippet(serialized);
 }
 
 function makeVerifiedOption(
@@ -260,14 +265,20 @@ function makeVerifiedOption(
   meta: PermissionOptionMetadata,
   index: number,
   forceConfirmAllow: boolean,
+  exactDecisionJson?: string,
 ): PermissionActionOption {
   const copy = PROVEN_OPTION_COPY[meta.kind];
+  const name = meta.name?.trim();
   const label =
-    meta.kind === "allow_rule"
-      ? meta.name?.trim() || copy.label
-      : meta.kind === "unknown"
-        ? meta.name?.trim() || `Вариант ${compactValueSnippet(decision)}`
-        : copy.label;
+    exactDecisionJson !== undefined
+      ? `${name || copy.label} · ${exactDecisionJson}`
+      : meta.kind === "allow_rule"
+        ? name || copy.label
+        : meta.kind === "unknown"
+          ? name || `Вариант ${compactValueSnippet(decision)}`
+          : copy.label;
+  const exactAnswerJson =
+    exactDecisionJson !== undefined ? `{"decision":${exactDecisionJson}}` : undefined;
   const disclosure =
     meta.kind === "allow_rule" && meta.prefix && meta.prefix.length > 0
       ? {
@@ -293,6 +304,7 @@ function makeVerifiedOption(
     label,
     tone: copy.tone,
     answer: Object.freeze({ decision }),
+    ...(exactAnswerJson !== undefined ? { exactAnswerJson } : {}),
     meta,
     disclosure,
   };
@@ -310,7 +322,9 @@ function disambiguateOptionLabels(
       opt.meta?.optionId ??
       opt.meta?.nativeKind ??
       (opt.meta?.prefix ? JSON.stringify(opt.meta.prefix) : undefined) ??
-      compactValueSnippet(opt.answer["decision"]);
+      (opt.exactAnswerJson !== undefined
+        ? compactTextSnippet(opt.exactAnswerJson)
+        : compactValueSnippet(opt.answer["decision"]));
     let candidate = hint && hint !== opt.label ? `${opt.label} (${hint})` : opt.label;
     const dupIdx = (seen.get(candidate) ?? 0) + 1;
     seen.set(candidate, dupIdx);
@@ -400,10 +414,11 @@ function inspectVerifiedConfirm(
   verifiedSchema: PermissionSchema,
   payload: Record<string, unknown>,
   fingerprint: string,
+  exactSidecar?: unknown,
 ): PermissionDialogSpec {
   const meta = verifiedSchema["x-zavod-permission"];
   const ctx = reconcileActionContext(meta, payload);
-  const reconciled = reconcileVerifiedDecisions(verifiedSchema, payload);
+  const reconciled = reconcileVerifiedDecisions(verifiedSchema, payload, exactSidecar);
   const summary = nonEmptyString(meta.summary);
   const heading = resolveHeading(
     ctx.agentReason,
@@ -432,7 +447,13 @@ function inspectVerifiedConfirm(
       continue;
     }
     rawOptions.push(
-      makeVerifiedOption(match.decision, match.meta, rawOptions.length, forceConfirmAllow),
+      makeVerifiedOption(
+        match.decision,
+        match.meta,
+        rawOptions.length,
+        forceConfirmAllow,
+        match.exactDecisionJson,
+      ),
     );
   }
   const unavailableOptions = mergeUnavailableOptions([
@@ -626,7 +647,12 @@ export function inspectPermissionDialog(dialog: Dialog): PermissionDialogSpec {
   if (dialog.kind === "confirm") {
     const verifiedSchema = parsePermissionSchema(dialog.schemaJson);
     if (verifiedSchema) {
-      return inspectVerifiedConfirm(verifiedSchema, payload, fingerprint);
+      return inspectVerifiedConfirm(
+        verifiedSchema,
+        payload,
+        fingerprint,
+        dialog.permissionDecisionExactJson,
+      );
     }
     if (hasPermissionSchemaExtension(dialog.schemaJson)) {
       return buildSpec("blocked", "Схема разрешения повреждена", {

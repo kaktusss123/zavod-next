@@ -13,7 +13,12 @@ import {
   type PermissionDialogMode,
   type PermissionDialogSpec,
 } from "./permissionDialogs.js";
-import { extractDeniedRejection, isRecord, nonEmptyString } from "./permissionProtocol.js";
+import {
+  containsJsonNumber,
+  extractDeniedRejection,
+  isRecord,
+  nonEmptyString,
+} from "./permissionProtocol.js";
 import type { ToolCallStatus, XRayToolCall } from "./xray.js";
 
 type PermissionDecisionKind =
@@ -122,16 +127,46 @@ function resolveProvenPermissionAddress(
 function findExactMatchingOption(
   answerJson: Record<string, unknown>,
   options: readonly PermissionActionOption[],
+  answerExactJson?: string,
 ): PermissionActionOption | null {
   const answerKey = canonicalJson(answerJson);
   if (answerKey === null) return null;
+
+  if (containsJsonNumber(answerJson)) {
+    if (typeof answerExactJson !== "string" || answerExactJson.trim().length === 0) {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(answerExactJson);
+    } catch {
+      return null;
+    }
+    if (canonicalJson(parsed) !== answerKey) {
+      return null;
+    }
+    let matched: PermissionActionOption | null = null;
+    for (const opt of options) {
+      if (opt.exactAnswerJson === answerExactJson) {
+        if (matched !== null) return null;
+        matched = opt;
+      }
+    }
+    return matched;
+  }
+
+  let matched: PermissionActionOption | null = null;
   for (const opt of options) {
+    if (opt.exactAnswerJson !== undefined || containsJsonNumber(opt.answer)) {
+      continue;
+    }
     const optKey = canonicalJson(opt.answer);
     if (optKey !== null && optKey === answerKey) {
-      return opt;
+      if (matched !== null) return null;
+      matched = opt;
     }
   }
-  return null;
+  return matched;
 }
 
 function isEditableDeniedRejectionAnswer(
@@ -149,6 +184,7 @@ function summarizeDecision(
   mode: PermissionDialogMode,
   answerJson: Record<string, unknown> | undefined,
   options: readonly PermissionActionOption[],
+  answerExactJson?: string,
 ): {
   readonly decision?: PermissionDecisionSummary;
   readonly exactVerifiedMatch: boolean;
@@ -182,7 +218,7 @@ function summarizeDecision(
     };
   }
 
-  const matched = findExactMatchingOption(answerJson, options);
+  const matched = findExactMatchingOption(answerJson, options, answerExactJson);
   if (!matched) {
     return {
       decision: {
@@ -281,6 +317,7 @@ export function buildPermissionHistoryEntry(
     spec.mode,
     dialog.answerJson,
     spec.options,
+    dialog.answerExactJson,
   );
 
   // Confirm protocol/stdin ack level only on answered dialogs with a complete

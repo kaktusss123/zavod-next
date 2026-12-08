@@ -9,6 +9,7 @@ export type PermissionSchema = Schemas["PermissionSchema"];
 export interface VerifiedDecisionMatch {
   readonly decision: unknown;
   readonly meta: PermissionOptionMetadata;
+  readonly exactDecisionJson?: string;
 }
 
 export interface UnavailablePermissionOption {
@@ -128,6 +129,24 @@ function indexUniqueByJson<T>(
   return { entries, hasIssues };
 }
 
+export function containsJsonNumber(
+  value: unknown,
+  seen = new Set<object>(),
+): boolean {
+  if (typeof value === "number") return true;
+  if (typeof value !== "object" || value === null || seen.has(value)) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.some((item) => containsJsonNumber(item, seen));
+    }
+    const rec = value as Record<string, unknown>;
+    return Object.keys(rec).some((key) => containsJsonNumber(rec[key], seen));
+  } finally {
+    seen.delete(value);
+  }
+}
+
 export function isPermissionSecretBlocked(dialog: Dialog): boolean {
   return (
     containsSecretFlag(dialog.payloadJson) ||
@@ -145,6 +164,9 @@ export function computeDialogProposalFingerprint(dialog: Dialog): string | null 
     kind: dialog.kind,
     schemaJson: dialog.schemaJson,
     payloadJson: dialog.payloadJson,
+    ...(dialog.permissionDecisionExactJson !== undefined
+      ? { permissionDecisionExactJson: dialog.permissionDecisionExactJson }
+      : {}),
   });
 }
 
@@ -295,78 +317,95 @@ export function reconcileActionContext(
   };
 }
 
+function verifiedNumericDecisions(
+  branches: PermissionSchema["properties"]["decision"]["anyOf"],
+  exactValues: unknown,
+  available: readonly unknown[] | undefined,
+): VerifiedDecisionMatch[] {
+  if (!isRecord(exactValues)) return [];
+  const availableKeys = available && new Set(available.map((value) => canonicalJson(value)));
+  const numeric: Array<VerifiedDecisionMatch & { exactDecisionJson: string }> = [];
+  const exactCounts = new Map<string, number>();
+
+  branches.forEach((branch, index) => {
+    if (!containsJsonNumber(branch.const)) return;
+    const exact = getOwnRecordValue(exactValues, String(index));
+    const key = canonicalJson(branch.const);
+    if (typeof exact !== "string" || key === null || (availableKeys && !availableKeys.has(key))) return;
+    try {
+      if (canonicalJson(JSON.parse(exact)) !== key) return;
+    } catch {
+      return;
+    }
+
+    // The API includes only exact, unique values verified against both sources.
+    // The parsed value checks projection consistency, never numeric identity.
+    exactCounts.set(exact, (exactCounts.get(exact) ?? 0) + 1);
+    numeric.push({ decision: branch.const, meta: branch["x-zavod-option"], exactDecisionJson: exact });
+  });
+
+  return numeric.filter((match) => exactCounts.get(match.exactDecisionJson) === 1);
+}
+
 export function reconcileVerifiedDecisions(
   schema: PermissionSchema,
   payloadJson: Record<string, unknown>,
+  exactValues?: unknown,
 ): ReconciledDecisions {
   const branches = schema.properties.decision.anyOf;
-  const schemaIdx = indexUniqueByJson(branches, (b) => b.const);
-  const matches: VerifiedDecisionMatch[] = [];
-
+  const rawAvailable = payloadJson["availableDecisions"];
+  let available: unknown[] | undefined;
   if (Object.hasOwn(payloadJson, "availableDecisions")) {
-    const available = payloadJson["availableDecisions"];
-    if (!Array.isArray(available)) {
+    if (!Array.isArray(rawAvailable)) {
       return {
-        matches,
+        matches: [],
         emptyDecisionList: false,
         hasDiscrepancy: true,
         discrepancyNote: "Список допустимых решений повреждён и не совпадает со схемой",
       };
     }
-    if (available.length === 0) {
+    if (rawAvailable.length === 0) {
       return {
-        matches,
+        matches: [],
         emptyDecisionList: true,
-        hasDiscrepancy: branches.length > 0,
-        discrepancyNote:
-          branches.length > 0
-            ? "Сервер передал пустой список решений, варианты схемы не применяются"
-            : null,
+        hasDiscrepancy: true,
+        discrepancyNote: "Сервер передал пустой список решений, варианты схемы не применяются",
       };
     }
-
-    const availIdx = indexUniqueByJson(available, (entry) => entry);
-    let skipped = 0;
-    for (const entry of available) {
-      const key = canonicalJson(entry);
-      const branch =
-        key !== null && availIdx.entries.get(key) !== null ? schemaIdx.entries.get(key) : null;
-      if (!branch) {
-        skipped += 1;
-        continue;
-      }
-      matches.push({ decision: entry, meta: branch["x-zavod-option"] });
-    }
-
-    const hasDiscrepancy = skipped > 0 || matches.length !== branches.length || schemaIdx.hasIssues;
-    return {
-      matches,
-      emptyDecisionList: false,
-      hasDiscrepancy,
-      discrepancyNote:
-        matches.length === 0
-          ? "Ни один вариант не совпал однозначно между схемой и списком сервера, отправка заблокирована"
-          : hasDiscrepancy
-            ? "Часть вариантов пропущена из-за дубликатов или расхождения со схемой, показаны только однозначно совпавшие"
-            : null,
-    };
+    available = rawAvailable;
   }
 
-  for (const branch of branches) {
-    const key = canonicalJson(branch.const);
-    if (key === null || schemaIdx.entries.get(key) === null) continue;
-    matches.push({ decision: branch.const, meta: branch["x-zavod-option"] });
+  const branchesWithoutNumbers = branches.filter((branch) => !containsJsonNumber(branch.const));
+  const schemaIndex = indexUniqueByJson(branchesWithoutNumbers, (branch) => branch.const);
+  const candidates = available
+    ? available.filter((value) => !containsJsonNumber(value))
+    : branchesWithoutNumbers.map((branch) => branch.const);
+  const candidateIndex = indexUniqueByJson(candidates, (value) => value);
+  const matches: VerifiedDecisionMatch[] = [];
+  for (const decision of candidates) {
+    const key = canonicalJson(decision);
+    if (key === null || candidateIndex.entries.get(key) === null) continue;
+    const branch = schemaIndex.entries.get(key);
+    if (branch) matches.push({ decision, meta: branch["x-zavod-option"] });
   }
+  matches.push(...verifiedNumericDecisions(branches, exactValues, available));
+
+  const hasDiscrepancy =
+    schemaIndex.hasIssues ||
+    candidateIndex.hasIssues ||
+    matches.length !== branches.length ||
+    (available !== undefined && matches.length !== available.length);
+  const noMatches = available
+    ? "Ни один вариант не совпал однозначно между схемой и списком сервера, отправка заблокирована"
+    : "В схеме не осталось однозначных вариантов решения, отправка заблокирована";
+  const partial = available
+    ? "Часть вариантов пропущена из-за дубликатов или расхождения со схемой, показаны только однозначно совпавшие"
+    : "Дублирующиеся или неподтверждённые варианты схемы пропущены, показаны только однозначные";
   return {
     matches,
     emptyDecisionList: false,
-    hasDiscrepancy: schemaIdx.hasIssues,
-    discrepancyNote:
-      matches.length === 0
-        ? "В схеме не осталось однозначных вариантов решения, отправка заблокирована"
-        : schemaIdx.hasIssues
-          ? "Дублирующиеся варианты схемы пропущены, показаны только однозначные"
-          : null,
+    hasDiscrepancy,
+    discrepancyNote: matches.length === 0 ? noMatches : hasDiscrepancy ? partial : null,
   };
 }
 

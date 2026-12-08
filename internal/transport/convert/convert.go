@@ -3,6 +3,7 @@ package convert
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -274,17 +275,49 @@ func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 }
 
 func DialogToAPI(d domain.Dialog) api.Dialog {
-	return api.Dialog{
-		RequestId:   d.RequestID,
-		SessionId:   d.SessionID,
-		StreamId:    d.StreamID,
-		Kind:        d.Kind,
-		SchemaJson:  decodeJSONMap(d.SchemaJSON, true),
-		PayloadJson: decodeJSONMap(d.PayloadJSON, true),
-		State:       api.DialogState(d.State),
-		AnswerJson:  decodeJSONMap(d.AnswerJSON, false),
-		CreatedAt:   d.CreatedAt,
-		ResolvedAt:  d.ResolvedAt,
+	wire := api.Dialog{
+		RequestId:  d.RequestID,
+		SessionId:  d.SessionID,
+		StreamId:   d.StreamID,
+		Kind:       d.Kind,
+		State:      api.DialogState(d.State),
+		CreatedAt:  d.CreatedAt,
+		ResolvedAt: d.ResolvedAt,
+	}
+	if strings.EqualFold(strings.TrimSpace(d.Kind), "confirm") {
+		schema, _, _ := domain.DecodeJSONObjectWithNumbers(d.SchemaJSON)
+		wire.SchemaJson = schema
+		if domain.HasPermissionSchemaExtension(schema) {
+			projectExactPermission(d, &wire)
+			return wire
+		}
+	}
+	if wire.SchemaJson == nil {
+		wire.SchemaJson = decodeJSONMap(d.SchemaJSON, true)
+	}
+	wire.PayloadJson = decodeJSONMap(d.PayloadJSON, true)
+	wire.AnswerJson = decodeJSONMap(d.AnswerJSON, false)
+	return wire
+}
+
+func projectExactPermission(d domain.Dialog, wire *api.Dialog) {
+	payload, _, err := domain.DecodeJSONObjectWithNumbers(d.PayloadJSON)
+	wire.PayloadJson = payload
+	if wire.PayloadJson == nil {
+		wire.PayloadJson = map[string]any{}
+	}
+	if err == nil {
+		wire.PermissionDecisionExactJson = domain.ExtractPermissionDecisionExactJSON(wire.SchemaJson, payload)
+	}
+	answer, _, err := domain.DecodeJSONObjectWithNumbers(d.AnswerJSON)
+	if err != nil {
+		return
+	}
+	wire.AnswerJson = answer
+	if domain.ContainsJSONNumber(answer) {
+		if encoded, err := domain.MarshalCanonicalJSON(answer); err == nil {
+			wire.AnswerExactJson = &encoded
+		}
 	}
 }
 

@@ -29,6 +29,7 @@ export interface FrozenDialogAttempt {
   readonly requestId: string;
   readonly streamId: string | null;
   readonly answer: Readonly<Record<string, unknown>>;
+  readonly exactAnswerJson?: string;
   readonly summaryText: string | null;
   readonly isSecret: boolean;
 }

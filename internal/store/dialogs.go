@@ -150,7 +150,7 @@ func (s *Store) BeginDialogAnswer(
 		if existingDlg.State != domain.DialogStatePending {
 			return fmt.Errorf("dialog %q is not pending: %w", req.RequestID, domain.ErrConflict)
 		}
-		if err := validateDialogAnswer(existingDlg, req.AnswerJSON); err != nil {
+		if err := validateDialogAnswer(existingDlg, req.AnswerJSON, req.ExactNumbers); err != nil {
 			return err
 		}
 

@@ -1114,12 +1114,17 @@ type DetachProjectResponse struct {
 
 // Dialog defines model for Dialog.
 type Dialog struct {
-	AnswerJson  map[string]any `json:"answerJson,omitempty"`
-	CreatedAt   time.Time      `json:"createdAt"`
-	Kind        string         `json:"kind"`
-	PayloadJson map[string]any `json:"payloadJson"`
-	RequestId   string         `json:"requestId"`
-	ResolvedAt  *time.Time     `json:"resolvedAt,omitempty"`
+	// AnswerExactJson Optional exact canonical JSON string of `answerJson` emitted for specialized `PermissionSchema` dialogs whose recorded answer contains a JSON number, enabling exact history correlation without IEEE-754 precision loss.
+	AnswerExactJson *string        `json:"answerExactJson,omitempty"`
+	AnswerJson      map[string]any `json:"answerJson,omitempty"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	Kind            string         `json:"kind"`
+	PayloadJson     map[string]any `json:"payloadJson"`
+
+	// PermissionDecisionExactJson Optional exact-JSON sidecar emitted for specialized `PermissionSchema` dialogs. Maps a 0-based `properties.decision.anyOf` branch index (decimal string) to the exact canonical JSON of its `const` decision value, only for branches containing a JSON number at any depth that uniquely match both schema `const` and `payloadJson.availableDecisions` (when present) by exact numeric token.
+	PermissionDecisionExactJson map[string]string `json:"permissionDecisionExactJson,omitempty"`
+	RequestId                   string            `json:"requestId"`
+	ResolvedAt                  *time.Time        `json:"resolvedAt,omitempty"`
 
 	// SchemaJson JSON Schema describing the expected answer payload. For verified `confirm` permission dialogs, drivers may emit the specialized `PermissionSchema` shape (an answer JSON Schema with root `x-zavod-permission` metadata and `properties.decision.anyOf` options carrying exact `const` values and `x-zavod-option` semantics). Non-permission and unknown dialog schemas remain valid arbitrary objects.
 	SchemaJson map[string]any `json:"schemaJson"`
@@ -1458,9 +1463,12 @@ type QueuedMessage struct {
 // QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
 
-// RespondDialogRequest defines model for RespondDialogRequest.
+// RespondDialogRequest Dialog answer payload. Provide either `answer` (a JSON object) or `answerJson` (a string containing a single JSON object preserving exact numeric tokens); the two fields are mutually exclusive.
 type RespondDialogRequest struct {
-	Answer map[string]any `json:"answer"`
+	Answer *json.RawMessage `json:"answer,omitempty"`
+
+	// AnswerJson Exact JSON object string for answers that must preserve numeric tokens (such as `1.0` vs `1` or integers beyond IEEE-754 safe range). Mutually exclusive with `answer`.
+	AnswerJson *string `json:"answerJson,omitempty"`
 }
 
 // RespondDialogResponse defines model for RespondDialogResponse.

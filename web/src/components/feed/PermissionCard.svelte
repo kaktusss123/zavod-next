@@ -115,7 +115,9 @@
     data-testid={`permission-option-${opt.kind}`}
     data-permission-option={opt.key}
     aria-describedby={describedBy}
-    class={touchBtnClass}
+    class={opt.exactAnswerJson === undefined
+      ? touchBtnClass
+      : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}
     disabled={!canWrite}
     onclick={(e) => triggerOption(opt, e)}
   >

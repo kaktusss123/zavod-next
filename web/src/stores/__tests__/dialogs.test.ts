@@ -2045,4 +2045,80 @@ describe("ComposerStore.submitClarification unified delivery", () => {
       resendLocked: false,
     });
   });
+
+  it("preserves exactAnswerJson across volatile retry without writing answer text to storage", async () => {
+    const stored = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        stored.set(k, v);
+      },
+      removeItem: (k: string) => {
+        stored.delete(k);
+      },
+    };
+    let calls = 0;
+    const respondDialog = vi.fn(
+      async (
+        _nodeId: string,
+        _sessionId: string,
+        requestId: string,
+        commandId: string,
+        _answer: Record<string, unknown>,
+        _exactAnswerJson?: string,
+      ): Promise<Schemas["RespondDialogResponse"]> => {
+        calls += 1;
+        if (calls === 1) {
+          throw new ApiError(0, "network_error", "offline");
+        }
+        return {
+          commandId,
+          requestId,
+          replayed: false,
+          state: "answered",
+          deliveryState: "delivered",
+        };
+      },
+    );
+
+    const store = new DialogStore(
+      createMockApi({ respondDialog }),
+      () => "cmd-exact-1",
+      { storage },
+    );
+    const exactJson = '{"decision":{"limit":1.0}}';
+    await store.submitDialogAnswer(
+      "node-1",
+      "sess-1",
+      "req-exact",
+      { decision: { limit: 1 } },
+      { exactAnswerJson: exactJson, summaryText: "Limit 1.0" },
+    );
+
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      1,
+      "node-1",
+      "sess-1",
+      "req-exact",
+      "cmd-exact-1",
+      { decision: { limit: 1 } },
+      exactJson,
+    );
+    // Storage holds only recovery IDs, never the exact answer JSON.
+    for (const val of stored.values()) {
+      expect(val).not.toContain("1.0");
+      expect(val).not.toContain("limit");
+    }
+
+    await store.retryDialogAnswer("node-1", "sess-1", "req-exact");
+    expect(respondDialog).toHaveBeenNthCalledWith(
+      2,
+      "node-1",
+      "sess-1",
+      "req-exact",
+      "cmd-exact-1",
+      { decision: { limit: 1 } },
+      exactJson,
+    );
+  });
 });

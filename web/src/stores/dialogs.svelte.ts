@@ -53,6 +53,7 @@ export interface DialogSubmitOptions {
   readonly streamId?: string;
   readonly summaryText?: string;
   readonly isSecret?: boolean;
+  readonly exactAnswerJson?: string;
 }
 
 function cloneRecord(
@@ -342,6 +343,11 @@ export class DialogStore {
       isSecret || !rawSummary || rawSummary.trim().length === 0
         ? null
         : rawSummary;
+    const exactAnswerJson =
+      typeof options?.exactAnswerJson === "string" &&
+      options.exactAnswerJson.length > 0
+        ? options.exactAnswerJson
+        : undefined;
     const attempt: FrozenDialogAttempt = Object.freeze({
       commandId: this.generateId(),
       nodeId,
@@ -349,6 +355,7 @@ export class DialogStore {
       requestId,
       streamId: options?.streamId ?? null,
       answer: frozenAnswer,
+      ...(exactAnswerJson !== undefined ? { exactAnswerJson } : {}),
       summaryText,
       isSecret,
     });
@@ -596,12 +603,15 @@ export class DialogStore {
     };
 
     try {
+      const exactValue: [string?] =
+        attempt.exactAnswerJson === undefined ? [] : [attempt.exactAnswerJson];
       const res = await this.api.respondDialog(
         attempt.nodeId,
         attempt.sessionId,
         attempt.requestId,
         attempt.commandId,
         cloneRecord(attempt.answer),
+        ...exactValue,
       );
       if (!isStillActiveAttempt()) return res;
       const deliveryAttemptId =

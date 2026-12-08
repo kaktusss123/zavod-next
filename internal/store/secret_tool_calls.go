@@ -155,7 +155,7 @@ func extractPermissionSchemaKey(schemaJSON []byte) (turnID, toolCallID string, o
 		(!bytes.Contains(trimmed, []byte("x-zavod-permission")) && !bytes.Contains(trimmed, []byte(`\u`))) {
 		return "", "", false
 	}
-	obj, present, err := decodeJSONObjectWithNumbers(trimmed)
+	obj, present, err := domain.DecodeJSONObjectWithNumbers(trimmed)
 	if err != nil || !present {
 		return "", "", false
 	}
