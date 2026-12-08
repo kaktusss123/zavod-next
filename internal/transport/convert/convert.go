@@ -326,6 +326,7 @@ func exactNumericJSON(value map[string]any) *string {
 
 func ProjectRefToAPI(p domain.ProjectRef) api.ProjectRef {
 	return api.ProjectRef{
+		BindingId:       strPtr(p.BindingID),
 		Name:            p.Name,
 		CanonicalPath:   p.CanonicalPath,
 		Kind:            api.ProjectKind(p.Kind),

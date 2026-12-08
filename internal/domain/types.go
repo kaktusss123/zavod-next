@@ -394,6 +394,7 @@ type DeliveryAttempt struct {
 }
 
 type ProjectRef struct {
+	BindingID       string `json:",omitempty"`
 	Name            string
 	CanonicalPath   string
 	Kind            ProjectKind

@@ -50,6 +50,9 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	if err := store.PauseRestoredIntakeQueues(ctx); err != nil {
+		return err
+	}
 	pending, err := store.PendingIntakeWork(ctx)
 	if err != nil {
 		return err
@@ -58,6 +61,10 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 		switch p.Operation {
 		case domain.IntakeInput:
 			e.recoverIntakeInput(ctx, store, p)
+		case domain.IntakeUpload:
+			if err := e.recoverIntakeUpload(ctx, store, p); err != nil {
+				return err
+			}
 		case domain.IntakeRestart:
 			if err := e.recoverIntakeRestart(ctx, store, p); err != nil {
 				return err

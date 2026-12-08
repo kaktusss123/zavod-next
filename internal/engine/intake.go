@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/google/uuid"
 
@@ -249,6 +248,19 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			return fmt.Errorf("%w: restart does not accept a body", domain.ErrBadRequest)
 		}
 		return e.restartSession(ctx, r.SessionID, identity)
+	case domain.IntakeAttachProject:
+		var payload struct{ Path string }
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		_, err := e.attachProject(ctx, r.SessionID, payload.Path, identity)
+		return err
+	case domain.IntakeDetachProject:
+		var payload struct{ BindingID string }
+		if err := decodeIntakeObject(r.Body, &payload); err != nil {
+			return err
+		}
+		return e.detachProject(ctx, r.SessionID, payload.BindingID, identity)
 	default:
 		return domain.ErrUnsupportedCapability
 	}
@@ -265,8 +277,4 @@ func decodeIntakeObject(raw []byte, dest any) error {
 		return fmt.Errorf("%w: invalid command fields", domain.ErrBadRequest)
 	}
 	return nil
-}
-
-func (e *Engine) AcceptCommandUpload(context.Context, domain.IntakeUploadRequest, io.Reader) (domain.IntakeReceipt, error) {
-	return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
 }

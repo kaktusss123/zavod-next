@@ -777,6 +777,8 @@ export interface components {
             "x-zavod-permission": components["schemas"]["PermissionMetadata"];
         };
         ProjectRef: {
+            /** @description Immutable ID of this particular session-project binding. */
+            bindingId?: string;
             name: string;
             canonicalPath: string;
             kind: components["schemas"]["ProjectKind"];

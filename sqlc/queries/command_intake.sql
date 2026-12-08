@@ -39,7 +39,7 @@ WHERE command_id = ? AND write_possible = 0 AND target_deleted = 0 AND state = '
 -- name: ListPendingCommandWork :many
 SELECT * FROM command_intake
 WHERE state = 'accepted' AND target_deleted = 0
-  AND (operation = 'restart_session' OR (
+  AND (operation IN ('restart_session', 'upload_attachment') OR (
     operation = 'submit_input' AND EXISTS (
         SELECT 1 FROM delivery_attempts a WHERE a.attempt_id = command_intake.attempt_id AND a.state = 'dispatching'
     )
@@ -49,8 +49,18 @@ ORDER BY created_at, command_id;
 -- name: ListRunnableIntakeQueues :many
 SELECT DISTINCT q.session_id FROM queued_messages AS q
 JOIN sessions AS s ON s.id = q.session_id
-JOIN command_intake AS c ON q.intake_command_id = c.command_id
+JOIN command_intake AS c
+  ON q.intake_command_id = c.command_id AND c.session_id = q.session_id AND c.result_id = q.id
+JOIN node_meta AS n ON n.node_id = c.node_id AND n.node_epoch = c.node_epoch
 WHERE q.state = 'queued' AND s.queue_paused = 0 AND s.deleted_at IS NULL AND c.operation = 'submit_input';
+
+-- name: ListRestoredIntakeQueues :many
+SELECT DISTINCT q.session_id FROM queued_messages AS q
+JOIN sessions AS s ON s.id = q.session_id
+JOIN command_intake AS c
+  ON q.intake_command_id = c.command_id AND c.session_id = q.session_id AND c.result_id = q.id
+JOIN node_meta AS n ON n.node_id <> c.node_id OR n.node_epoch <> c.node_epoch
+WHERE q.state IN ('queued', 'paused') AND s.queue_paused = 0 AND s.deleted_at IS NULL AND c.operation = 'submit_input';
 
 -- name: CompleteStandaloneIntake :execrows
 UPDATE command_intake SET state = sqlc.arg(next_state), reason = sqlc.arg(reason)

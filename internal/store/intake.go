@@ -161,7 +161,7 @@ func (s *Store) PendingIntakeWork(ctx context.Context) ([]domain.PendingIntake, 
 			}
 			pending = append(pending, domain.PendingIntake{
 				Address:   domain.IntakeAddress{NodeID: row.NodeID, NodeEpoch: row.NodeEpoch, CommandID: row.CommandID},
-				Operation: domain.IntakeOperation(row.Operation), SessionID: row.SessionID, AttemptID: row.AttemptID,
+				Operation: domain.IntakeOperation(row.Operation), SessionID: row.SessionID, AttemptID: row.AttemptID, ResultID: row.ResultID,
 				WritePossible: row.WritePossible != 0, TargetCurrent: err == nil && row.Fence == fence,
 			})
 		}
@@ -184,6 +184,23 @@ func (s *Store) GetAcceptedInput(ctx context.Context, sessionID, attemptID strin
 	return domain.AcceptedInput{TurnID: row.TurnID, Text: data.Text, Attachments: data.Attachments}, nil
 }
 
+// Pause the entire FIFO after a restore changes owner generation. Keeping
+// all entries together preserves order when the user explicitly resumes.
+func (s *Store) PauseRestoredIntakeQueues(ctx context.Context) error {
+	return s.withWriterTx(ctx, func(q *db.Queries) error {
+		sessions, err := q.ListRestoredIntakeQueues(ctx)
+		if err != nil {
+			return err
+		}
+		for _, sessionID := range sessions {
+			if _, err := s.setQueuePausedTx(ctx, q, sessionID, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) ListRunnableIntakeQueues(ctx context.Context) ([]string, error) {
 	return db.New(s.readers).ListRunnableIntakeQueues(ctx)
 }
@@ -194,5 +211,14 @@ func (s *Store) CompleteStandaloneIntake(ctx context.Context, address domain.Int
 			CommandKey: address.CommandID, NextState: string(state), Reason: reason,
 		})
 		return mapSQLiteErr(err, "complete external command outcome")
+	})
+}
+
+func (s *Store) BeginIntakeUpload(ctx context.Context, identity domain.IntakeIdentity, sessionID, attachmentID string) error {
+	return s.withIntakeTx(ctx, &identity, domain.IntakeUpload, func(q *db.Queries) error {
+		_, err := q.GetSessionByID(ctx, sessionID)
+		return mapSQLiteErr(err, "validate attachment session")
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, ResultID: attachmentID, State: domain.IntakeAccepted}
 	})
 }

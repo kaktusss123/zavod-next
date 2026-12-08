@@ -1746,6 +1746,9 @@ components:
       type: object
       required: [name, canonicalPath, kind, addedAt]
       properties:
+        bindingId:
+          type: string
+          description: Immutable ID of this particular session-project binding.
         name:
           type: string
         canonicalPath:

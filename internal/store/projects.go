@@ -14,12 +14,16 @@ func (s *Store) AttachProject(
 	p domain.ProjectRef,
 	preparingLaunch bool,
 ) (domain.ProjectRef, domain.StreamEvent, error) {
+	return s.AttachProjectCommand(ctx, sessionID, p, preparingLaunch, nil)
+}
+
+func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p domain.ProjectRef, preparingLaunch bool, intake *domain.IntakeIdentity) (domain.ProjectRef, domain.StreamEvent, error) {
 	var (
 		attached domain.ProjectRef
 		ev       domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeAttachProject, func(q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "attach project session lookup")
 		}
@@ -58,6 +62,11 @@ func (s *Store) AttachProject(
 			return mapSQLiteErr(err, "insert session project")
 		}
 
+		p.BindingID, err = q.GetProjectBindingID(ctx, db.GetProjectBindingIDParams{SessionID: sessionID, Name: p.Name})
+		if err != nil {
+			return mapSQLiteErr(err, "read project binding id")
+		}
+
 		hasLease, err := q.HasRuntimeLease(ctx, sessionID)
 		if err != nil {
 			return fmt.Errorf("check runtime lease on attach: %w", err)
@@ -94,18 +103,32 @@ func (s *Store) AttachProject(
 			SandboxRestartRequired: &restartReq,
 		}, now)
 		return err
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, ResultID: attached.BindingID, Seq: ev.Seq}
 	})
 	return attached, ev, err
 }
 
 func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string, preparingLaunch bool) (domain.StreamEvent, error) {
+	return s.DetachProjectCommand(ctx, sessionID, projectName, preparingLaunch, nil)
+}
+
+func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier string, preparingLaunch bool, intake *domain.IntakeIdentity) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withIntakeTx(ctx, intake, domain.IntakeDetachProject, func(q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "detach project session lookup")
 		}
 
+		projectName := identifier
+		if intake != nil {
+			name, err := q.GetProjectNameByBinding(ctx, db.GetProjectNameByBindingParams{SessionID: sessionID, BindingID: identifier})
+			if err != nil {
+				return mapSQLiteErr(err, "resolve project binding")
+			}
+			projectName = name
+		}
 		affected, err := q.DeleteSessionProject(ctx, db.DeleteSessionProjectParams{
 			SessionID: sessionID,
 			Name:      projectName,
@@ -152,6 +175,8 @@ func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string
 			SandboxRestartRequired: &restartReq,
 		}, now)
 		return err
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: sessionID, ResultID: identifier, Seq: ev.Seq}
 	})
 	return ev, err
 }
@@ -194,6 +219,7 @@ func projectFromRow(r db.ListSessionProjectsRow) (domain.ProjectRef, error) {
 		return domain.ProjectRef{}, fmt.Errorf("parse project added_at: %w", err)
 	}
 	return domain.ProjectRef{
+		BindingID:       r.BindingID,
 		Name:            r.Name,
 		CanonicalPath:   r.CanonicalPath,
 		Kind:            domain.ProjectKind(r.Kind),

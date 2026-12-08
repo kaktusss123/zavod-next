@@ -171,6 +171,7 @@ type SessionProject struct {
 	Kind            string
 	AgentKitTaskRef string
 	AddedAt         string
+	BindingID       string
 }
 
 type SessionResultProjection struct {

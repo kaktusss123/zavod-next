@@ -1,0 +1,226 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type preparedUpload struct {
+	Attachment domain.AttachmentRef
+	Digest     [sha256.Size]byte
+}
+
+const (
+	preparedBlobName   = "private.blob"
+	preparedPublicName = "public.file"
+	preparedMetaName   = "attachment.json"
+	preparedProofName  = "prepared.json"
+)
+
+func (i *Inspector) PrepareIntakeUpload(ctx context.Context, sessionDir string, req domain.IntakeUploadRequest, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateCanonicalAttachmentID(req.AttachmentID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.Filename) == "" {
+		return domain.ErrBadRequest
+	}
+	if int64(len(data)) > i.maxUploadBytes {
+		return domain.ErrPayloadTooLarge
+	}
+	sessionID, dataDir, _, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	head := data[:min(512, len(data))]
+	mimeType := resolveUploadMimeType(req.MIMEType, head)
+	if strings.HasPrefix(mimeType, "image/") && len(data) > domain.MaxInlineImageBytes {
+		return domain.ErrPayloadTooLarge
+	}
+	name := sanitizeUploadFilename(req.Filename)
+	att := domain.AttachmentRef{
+		ID: req.AttachmentID, Name: name, RelativePath: path.Join(uploadsSubdir, req.AttachmentID+"-"+name),
+		MimeType: mimeType, SizeBytes: int64(len(data)), CreatedAt: i.clock(),
+	}
+	registry, err := ensureUploadRegistryRoot(dataDir, sessionID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	stageName := intakeUploadStage(req.Address.CommandID)
+	if err := ensureContainedDir(registry, stageName, 0o700); err != nil {
+		return err
+	}
+	stage, err := registry.OpenRoot(stageName)
+	if err != nil {
+		return mapRootError(err)
+	}
+	defer func() { _ = stage.Close() }()
+
+	if err := writeFileAtomic(stage, preparedBlobName, data, 0o400); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(stage, preparedPublicName, data, 0o600); err != nil {
+		return err
+	}
+	meta, err := json.Marshal(att)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(stage, preparedMetaName, meta, 0o600); err != nil {
+		return err
+	}
+	proof, err := json.Marshal(preparedUpload{Attachment: att, Digest: sha256.Sum256(data)})
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(stage, preparedProofName, proof, 0o600); err != nil {
+		return err
+	}
+	return syncIntakeDirectories(registry, stageName, ".")
+}
+
+func (i *Inspector) ApplyIntakeUpload(ctx context.Context, sessionDir, commandID, attachmentID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sessionID, dataDir, _, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	root, err := openVerifiedRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	registry := filepath.Join(uploadRegistrySubdir, sessionID)
+	stage := filepath.Join(registry, intakeUploadStage(commandID))
+	proof, err := root.ReadFile(filepath.Join(stage, preparedProofName))
+	if err != nil {
+		return mapRootError(err)
+	}
+	var prepared preparedUpload
+	if err := json.Unmarshal(proof, &prepared); err != nil {
+		return err
+	}
+	att := prepared.Attachment
+	if att.ID != attachmentID || att.RelativePath != path.Join(uploadsSubdir, attachmentID+"-"+sanitizeUploadFilename(att.Name)) {
+		return fmt.Errorf("%w: prepared attachment address changed", domain.ErrConflict)
+	}
+	session := filepath.Join(sessionsSubdir, sessionID)
+	meta, err := json.Marshal(att)
+	if err != nil {
+		return err
+	}
+	preparedMeta, err := root.ReadFile(filepath.Join(stage, preparedMetaName))
+	if err != nil {
+		return mapRootError(err)
+	}
+	if !bytes.Equal(meta, preparedMeta) {
+		return fmt.Errorf("%w: prepared upload metadata changed", domain.ErrConflict)
+	}
+	files := []struct{ source, destination string }{
+		{preparedBlobName, filepath.Join(registry, attachmentID+".blob")},
+		{preparedPublicName, filepath.Join(session, filepath.FromSlash(att.RelativePath))},
+	}
+	for _, pair := range files {
+		source := filepath.Join(stage, pair.source)
+		if err := verifyPreparedBytes(ctx, root, source, prepared.Digest, att.SizeBytes); err != nil {
+			return err
+		}
+		if err := linkPreparedUpload(root, source, pair.destination); err != nil {
+			return err
+		}
+	}
+	if err := syncIntakeDirectories(root, filepath.Join(session, uploadsSubdir), registry); err != nil {
+		return err
+	}
+	if err := linkPreparedUpload(root, filepath.Join(stage, preparedMetaName), filepath.Join(registry, attachmentID+".meta.json")); err != nil {
+		return err
+	}
+	return syncIntakeDirectories(root, registry)
+}
+
+func (i *Inspector) DiscardIntakeUpload(sessionDir, commandID string) error {
+	sessionID, dataDir, _, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	registry, err := openUploadRegistryRootReadOnly(dataDir, sessionID, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	return registry.RemoveAll(intakeUploadStage(commandID))
+}
+
+func intakeUploadStage(commandID string) string {
+	return "command-" + commandID
+}
+
+func syncIntakeDirectories(root *os.Root, dirs ...string) error {
+	for _, dir := range dirs {
+		f, err := root.Open(dir)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyPreparedBytes(ctx context.Context, root *os.Root, name string, digest [sha256.Size]byte, expectedSize int64) error {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != expectedSize {
+		return fmt.Errorf("%w: prepared attachment changed", domain.ErrConflict)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	hash := sha256.New()
+	n, _, err := copyBoundedWithContext(ctx, hash, f, expectedSize)
+	if err != nil {
+		return err
+	}
+	if n != expectedSize || !bytes.Equal(hash.Sum(nil), digest[:]) {
+		return fmt.Errorf("%w: prepared attachment changed", domain.ErrConflict)
+	}
+	return nil
+}
+
+func linkPreparedUpload(root *os.Root, source, destination string) error {
+	if err := root.Link(source, destination); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return mapRootError(err)
+		}
+		from, srcErr := root.Lstat(source)
+		to, dstErr := root.Lstat(destination)
+		if srcErr != nil || dstErr != nil {
+			return errors.Join(srcErr, dstErr)
+		}
+		if !to.Mode().IsRegular() || !os.SameFile(from, to) {
+			return fmt.Errorf("%w: attachment id already occupied", domain.ErrConflict)
+		}
+	}
+	return nil
+}

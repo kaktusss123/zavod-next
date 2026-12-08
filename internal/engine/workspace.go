@@ -14,6 +14,10 @@ import (
 )
 
 func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (domain.ProjectRef, error) {
+	return e.attachProject(ctx, sessionID, rawPath, nil)
+}
+
+func (e *Engine) attachProject(ctx context.Context, sessionID, rawPath string, intake *domain.IntakeIdentity) (domain.ProjectRef, error) {
 	if sessionID == "" || rawPath == "" {
 		return domain.ProjectRef{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
 	}
@@ -30,7 +34,14 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 	}
 
 	e.commitPublishMu.Lock()
-	attached, ev, err := e.store.AttachProject(ctx, sessionID, ref, e.hasReservedLaunch(sessionID))
+	preparing := e.hasReservedLaunch(sessionID)
+	var attached domain.ProjectRef
+	var ev domain.StreamEvent
+	if intake == nil {
+		attached, ev, err = e.store.AttachProject(ctx, sessionID, ref, preparing)
+	} else {
+		attached, ev, err = e.store.(domain.IntakeStore).AttachProjectCommand(ctx, sessionID, ref, preparing, intake)
+	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.ProjectRef{}, err
@@ -45,6 +56,10 @@ func (e *Engine) AttachProject(ctx context.Context, sessionID, rawPath string) (
 }
 
 func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName string) error {
+	return e.detachProject(ctx, sessionID, projectName, nil)
+}
+
+func (e *Engine) detachProject(ctx context.Context, sessionID, projectName string, intake *domain.IntakeIdentity) error {
 	if sessionID == "" || projectName == "" {
 		return fmt.Errorf("%w: sessionId and projectName are required", domain.ErrBadRequest)
 	}
@@ -54,7 +69,14 @@ func (e *Engine) DetachProject(ctx context.Context, sessionID, projectName strin
 	}
 
 	e.commitPublishMu.Lock()
-	ev, err := e.store.DetachProject(ctx, sessionID, projectName, e.hasReservedLaunch(sessionID))
+	preparing := e.hasReservedLaunch(sessionID)
+	var ev domain.StreamEvent
+	var err error
+	if intake == nil {
+		ev, err = e.store.DetachProject(ctx, sessionID, projectName, preparing)
+	} else {
+		ev, err = e.store.(domain.IntakeStore).DetachProjectCommand(ctx, sessionID, projectName, preparing, intake)
+	}
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return err

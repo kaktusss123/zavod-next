@@ -112,6 +112,40 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			if replay := readIntakeResponse(t, stopAddress, stop); !replay.Replayed || *replay.Seq != *stopped.Seq {
 				t.Fatalf("stop replay: %+v", replay)
 			}
+			projectBody := map[string]any{"operation": "attach_project", "sessionId": sessionID, "body": map[string]any{"path": t.TempDir()}}
+			project := readIntakeResponse(t, root+meta.NodeEpoch+"/"+uuid.NewString(), projectBody)
+			if project.ResultId == nil {
+				t.Fatalf("missing project binding: %+v", project)
+			}
+			detachAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			detach := map[string]any{"operation": "detach_project", "sessionId": sessionID, "body": map[string]any{"bindingId": *project.ResultId}}
+			readIntakeResponse(t, detachAddress, detach)
+			attachedAgain := readIntakeResponse(t, root+meta.NodeEpoch+"/"+uuid.NewString(), projectBody)
+			if replay := readIntakeResponse(t, detachAddress, detach); !replay.Replayed || *attachedAgain.ResultId == *project.ResultId {
+				t.Fatalf("detachment failed to retain its original binding: old=%+v new=%+v replay=%+v", project, attachedAgain, replay)
+			}
+			projects, err := node.store.ListProjects(ctx, sessionID)
+			if err != nil || len(projects) != 1 || projects[0].BindingID != *attachedAgain.ResultId {
+				t.Fatalf("the new binding was lost: %+v, %v", projects, err)
+			}
+			fileID := uuid.NewString()
+			fileAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			put := fileAddress + "/uploads/" + sessionID + "/" + fileID
+			if status, raw := doMultipartRequest(t, http.MethodPut, put, "notes.txt", []byte("upload content")); status != http.StatusOK {
+				t.Fatalf("upload failed: %d %s", status, raw)
+			}
+			deadline = time.Now().Add(time.Second)
+			file := readIntakeResponse(t, fileAddress, nil)
+			for file.State == "accepted" && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+				file = readIntakeResponse(t, fileAddress, nil)
+			}
+			if file.State != "applied" || file.ResultId == nil || *file.ResultId != fileID {
+				t.Fatalf("upload outcome: %+v", file)
+			}
+			if status, raw := doMultipartRequest(t, http.MethodPut, put, "notes.txt", []byte("modified content")); status != http.StatusConflict {
+				t.Fatalf("changed upload reused its command key: %d %s", status, raw)
+			}
 			deleteAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
 			if success := readIntakeResponse(t, deleteAddress, map[string]any{"operation": "delete_session", "sessionId": sessionID}); success.TargetDeleted == nil || !*success.TargetDeleted {
 				t.Fatalf("deletion receipt: %+v", success)

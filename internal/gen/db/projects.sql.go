@@ -27,6 +27,38 @@ func (q *Queries) DeleteSessionProject(ctx context.Context, arg DeleteSessionPro
 	return result.RowsAffected()
 }
 
+const getProjectBindingID = `-- name: GetProjectBindingID :one
+SELECT binding_id FROM session_projects WHERE session_id = ? AND name = ?
+`
+
+type GetProjectBindingIDParams struct {
+	SessionID string
+	Name      string
+}
+
+func (q *Queries) GetProjectBindingID(ctx context.Context, arg GetProjectBindingIDParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getProjectBindingID, arg.SessionID, arg.Name)
+	var binding_id string
+	err := row.Scan(&binding_id)
+	return binding_id, err
+}
+
+const getProjectNameByBinding = `-- name: GetProjectNameByBinding :one
+SELECT name FROM session_projects WHERE session_id = ? AND binding_id = ?
+`
+
+type GetProjectNameByBindingParams struct {
+	SessionID string
+	BindingID string
+}
+
+func (q *Queries) GetProjectNameByBinding(ctx context.Context, arg GetProjectNameByBindingParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getProjectNameByBinding, arg.SessionID, arg.BindingID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const insertSessionProject = `-- name: InsertSessionProject :exec
 INSERT INTO session_projects (
     session_id, name, canonical_path, kind, agent_kit_task_ref, added_at
@@ -89,7 +121,7 @@ func (q *Queries) ListProjectPaths(ctx context.Context) ([]string, error) {
 }
 
 const listSessionProjects = `-- name: ListSessionProjects :many
-SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
+SELECT name, canonical_path, kind, agent_kit_task_ref, added_at, binding_id
 FROM session_projects
 WHERE session_id = ?
 ORDER BY added_at ASC, name ASC
@@ -101,6 +133,7 @@ type ListSessionProjectsRow struct {
 	Kind            string
 	AgentKitTaskRef string
 	AddedAt         string
+	BindingID       string
 }
 
 func (q *Queries) ListSessionProjects(ctx context.Context, sessionID string) ([]ListSessionProjectsRow, error) {
@@ -118,6 +151,7 @@ func (q *Queries) ListSessionProjects(ctx context.Context, sessionID string) ([]
 			&i.Kind,
 			&i.AgentKitTaskRef,
 			&i.AddedAt,
+			&i.BindingID,
 		); err != nil {
 			return nil, err
 		}

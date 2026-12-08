@@ -1763,11 +1763,14 @@ type ProjectMutationResponse struct {
 
 // ProjectRef defines model for ProjectRef.
 type ProjectRef struct {
-	AddedAt         time.Time   `json:"addedAt"`
-	AgentKitTaskRef *string     `json:"agentKitTaskRef,omitempty"`
-	CanonicalPath   string      `json:"canonicalPath"`
-	Kind            ProjectKind `json:"kind"`
-	Name            string      `json:"name"`
+	AddedAt         time.Time `json:"addedAt"`
+	AgentKitTaskRef *string   `json:"agentKitTaskRef,omitempty"`
+
+	// BindingId Immutable ID of this particular session-project binding.
+	BindingId     *string     `json:"bindingId,omitempty"`
+	CanonicalPath string      `json:"canonicalPath"`
+	Kind          ProjectKind `json:"kind"`
+	Name          string      `json:"name"`
 }
 
 // QueueAction defines model for QueueAction.
