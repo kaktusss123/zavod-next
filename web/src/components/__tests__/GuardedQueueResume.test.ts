@@ -343,10 +343,11 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
     await flushAll();
     expect(resumeQueueGuarded).toHaveBeenCalledTimes(3);
 
-    // Repeat press after cancel succeeds with seq=8
+    // A separate control can increase Chromium's tap count. A fresh
+    // pointer gesture still uses the current cursor after cancellation.
     dispatchPointer(btn, "pointerdown", { pointerType: "touch", pointerId: 4 });
     dispatchPointer(btn, "pointerup", { pointerType: "touch", pointerId: 4 });
-    dispatchPointerClick(btn, { detail: 1, pointerType: "touch" });
+    dispatchPointerClick(btn, { detail: 3, pointerType: "touch" });
     await flushAll();
     expect(resumeQueueGuarded).toHaveBeenCalledTimes(4);
     expect(resumeQueueGuarded).toHaveBeenLastCalledWith("node-local", "sess-race", {

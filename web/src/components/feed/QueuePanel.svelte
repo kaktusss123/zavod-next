@@ -140,10 +140,6 @@
   function handleResumeClick(event: MouseEvent): void {
     const snap = capturedGesture;
     capturedGesture = null;
-    if (event.detail > 1) {
-      event.preventDefault();
-      return;
-    }
     if (!canResume || !resumeCursor) return;
     if (snap) {
       if (

@@ -308,7 +308,11 @@
       keyGesture = null;
       return;
     }
-    if (event.detail > 1) {
+    // Chromium can carry a touch click count across different controls.
+    // Use this control's recent execution and captured gesture to detect a repeat.
+    const recentExecution = lastExecution &&
+      Date.now() - lastExecution.at < ACTION_CHANGE_GUARD_MS ? lastExecution : null;
+    if (event.detail > 1 && (!pointerGesture || recentExecution)) {
       clearPointerGesture();
       keyGesture = null;
       event.preventDefault();
@@ -338,11 +342,7 @@
         return;
       }
     }
-    if (
-      lastExecution &&
-      !matchesCurrent(lastExecution) &&
-      Date.now() - lastExecution.at < ACTION_CHANGE_GUARD_MS
-    ) {
+    if (recentExecution && !matchesCurrent(recentExecution)) {
       event.preventDefault();
       return;
     }

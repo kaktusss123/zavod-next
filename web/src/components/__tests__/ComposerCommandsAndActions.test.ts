@@ -530,11 +530,15 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(stopSession).not.toHaveBeenCalled();
       primaryBtn().dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
 
-      // Double-click (detail: 2) and rapid second tap across Queue -> Stop never trigger Stop
+      // An earlier tap on another control can increment detail. This
+      // independent gesture sends the edited draft without enabling Stop
+      // on the subsequent duplicate or rapid tap.
       textarea.value = "Second queued";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "touch", pointerId: 10, button: 0 });
+      dispatchPointer(primaryBtn(), "pointerup", { pointerType: "touch", pointerId: 10, button: 0 });
+      primaryBtn().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 3 }));
       await flushAll();
       expect(submitInput).toHaveBeenCalledTimes(2);
       expect(primaryBtn().dataset.action).toBe("stop");
