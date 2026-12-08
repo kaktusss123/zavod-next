@@ -187,4 +187,54 @@ describe("First-send API client via CommandIntake", () => {
       isUncertain: false,
     } satisfies Partial<ApiError>);
   });
+
+  it("rejects mismatched attachmentId, malformed JSON, and disconnects on PUT upload without automatic retry", async () => {
+    const appliedReceipt = (commandId: string) =>
+      Response.json({
+        nodeId: "work-mac",
+        nodeEpoch: "epoch-1",
+        commandId,
+        operation: "upload_attachment",
+        sessionId: "sess-1",
+        resultId: commandId,
+        state: "applied",
+        replayed: false,
+      });
+
+    const clientFetch = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(makeAttachment("foreign-id")));
+
+    const intakeFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(appliedReceipt("up-mismatch"))
+      .mockResolvedValueOnce(new Response("{not-valid-json", { status: 200 }))
+      .mockRejectedValueOnce(new TypeError("connection reset"));
+
+    const intake = new CommandIntake((id) => (id === "work-mac" ? workMacNode : undefined));
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: clientFetch }),
+      "https://hub.example",
+      intakeFetch,
+      intake,
+    );
+
+    const file = new File(["hello"], "notes.txt", { type: "text/plain" });
+
+    await expect(
+      api.putSessionUpload("work-mac", "sess-1", "up-mismatch", file),
+    ).rejects.toMatchObject({ code: "invalid_response", isUncertain: true });
+    expect(intakeFetch).toHaveBeenCalledTimes(1);
+    expect(clientFetch).toHaveBeenCalledTimes(1);
+
+    await expect(
+      api.putSessionUpload("work-mac", "sess-1", "up-bad-json", file),
+    ).rejects.toMatchObject({ status: 200, code: "invalid_response", isUncertain: true });
+    expect(intakeFetch).toHaveBeenCalledTimes(2);
+
+    await expect(
+      api.putSessionUpload("work-mac", "sess-1", "up-disconnect", file),
+    ).rejects.toMatchObject({ code: "network_error", isUncertain: true });
+    expect(intakeFetch).toHaveBeenCalledTimes(3);
+  });
 });

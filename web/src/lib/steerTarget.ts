@@ -8,7 +8,16 @@ import {
   indexStreamDeliveries,
   isDeliveryConfirmedForTurnStart,
   normalizeScopedEvents,
+  type PreparedStreamHistory,
 } from "./deliveryProjection.js";
+
+export interface RootStreamProjection {
+  readonly rootStreamId: string | null;
+  readonly scopedEvents: readonly StreamEvent[];
+  readonly prepared: PreparedStreamHistory | null;
+  readonly activeRootTurnId: string | null;
+  readonly confirmedStop: boolean;
+}
 
 export type SteerUnavailableReasonCode =
   | "not_busy"
@@ -68,49 +77,106 @@ export function findCanonicalRootStreamId(
 }
 
 /**
- * Resolves the canonical active root turnId from authoritative root-stream events.
- *
- * Rules:
- * - Only active root-turn session states (`running`, `waiting_input`) without a
- *   pending restart can have an active root turn.
- * - Only authoritative root `turn(started)` events or confirmed regular root user
- *   messages (including queue dispatches, and plain initial user messages for
- *   harnesses that do not emit a separate `turn(started)`) can open a turn.
- * - Terminal root `turn` events (`completed`, `failed`, `interrupted`, `uncertain`)
- *   close that turn permanently.
- * - Steer messages, child/subagent events, assistant text, thinking, tool calls,
- *   dialogs, late delivery receipts, and write-only (`written`) evidence never
- *   open, reopen, or fabricate an active turn.
+ * Projects the current root stream snapshot in a single normalization and
+ * delivery-indexing pass (no stateful cache). Computes both the active root
+ * turnId and confirmed-stop status while preserving strict canonical-root
+ * checks, delivery ambiguity checks, and registration ordering.
  */
-export function resolveActiveRootTurnId(
+export function projectRootStreamState(
   session: Pick<Session, "id" | "status"> | null,
   streams: readonly Stream[],
   events: readonly StreamEvent[],
   restarting = false,
-): string | null {
-  if (!session || restarting) return null;
-  if (session.status !== "running" && session.status !== "waiting_input") {
-    return null;
+): RootStreamProjection {
+  if (!session) {
+    return {
+      rootStreamId: null,
+      scopedEvents: [],
+      prepared: null,
+      activeRootTurnId: null,
+      confirmedStop: false,
+    };
   }
 
   const rootStreamId = findCanonicalRootStreamId(streams);
-  if (!rootStreamId) return null;
+  const scopedEvents = normalizeScopedEvents(events, session.id);
+  const deliveries = rootStreamId
+    ? indexStreamDeliveries(scopedEvents, rootStreamId)
+    : null;
+  const prepared: PreparedStreamHistory | null =
+    rootStreamId && deliveries
+      ? {
+          sessionId: session.id,
+          streamId: rootStreamId,
+          scopedEvents,
+          deliveries,
+        }
+      : null;
 
-  const scoped = normalizeScopedEvents(events, session.id);
-  const deliveries = indexStreamDeliveries(scoped, rootStreamId, {
-    includeContent: false,
-  });
+  const canHaveActiveTurn =
+    !restarting &&
+    rootStreamId !== null &&
+    deliveries !== null &&
+    (session.status === "running" || session.status === "waiting_input");
+  const canHaveConfirmedStop = !restarting && session.status === "interrupted";
 
-  // Walk authoritative root-stream events in seq order.
+  if (!canHaveActiveTurn && !canHaveConfirmedStop) {
+    return {
+      rootStreamId,
+      scopedEvents,
+      prepared,
+      activeRootTurnId: null,
+      confirmedStop: false,
+    };
+  }
+
   const endedTurnIds = new Set<string>();
   let activeTurnId: string | null = null;
+  let sawStoppingWithPause = false;
+  let confirmedStop = false;
 
-  for (const ev of scoped) {
-    if (ev.streamId !== rootStreamId) continue;
+  for (const ev of scopedEvents) {
+    const payload = ev.payload;
+
+    if (canHaveConfirmedStop) {
+      if (payload.kind === "session" && payload.session) {
+        if (payload.session.id === session.id) {
+          const status = payload.session.status;
+          if (status === "stopping") {
+            sawStoppingWithPause = payload.session.queuePaused === true;
+            confirmedStop = false;
+          } else if (status === "interrupted") {
+            if (sawStoppingWithPause) {
+              confirmedStop = true;
+              sawStoppingWithPause = false;
+            }
+          } else {
+            sawStoppingWithPause = false;
+            confirmedStop = false;
+          }
+        }
+        continue;
+      }
+
+      if (
+        rootStreamId &&
+        ev.streamId === rootStreamId &&
+        payload.kind === "turn" &&
+        isTurnLifecycleEvent(payload) &&
+        payload.status === "started"
+      ) {
+        sawStoppingWithPause = false;
+        confirmedStop = false;
+      }
+    }
+
+    if (!canHaveActiveTurn || !deliveries || ev.streamId !== rootStreamId) {
+      continue;
+    }
+
     const turnId = ev.turnId?.trim();
     if (!turnId) continue;
 
-    const payload = ev.payload;
     if (payload.kind === "turn") {
       if (!isTurnLifecycleEvent(payload)) continue;
 
@@ -162,7 +228,38 @@ export function resolveActiveRootTurnId(
     }
   }
 
-  return activeTurnId;
+  return {
+    rootStreamId,
+    scopedEvents,
+    prepared,
+    activeRootTurnId: activeTurnId,
+    confirmedStop,
+  };
+}
+
+/**
+ * Resolves the canonical active root turnId from authoritative root-stream events.
+ *
+ * Rules:
+ * - Only active root-turn session states (`running`, `waiting_input`) without a
+ *   pending restart can have an active root turn.
+ * - Only authoritative root `turn(started)` events or confirmed regular root user
+ *   messages (including queue dispatches, and plain initial user messages for
+ *   harnesses that do not emit a separate `turn(started)`) can open a turn.
+ * - Terminal root `turn` events (`completed`, `failed`, `interrupted`, `uncertain`)
+ *   close that turn permanently.
+ * - Steer messages, child/subagent events, assistant text, thinking, tool calls,
+ *   dialogs, late delivery receipts, and write-only (`written`) evidence never
+ *   open, reopen, or fabricate an active turn.
+ */
+export function resolveActiveRootTurnId(
+  session: Pick<Session, "id" | "status"> | null,
+  streams: readonly Stream[],
+  events: readonly StreamEvent[],
+  restarting = false,
+): string | null {
+  return projectRootStreamState(session, streams, events, restarting)
+    .activeRootTurnId;
 }
 
 /**
@@ -177,48 +274,8 @@ export function hasConfirmedStop(
   events: readonly StreamEvent[],
   restarting = false,
 ): boolean {
-  if (!session || restarting || session.status !== "interrupted") {
-    return false;
-  }
-
-  const rootStreamId = findCanonicalRootStreamId(streams);
-  const scoped = normalizeScopedEvents(events, session.id);
-  let sawStoppingWithPause = false;
-  let confirmed = false;
-
-  for (const ev of scoped) {
-    const payload = ev.payload;
-    if (payload.kind === "session" && payload.session) {
-      if (payload.session.id !== session.id) continue;
-      const status = payload.session.status;
-      if (status === "stopping") {
-        sawStoppingWithPause = payload.session.queuePaused === true;
-        confirmed = false;
-      } else if (status === "interrupted") {
-        if (sawStoppingWithPause) {
-          confirmed = true;
-          sawStoppingWithPause = false;
-        }
-      } else {
-        sawStoppingWithPause = false;
-        confirmed = false;
-      }
-      continue;
-    }
-
-    if (
-      rootStreamId &&
-      ev.streamId === rootStreamId &&
-      payload.kind === "turn" &&
-      isTurnLifecycleEvent(payload) &&
-      payload.status === "started"
-    ) {
-      sawStoppingWithPause = false;
-      confirmed = false;
-    }
-  }
-
-  return confirmed;
+  return projectRootStreamState(session, streams, events, restarting)
+    .confirmedStop;
 }
 
 /**

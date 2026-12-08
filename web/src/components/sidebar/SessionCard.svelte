@@ -310,6 +310,10 @@
                 <span
                   data-testid="card-activity-bars"
                   data-activity-known-total={activityBars.knownTotal ? "true" : "false"}
+                  data-activity-total={activityBars.total}
+                  data-activity-subagents={activityBars.runningSubagents !== null
+                    ? String(activityBars.runningSubagents)
+                    : "unknown"}
                   data-activity-animated={activityBars.animated ? "true" : "false"}
                   aria-label={activityBars.label}
                   class="inline-flex shrink-0 items-center gap-[3px]"

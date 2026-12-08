@@ -1,8 +1,8 @@
 import type { QueuedMessage, StreamEvent } from "../gen/client.js";
 import type { ZavodApi } from "../lib/api.js";
 import {
-  indexStreamDeliveries,
-  normalizeScopedEvents,
+  prepareStreamHistory,
+  type PreparedStreamHistory,
 } from "../lib/deliveryProjection.js";
 import { formatQueueError } from "../lib/queuePresentation.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
@@ -200,18 +200,25 @@ export class QueuePromoteStore {
     sessionId: string,
     events: readonly StreamEvent[],
     streamId: string,
+    prepared?: PreparedStreamHistory | null,
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
     const list = this.bySession[key];
     if (!list || list.length === 0 || events.length === 0 || !streamId) return;
 
-    const scopedEvents = normalizeScopedEvents(events, sessionId);
-    const index = indexStreamDeliveries(scopedEvents, streamId);
-    const attempts = Array.from(index.byInitialSeq.values());
+    const history =
+      prepared &&
+      prepared.streamId === streamId &&
+      prepared.sessionId === sessionId
+        ? prepared
+        : prepareStreamHistory(events, streamId, sessionId);
+    const scopedEvents = history.scopedEvents;
+    const attempts = Array.from(history.deliveries.byInitialSeq.values());
     const directMessageCommands: Record<string, true> = Object.create(null);
     let hasDirectCommands = false;
     for (const ev of scopedEvents) {
       if (
+        ev.streamId === streamId &&
         ev.payload.kind === "message" &&
         ev.payload.role === "user" &&
         ev.payload.commandId &&

@@ -1,14 +1,30 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    Ban,
+    CheckCircle2,
+    Circle,
     FolderGit2,
     FolderPlus,
     GitBranch,
+    ListChecks,
+    Loader2,
+    Network,
     RefreshCw,
     Trash2,
   } from "lucide-svelte";
   import { untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
+  import {
+    collectChildOutcomes,
+    resolveChildRunSummary,
+  } from "../../lib/childVerdict.js";
+  import {
+    formatCostUsd,
+    projectSessionUsage,
+    type ContextBand,
+  } from "../../lib/usageMetrics.js";
+  import { projectStreamPlan } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -20,6 +36,8 @@
     inspector: InspectorStore;
     writeDisabledReason: string | null;
     active?: boolean;
+    onInspectSubagent?: (streamId: string) => void;
+    onOpenUsage?: () => void;
   }
 
   let {
@@ -27,9 +45,89 @@
     inspector,
     writeDisabledReason,
     active = true,
+    onInspectSubagent,
+    onOpenUsage,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
+  let isStale = $derived(
+    session.isOfflineSnapshot ||
+      session.subscriptionError === "node_offline" ||
+      session.subscriptionError === "connection_unavailable",
+  );
+
+  const rootPlan = $derived(
+    session.rootStream
+      ? projectStreamPlan(session.events, session.rootStream.id, {
+          ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+          prepared: session.rootPreparedHistory,
+        })
+      : null,
+  );
+
+  const runningAgentSummaries = $derived.by(() => {
+    if (isStale) return [];
+    const running = session.subagentStreams.filter((s) => s.status === "running");
+    if (running.length === 0) return [];
+    const outcomes = collectChildOutcomes(
+      session.events,
+      session.activeSessionId ?? undefined,
+    );
+    return running.map((stream) =>
+      resolveChildRunSummary(stream, session.events, session.streams, {
+        ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+        isStale,
+        childOutcomes: outcomes,
+      }),
+    );
+  });
+
+  const usageSummary = $derived(
+    projectSessionUsage(
+      session.events,
+      session.streams,
+      session.rootStream?.id ?? null,
+      {
+        ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+        isStale,
+      },
+    ),
+  );
+
+  const footerCostLabel = $derived(
+    usageSummary.root
+      ? formatCostUsd(usageSummary.root.costUsd, {
+          estimated: usageSummary.root.costEstimated,
+          partial: usageSummary.root.costPartial,
+        })
+      : null,
+  );
+
+  function workContextBarColor(band: ContextBand): string {
+    switch (band) {
+      case "normal":
+        return "bg-[#b4b2aa]";
+      case "warning":
+        return "bg-[#ffc658]";
+      case "danger":
+        return "bg-[#ff766e]";
+    }
+  }
+
+  function focusPlanStep(index: number): void {
+    const el = scrollEl?.querySelector<HTMLElement>(
+      `[data-work-plan-step="${index}"]`,
+    );
+    el?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function jumpToToolCall(toolCallId?: string): void {
+    if (!toolCallId || typeof document === "undefined") return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-tool-call-id="${CSS.escape(toolCallId)}"]`,
+    );
+    el?.scrollIntoView?.({ block: "center" });
+  }
 
   let scrollEl = $state<HTMLDivElement | null>(null);
   let workspace = $state<WorkspaceView | null>(null);
@@ -209,12 +307,113 @@
 
 </script>
 
+<div class="flex h-full flex-col overflow-hidden">
 <div
   bind:this={scrollEl}
   data-testid="workspace-scroll-list"
   onscroll={handleScroll}
-  class="flex h-full flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3"
+  class="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-3 space-y-3"
 >
+  <!-- 1. Plan section (rendered only when structured plan entries exist) -->
+  {#if rootPlan && rootPlan.entries.length > 0}
+    <section
+      data-testid="work-plan-section"
+      data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
+      class="rounded-md border border-border-subtle bg-bg-surface p-2.5 space-y-2"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+          <ListChecks class="h-3.5 w-3.5 text-accent" />
+          План
+        </span>
+        <div class="flex items-center gap-1.5">
+          {#if rootPlan.isFromPreviousTurn}
+            <span data-testid="work-plan-stale-turn">
+              <Badge tone="warning">прошлый ход</Badge>
+            </span>
+          {/if}
+          <span
+            data-testid="work-plan-counter"
+            class="font-mono text-[11px] tabular-nums text-text-secondary"
+          >
+            {rootPlan.closedCount}/{rootPlan.totalCount}
+          </span>
+        </div>
+      </div>
+
+      <!-- Segmented plan ticks -->
+      <div class="flex items-center gap-1" role="list" aria-label="Прогресс плана">
+        {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+          <button
+            type="button"
+            data-work-plan-tick={entry.index}
+            data-plan-tick-status={entry.status}
+            aria-label="Шаг {entry.index + 1}: {entry.text}"
+            onclick={() => focusPlanStep(entry.index)}
+            class="h-2 flex-1 rounded-[2px] transition-opacity hover:opacity-100 cursor-pointer {entry.status === 'in_progress'
+              ? 'bg-status-online'
+              : entry.status === 'completed'
+                ? 'bg-text-primary/80'
+                : entry.status === 'cancelled'
+                  ? 'zavod-work-plan-cancelled border border-border-strong'
+                  : 'bg-border-strong/45'}"
+          ></button>
+        {/each}
+      </div>
+
+      {#if rootPlan.explanation}
+        <p class="text-[11px] text-text-secondary">{rootPlan.explanation}</p>
+      {/if}
+
+      <ul class="space-y-1 text-xs">
+        {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+          <li
+            data-work-plan-step={entry.index}
+            data-plan-entry-status={entry.status}
+            class="flex items-start gap-1.5 rounded px-1 py-0.5 {entry.toolCallId
+              ? 'hover:bg-bg-hover'
+              : ''}"
+          >
+            <span class="mt-0.5 shrink-0">
+              {#if entry.status === "completed"}
+                <CheckCircle2 class="h-3.5 w-3.5 text-text-primary/80" />
+              {:else if entry.status === "in_progress"}
+                <Loader2 class="h-3.5 w-3.5 text-status-online {isStale ? '' : 'animate-spin'}" />
+              {:else if entry.status === "cancelled"}
+                <Ban class="h-3.5 w-3.5 text-text-muted" />
+              {:else}
+                <Circle class="h-3.5 w-3.5 text-text-faint" />
+              {/if}
+            </span>
+            {#if entry.toolCallId}
+              <button
+                type="button"
+                onclick={() => jumpToToolCall(entry.toolCallId)}
+                class="min-w-0 flex-1 text-left text-[11px] leading-snug cursor-pointer {entry.status === 'cancelled'
+                  ? 'line-through text-text-muted'
+                  : entry.status === 'completed'
+                    ? 'text-text-secondary'
+                    : 'text-text-primary'}"
+              >
+                {entry.text}
+              </button>
+            {:else}
+              <span
+                class="min-w-0 flex-1 text-[11px] leading-snug {entry.status === 'cancelled'
+                  ? 'line-through text-text-muted'
+                  : entry.status === 'completed'
+                    ? 'text-text-secondary'
+                    : 'text-text-primary'}"
+              >
+                {entry.text}
+              </span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   <div class="flex items-center justify-between">
     <span class="text-[11px] font-medium uppercase tracking-wider text-text-muted">
       Attached projects
@@ -421,4 +620,105 @@
       </Tooltip>
     </div>
   </form>
+
+  <!-- 3. Running agents (ONLY confirmed-active subagents; omitted when empty or stale) -->
+  {#if runningAgentSummaries.length > 0}
+    <section
+      data-testid="work-running-agents"
+      class="border-t border-border-subtle pt-3 space-y-2"
+    >
+      <div class="flex items-center justify-between">
+        <span class="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+          <Network class="h-3.5 w-3.5 text-status-running" />
+          Активные запуски ({runningAgentSummaries.length})
+        </span>
+      </div>
+
+      <div class="space-y-1.5">
+        {#each runningAgentSummaries as item (item.stream.id)}
+          <button
+            type="button"
+            data-testid="work-running-agent-row"
+            data-stream-id={item.stream.id}
+            onclick={() => onInspectSubagent?.(item.stream.id)}
+            class="w-full rounded-md border border-border-subtle bg-bg-surface p-2 text-left transition-colors hover:border-border-default hover:bg-bg-hover cursor-pointer"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="min-w-0 truncate text-xs font-medium text-text-primary">
+                {item.stream.title || item.shortId}
+              </span>
+              <span class="shrink-0 font-mono text-[10px] text-text-muted">
+                {item.shortId}
+              </span>
+            </div>
+            {#if item.parentLabel}
+              <div class="mt-0.5 truncate text-[10px] text-text-muted">
+                родитель: {item.parentLabel}
+              </div>
+            {/if}
+            {#if item.activeActionLabel}
+              <div class="mt-1 truncate font-mono text-[10px] text-status-running">
+                {item.activeActionLabel}
+              </div>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
 </div>
+
+<!-- Pinned Work context & usage footer (click to open Usage tab) -->
+<button
+  type="button"
+  data-testid="work-usage-footer"
+  onclick={() => onOpenUsage?.()}
+  class="shrink-0 border-t border-border-subtle bg-bg-panel px-3 py-2 text-left transition-colors hover:bg-bg-hover cursor-pointer space-y-1"
+>
+  <div class="flex items-center justify-between gap-2 text-[11px]">
+    <span class="text-text-secondary">
+      Контекст
+      {#if usageSummary.context}
+        <span
+          data-testid="work-context-percent"
+          data-context-band={usageSummary.context.band}
+          class="ml-1 font-mono font-medium tabular-nums text-text-primary"
+        >
+          {usageSummary.context.percentLabel}
+        </span>
+      {:else}
+        <span data-testid="work-context-unknown" class="ml-1 text-text-muted">
+          —
+        </span>
+      {/if}
+    </span>
+    {#if footerCostLabel}
+      <span data-testid="work-footer-cost" class="font-mono tabular-nums text-text-secondary">
+        {footerCostLabel}
+      </span>
+    {/if}
+  </div>
+  {#if usageSummary.context}
+    <div class="h-1.5 w-full overflow-hidden rounded-full bg-border-subtle/70">
+      <div
+        data-testid="work-context-bar"
+        data-context-band={usageSummary.context.band}
+        style="width: {usageSummary.context.barPercent}%;"
+        class="h-full rounded-full transition-all {workContextBarColor(usageSummary.context.band)}"
+      ></div>
+    </div>
+  {/if}
+</button>
+</div>
+
+<style>
+  .zavod-work-plan-cancelled {
+    background: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 2px,
+      var(--color-border-strong, #666) 2px,
+      var(--color-border-strong, #666) 3.5px
+    );
+  }
+</style>

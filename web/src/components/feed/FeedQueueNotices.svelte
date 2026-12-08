@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     describeEditConflict,
     type ProcessRestartAvailability,
@@ -53,9 +54,7 @@
     onRestartProcess,
   }: Props = $props();
 
-  let copiedKey = $state<string | null>(null);
-  let copyErrorKey = $state<string | null>(null);
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  const clipboard = new ClipboardCopyController();
 
   const deleteAlerts = $derived(
     Object.values(deleting).filter((d) => d.phase === "error" || d.phase === "uncertain"),
@@ -64,38 +63,9 @@
     isPhone ? "min-h-[44px] min-w-[44px] px-3" : "",
   );
 
-  function clearCopyTimer(): void {
-    if (copyTimer !== null) {
-      clearTimeout(copyTimer);
-      copyTimer = null;
-    }
-  }
-
-  onDestroy(clearCopyTimer);
-
-  async function copyText(key: string, text: string): Promise<void> {
-    clearCopyTimer();
-    copiedKey = null;
-    copyErrorKey = null;
-    try {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== "function"
-      ) {
-        throw new Error("Clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(text);
-      copiedKey = key;
-    } catch {
-      copyErrorKey = key;
-    }
-    copyTimer = setTimeout(() => {
-      copiedKey = null;
-      copyErrorKey = null;
-      copyTimer = null;
-    }, 2000);
-  }
+  onDestroy(() => {
+    clipboard.destroy();
+  });
 </script>
 
 <div class="space-y-2 py-1.5" data-testid="feed-queue-notices">
@@ -143,6 +113,7 @@
   {#each orphanedEdits as edit (edit.msgId)}
     {@const info = describeEditConflict(edit, null)}
     {@const isUncertain = edit.phase === "uncertain"}
+    {@const orphanCopyStatus = clipboard.getStatus(`orphan-${edit.msgId}`)}
     <div
       role="alert"
       data-testid="queue-orphaned-edit"
@@ -177,12 +148,12 @@
           size="xs"
           data-testid="queue-orphaned-copy"
           class={touchActionClass}
-          onclick={() => void copyText(`orphan-${edit.msgId}`, edit.text)}
+          onclick={() => void clipboard.copy(edit.text, `orphan-${edit.msgId}`)}
         >
-          <Icon name={copiedKey === `orphan-${edit.msgId}` ? "check" : "copy"} size={12} />
-          {copiedKey === `orphan-${edit.msgId}`
+          <Icon name={orphanCopyStatus === "copied" ? "check" : "copy"} size={12} />
+          {orphanCopyStatus === "copied"
             ? "Скопировано"
-            : copyErrorKey === `orphan-${edit.msgId}`
+            : orphanCopyStatus === "error"
               ? "Ошибка копирования"
               : "Скопировать"}
         </Button>
@@ -334,15 +305,20 @@
         {/if}
 
         {#if p.text}
+          {@const promoteCopyStatus = clipboard.getStatus(`promote-${p.commandId}`)}
           <Button
             variant="secondary"
             size="xs"
             data-testid="queue-promote-copy"
             class={touchActionClass}
-            onclick={() => void copyText(`promote-${p.commandId}`, p.text!)}
+            onclick={() => void clipboard.copy(p.text!, `promote-${p.commandId}`)}
           >
-            <Icon name={copiedKey === `promote-${p.commandId}` ? "check" : "copy"} size={12} />
-            {copiedKey === `promote-${p.commandId}` ? "Скопировано" : "Скопировать"}
+            <Icon name={promoteCopyStatus === "copied" ? "check" : "copy"} size={12} />
+            {promoteCopyStatus === "copied"
+              ? "Скопировано"
+              : promoteCopyStatus === "error"
+                ? "Ошибка копирования"
+                : "Скопировать"}
           </Button>
         {/if}
 

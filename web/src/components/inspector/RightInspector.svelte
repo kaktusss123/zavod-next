@@ -8,9 +8,10 @@
   import Tooltip from "../ui/Tooltip.svelte";
   import ChangesTab, { type OpenDiffFileRequest } from "./ChangesTab.svelte";
   import SubagentTab from "./SubagentTab.svelte";
+  import UsageTab from "./UsageTab.svelte";
   import WorkspaceTab from "./WorkspaceTab.svelte";
 
-  export type InspectorTab = "workspace" | "changes" | "subagent";
+  export type InspectorTab = "workspace" | "changes" | "subagent" | "usage";
 
   interface Props {
     session: SessionStore;
@@ -114,11 +115,29 @@
               <Badge tone="neutral" class="px-1! text-[10px]!">{subagentCount}</Badge>
             {/if}
           </Tabs.Trigger>
+
+          <Tabs.Trigger
+            value="usage"
+            class="relative inline-flex items-center gap-1.5 border-b-2 border-transparent py-2.5 text-xs whitespace-nowrap text-text-secondary transition-colors cursor-pointer hover:text-text-primary data-[state=active]:border-text-primary data-[state=active]:font-medium data-[state=active]:text-text-primary"
+          >
+            <Icon name="clock" size={13} />
+            Usage
+          </Tabs.Trigger>
         </Tabs.List>
       </div>
 
       <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
-        <WorkspaceTab {session} {inspector} {writeDisabledReason} active={activeTab === "workspace"} />
+        <WorkspaceTab
+          {session}
+          {inspector}
+          {writeDisabledReason}
+          active={activeTab === "workspace"}
+          onInspectSubagent={(id) => {
+            session.selectSubagent(id);
+            onTabChange("subagent");
+          }}
+          onOpenUsage={() => onTabChange("usage")}
+        />
       </Tabs.Content>
 
       <Tabs.Content value="changes" class="min-h-0 flex-1 overflow-hidden">
@@ -132,6 +151,10 @@
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
         <SubagentTab {session} {readingState} />
+      </Tabs.Content>
+
+      <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">
+        <UsageTab {session} />
       </Tabs.Content>
     </Tabs.Root>
   {:else}

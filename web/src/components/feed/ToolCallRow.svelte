@@ -3,6 +3,7 @@
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Clock,
     Code2,
     Loader2,
     Network,
@@ -11,6 +12,11 @@
   } from "lucide-svelte";
   import type { Snippet } from "svelte";
   import type { Stream } from "../../gen/client.js";
+  import { hasAncestorCycle } from "../../lib/childVerdict.js";
+  import {
+    computeConfirmedElapsedMs,
+    formatElapsedClock,
+  } from "../../lib/serverClock.js";
   import {
     formatJsonSafe,
     formatRawArguments,
@@ -29,6 +35,11 @@
   interface Props {
     tool: XRayToolCall;
     childStream?: Stream;
+    isTurnActive?: boolean;
+    isOffline?: boolean;
+    serverTimeOffsetMs?: number;
+    nowMs?: number;
+    ancestorStreamIds?: ReadonlySet<string>;
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     onInspectSubagent?: (streamId: string) => void;
@@ -38,6 +49,11 @@
   let {
     tool,
     childStream,
+    isTurnActive = true,
+    isOffline = false,
+    serverTimeOffsetMs = 0,
+    nowMs = Date.now(),
+    ancestorStreamIds,
     readingState,
     streamAddress = null,
     onInspectSubagent,
@@ -99,8 +115,29 @@
     other: "neutral",
   };
 
+  let safeSummary = $derived(formatToolSummary(tool));
+  let isLiveRunning = $derived(tool.status === "running" && isTurnActive && !isOffline);
+  let elapsedLabel = $derived(
+    isLiveRunning && tool.startedAt
+      ? formatElapsedClock(
+          computeConfirmedElapsedMs(tool.startedAt, nowMs, serverTimeOffsetMs),
+        )
+      : null,
+  );
+  let isChildCycle = $derived(
+    Boolean(
+      tool.childStreamId &&
+        ancestorStreamIds &&
+        hasAncestorCycle(ancestorStreamIds, tool.childStreamId),
+    ),
+  );
   let hasDetails = $derived(
-    Boolean(tool.output || tool.error || tool.rawArguments),
+    Boolean(
+      tool.output ||
+        tool.error ||
+        tool.rawArguments ||
+        (tool.childOutcomes && tool.childOutcomes.length > 0),
+    ),
   );
 </script>
 
@@ -108,8 +145,10 @@
   <div class="flex items-center gap-2 text-xs">
     <!-- Status icon -->
     <span class="flex w-4 shrink-0 items-center justify-center">
-      {#if tool.status === "running"}
+      {#if isLiveRunning}
         <Loader2 class="h-3.5 w-3.5 animate-spin text-status-running" />
+      {:else if tool.status === "running"}
+        <Clock class="h-3.5 w-3.5 text-text-muted" aria-label="Не завершено" />
       {:else if tool.status === "failed"}
         <XCircle class="h-3.5 w-3.5 text-status-danger" />
       {:else}
@@ -126,15 +165,28 @@
       {categoryLabels[tool.category]}
     </Badge>
 
-    <!-- Primary label -->
-    <Tooltip text={tool.summary || tool.name} placement="top" class="min-w-0 flex-1">
+    <!-- Primary label (redacted safe summary in both text and tooltip) -->
+    <Tooltip text={safeSummary} placement="top" class="min-w-0 flex-1">
       <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary">
-        {formatToolSummary(tool)}
+        {safeSummary}
       </span>
     </Tooltip>
 
     <!-- Metadata badges -->
     <div class="flex shrink-0 items-center gap-1">
+      {#if elapsedLabel}
+        <span data-testid="tool-elapsed-clock">
+          <Badge tone="running" mono>
+            {elapsedLabel}
+          </Badge>
+        </span>
+      {/if}
+
+      {#if tool.statusReason}
+        <Badge tone={tool.status === "failed" ? "danger" : "warning"} mono>
+          {tool.statusReason}
+        </Badge>
+      {/if}
       {#if tool.cwd}
         <Tooltip text="cwd: {tool.cwd}" placement="top">
           <Badge tone="neutral" mono>
@@ -268,7 +320,13 @@
           <Badge tone="neutral" mono>{childStream.status}</Badge>
         {/if}
       </div>
-      {@render renderSubagent(tool.childStreamId)}
+      {#if isChildCycle}
+        <p data-testid="subagent-cycle-guard" class="text-[11px] text-status-warning">
+          Ссылка ведёт на родительский поток ({tool.childStreamId}); рекурсивный показ остановлен.
+        </p>
+      {:else}
+        {@render renderSubagent(tool.childStreamId)}
+      {/if}
     </div>
   {/if}
 </div>

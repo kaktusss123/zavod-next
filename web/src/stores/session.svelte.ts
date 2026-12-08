@@ -1,3 +1,4 @@
+import { SvelteMap } from "svelte/reactivity";
 import type {
   Dialog,
   ErrorCode,
@@ -15,6 +16,8 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
+import type { PreparedStreamHistory } from "../lib/deliveryProjection.js";
+import { recordNodeServerTime } from "../lib/serverClock.js";
 import {
   SessionControlOps,
   type RestartOpState,
@@ -23,10 +26,31 @@ import {
   type StopPhase,
 } from "../lib/sessionControlOps.svelte.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
-import { hasConfirmedStop, resolveActiveRootTurnId } from "../lib/steerTarget.js";
+import {
+  hasConfirmedStop,
+  projectRootStreamState,
+  type RootStreamProjection,
+} from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export type { RestartOpState, RestartPhase, StopOpState, StopPhase };
+
+const MAX_OFFLINE_SNAPSHOTS = 10;
+
+export interface ReadOnlyOfflineSnapshot {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly nodeEpoch: string;
+  readonly seq: number;
+  readonly savedAtMs: number;
+  readonly session: Session;
+  readonly streams: readonly Stream[];
+  readonly events: readonly StreamEvent[];
+  readonly queue: readonly QueuedMessage[];
+  readonly dialogs: readonly Dialog[];
+  readonly projects: readonly ProjectRef[];
+  readonly sandboxRestartRequired: boolean;
+}
 
 type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
 
@@ -84,12 +108,22 @@ export class SessionStore {
   workspaceRevision = $state(0);
   snapshotRevision = $state(0);
   snapshotAddressKey = $state<string | null>(null);
+  /**
+   * Read-only cached snapshot hydrated when revisiting a previously viewed
+   * session on an offline node. Kept strictly separate from live `session` so
+   * write permissions, live indicators, dialogs, and file access are never
+   * restored from cached offline state.
+   */
+  offlineSnapshot = $state<ReadOnlyOfflineSnapshot | null>(null);
+  private serverTimeOffsets = $state<Record<string, number>>({});
 
   readonly controlOps: SessionControlOps;
   private readonly transport: SessionTransport;
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
+  private readonly now: () => number;
+  private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
   private history: SessionHistoryAssembly | null = null;
 
   constructor(
@@ -98,11 +132,13 @@ export class SessionStore {
     generateSubId: () => string = uuidv7,
     onSessionNotFound?: (nodeId: string, sessionId: string) => void,
     onSessionRestarted?: (nodeId: string, sessionId: string) => void,
+    now: () => number = Date.now,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
     this.onSessionNotFound = onSessionNotFound;
+    this.now = now;
     this.controlOps = new SessionControlOps({
       api,
       onSessionRestarted,
@@ -174,8 +210,17 @@ export class SessionStore {
     Boolean(this.session?.hasUncertain) || this.hasActiveUncertain,
   );
 
-  activeRootTurnId = $derived.by<string | null>(() => {
-    return resolveActiveRootTurnId(
+  isOfflineSnapshot = $derived<boolean>(this.offlineSnapshot !== null);
+  offlineSnapshotAt = $derived<number | null>(
+    this.offlineSnapshot?.savedAtMs ?? null,
+  );
+
+  serverTimeOffsetMs = $derived<number>(
+    this.activeNodeId ? (this.serverTimeOffsets[this.activeNodeId] ?? 0) : 0,
+  );
+
+  rootHistory = $derived.by<RootStreamProjection>(() => {
+    return projectRootStreamState(
       this.session,
       this.streams,
       this.events,
@@ -183,14 +228,13 @@ export class SessionStore {
     );
   });
 
-  confirmedStop = $derived.by<boolean>(() => {
-    return hasConfirmedStop(
-      this.session,
-      this.streams,
-      this.events,
-      this.restarting,
-    );
-  });
+  rootPreparedHistory = $derived<PreparedStreamHistory | null>(
+    this.rootHistory.prepared,
+  );
+
+  activeRootTurnId = $derived<string | null>(this.rootHistory.activeRootTurnId);
+
+  confirmedStop = $derived<boolean>(this.rootHistory.confirmedStop);
 
   stopPending = $derived.by<boolean>(() => {
     return (
@@ -302,7 +346,15 @@ export class SessionStore {
   }
 
   handleFrame(frame: WSServerFrame): void {
+    if (frame.type === "shell.snapshot") {
+      this.recordServerTime(frame.nodeId, frame.serverTime);
+      this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      return;
+    }
     if (frame.type === "node.status") {
+      if (frame.nodeEpoch) {
+        this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      }
       if (
         frame.nodeId === this.activeNodeId &&
         frame.state === "offline" &&
@@ -338,6 +390,8 @@ export class SessionStore {
       }
 
       case "session.snapshot": {
+        this.recordServerTime(frame.nodeId, frame.serverTime);
+        this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
         this.commitLoadedState({
           nodeId: frame.nodeId,
           sessionId: frame.sessionId,
@@ -360,6 +414,7 @@ export class SessionStore {
         if (this.history) return;
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
+          this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
           this.lastResyncReason = "epoch_changed";
           this.resyncing = true;
           this.resubscribe(true);
@@ -374,6 +429,7 @@ export class SessionStore {
         this.loading = false;
         this.resyncing = false;
         this.subscriptionError = null;
+        this.offlineSnapshot = null;
         if (incoming.length === 0) return;
 
         const nextEvents = [...this.events];
@@ -390,6 +446,7 @@ export class SessionStore {
           nodeEpoch: frame.nodeEpoch,
           seq: highestSeq,
         });
+        this.saveActiveOfflineSnapshot(frame.nodeId, frame.sessionId, frame.nodeEpoch, highestSeq);
         return;
       }
 
@@ -400,6 +457,7 @@ export class SessionStore {
           this.generation += 1;
           this.resetActiveView();
           this.clearCursor(frame.nodeId, frame.sessionId);
+          this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
           this.onSessionNotFound?.(frame.nodeId, frame.sessionId);
         }
         this.setSubscriptionError(frame.code);
@@ -408,6 +466,9 @@ export class SessionStore {
 
       case "session.resync_required": {
         this.lastResyncReason = frame.reason;
+        if (frame.reason === "epoch_changed") {
+          this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
+        }
         if (frame.reason === "seq_gap") {
           this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
         }
@@ -418,8 +479,10 @@ export class SessionStore {
   }
 
   private acceptHistoryPage(frame: SessionHistoryFrame): void {
+    this.recordServerTime(frame.nodeId, frame.serverTime);
     if (frame.index === 0 && !this.history && frame.session?.id === frame.sessionId &&
         !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
+      this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
       const cursor = this.getCursor(frame.nodeId, frame.sessionId);
       if (frame.baseSeq > 0 &&
           (this.session?.id !== frame.sessionId || cursor?.nodeEpoch !== frame.nodeEpoch ||
@@ -530,8 +593,15 @@ export class SessionStore {
     this.loading = false;
     this.resyncing = false;
     this.subscriptionError = null;
+    this.offlineSnapshot = null;
     this.snapshotAddressKey = sessionAddressKey(input.nodeId, input.sessionId);
     this.snapshotRevision += 1;
+    this.saveActiveOfflineSnapshot(
+      input.nodeId,
+      input.sessionId,
+      input.nodeEpoch,
+      input.seq,
+    );
     if (shouldBumpWorkspace) {
       this.workspaceRevision += 1;
     }
@@ -552,6 +622,49 @@ export class SessionStore {
 
   clearControlSessions(nodeId: string, removedIds: readonly string[]): void {
     this.controlOps.clearSessions(nodeId, removedIds);
+    this.purgeOfflineSnapshots(nodeId, removedIds);
+  }
+
+  /**
+   * Immediately purges cached read-only offline snapshots for a node (all
+   * sessions on that node when `sessionIds` is omitted, or specific sessions).
+   */
+  purgeOfflineSnapshots(
+    nodeId: string,
+    sessionIds?: readonly string[],
+  ): void {
+    if (sessionIds) {
+      for (const sessionId of sessionIds) {
+        this.offlineSnapshots.delete(sessionAddressKey(nodeId, sessionId));
+        if (
+          this.isOfflineSnapshot &&
+          this.activeNodeId === nodeId &&
+          this.activeSessionId === sessionId
+        ) {
+          this.clearActiveOfflineView();
+        }
+      }
+      return;
+    }
+    for (const [key, entry] of this.offlineSnapshots.entries()) {
+      if (entry.nodeId === nodeId) {
+        this.offlineSnapshots.delete(key);
+      }
+    }
+    if (this.isOfflineSnapshot && this.activeNodeId === nodeId) {
+      this.clearActiveOfflineView();
+    }
+  }
+
+  hasOfflineSnapshot(nodeId: string, sessionId: string): boolean {
+    return this.offlineSnapshots.has(sessionAddressKey(nodeId, sessionId));
+  }
+
+  getOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+  ): ReadOnlyOfflineSnapshot | null {
+    return this.offlineSnapshots.get(sessionAddressKey(nodeId, sessionId)) ?? null;
   }
 
   dismissStopError(): void {
@@ -633,6 +746,7 @@ export class SessionStore {
     }
     if (deleted.deleted) {
       this.clearCursor(nodeId, sessionId);
+      this.purgeOfflineSnapshots(nodeId, [sessionId]);
       this.onSessionNotFound?.(nodeId, sessionId);
     }
     if (!isCurrent()) return false;
@@ -706,6 +820,103 @@ export class SessionStore {
     this.subscriptionError = code;
     this.loading = false;
     this.resyncing = false;
+    if (
+      (code === "node_offline" || code === "connection_unavailable") &&
+      this.activeNodeId &&
+      this.activeSessionId
+    ) {
+      this.hydrateReadOnlyOfflineSnapshot(
+        this.activeNodeId,
+        this.activeSessionId,
+      );
+    }
+  }
+
+  private recordServerTime(nodeId: string, serverTime?: string): void {
+    const offset = recordNodeServerTime(nodeId, serverTime, this.now());
+    if (offset !== null) {
+      this.serverTimeOffsets = {
+        ...this.serverTimeOffsets,
+        [nodeId]: offset,
+      };
+    }
+  }
+
+  private saveActiveOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+    nodeEpoch: string,
+    seq: number,
+  ): void {
+    if (!this.session || this.session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    this.offlineSnapshots.delete(key);
+    this.offlineSnapshots.set(key, {
+      nodeId,
+      sessionId,
+      nodeEpoch,
+      seq,
+      savedAtMs: this.now(),
+      session: { ...this.session },
+      streams: [...this.streams],
+      events: [...this.events],
+      queue: [...this.queue],
+      dialogs: [...this.dialogs],
+      projects: [...this.projects],
+      sandboxRestartRequired: this.sandboxRestartRequired,
+    });
+    while (this.offlineSnapshots.size > MAX_OFFLINE_SNAPSHOTS) {
+      const oldestKey = this.offlineSnapshots.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.offlineSnapshots.delete(oldestKey);
+    }
+  }
+
+  private hydrateReadOnlyOfflineSnapshot(
+    nodeId: string,
+    sessionId: string,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const cached = this.offlineSnapshots.get(key);
+    if (!cached) {
+      this.offlineSnapshot = null;
+      return;
+    }
+
+    // Refresh LRU order on read.
+    this.offlineSnapshots.delete(key);
+    this.offlineSnapshots.set(key, cached);
+
+    // Expose cached history strictly through `offlineSnapshot` without
+    // populating live `session` or restoring write/file/live permissions.
+    this.offlineSnapshot = cached;
+    if (this.session === null) {
+      this.snapshotAddressKey = null;
+    }
+  }
+
+  private purgeOfflineSnapshotsByEpoch(nodeId: string, nextEpoch: string): void {
+    if (!nextEpoch) return;
+    let activeInvalidated = false;
+    for (const [key, entry] of this.offlineSnapshots.entries()) {
+      if (entry.nodeId === nodeId && entry.nodeEpoch !== nextEpoch) {
+        this.offlineSnapshots.delete(key);
+        if (
+          this.offlineSnapshot &&
+          this.offlineSnapshot.nodeId === entry.nodeId &&
+          this.offlineSnapshot.sessionId === entry.sessionId
+        ) {
+          activeInvalidated = true;
+        }
+      }
+    }
+    if (activeInvalidated) {
+      this.clearActiveOfflineView();
+    }
+  }
+
+  private clearActiveOfflineView(): void {
+    this.offlineSnapshot = null;
   }
 
   private setCursor(nodeId: string, sessionId: string, cursor: NodeCursor): void {
@@ -749,6 +960,7 @@ export class SessionStore {
     this.selectedSubagentStreamId = null;
     this.workspaceRevision = 0;
     this.snapshotAddressKey = null;
+    this.offlineSnapshot = null;
   }
 
   private applyEventPayload(
@@ -908,6 +1120,7 @@ export class SessionStore {
       }
 
       case "thinking":
+      case "plan":
         return;
     }
   }

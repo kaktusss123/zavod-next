@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { QueuedMessage } from "../../gen/client.js";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import {
     describeEditConflict,
@@ -71,9 +72,13 @@
   }: Props = $props();
 
   let isComposing = $state(false);
-  let copyState = $state<"idle" | "copied" | "error">("idle");
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  const clipboard = new ClipboardCopyController();
   let capturedGesture: GestureSnapshot | null = null;
+
+  const editCopyKey = $derived(`${addressKey}:${message.id}:edit`);
+  const rowCopyKey = $derived(`${addressKey}:${message.id}:row`);
+  const editCopyState = $derived(clipboard.getStatus(editCopyKey));
+  const rowCopyState = $derived(clipboard.getStatus(rowCopyKey));
 
   const presentation = $derived(describeQueueItemState(message));
   const editConflict = $derived(
@@ -125,14 +130,9 @@
     return "border-border-subtle bg-bg-surface/40";
   });
 
-  function clearCopyTimer(): void {
-    if (copyTimer !== null) {
-      clearTimeout(copyTimer);
-      copyTimer = null;
-    }
-  }
-
-  onDestroy(clearCopyTimer);
+  onDestroy(() => {
+    clipboard.destroy();
+  });
 
   function captureGesture(action: GestureSnapshot["action"]): void {
     capturedGesture = {
@@ -217,25 +217,8 @@
     }
   }
 
-  async function copyText(text: string): Promise<void> {
-    clearCopyTimer();
-    try {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== "function"
-      ) {
-        throw new Error("Clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(text);
-      copyState = "copied";
-    } catch {
-      copyState = "error";
-    }
-    copyTimer = setTimeout(() => {
-      copyState = "idle";
-      copyTimer = null;
-    }, 2000);
+  function copyText(text: string, key: string): Promise<boolean> {
+    return clipboard.copy(text, key);
   }
 </script>
 
@@ -283,13 +266,13 @@
               <button
                 type="button"
                 data-testid="queue-edit-copy-unsaved"
-                onclick={() => void copyText(editDraft.text)}
+                onclick={() => void copyText(editDraft.text, editCopyKey)}
                 class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-hover cursor-pointer {touchBtnClass}"
               >
-                <Icon name={copyState === "copied" ? "check" : "copy"} size={13} />
-                {copyState === "copied"
+                <Icon name={editCopyState === "copied" ? "check" : "copy"} size={13} />
+                {editCopyState === "copied"
                   ? "Скопировано"
-                  : copyState === "error"
+                  : editCopyState === "error"
                     ? "Ошибка копирования"
                     : "Скопировать мой текст"}
               </button>
@@ -458,14 +441,20 @@
             <button
               type="button"
               data-testid="queue-copy-btn"
-              aria-label={copyState === "copied"
+              aria-label={rowCopyState === "copied"
                 ? "Текст скопирован"
-                : "Скопировать текст"}
-              onclick={() => void copyText(message.text)}
+                : rowCopyState === "error"
+                  ? "Ошибка копирования"
+                  : "Скопировать текст"}
+              onclick={() => void copyText(message.text, rowCopyKey)}
               class="inline-flex items-center justify-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary transition-colors hover:border-border-strong hover:bg-bg-hover cursor-pointer {touchBtnClass}"
             >
-              <Icon name={copyState === "copied" ? "check" : "copy"} size={13} />
-              {copyState === "copied" ? "Скопировано" : "Скопировать"}
+              <Icon name={rowCopyState === "copied" ? "check" : "copy"} size={13} />
+              {rowCopyState === "copied"
+                ? "Скопировано"
+                : rowCopyState === "error"
+                  ? "Ошибка копирования"
+                  : "Скопировать"}
             </button>
           {/if}
 

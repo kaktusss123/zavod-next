@@ -1,0 +1,542 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Session, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
+import type { ZavodApi } from "../api.js";
+import { ActiveSeriesLabelTracker, toolBarHeightPx } from "../activeToolSeries.js";
+import {
+  collectChildOutcomes,
+  extractVerdictFromText,
+  hasAncestorCycle,
+  resolveChildRunSummary,
+  resolveUnavailableChildSummary,
+} from "../childVerdict.js";
+import { ClipboardCopyController } from "../clipboardCopy.svelte.js";
+import {
+  clearNodeClockOffsets,
+  computeConfirmedElapsedMs,
+  formatElapsedClock,
+  getNodeClockOffsetMs,
+  recordNodeServerTime,
+} from "../serverClock.js";
+import { computeActivityBars } from "../sessionList.js";
+import { projectRootStreamState } from "../steerTarget.js";
+import {
+  computeContextOccupancy,
+  formatCostUsd,
+  formatTokenCount,
+  projectSessionUsage,
+} from "../usageMetrics.js";
+import {
+  formatToolSummary,
+  projectStreamPlan,
+  projectStreamTurns,
+} from "../xray.js";
+import { QueuePromoteStore } from "../../stores/queuePromote.svelte.js";
+
+function ev(
+  seq: number,
+  payload: StreamEvent["payload"],
+  overrides: Partial<StreamEvent> = {},
+): StreamEvent {
+  return {
+    seq,
+    sessionId: "sess-1",
+    streamId: "sess-1:root",
+    turnId: "turn-1",
+    createdAt: "2026-12-08T10:00:00.000Z",
+    payload,
+    ...overrides,
+  };
+}
+
+function makeStream(overrides: Partial<Stream> = {}): Stream {
+  return {
+    id: "sess-1:root",
+    sessionId: "sess-1",
+    role: "root",
+    title: "root",
+    harness: "codex",
+    status: "running",
+    startedAt: "2026-12-08T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "sess-1",
+    nodeId: "node-1",
+    title: "Session 1",
+    harness: "codex",
+    status: "idle",
+    queuedCount: 0,
+    queuePaused: false,
+    pendingDialogsCount: 0,
+    hasUncertain: false,
+    createdAt: "2026-12-08T10:00:00.000Z",
+    updatedAt: "2026-12-08T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("Structured plan projection", () => {
+  it("applies full replacement semantics, counts completed+cancelled as closed, and clears on empty entries", () => {
+    const events: StreamEvent[] = [
+      ev(1, {
+        kind: "plan",
+        explanation: "Initial plan",
+        entries: [
+          { text: "~~Not cancelled by markdown~~", status: "pending", stepId: "s1" },
+          { text: "Run tests", status: "in_progress", stepId: "s2", toolCallId: "tc-1" },
+          { text: "Old step", status: "cancelled", stepId: "s3" },
+        ],
+      }),
+    ];
+
+    const first = projectStreamPlan(events, "sess-1:root", { sessionId: "sess-1" });
+    expect(first).not.toBeNull();
+    expect(first!.totalCount).toBe(3);
+    expect(first!.completedCount).toBe(0);
+    expect(first!.cancelledCount).toBe(1);
+    expect(first!.closedCount).toBe(1);
+    // Strikethrough text does NOT alter status from pending.
+    expect(first!.entries[0].status).toBe("pending");
+    expect(first!.inProgressEntry?.stepId).toBe("s2");
+    expect(first!.isFromPreviousTurn).toBe(false);
+
+    // Replacement on same turn updates counts.
+    const replaced = projectStreamPlan(
+      [
+        ...events,
+        ev(2, {
+          kind: "plan",
+          entries: [
+            { text: "Step A", status: "completed", stepId: "s1" },
+            { text: "Step B", status: "cancelled", stepId: "s2" },
+          ],
+        }),
+      ],
+      "sess-1:root",
+      { sessionId: "sess-1" },
+    );
+    expect(replaced!.totalCount).toBe(2);
+    expect(replaced!.closedCount).toBe(2);
+    expect(replaced!.inProgressEntry).toBeNull();
+
+    // Moving to a new turn marks old plan clearly.
+    const nextTurn = projectStreamPlan(
+      [
+        ...events,
+        ev(3, { kind: "turn", status: "started" }, { turnId: "turn-2" }),
+      ],
+      "sess-1:root",
+      { sessionId: "sess-1" },
+    );
+    expect(nextTurn!.isFromPreviousTurn).toBe(true);
+
+    // Explicit empty plan clears completely.
+    const cleared = projectStreamPlan(
+      [...events, ev(4, { kind: "plan", entries: [] })],
+      "sess-1:root",
+      { sessionId: "sess-1" },
+    );
+    expect(cleared).toBeNull();
+  });
+});
+
+describe("messageId/phase merging and tool summary secret redaction", () => {
+  it("merges assistant chunks by messageId even across interleaved tool_call events without duplication", () => {
+    const events: StreamEvent[] = [
+      ev(1, { kind: "message", role: "assistant", text: "Hello ", messageId: "m1", phase: "final_answer", delta: true }),
+      ev(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", status: "completed" }),
+      ev(3, { kind: "message", role: "assistant", text: "world", messageId: "m1", phase: "final_answer", delta: true }),
+      ev(4, { kind: "message", role: "assistant", text: "Hello world!", messageId: "m1", phase: "final_answer", delta: false }),
+    ];
+
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].assistantMessages).toHaveLength(1);
+    expect(turns[0].assistantMessages[0].text).toBe("Hello world!");
+    expect(turns[0].assistantMessages[0].streaming).toBe(false);
+    expect(turns[0].assistantMessages[0].phase).toBe("final_answer");
+  });
+
+  it("redacts tokens, env secrets, URL credentials, Authorization headers, and CLI secret flags in summaries", () => {
+    expect(
+      formatToolSummary({
+        category: "bash",
+        name: "bash",
+        summary: "API_TOKEN=supersecret123 curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' https://user:pass123@example.com/api?token=xyz999",
+      }),
+    ).toBe(
+      "API_TOKEN=[REDACTED] curl -H 'Authorization: Bearer [REDACTED]' https://[REDACTED]@example.com/api?token=[REDACTED]",
+    );
+
+    expect(
+      formatToolSummary({
+        category: "web",
+        name: "fetch",
+        summary: "GET https://api.example.com?api_key=sk-1234567890abcdef123456 --password mysecret",
+      }),
+    ).toBe("GET https://api.example.com?api_key=[REDACTED] --password [REDACTED]");
+  });
+});
+
+describe("Child verdict matrix, multi-turn child, missing target, and cycle guard", () => {
+  it("matches exact case-sensitive PASS/FAIL prefix regex before formatting and rejects non-matching forms", () => {
+    expect(extractVerdictFromText("**FAIL — нет теста**\nDetails")).toEqual({
+      verdict: "FAIL",
+      detail: "нет теста",
+      remainder: "Details",
+    });
+    expect(extractVerdictFromText("  ** PASS **\nAll green")).toEqual({
+      verdict: "PASS",
+      detail: "",
+      remainder: "All green",
+    });
+    expect(extractVerdictFromText("PASS")).toBeNull();
+    expect(extractVerdictFromText("**pass**")).toBeNull();
+    expect(extractVerdictFromText("**PASSING**")).toBeNull();
+    expect(extractVerdictFromText("Summary: **PASS**")).toBeNull();
+  });
+
+  it("enforces adverse/observed precedence over PASS text and preserves full report", () => {
+    const child = makeStream({
+      id: "sess-1:sub-1",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "failed",
+    });
+    const events: StreamEvent[] = [
+      ev(1, { kind: "message", role: "assistant", text: "**PASS** looks good", phase: "final_answer" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(2, { kind: "turn", status: "failed", errorMessage: "process crashed" }, { streamId: child.id, turnId: "ct-1" }),
+    ];
+
+    const summary = resolveChildRunSummary(child, events, [makeStream(), child], { sessionId: "sess-1" });
+    expect(summary.latestOutcome.state).toBe("failed");
+    expect(summary.latestOutcome.verdict).toBeNull();
+    expect(summary.latestOutcome.fullReport).toBe("**PASS** looks good");
+
+    // Partial owner reason overrides **FAIL** text.
+    const partialChild = makeStream({ id: "sess-1:sub-2", role: "subagent", status: "completed" });
+    const partialEvents: StreamEvent[] = [
+      ev(10, {
+        kind: "tool_call",
+        toolCallId: "tc-sub",
+        name: "subagent",
+        status: "completed",
+        childStreamId: partialChild.id,
+        childOutcomes: [{ childStreamId: partialChild.id, status: "completed", reason: "partial", message: "**FAIL** incomplete" }],
+      }),
+    ];
+    const partial = resolveChildRunSummary(partialChild, partialEvents, [makeStream(), partialChild], { sessionId: "sess-1" });
+    expect(partial.latestOutcome.state).toBe("partial");
+    expect(partial.latestOutcome.verdict).toBeNull();
+    expect(partial.latestOutcome.fullReport).toBe("**FAIL** incomplete");
+
+    // Heuristic observed confidence without confirmed owner completion cannot assert PASS.
+    const observedChild = makeStream({ id: "sess-1:sub-3", role: "subagent", status: "completed" });
+    const observedEvents: StreamEvent[] = [
+      ev(1, { kind: "message", role: "assistant", text: "**PASS** heuristic" }, { streamId: observedChild.id, turnId: "ct-obs" }),
+      ev(2, { kind: "turn", status: "completed", outcomeConfidence: "observed" }, { streamId: observedChild.id, turnId: "ct-obs" }),
+    ];
+    const observed = resolveChildRunSummary(observedChild, observedEvents, [makeStream(), observedChild], { sessionId: "sess-1" });
+    expect(observed.latestOutcome.state).toBe("observed");
+    expect(observed.latestOutcome.verdict).toBeNull();
+  });
+
+  it("preserves separate outcomes for multiple turns of the same child stream and resolves unavailable targets honestly", () => {
+    const child = makeStream({
+      id: "sess-1:sub-multi",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "completed",
+    });
+    const events: StreamEvent[] = [
+      ev(1, { kind: "turn", status: "started" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(2, { kind: "message", role: "assistant", text: "**FAIL — missing check**", phase: "final_answer" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(3, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: child.id, turnId: "ct-1" }),
+      ev(4, { kind: "turn", status: "started" }, { streamId: child.id, turnId: "ct-2" }),
+      ev(5, { kind: "message", role: "assistant", text: "**PASS — fixed**", phase: "final_answer" }, { streamId: child.id, turnId: "ct-2" }),
+      ev(6, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: child.id, turnId: "ct-2" }),
+    ];
+
+    const summary = resolveChildRunSummary(child, events, [makeStream(), child], { sessionId: "sess-1" });
+    expect(summary.turnOutcomes).toHaveLength(2);
+    expect(summary.turnOutcomes[0].verdict).toBe("FAIL");
+    expect(summary.turnOutcomes[1].verdict).toBe("PASS");
+    expect(summary.latestOutcome.verdict).toBe("PASS");
+
+    // Missing requested target preserves known owner ChildOutcome without falling back.
+    const missingEvents: StreamEvent[] = [
+      ev(20, {
+        kind: "tool_call",
+        toolCallId: "tc-missing",
+        name: "subagent",
+        status: "completed",
+        childOutcomes: [
+          {
+            childStreamId: "sess-1:ghost",
+            status: "completed",
+            message: "**FAIL — missing migration**\nFull report text",
+          },
+        ],
+      }),
+    ];
+    const outcomes = collectChildOutcomes(missingEvents, "sess-1");
+    const unavailable = resolveUnavailableChildSummary("sess-1:ghost", missingEvents, "sess-1", outcomes);
+    expect(unavailable.requestedStreamId).toBe("sess-1:ghost");
+    expect(unavailable.verdict).toBe("FAIL");
+    expect(unavailable.verdictDetail).toBe("missing migration");
+    expect(unavailable.fullReport).toContain("Full report text");
+
+    expect(hasAncestorCycle(new Set(["sess-1:root", "sess-1:sub-a"]), "sess-1:sub-a")).toBe(true);
+    expect(hasAncestorCycle(new Set(["sess-1:root"]), "sess-1:sub-b")).toBe(false);
+  });
+});
+
+describe("Usage metrics and context occupancy thresholds", () => {
+  it("evaluates exact context thresholds BEFORE rounding and rejects zero/missing limits", () => {
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 536, contextLimit: 1000 })?.band).toBe("normal");
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 700, contextLimit: 1000 })?.band).toBe("normal");
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 701, contextLimit: 1000 })?.band).toBe("warning");
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 900, contextLimit: 1000 })?.band).toBe("warning");
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 901, contextLimit: 1000 })?.band).toBe("danger");
+    expect(computeContextOccupancy({ inputTokens: 0, outputTokens: 0, contextUsed: 700, contextLimit: 0 })).toBeNull();
+    expect(computeContextOccupancy({ inputTokens: 50000, outputTokens: 10000 })).toBeNull();
+  });
+
+  it("distinguishes confirmed 0 from unknown, labels partial scope, and avoids summing children into session-scoped parent", () => {
+    const root = makeStream({ id: "sess-1:root", role: "root" });
+    const child = makeStream({ id: "sess-1:sub-1", role: "subagent", title: "worker" });
+    const events: StreamEvent[] = [
+      ev(1, {
+        kind: "turn",
+        status: "completed",
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          usageScope: "session",
+          contextUsed: 7010,
+          contextLimit: 10000,
+        },
+      }, { streamId: root.id, turnId: "t1" }),
+      ev(2, {
+        kind: "turn",
+        status: "completed",
+        usage: {
+          inputTokens: 500,
+          outputTokens: 100,
+          usageScope: "request",
+        },
+      }, { streamId: child.id, turnId: "ct1" }),
+    ];
+
+    const proj = projectSessionUsage(events, [root, child], root.id, { sessionId: "sess-1" });
+    expect(proj.rootIncludesSessionScope).toBe(true);
+    expect(proj.root?.inputTokens).toBe(1000); // Child 500 NOT double-added!
+    expect(proj.root?.cacheReadTokens).toBe(0); // Confirmed 0!
+    expect(formatTokenCount(proj.root?.cacheReadTokens)).toBe("0");
+    expect(proj.root?.costUsd).toBeNull(); // Unknown, NOT $0.00!
+    expect(formatCostUsd(proj.root?.costUsd)).toBeNull();
+    expect(proj.children).toHaveLength(1);
+    expect(proj.children[0].scope).toBe("request");
+    expect(proj.children[0].isPartial).toBe(true);
+    expect(proj.context?.band).toBe("warning");
+    expect(proj.context?.percentLabel).toBe("70.1%");
+  });
+});
+
+describe("Confirmed clocks, serverTime offset, and 5s active tool series", () => {
+  afterEach(() => {
+    clearNodeClockOffsets();
+  });
+
+  it("adjusts confirmed startedAt by serverTime offset and shows clock only at >=60s", () => {
+    // Browser clock is 30s behind server clock -> offset = +30_000ms.
+    const browserNow = Date.parse("2026-12-08T10:00:30.000Z");
+    const serverNow = "2026-12-08T10:01:00.000Z";
+    const offset = recordNodeServerTime("node-1", serverNow, browserNow);
+    expect(offset).toBe(30_000);
+    expect(getNodeClockOffsetMs("node-1")).toBe(30_000);
+
+    // Tool started at 10:00:01Z on server -> 59s elapsed -> null (no clock).
+    const elapsed59 = computeConfirmedElapsedMs("2026-12-08T10:00:01.000Z", browserNow, offset!);
+    expect(elapsed59).toBe(59_000);
+    expect(formatElapsedClock(elapsed59)).toBeNull();
+
+    // Tool started at 10:00:00Z on server -> 60s elapsed -> "1:00".
+    const elapsed60 = computeConfirmedElapsedMs("2026-12-08T10:00:00.000Z", browserNow, offset!);
+    expect(elapsed60).toBe(60_000);
+    expect(formatElapsedClock(elapsed60)).toBe("1:00");
+
+    // Missing startedAt never produces a clock.
+    expect(computeConfirmedElapsedMs(undefined, browserNow, offset!)).toBeNull();
+  });
+
+  it("holds active series label for 5s without shifting on deltas and switches cleanly after 5s", () => {
+    const tracker = new ActiveSeriesLabelTracker(5000);
+    expect(toolBarHeightPx("tc-1")).toBe(toolBarHeightPx("tc-1"));
+
+    const r0 = tracker.sync({ id: "tc-1", label: "read a.ts" }, 1000);
+    expect(r0.tool?.id).toBe("tc-1");
+    expect(r0.pendingNext).toBe(false);
+
+    // Streaming delta on same tool at t=3000ms must NOT shift the 5s window (still ends at 6000ms).
+    const rDelta = tracker.sync({ id: "tc-1", label: "read a.ts" }, 3000);
+    expect(rDelta.tool?.id).toBe("tc-1");
+
+    // New tool at t=4000ms is held until 6000ms.
+    const rHeld = tracker.sync({ id: "tc-2", label: "edit b.ts" }, 4000);
+    expect(rHeld.tool?.id).toBe("tc-1");
+    expect(rHeld.pendingNext).toBe(true);
+    expect(rHeld.nextSwitchAtMs).toBe(6000);
+
+    // At t=6000ms, switches directly to latest tool (skipping tc-2).
+    const rSwitch = tracker.sync({ id: "tc-3", label: "test c.ts" }, 6000);
+    expect(rSwitch.tool?.id).toBe("tc-3");
+    expect(rSwitch.pendingNext).toBe(false);
+
+    // Completion clears immediately.
+    const rDone = tracker.sync(null, 6500);
+    expect(rDone.tool).toBeNull();
+  });
+});
+
+describe("Background runningSubagentCount in sessionList", () => {
+  it("distinguishes known 0 vs unknown undefined and caps visual bars at 6 while keeping exact count in label", () => {
+    const unknown = computeActivityBars(
+      makeSummary({ status: "running", runningSubagentCount: undefined }),
+      null,
+      false,
+    );
+    expect(unknown.kind).toBe("active");
+    if (unknown.kind === "active") {
+      expect(unknown.knownTotal).toBe(false);
+      expect(unknown.runningSubagents).toBeNull();
+    }
+
+    const knownZero = computeActivityBars(
+      makeSummary({ status: "running", runningSubagentCount: 0 }),
+      null,
+      false,
+    );
+    expect(knownZero.kind).toBe("active");
+    if (knownZero.kind === "active") {
+      expect(knownZero.knownTotal).toBe(true);
+      expect(knownZero.count).toBe(1);
+      expect(knownZero.total).toBe(1);
+    }
+
+    // Idle root with 8 running background subagents -> 6 visual bars, exact count 8 in label!
+    const manyChildren = computeActivityBars(
+      makeSummary({ status: "idle", runningSubagentCount: 8 }),
+      null,
+      false,
+    );
+    expect(manyChildren.kind).toBe("active");
+    if (manyChildren.kind === "active") {
+      expect(manyChildren.knownTotal).toBe(true);
+      expect(manyChildren.count).toBe(6);
+      expect(manyChildren.total).toBe(8);
+      expect(manyChildren.label).toContain("8");
+    }
+
+    // Idle root with confirmed 0 subagents -> none.
+    expect(
+      computeActivityBars(makeSummary({ status: "idle", runningSubagentCount: 0 }), null, false),
+    ).toEqual({ kind: "none" });
+  });
+});
+
+describe("Unified root-history pass and shared clipboard controller", () => {
+  it("reuses one root normalization pass across steerTarget, xray, and queuePromote while isolating child stream IDs", async () => {
+    const session: Pick<Session, "id" | "status"> = { id: "sess-1", status: "running" };
+    const rootStream = makeStream({ id: "sess-1:root", role: "root" });
+    const childStream = makeStream({ id: "sess-1:child", role: "subagent" });
+    const events: StreamEvent[] = [
+      ev(1, { kind: "turn", status: "started" }, { streamId: rootStream.id, turnId: "t1" }),
+      // Child stream message with matching commandId must NOT reconcile root queue promotion!
+      ev(2, { kind: "message", role: "user", text: "child", commandId: "cmd-1" }, { streamId: childStream.id, turnId: "ct1" }),
+      ev(3, { kind: "message", role: "user", text: "hello", deliveryAttemptId: "att-1", deliveryState: "delivered" }, { streamId: rootStream.id, turnId: "t1" }),
+    ];
+
+    const rootProj = projectRootStreamState(session, [childStream, rootStream], events);
+    expect(rootProj.rootStreamId).toBe(rootStream.id);
+    expect(rootProj.activeRootTurnId).toBe("t1");
+    expect(rootProj.prepared).not.toBeNull();
+
+    // Reuse prepared projection in xray without re-normalizing.
+    const turns = projectStreamTurns(events, rootStream.id, {
+      sessionId: "sess-1",
+      prepared: rootProj.prepared,
+    });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].userMessages[0].text).toBe("hello");
+
+    // Canonical root guard still blocks steering when no root stream exists.
+    const noRoot = projectRootStreamState(session, [childStream], events);
+    expect(noRoot.rootStreamId).toBeNull();
+    expect(noRoot.activeRootTurnId).toBeNull();
+
+    // QueuePromoteStore ignores child stream with same commandId, reconciles only root stream.
+    const api = {
+      steerSession: vi.fn().mockResolvedValue({ deliveryState: "delivered", deliveryAttemptId: "att-99" }),
+    } as unknown as ZavodApi;
+    const promote = new QueuePromoteStore(api, { generateId: () => "cmd-1" });
+    await promote.promote("node-1", "sess-1", { id: "q1", version: 1, text: "steer" }, "t1");
+    promote.reconcileWithHistory("node-1", "sess-1", events, rootStream.id, rootProj.prepared);
+    expect(promote.getPromotes("node-1", "sess-1")).toHaveLength(1);
+
+    // Once root stream has cmd-1, reconciliation clears it.
+    const rootWithCmd = [
+      ...events,
+      ev(4, { kind: "message", role: "user", text: "steer", commandId: "cmd-1" }, { streamId: rootStream.id, turnId: "t1" }),
+    ];
+    promote.reconcileWithHistory("node-1", "sess-1", rootWithCmd, rootStream.id);
+    expect(promote.getPromotes("node-1", "sess-1")).toHaveLength(0);
+  });
+
+  it("prevents out-of-order clipboard rejections and stale timers from overwriting a newer copy result", async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectFirst!: (err: Error) => void;
+      let resolveSecond!: () => void;
+      const writeText = vi
+        .fn<(t: string) => Promise<void>>()
+        .mockImplementationOnce(() => new Promise((_res, rej) => { rejectFirst = rej; }))
+        .mockImplementationOnce(() => new Promise((res) => { resolveSecond = res; }));
+
+      Object.defineProperty(globalThis, "navigator", {
+        value: { clipboard: { writeText } },
+        configurable: true,
+      });
+
+      const ctrl = new ClipboardCopyController(2000);
+      const p1 = ctrl.copy("first", "row-1");
+      const p2 = ctrl.copy("second", "row-1");
+
+      // Second resolves first -> status becomes "copied".
+      resolveSecond();
+      expect(await p2).toBe(true);
+      expect(ctrl.getStatus("row-1")).toBe("copied");
+
+      // First rejects AFTER second succeeded -> must NOT overwrite "copied" with "error"!
+      rejectFirst(new Error("late failure"));
+      expect(await p1).toBe(false);
+      expect(ctrl.getStatus("row-1")).toBe("copied");
+
+      // Separate row key stays isolated ("idle").
+      expect(ctrl.getStatus("row-2")).toBe("idle");
+
+      // Advance 2000ms -> resets cleanly to "idle".
+      vi.advanceTimersByTime(2000);
+      expect(ctrl.getStatus("row-1")).toBe("idle");
+      ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

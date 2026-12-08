@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -197,8 +199,7 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	sess, err := e.store.GetSession(ctx, sessionID)
-	if err != nil {
+	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
 		return domain.WorkspaceView{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
@@ -209,8 +210,28 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 	if err != nil {
 		return domain.WorkspaceView{}, err
 	}
+
+	// Re-verify session existence and active project bindings after I/O so
+	// revoked or rebound projects never leak inspected Git state.
+	currentSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	currentProjects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	if len(view.Projects) > 0 {
+		filtered := make([]domain.WorkspaceProjectStatus, 0, len(view.Projects))
+		for _, ps := range view.Projects {
+			if hasProjectBinding(currentProjects, ps.Project) {
+				filtered = append(filtered, ps)
+			}
+		}
+		view.Projects = filtered
+	}
 	if view.SessionDir == "" {
-		view.SessionDir = sess.WorkspaceDir
+		view.SessionDir = currentSess.WorkspaceDir
 	}
 	view.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
 	return view, nil
@@ -231,7 +252,28 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
-	return e.workspace.LocalDiff(ctx, projects, opts)
+	targets := selectDiffTargetProjects(projects, opts.Project)
+
+	diff, err := e.workspace.LocalDiff(ctx, projects, opts)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+
+	// Re-verify session existence and inspected project bindings after Git I/O
+	// without holding any SQLite write transaction during inspection.
+	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	currentProjects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	for _, target := range targets {
+		if !hasProjectBinding(currentProjects, target) {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: project authorization changed during diff", domain.ErrForbidden)
+		}
+	}
+	return diff, nil
 }
 
 func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domain.FileContent, error) {
@@ -250,7 +292,123 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	if err != nil {
 		return domain.FileContent{}, err
 	}
-	return e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, projects, reqPath)
+	authRoot := resolveAuthorizedReadRoot(sess.WorkspaceDir, projects, reqPath)
+
+	fc, err := e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, projects, reqPath)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+
+	// Re-verify session existence and the specific root binding that authorized
+	// this read before returning file contents.
+	currentSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized {
+		return domain.FileContent{}, fmt.Errorf("%w: workspace authorization changed during file read", domain.ErrForbidden)
+	}
+	if authRoot.project != nil {
+		currentProjects, err := e.store.ListProjects(ctx, sessionID)
+		if err != nil {
+			return domain.FileContent{}, err
+		}
+		if !hasProjectBinding(currentProjects, *authRoot.project) {
+			return domain.FileContent{}, fmt.Errorf("%w: project authorization changed during file read", domain.ErrForbidden)
+		}
+	}
+	return fc, nil
+}
+
+type authorizedReadRoot struct {
+	project      *domain.ProjectRef
+	unauthorized bool
+}
+
+func resolveAuthorizedReadRoot(sessionDir string, projects []domain.ProjectRef, reqPath string) authorizedReadRoot {
+	if filepath.IsAbs(reqPath) {
+		cleanReq := filepath.Clean(reqPath)
+		matchedLen := 0
+		var matchedProject *domain.ProjectRef
+
+		if strings.TrimSpace(sessionDir) != "" && filepath.IsAbs(sessionDir) {
+			cleanSession := filepath.Clean(sessionDir)
+			if isWithinRoot(cleanSession, cleanReq) {
+				matchedLen = len(cleanSession)
+			}
+		}
+		for idx := range projects {
+			p := projects[idx]
+			if strings.TrimSpace(p.CanonicalPath) == "" || !filepath.IsAbs(p.CanonicalPath) {
+				continue
+			}
+			cleanProj := filepath.Clean(p.CanonicalPath)
+			if isWithinRoot(cleanProj, cleanReq) && len(cleanProj) > matchedLen {
+				matchedLen = len(cleanProj)
+				matchedCopy := p
+				matchedProject = &matchedCopy
+			}
+		}
+		if matchedLen == 0 {
+			return authorizedReadRoot{unauthorized: true}
+		}
+		return authorizedReadRoot{project: matchedProject}
+	}
+
+	normalized := strings.ReplaceAll(reqPath, "\\", "/")
+	cleanRel := path.Clean(normalized)
+	firstSeg, rest, hasSlash := strings.Cut(cleanRel, "/")
+	if hasSlash && rest != "" {
+		for idx := range projects {
+			p := projects[idx]
+			if p.Name != "" && p.CanonicalPath != "" && p.Name == firstSeg {
+				matchedCopy := p
+				return authorizedReadRoot{project: &matchedCopy}
+			}
+		}
+	}
+	return authorizedReadRoot{}
+}
+
+func isWithinRoot(rootDir, cleanPath string) bool {
+	rel, err := filepath.Rel(rootDir, cleanPath)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func selectDiffTargetProjects(projects []domain.ProjectRef, filter string) []domain.ProjectRef {
+	trimmed := strings.TrimSpace(filter)
+	if trimmed == "" {
+		return projects
+	}
+	matched := make([]domain.ProjectRef, 0, 1)
+	for _, p := range projects {
+		if p.Name == trimmed {
+			matched = append(matched, p)
+		}
+	}
+	return matched
+}
+
+func hasProjectBinding(projects []domain.ProjectRef, want domain.ProjectRef) bool {
+	for _, current := range projects {
+		if sameProjectBinding(current, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameProjectBinding(a, b domain.ProjectRef) bool {
+	if a.CanonicalPath != b.CanonicalPath || a.Name != b.Name {
+		return false
+	}
+	if a.BindingID != "" || b.BindingID != "" {
+		return a.BindingID == b.BindingID
+	}
+	return a.AddedAt.Equal(b.AddedAt)
 }
 
 func (e *Engine) SaveUpload(ctx context.Context, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {

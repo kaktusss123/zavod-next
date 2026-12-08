@@ -50,16 +50,19 @@ export interface ProjectedUserAttempt {
   readonly receiptRuntimeSettings?: AttemptReceiptRuntimeSettings;
 }
 
-export interface IndexStreamDeliveriesOptions {
-  readonly includeContent?: boolean;
-}
-
 export interface StreamDeliveryIndex {
   readonly byInitialSeq: ReadonlyMap<number, ProjectedUserAttempt>;
   readonly registeredAtSeq: ReadonlyMap<number, readonly ProjectedUserAttempt[]>;
   readonly inlineByInitialSeq: ReadonlyMap<number, XRayDeliveryProjection>;
   readonly mergedInlineSeqs: ReadonlySet<number>;
   readonly mergedInlineTargetBySeq: ReadonlyMap<number, number>;
+}
+
+export interface PreparedStreamHistory {
+  readonly sessionId?: string;
+  readonly streamId: string;
+  readonly scopedEvents: readonly StreamEvent[];
+  readonly deliveries: StreamDeliveryIndex;
 }
 
 type MessagePayload = Extract<StreamEvent["payload"], { kind: "message" }>;
@@ -204,7 +207,6 @@ function indexAttemptUserMessage(
   evTurnId: string | undefined,
   payload: MessagePayload,
   isOwnStream: boolean,
-  includeContent: boolean,
 ): void {
   const attemptId = payload.deliveryAttemptId;
   if (!attemptId) return;
@@ -228,12 +230,10 @@ function indexAttemptUserMessage(
       createdAt: ev.createdAt,
       ...(evTurnId ? { turnId: evTurnId } : {}),
       hasExplicitTurnId: evTurnId !== undefined,
-      text: isOwnStream && includeContent ? payload.text : "",
+      text: isOwnStream ? payload.text : "",
       attachments:
-        isOwnStream && includeContent && payload.attachments
-          ? [...payload.attachments]
-          : [],
-      streaming: isOwnStream && includeContent ? Boolean(payload.delta) : false,
+        isOwnStream && payload.attachments ? [...payload.attachments] : [],
+      streaming: isOwnStream ? Boolean(payload.delta) : false,
       ...(acc ? { acc } : {}),
       ...(isOwnStream && payload.savedSettings
         ? { savedSettings: payload.savedSettings }
@@ -260,7 +260,6 @@ function indexAttemptUserMessage(
     existing.savedSettings = payload.savedSettings;
   }
   recordDeliveryMessageFrame(existing.acc, payload, ev.seq);
-  if (!includeContent) return;
 
   if (payload.delta) {
     existing.text += payload.text;
@@ -449,9 +448,7 @@ export function normalizeScopedEvents(
 export function indexStreamDeliveries(
   events: readonly StreamEvent[],
   streamId: string,
-  options?: IndexStreamDeliveriesOptions,
 ): StreamDeliveryIndex {
-  const includeContent = options?.includeContent !== false;
   const state: MessageIndexState = {
     candidatesByAttemptId: new Map<string, AttemptCandidate[]>(),
     ownedCandidates: [],
@@ -484,7 +481,7 @@ export function indexStreamDeliveries(
     if (isOwnStream) {
       state.openInline = null;
     }
-    indexAttemptUserMessage(state, ev, evTurnId, payload, isOwnStream, includeContent);
+    indexAttemptUserMessage(state, ev, evTurnId, payload, isOwnStream);
   }
 
   attachStreamReceipts(events, streamId, state.candidatesByAttemptId);
@@ -498,7 +495,6 @@ export function indexStreamDeliveries(
     byInitialSeq.set(attempt.initialSeq, attempt);
 
     if (
-      includeContent &&
       attempt.delivery.inputMode === "steer" &&
       attempt.delivery.firstRegisteredSeq !== undefined &&
       attempt.delivery.firstRegisteredSeq > attempt.initialSeq
@@ -524,5 +520,24 @@ export function indexStreamDeliveries(
     inlineByInitialSeq,
     mergedInlineSeqs: state.mergedInlineSeqs,
     mergedInlineTargetBySeq: state.mergedInlineTargetBySeq,
+  };
+}
+
+/**
+ * Normalizes scoped events and indexes deliveries for a single stream in one
+ * reusable pass without introducing a stateful cache.
+ */
+export function prepareStreamHistory(
+  events: readonly StreamEvent[],
+  streamId: string,
+  sessionId?: string,
+): PreparedStreamHistory {
+  const scopedEvents = normalizeScopedEvents(events, sessionId);
+  const deliveries = indexStreamDeliveries(scopedEvents, streamId);
+  return {
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    streamId,
+    scopedEvents,
+    deliveries,
   };
 }

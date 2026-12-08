@@ -367,7 +367,15 @@ export function createZavodApi(
         }
         throw toApiError(errBody, response);
       }
-      return (await response.json()) as T;
+      try {
+        return (await response.json()) as T;
+      } catch {
+        throw new ApiError(
+          response.status,
+          "invalid_response",
+          "Invalid JSON response from server.",
+        );
+      }
     } catch (err) {
       throw wrapNetworkError(err);
     }
@@ -417,6 +425,19 @@ export function createZavodApi(
     commandId?: string,
   ): Promise<IntakeReceipt> {
     return intakeAdapter!.applied(await submitCommand(nodeId, request, commandId));
+  }
+
+  async function fetchSessionUpload(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<AttachmentRef> {
+    return unwrapValidated(
+      await client.GET("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", {
+        params: { path: { nodeId, id: sessionId, attachmentId } },
+      }),
+      (data) => validateAttachmentRef(data, attachmentId),
+    );
   }
 
   return {
@@ -608,14 +629,7 @@ export function createZavodApi(
     },
 
     getSessionUpload(nodeId, sessionId, attachmentId) {
-      return run(async () =>
-        unwrapValidated(
-          await client.GET("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", {
-            params: { path: { nodeId, id: sessionId, attachmentId } },
-          }),
-          (data) => validateAttachmentRef(data, attachmentId),
-        ),
-      );
+      return run(() => fetchSessionUpload(nodeId, sessionId, attachmentId));
     },
 
     putSessionUpload(nodeId, sessionId, attachmentId, file) {
@@ -626,12 +640,7 @@ export function createZavodApi(
           attachmentId,
         );
         await intakeAdapter!.applied(receipt);
-        return unwrapValidated(
-          await client.GET("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}", {
-            params: { path: { nodeId, id: sessionId, attachmentId } },
-          }),
-          (data) => validateAttachmentRef(data, attachmentId),
-        );
+        return fetchSessionUpload(nodeId, sessionId, attachmentId);
       });
     },
 

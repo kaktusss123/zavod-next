@@ -6,11 +6,12 @@ import type {
   ToolCallEventPayload,
 } from "../gen/client.js";
 import {
-  indexStreamDeliveries,
   normalizeScopedEvents,
+  prepareStreamHistory,
   type DeliveryEvidence,
   type DeliveryState,
   type InputMode,
+  type PreparedStreamHistory,
   type ProjectedUserAttempt,
   type XRayDeliveryOutcome,
   type XRayDeliveryProjection,
@@ -50,6 +51,7 @@ export type {
   InputMode,
   PermissionDecisionSummary,
   PermissionToolExecution,
+  PreparedStreamHistory,
   TurnRuntimeSettingsSnapshot,
   XRayDeliveryOutcome,
   XRayDeliveryProjection,
@@ -62,10 +64,39 @@ export type {
 export type ToolCallCategory = Schemas["ToolCallCategory"];
 export type ToolCallStatus = Schemas["ToolCallStatus"];
 export type TurnStatus = Schemas["TurnStatus"];
+export type TurnOutcomeConfidence = Schemas["TurnOutcomeConfidence"];
 export type TokenUsage = Schemas["TokenUsage"];
+export type MessagePhase = Schemas["MessagePhase"];
+export type ChildOutcome = Schemas["ChildOutcome"];
+export type PlanEntryStatus = Schemas["PlanEntryStatus"];
 
 export interface ProjectStreamTurnsOptions {
   readonly sessionId?: string;
+  readonly prepared?: PreparedStreamHistory | null;
+}
+
+export interface XRayPlanEntry {
+  readonly index: number;
+  readonly text: string;
+  readonly status: PlanEntryStatus;
+  readonly stepId?: string;
+  readonly toolCallId?: string;
+}
+
+export interface XRayPlan {
+  readonly streamId: string;
+  readonly seq: number;
+  readonly updatedAt: string;
+  readonly turnId?: string;
+  readonly explanation?: string;
+  readonly toolCallId?: string;
+  readonly entries: readonly XRayPlanEntry[];
+  readonly totalCount: number;
+  readonly completedCount: number;
+  readonly cancelledCount: number;
+  readonly closedCount: number;
+  readonly inProgressEntry: XRayPlanEntry | null;
+  readonly isFromPreviousTurn: boolean;
 }
 
 export interface XRayMessage {
@@ -73,6 +104,8 @@ export interface XRayMessage {
   seq: number;
   role: "user" | "assistant";
   text: string;
+  messageId?: string;
+  phase?: MessagePhase;
   createdAt: string;
   attachments: AttachmentRef[];
   inputMode?: InputMode;
@@ -101,6 +134,8 @@ export interface XRayToolCall {
   name: string;
   category: ToolCallCategory;
   status: ToolCallStatus;
+  statusReason?: string;
+  startedAt?: string;
   cwd?: string;
   exitCode?: number;
   lineCount?: number;
@@ -110,6 +145,7 @@ export interface XRayToolCall {
   outputTruncated: boolean;
   error?: string;
   childStreamId?: string;
+  childOutcomes?: ChildOutcome[];
   createdAt: string;
   canonical: ToolCallEventPayload;
 }
@@ -148,6 +184,7 @@ export interface XRayTurn {
   turnId?: string;
   startedAt: string;
   status?: TurnStatus;
+  outcomeConfidence?: TurnOutcomeConfidence;
   deliveryAttemptId?: string;
   deliveryState?: DeliveryState;
   errorCode?: string;
@@ -306,8 +343,15 @@ export function projectStreamTurns(
   streamId: string,
   options?: ProjectStreamTurnsOptions,
 ): XRayTurn[] {
-  const scopedEvents = normalizeScopedEvents(events, options?.sessionId);
-  const deliveries = indexStreamDeliveries(scopedEvents, streamId);
+  const prepared = options?.prepared;
+  const history =
+    prepared &&
+    prepared.streamId === streamId &&
+    prepared.sessionId === options?.sessionId
+      ? prepared
+      : prepareStreamHistory(events, streamId, options?.sessionId);
+  const scopedEvents = history.scopedEvents;
+  const deliveries = history.deliveries;
 
   const turns: XRayTurn[] = [];
   const turnById = new Map<string, XRayTurn>();
@@ -317,6 +361,10 @@ export function projectStreamTurns(
   >();
   const inlineMessagesByInitialSeq = new Map<number, XRayMessage>();
   const pendingSteersByTurn = new WeakMap<XRayTurn, XRayMessage[]>();
+  const assistantByMessageIdByTurn = new WeakMap<
+    XRayTurn,
+    Map<string, XRayMessage>
+  >();
   const toolByIdByTurn = new WeakMap<
     XRayTurn,
     Map<
@@ -342,6 +390,15 @@ export function projectStreamTurns(
   >();
   let currentTurn: XRayTurn | null = null;
   let syntheticCounter = 0;
+
+  const getTurnAssistantMessages = (turn: XRayTurn) => {
+    let map = assistantByMessageIdByTurn.get(turn);
+    if (!map) {
+      map = new Map();
+      assistantByMessageIdByTurn.set(turn, map);
+    }
+    return map;
+  };
 
   const getTurnTools = (turn: XRayTurn) => {
     let map = toolByIdByTurn.get(turn);
@@ -606,15 +663,53 @@ export function projectStreamTurns(
           });
         } else {
           const turn = resolveTurn(ev, false);
+          const messageId = nonEmptyString(payload.messageId);
+          const byId = getTurnAssistantMessages(turn);
+          const matchedById = messageId ? byId.get(messageId) : undefined;
+
+          if (matchedById) {
+            if (payload.delta) {
+              matchedById.text += payload.text;
+              matchedById.streaming = true;
+            } else {
+              if (payload.text || !matchedById.text) {
+                matchedById.text = payload.text;
+              }
+              matchedById.streaming = false;
+              if (payload.attachments?.length) {
+                matchedById.attachments = [...payload.attachments];
+              }
+            }
+            if (payload.phase) {
+              matchedById.phase = payload.phase;
+            }
+            if (payload.deliveryState) {
+              matchedById.deliveryState = payload.deliveryState;
+            }
+            if (payload.deliveryAttemptId) {
+              matchedById.deliveryAttemptId = payload.deliveryAttemptId;
+            }
+            break;
+          }
+
           const lastSeg = turn.segments[turn.segments.length - 1];
+          const canMergeAdjacentStreaming =
+            !messageId &&
+            lastSeg &&
+            lastSeg.kind === "assistant_message" &&
+            lastSeg.message.streaming &&
+            !lastSeg.message.messageId &&
+            (!payload.phase ||
+              !lastSeg.message.phase ||
+              lastSeg.message.phase === payload.phase);
+
           if (payload.delta) {
-            if (
-              lastSeg &&
-              lastSeg.kind === "assistant_message" &&
-              lastSeg.message.streaming
-            ) {
+            if (canMergeAdjacentStreaming) {
               lastSeg.message.text += payload.text;
               lastSeg.message.streaming = true;
+              if (payload.phase) {
+                lastSeg.message.phase = payload.phase;
+              }
               if (payload.deliveryState) {
                 lastSeg.message.deliveryState = payload.deliveryState;
               }
@@ -627,12 +722,17 @@ export function projectStreamTurns(
                 seq: ev.seq,
                 role: "assistant",
                 text: payload.text,
+                ...(messageId ? { messageId } : {}),
+                ...(payload.phase ? { phase: payload.phase } : {}),
                 createdAt: ev.createdAt,
                 attachments: payload.attachments ? [...payload.attachments] : [],
                 deliveryAttemptId: payload.deliveryAttemptId,
                 deliveryState: payload.deliveryState,
                 streaming: true,
               };
+              if (messageId) {
+                byId.set(messageId, msg);
+              }
               turn.assistantMessages.push(msg);
               turn.segments.push({
                 kind: "assistant_message",
@@ -640,15 +740,14 @@ export function projectStreamTurns(
                 message: msg,
               });
             }
-          } else if (
-            lastSeg &&
-            lastSeg.kind === "assistant_message" &&
-            lastSeg.message.streaming
-          ) {
+          } else if (canMergeAdjacentStreaming) {
             if (payload.text || !lastSeg.message.text) {
               lastSeg.message.text = payload.text;
             }
             lastSeg.message.streaming = false;
+            if (payload.phase) {
+              lastSeg.message.phase = payload.phase;
+            }
             if (payload.attachments?.length) {
               lastSeg.message.attachments = [...payload.attachments];
             }
@@ -664,12 +763,17 @@ export function projectStreamTurns(
               seq: ev.seq,
               role: "assistant",
               text: payload.text,
+              ...(messageId ? { messageId } : {}),
+              ...(payload.phase ? { phase: payload.phase } : {}),
               createdAt: ev.createdAt,
               attachments: payload.attachments ? [...payload.attachments] : [],
               deliveryAttemptId: payload.deliveryAttemptId,
               deliveryState: payload.deliveryState,
               streaming: false,
             };
+            if (messageId) {
+              byId.set(messageId, msg);
+            }
             turn.assistantMessages.push(msg);
             turn.segments.push({
               kind: "assistant_message",
@@ -732,6 +836,12 @@ export function projectStreamTurns(
           tool.name = payload.name || tool.name;
           tool.category = payload.category ?? tool.category;
           tool.status = payload.status;
+          if (payload.statusReason !== undefined) {
+            tool.statusReason = payload.statusReason;
+          }
+          if (payload.startedAt !== undefined) {
+            tool.startedAt = payload.startedAt;
+          }
           if (payload.cwd !== undefined) tool.cwd = payload.cwd;
           if (payload.exitCode !== undefined) tool.exitCode = payload.exitCode;
           if (payload.lineCount !== undefined) tool.lineCount = payload.lineCount;
@@ -745,9 +855,13 @@ export function projectStreamTurns(
           if (payload.childStreamId !== undefined) {
             tool.childStreamId = payload.childStreamId;
           }
+          if (payload.childOutcomes !== undefined) {
+            tool.childOutcomes = [...payload.childOutcomes];
+          }
           tool.canonical = {
             ...tool.canonical,
             ...payload,
+            ...(tool.startedAt !== undefined ? { startedAt: tool.startedAt } : {}),
             category: tool.category,
           };
           if (
@@ -766,6 +880,8 @@ export function projectStreamTurns(
             name: payload.name,
             category,
             status: payload.status,
+            statusReason: payload.statusReason,
+            startedAt: payload.startedAt,
             cwd: payload.cwd,
             exitCode: payload.exitCode,
             lineCount: payload.lineCount,
@@ -775,6 +891,9 @@ export function projectStreamTurns(
             outputTruncated: Boolean(payload.outputTruncated),
             error: payload.error,
             childStreamId: payload.childStreamId,
+            ...(payload.childOutcomes
+              ? { childOutcomes: [...payload.childOutcomes] }
+              : {}),
             createdAt: ev.createdAt,
             canonical: { ...payload, category },
           };
@@ -819,6 +938,11 @@ export function projectStreamTurns(
           !(payload.status === "started" && isTerminalTurnStatus(turn.status))
         ) {
           turn.status = payload.status;
+          if (payload.outcomeConfidence !== undefined) {
+            turn.outcomeConfidence = payload.outcomeConfidence;
+          } else if (payload.status === "started") {
+            delete turn.outcomeConfidence;
+          }
         }
         if (payload.errorCode !== undefined) {
           turn.errorCode = payload.errorCode;
@@ -928,10 +1052,11 @@ export function projectStreamTurns(
         break;
       }
 
+      case "plan":
       case "stream":
       case "queue":
       case "session":
-        // Non-timeline state events are folded directly by SessionStore.
+        // Plan events are projected via projectStreamPlan; state events are folded by SessionStore.
         break;
     }
   }
@@ -1085,6 +1210,132 @@ function stripLeadingExports(command: string): string {
   return remaining;
 }
 
+/**
+ * Projects the latest structured plan for a single stream from `plan` events.
+ * - Full replacement semantics per event in seq order.
+ * - Explicit empty `entries: []` clears any prior plan and returns `null`.
+ * - Never infers step status from markdown text (e.g. strikethrough).
+ * - Closed count includes both `completed` and `cancelled`.
+ */
+export function projectStreamPlan(
+  events: readonly StreamEvent[],
+  streamId: string,
+  options?: ProjectStreamTurnsOptions,
+): XRayPlan | null {
+  if (!streamId) return null;
+  const prepared = options?.prepared;
+  const scopedEvents =
+    prepared && prepared.sessionId === options?.sessionId
+      ? prepared.scopedEvents
+      : normalizeScopedEvents(events, options?.sessionId);
+
+  let latestTurnId: string | undefined;
+  let latestPlanEvent: {
+    readonly seq: number;
+    readonly updatedAt: string;
+    readonly turnId?: string;
+    readonly payload: Extract<StreamEvent["payload"], { kind: "plan" }>;
+  } | null = null;
+
+  for (const ev of scopedEvents) {
+    if (ev.streamId !== streamId) continue;
+
+    const evTurnId = nonEmptyString(ev.turnId) ?? undefined;
+    const isReceiptTurn =
+      ev.payload.kind === "turn" &&
+      (ev.payload.deliveryAttemptId !== undefined ||
+        ev.payload.deliveryState !== undefined ||
+        ev.payload.deliveryEvidence !== undefined);
+    if (evTurnId && !isReceiptTurn) {
+      latestTurnId = evTurnId;
+    }
+
+    if (ev.payload.kind !== "plan") continue;
+    if (ev.payload.entries.length === 0) {
+      latestPlanEvent = null;
+      continue;
+    }
+    latestPlanEvent = {
+      seq: ev.seq,
+      updatedAt: ev.createdAt,
+      turnId: evTurnId,
+      payload: ev.payload,
+    };
+  }
+
+  if (!latestPlanEvent) return null;
+
+  const entries: XRayPlanEntry[] = latestPlanEvent.payload.entries.map(
+    (entry, index) => ({
+      index,
+      text: entry.text,
+      status: entry.status,
+      ...(entry.stepId ? { stepId: entry.stepId } : {}),
+      ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
+    }),
+  );
+
+  let completedCount = 0;
+  let cancelledCount = 0;
+  let inProgressEntry: XRayPlanEntry | null = null;
+  for (const entry of entries) {
+    if (entry.status === "completed") {
+      completedCount += 1;
+    } else if (entry.status === "cancelled") {
+      cancelledCount += 1;
+    } else if (entry.status === "in_progress" && inProgressEntry === null) {
+      inProgressEntry = entry;
+    }
+  }
+
+  const isFromPreviousTurn = Boolean(
+    latestPlanEvent.turnId &&
+      latestTurnId &&
+      latestPlanEvent.turnId !== latestTurnId,
+  );
+
+  return {
+    streamId,
+    seq: latestPlanEvent.seq,
+    updatedAt: latestPlanEvent.updatedAt,
+    ...(latestPlanEvent.turnId ? { turnId: latestPlanEvent.turnId } : {}),
+    ...(latestPlanEvent.payload.explanation
+      ? { explanation: latestPlanEvent.payload.explanation }
+      : {}),
+    ...(latestPlanEvent.payload.toolCallId
+      ? { toolCallId: latestPlanEvent.payload.toolCallId }
+      : {}),
+    entries,
+    totalCount: entries.length,
+    completedCount,
+    cancelledCount,
+    closedCount: completedCount + cancelledCount,
+    inProgressEntry,
+    isFromPreviousTurn,
+  };
+}
+
+const URL_CREDENTIALS_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+:[^/\s@]+)(@)/gi;
+const QUERY_SECRET_RE =
+  /([?&](?:access_token|api_key|apikey|token|secret|password|passwd|auth|key|signature|sig|jwt)=)([^&\s'"]+)/gi;
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const ENV_SECRET_ASSIGN_RE =
+  /\b([A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL|AUTH|COOKIE|BEARER)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/gi;
+const CLI_SECRET_FLAG_RE =
+  /(--(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token|bearer))(\s+|=)("[^"]*"|'[^']*'|[^\s;&|]+)/gi;
+const KNOWN_SECRET_TOKEN_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
+
+export function redactSecretsInSummary(text: string): string {
+  return text
+    .replace(URL_CREDENTIALS_RE, "$1[REDACTED]$3")
+    .replace(QUERY_SECRET_RE, "$1[REDACTED]")
+    .replace(AUTH_SCHEME_RE, "$1 [REDACTED]")
+    .replace(ENV_SECRET_ASSIGN_RE, "$1=[REDACTED]")
+    .replace(CLI_SECRET_FLAG_RE, "$1$2[REDACTED]")
+    .replace(KNOWN_SECRET_TOKEN_RE, "[REDACTED]");
+}
+
 function collapseSummaryWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -1094,17 +1345,23 @@ export function formatToolSummary(
 ): string {
   const raw = tool.summary?.trim();
   if (!raw) return tool.name;
-  if (tool.category !== "bash") return raw;
+  if (tool.category !== "bash") {
+    return collapseSummaryWhitespace(redactSecretsInSummary(raw));
+  }
 
   const match = SHELL_WRAPPER_RE.exec(raw);
   if (!match) {
-    return collapseSummaryWhitespace(stripLeadingExports(raw) || raw);
+    const cleaned = stripLeadingExports(raw) || raw;
+    return collapseSummaryWhitespace(redactSecretsInSummary(cleaned));
   }
 
   const unwrapped = unwrapOuterQuotes(match[1].trim()).trim();
-  if (!unwrapped) return collapseSummaryWhitespace(raw);
+  if (!unwrapped) {
+    return collapseSummaryWhitespace(redactSecretsInSummary(raw));
+  }
 
-  return collapseSummaryWhitespace(stripLeadingExports(unwrapped) || unwrapped);
+  const cleaned = stripLeadingExports(unwrapped) || unwrapped;
+  return collapseSummaryWhitespace(redactSecretsInSummary(cleaned));
 }
 
 export function formatJsonSafe(value: unknown): string {

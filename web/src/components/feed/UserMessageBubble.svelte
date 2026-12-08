@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
     resolveUserMessageDeliveryView,
@@ -31,8 +32,9 @@
     isPrimaryTurnMessage = false,
   }: Props = $props();
 
-  let copyState = $state<"idle" | "copied" | "error">("idle");
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  const clipboard = new ClipboardCopyController();
+  const copyKey = $derived(message.id);
+  const copyState = $derived(clipboard.getStatus(copyKey));
 
   const view = $derived(resolveUserMessageDeliveryView(message, turnStatus));
   const formattedTime = $derived(formatMessageTime(message.createdAt));
@@ -57,36 +59,12 @@
     danger: "border-status-danger/35 bg-status-danger-soft text-status-danger",
   };
 
-  function clearCopyTimer(): void {
-    if (copyTimer !== null) {
-      clearTimeout(copyTimer);
-      copyTimer = null;
-    }
-  }
-
   onDestroy(() => {
-    clearCopyTimer();
+    clipboard.destroy();
   });
 
-  async function handleCopy(): Promise<void> {
-    clearCopyTimer();
-    try {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== "function"
-      ) {
-        throw new Error("Clipboard API unavailable");
-      }
-      await navigator.clipboard.writeText(message.text);
-      copyState = "copied";
-    } catch {
-      copyState = "error";
-    }
-    copyTimer = setTimeout(() => {
-      copyState = "idle";
-      copyTimer = null;
-    }, 2000);
+  function handleCopy(): Promise<boolean> {
+    return clipboard.copy(message.text, copyKey);
   }
 </script>
 

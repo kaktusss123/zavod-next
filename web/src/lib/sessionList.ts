@@ -43,6 +43,8 @@ export type ActivityBarsView =
   | {
       readonly kind: "active";
       readonly count: number;
+      readonly total: number;
+      readonly runningSubagents: number | null;
       readonly knownTotal: boolean;
       readonly animated: boolean;
       readonly label: string;
@@ -132,6 +134,9 @@ export function describeSessionState(
     case "calm":
       parts.push(item.status === "interrupted" ? "Прервано" : "Спокойно");
       break;
+  }
+  if (!stale && typeof item.runningSubagentCount === "number" && item.runningSubagentCount > 0) {
+    parts.push(`Активных дочерних потоков: ${Math.floor(item.runningSubagentCount)}`);
   }
   if (item.hasUncertain) {
     parts.push("Неопределённая доставка");
@@ -284,6 +289,35 @@ export function computeActivityBars(
     return {
       kind: "active",
       count: Math.min(total, 6),
+      total,
+      runningSubagents: runningChildren,
+      knownTotal: true,
+      animated: true,
+      label,
+    };
+  }
+
+  if (
+    typeof item.runningSubagentCount === "number" &&
+    Number.isFinite(item.runningSubagentCount) &&
+    item.runningSubagentCount >= 0
+  ) {
+    const runningChildren = Math.floor(item.runningSubagentCount);
+    const total = (runningRoot ? 1 : 0) + runningChildren;
+    if (total <= 0) {
+      return { kind: "none" };
+    }
+    const label =
+      runningRoot && runningChildren > 0
+        ? `Активных потоков: ${total} (основной и ${runningChildren} дочерних)`
+        : runningChildren > 0
+          ? `Активных дочерних потоков: ${runningChildren}`
+          : "Выполняется основной ход";
+    return {
+      kind: "active",
+      count: Math.min(total, 6),
+      total,
+      runningSubagents: runningChildren,
       knownTotal: true,
       animated: true,
       label,
@@ -294,6 +328,8 @@ export function computeActivityBars(
     return {
       kind: "active",
       count: 1,
+      total: 1,
+      runningSubagents: null,
       knownTotal: false,
       animated: true,
       label:

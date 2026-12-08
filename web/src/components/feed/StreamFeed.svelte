@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { AlertCircle, X } from "lucide-svelte";
+  import { AlertCircle, ListChecks, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import type { Session, Stream, StreamEvent } from "../../gen/client.js";
+  import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeTurnSettingsTransition,
@@ -11,6 +12,8 @@
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
+  import { getNodeClockOffsetMs } from "../../lib/serverClock.js";
+  import { formatSyncAge } from "../../lib/sessionList.js";
   import {
     clearSearchHighlights,
     highlightLiteralMatchesInElement,
@@ -18,7 +21,9 @@
   } from "../../lib/sessionSearch.js";
   import {
     isTurnActiveInFeed,
+    projectStreamPlan,
     projectStreamTurns,
+    type XRayPlan,
     type XRayTurn,
   } from "../../lib/xray.js";
   import {
@@ -51,6 +56,10 @@
     nodeEpoch?: string | null;
     loading?: boolean;
     resyncing?: boolean;
+    isOffline?: boolean;
+    offlineSnapshotAt?: number | null;
+    serverTimeOffsetMs?: number;
+    ancestorStreamIds?: ReadonlySet<string>;
     readingState?: ReadingStateStore;
     projectedTurns?: XRayTurn[];
     streamId: string;
@@ -76,6 +85,10 @@
     nodeEpoch = null,
     loading = false,
     resyncing = false,
+    isOffline = false,
+    offlineSnapshotAt = null,
+    serverTimeOffsetMs,
+    ancestorStreamIds,
     readingState,
     projectedTurns,
     streamId,
@@ -108,6 +121,26 @@
     if (nested || !streamId) return false;
     return streams.find((s) => s.id === streamId)?.role === "root";
   });
+
+  const effectiveServerTimeOffsetMs = $derived(
+    serverTimeOffsetMs ?? getNodeClockOffsetMs(nodeId),
+  );
+
+  const effectiveAncestorStreamIds = $derived(
+    withAncestorStreamId(ancestorStreamIds, streamId),
+  );
+
+  const rootPlan = $derived<XRayPlan | null>(
+    !nested && isRootStream && streamId
+      ? projectStreamPlan(events, streamId, {
+          ...(sessionId ? { sessionId } : {}),
+        })
+      : null,
+  );
+
+  const offlineAgeLabel = $derived(
+    offlineSnapshotAt !== null ? formatSyncAge(offlineSnapshotAt) : null,
+  );
 
   let turns = $derived<XRayTurn[]>(
     projectedTurns ??
@@ -351,6 +384,9 @@
         {streams}
         allEvents={events}
         isActiveTurn={isTurnActive(turn, index)}
+        {isOffline}
+        serverTimeOffsetMs={effectiveServerTimeOffsetMs}
+        ancestorStreamIds={effectiveAncestorStreamIds}
         {dialogAnswerMode}
         {readingState}
         {streamAddress}
@@ -362,6 +398,23 @@
   </div>
 {:else}
   <div bind:this={wrapperEl} class="relative flex h-full flex-col" data-testid="stream-feed">
+    {#if offlineSnapshotAt !== null}
+      <div class="zavod-column-track shrink-0 pt-2">
+        <div
+          role="status"
+          data-testid="offline-snapshot-banner"
+          class="zavod-column-shell flex items-center gap-2 rounded-md border border-status-warning/35 bg-status-warning-soft px-3 py-1.5 text-xs text-status-warning"
+        >
+          <AlertCircle class="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Показан локальный снимок истории только для чтения{offlineAgeLabel
+              ? ` (сохранён ${offlineAgeLabel})`
+              : ""}. Запись, живые индикаторы и доступ к файлам отключены до восстановления связи.
+          </span>
+        </div>
+      </div>
+    {/if}
+
     {#if restoreNotice}
       <div class="zavod-column-track shrink-0 pt-2">
         <div
@@ -414,6 +467,9 @@
                 {streams}
                 allEvents={events}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
+                {isOffline}
+                serverTimeOffsetMs={effectiveServerTimeOffsetMs}
+                ancestorStreamIds={effectiveAncestorStreamIds}
                 {dialogAnswerMode}
                 {readingState}
                 {streamAddress}
@@ -428,5 +484,74 @@
         {/snippet}
       </VirtualList>
     </div>
+
+    {#if rootPlan && rootPlan.entries.length > 0}
+      {@const currentEntry =
+        rootPlan.inProgressEntry ??
+        rootPlan.entries.find((e) => e.status === "pending") ??
+        rootPlan.entries[rootPlan.entries.length - 1]}
+      <div class="zavod-column-track shrink-0 border-t border-border-subtle/70 bg-bg-canvas/95 py-1.5">
+        <div
+          data-testid="feed-plan-strip"
+          data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
+          class="zavod-column-shell flex items-center justify-between gap-2.5 rounded-lg border border-border-subtle bg-bg-panel/90 px-2.5 py-1.5 text-xs"
+        >
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <ListChecks class="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span
+              data-testid="feed-plan-current"
+              class="min-w-0 truncate text-text-primary {currentEntry.status === 'cancelled'
+                ? 'line-through text-text-muted'
+                : ''}"
+            >
+              {currentEntry.text}
+            </span>
+            {#if rootPlan.isFromPreviousTurn}
+              <span
+                data-testid="feed-plan-stale-turn"
+                class="shrink-0 rounded bg-status-warning-soft px-1.5 py-0.5 text-[10px] text-status-warning"
+              >
+                прошлый ход
+              </span>
+            {/if}
+          </div>
+
+          <div class="flex shrink-0 items-center gap-2">
+            <div class="flex items-center gap-[2px]" aria-hidden="true">
+              {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+                <span
+                  data-plan-tick-status={entry.status}
+                  class="h-2 w-2.5 rounded-[2px] {entry.status === 'in_progress'
+                    ? 'bg-status-online'
+                    : entry.status === 'completed'
+                      ? 'bg-text-primary/80'
+                      : entry.status === 'cancelled'
+                        ? 'zavod-plan-cancelled-tick border border-border-strong'
+                        : 'bg-border-strong/50'}"
+                ></span>
+              {/each}
+            </div>
+            <span
+              data-testid="feed-plan-counter"
+              class="font-mono text-[11px] tabular-nums text-text-secondary"
+            >
+              {rootPlan.closedCount}/{rootPlan.totalCount}
+            </span>
+          </div>
+        </div>
+      </div>
+    {/if}
   </div>
 {/if}
+
+<style>
+  .zavod-plan-cancelled-tick {
+    background: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 2px,
+      var(--color-border-strong, #666) 2px,
+      var(--color-border-strong, #666) 3.5px
+    );
+  }
+</style>

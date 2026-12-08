@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { Dialog } from "../../gen/client.js";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { DIALOG_UNCERTAIN_STOP_HINT } from "../../lib/dialogAnswers.js";
   import { makeDialogKey } from "../../lib/dialogReconciliation.js";
   import { buildRecoveryCopyText } from "../../lib/dialogRecoveryText.js";
@@ -56,8 +57,7 @@
     noticesEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 
-  let copiedByKey = $state<Record<string, "copied" | "error">>({});
-  let timers: Record<string, ReturnType<typeof setTimeout>> = {};
+  const clipboard = new ClipboardCopyController();
 
   const touchBtnClass = $derived(
     isPhone
@@ -71,36 +71,11 @@
   );
 
   onDestroy(() => {
-    for (const timer of Object.values(timers)) {
-      clearTimeout(timer);
-    }
-    timers = {};
+    clipboard.destroy();
   });
 
-  async function copyText(requestId: string, text: string): Promise<void> {
-    const key = makeDialogKey(nodeId, sessionId, requestId);
-    if (timers[key]) {
-      clearTimeout(timers[key]);
-    }
-    try {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== "function"
-      ) {
-        throw new Error("Clipboard API unavailable");
-      }
-      await navigator.clipboard.writeText(text);
-      copiedByKey = { ...copiedByKey, [key]: "copied" };
-    } catch {
-      copiedByKey = { ...copiedByKey, [key]: "error" };
-    }
-    timers[key] = setTimeout(() => {
-      const next = { ...copiedByKey };
-      delete next[key];
-      copiedByKey = next;
-      delete timers[key];
-    }, 2000);
+  function copyText(requestId: string, text: string): Promise<boolean> {
+    return clipboard.copy(text, makeDialogKey(nodeId, sessionId, requestId));
   }
 </script>
 
@@ -127,7 +102,7 @@
         {@const prompt = isSecret
           ? "Запрос со скрытыми полями"
           : extractDialogPrompt(item.dialog)}
-        {@const copyStatus = copiedByKey[itemKey]}
+        {@const copyStatus = clipboard.getStatus(itemKey)}
 
         {#if item.kind === "failed_background" && op?.kind === "failed"}
           <div

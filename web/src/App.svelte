@@ -1495,6 +1495,8 @@
                 nodeEpoch={activeNodeEpoch}
                 loading={app.session.loading}
                 resyncing={app.session.resyncing}
+                isOffline={activeNodeOffline || app.ws.status !== "connected"}
+                serverTimeOffsetMs={app.session.serverTimeOffsetMs}
                 readingState={app.readingState}
                 streamId={app.session.rootStream?.id ?? ""}
                 projectedTurns={rootTurns}
@@ -1517,6 +1519,25 @@
             <div class="min-h-0 flex-1"></div>
           {/if}
         {/key}
+      {:else if app.session.offlineSnapshot}
+        {@const cached = app.session.offlineSnapshot}
+        <div class="min-h-0 flex-1 overflow-hidden">
+          <StreamFeed
+            nodeId={cached.nodeId}
+            sessionId={cached.sessionId}
+            nodeEpoch={cached.nodeEpoch}
+            isOffline={true}
+            offlineSnapshotAt={cached.savedAtMs}
+            readingState={app.readingState}
+            streamId={cached.streams.find((s) => s.role === "root")?.id ?? ""}
+            events={cached.events}
+            streams={cached.streams}
+            sessionStatus={cached.session.status}
+            reserveScrollbarGutter={layout.scrollbarWidth > 0}
+            defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
+            onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
+          />
+        </div>
       {:else}
         <div
           data-testid="session-open-state"
