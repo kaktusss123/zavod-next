@@ -15,15 +15,15 @@ import (
 )
 
 const (
-	secretSubagentTitle                   = "Subagent"
-	uncertainSecretToolSummary            = "Данные инструмента скрыты: предыдущий запуск завершился аварийно, подтвердить отсутствие секретных меток невозможно"
-	uncertainSecretDialogReason           = "crash_recovery_uncertain"
-	uncertainSecretDialogPayload          = `{"isSecret":true,"redactionReason":"` + uncertainSecretDialogReason + `"}`
-	uncertainSecretStreamTitle            = "Subagent (заголовок скрыт после аварийного завершения)"
-	ambiguousAddressSecretToolSummary     = "Данные инструмента скрыты: протокол не подтверждает принадлежность секретного сигнала конкретному ходу"
-	ambiguousAddressSecretDialogReason    = "address_attribution_uncertain"
-	ambiguousAddressSecretDialogPayload   = `{"isSecret":true,"redactionReason":"` + ambiguousAddressSecretDialogReason + `"}`
-	ambiguousAddressSecretStreamTitle     = "Subagent (заголовок скрыт: не подтверждён ход секретного сигнала)"
+	secretSubagentTitle                 = "Subagent"
+	uncertainSecretToolSummary          = "Данные инструмента скрыты: предыдущий запуск завершился аварийно, подтвердить отсутствие секретных меток невозможно"
+	uncertainSecretDialogReason         = "crash_recovery_uncertain"
+	uncertainSecretDialogPayload        = `{"isSecret":true,"redactionReason":"` + uncertainSecretDialogReason + `"}`
+	uncertainSecretStreamTitle          = "Subagent (заголовок скрыт после аварийного завершения)"
+	ambiguousAddressSecretToolSummary   = "Данные инструмента скрыты: протокол не подтверждает принадлежность секретного сигнала конкретному ходу"
+	ambiguousAddressSecretDialogReason  = "address_attribution_uncertain"
+	ambiguousAddressSecretDialogPayload = `{"isSecret":true,"redactionReason":"` + ambiguousAddressSecretDialogReason + `"}`
+	ambiguousAddressSecretStreamTitle   = "Subagent (заголовок скрыт: не подтверждён ход секретного сигнала)"
 )
 
 type secretToolCallKey struct {
@@ -49,9 +49,6 @@ const (
 )
 
 func (r secretRedaction) isRedacted() bool { return r != secretRedactionNone }
-func (r secretRedaction) isUncertain() bool {
-	return r == secretRedactionUncertain || r == secretRedactionAddressUncertain
-}
 
 func (r secretRedaction) toolSummary() string {
 	switch r {
@@ -396,7 +393,7 @@ func populateSecretChildStreamsTx(
 			return fmt.Errorf("list tool call child streams in uncertain window: %w", err)
 		}
 		for _, childID := range childIDs {
-			markChild(childID, secretRedactionAddressUncertain)
+			markChild(childID, secretRedactionUncertain)
 		}
 		streamIDs, err := q.ListSubagentLifecycleStreamsInSeqRange(ctx, db.ListSubagentLifecycleStreamsInSeqRangeParams{
 			SessionID:    sessionID,

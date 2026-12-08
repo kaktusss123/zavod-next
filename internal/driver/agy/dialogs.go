@@ -171,11 +171,12 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 		}
 	}
 	s.mu.Unlock()
-	if secretRefusal {
+	switch {
+	case secretRefusal:
 		s.emitSecretRefusedDialog(ctx, secretTurnID, secretRequestID, secretToolCallID)
-	} else if existingMarkTurnID != "" && existingMarkToolID != "" {
+	case existingMarkTurnID != "" && existingMarkToolID != "":
 		s.emitExistingSecretMark(ctx, "root", existingMarkTurnID, existingMarkToolID)
-	} else if len(uncertainSecretTarget) > 0 {
+	case len(uncertainSecretTarget) > 0:
 		s.emitUncertainSecretMark(ctx, uncertainSecretTarget)
 	}
 	s.eventMu.Unlock()

@@ -89,9 +89,9 @@ type Engine struct {
 	intakeUploads  intakeUploadStore
 	intakeRecovery intakeRecoveryStore
 	workspace      domain.WorkspaceInspector
-	drivers   map[string]domain.HarnessDriver
-	killer    ProcessKiller
-	broker    *EventBroker
+	drivers        map[string]domain.HarnessDriver
+	killer         ProcessKiller
+	broker         *EventBroker
 
 	metaMu     sync.RWMutex
 	meta       domain.NodeMeta

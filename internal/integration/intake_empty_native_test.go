@@ -1,4 +1,4 @@
-package engine_test
+package integration_test
 
 import (
 	"context"
@@ -51,9 +51,9 @@ type emptyNativeReplaceSession struct {
 	driver   *emptyNativeReplaceDriver
 }
 
-func (*emptyNativeReplaceSession) PID() int                      { return 4242 }
-func (*emptyNativeReplaceSession) PGID() int                     { return 4242 }
-func (s *emptyNativeReplaceSession) NativeSessionID() string     { return s.nativeID }
+func (*emptyNativeReplaceSession) PID() int                       { return 4242 }
+func (*emptyNativeReplaceSession) PGID() int                      { return 4242 }
+func (s *emptyNativeReplaceSession) NativeSessionID() string      { return s.nativeID }
 func (*emptyNativeReplaceSession) StopTurn(context.Context) error { return nil }
 func (*emptyNativeReplaceSession) Close(context.Context) error    { return nil }
 func (s *emptyNativeReplaceSession) SendInput(_ context.Context, _ domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {

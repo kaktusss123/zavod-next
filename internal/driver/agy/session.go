@@ -22,20 +22,20 @@ type Session struct {
 	ready chan struct{}
 
 	// mu never guards a blocking stdin write or a callback to the engine.
-	mu          sync.Mutex
-	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
-	nativeID    string
-	observed    *domain.ExecutionSettings // immutable once stored; replaced wholesale
-	observedSeq uint64
-	closed      bool
-	closeErr    error
+	mu                 sync.Mutex
+	eventMu            sync.Mutex // orders ACP updates with delivery evidence and terminal events
+	nativeID           string
+	observed           *domain.ExecutionSettings // immutable once stored; replaced wholesale
+	observedSeq        uint64
+	closed             bool
+	closeErr           error
 	turn               *activeTurn
 	turnWG             sync.WaitGroup
 	completedToolTurns map[string][]string // protected by eventMu; ordered distinct prior turns per toolCallId
 	uncertainToolCalls map[string]struct{} // protected by eventMu; toolCallIds with prior secret/uncertain signal
 	dialogs            map[string]*pendingDialog
-	dialogByRPC map[string]string
-	dialogSeq   uint64
+	dialogByRPC        map[string]string
+	dialogSeq          uint64
 
 	journalDir    string
 	journalCtx    context.Context
