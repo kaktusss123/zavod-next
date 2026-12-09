@@ -325,6 +325,7 @@ export class DialogStore {
     events: readonly StreamEvent[],
     isFreshSnapshot = false,
     hasAuthoritativeSnapshot = true,
+    dialogAnswerMode?: Schemas["DialogAckMode"],
   ): void {
     const prefix = makeDialogKey(nodeId, sessionId, "");
     const sessionKey = sessionAddressKey(nodeId, sessionId);
@@ -352,6 +353,7 @@ export class DialogStore {
         this.drafts.edits[key],
         eventIndex?.[dialog.requestId],
         isFreshSnapshot,
+        dialogAnswerMode,
       );
       this.applyTransition(key, transition);
     }

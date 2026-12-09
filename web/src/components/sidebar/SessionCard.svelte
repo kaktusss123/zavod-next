@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Tooltip as BitsTooltip } from "bits-ui";
+  import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import type {
     NodeInfo,
     ProjectRef,
@@ -22,6 +22,12 @@
     sessionAddressKey,
   } from "../../lib/sessionList.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
+  import {
+    buildSnoozePresets,
+    formatSnoozeUntil,
+    parseCustomSnoozeDuration,
+    type SnoozeStore,
+  } from "../../stores/snooze.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -42,6 +48,7 @@
     inFlight: boolean;
     reconciling: boolean;
     error?: ScopedArchiveError;
+    snooze?: SnoozeStore;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
@@ -63,11 +70,28 @@
     inFlight,
     reconciling,
     error,
+    snooze,
     onSelect,
     onArchive,
     onRestore,
     onDismissError,
   }: Props = $props();
+
+  let snoozeMenuOpen = $state(false);
+  let snoozeMenuNowMs = $state(Date.now());
+  let customSnoozeOpen = $state(false);
+  let customSnoozeDraft = $state("2ч");
+  const snoozeEntry = $derived(
+    snooze ? snooze.get(item.nodeId, item.id, nowMs) : null,
+  );
+  const snoozeUntilLabel = $derived(
+    snoozeEntry?.kind === "timed"
+      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
+      : null,
+  );
+  const snoozePresets = $derived(
+    buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
+  );
 
   const nodeOnline = $derived(node?.state === "online");
   const freshness = $derived(
@@ -176,6 +200,7 @@
   data-stale={stale ? "true" : "false"}
   data-freshness={freshness}
   data-archived={isArchived ? "true" : "false"}
+  data-snoozed={snoozeEntry ? "true" : "false"}
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
   class="zavod-session-card"
@@ -193,7 +218,7 @@
             class="zavod-session-select-btn"
           >
             <!-- Line 1: status-colored executor mark + strict 1-line truncated title -->
-            <div class="zavod-card-title-row">
+            <div class="zavod-card-title-row {snoozeEntry ? 'pr-7' : ''}">
               <span class="zavod-card-icon-wrap">
                 <ExecutorIcon harness={item.harness} size={15} variant="status" />
               </span>
@@ -203,8 +228,8 @@
               <span class="sr-only">{stateLabel}</span>
             </div>
 
-            <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running) -->
-            {#if showPreview}
+            <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
+            {#if showPreview && !snoozeEntry}
               <p class="zavod-card-preview">
                 {sanitizedPreview}
               </p>
@@ -213,7 +238,7 @@
             <!-- Line 3: machine, offline, project, queue/uncertain/dialogs, proven activity bars -->
             <div
               class="zavod-card-meta"
-              data-has-preview={showPreview ? "true" : "false"}
+              data-has-preview={showPreview && !snoozeEntry ? "true" : "false"}
             >
               <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <span
@@ -312,6 +337,15 @@
                 </span>
               {/if}
             </div>
+
+            {#if snoozeUntilLabel}
+              <div
+                data-testid="card-snooze-until"
+                class="mt-1 text-[12px] leading-[16px] text-[#b5b8b5]"
+              >
+                {snoozeUntilLabel}
+              </div>
+            {/if}
           </button>
         {/snippet}
       </BitsTooltip.Trigger>
@@ -394,33 +428,179 @@
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
 
-  <!-- Single hover/focus/touch Archive or Restore action (no ellipsis menu) -->
+  <!-- Hover/focus/touch Snooze + Archive/Restore actions -->
   <div
     class="zavod-card-action {isPhone
       ? 'zavod-card-action-phone'
-      : 'zavod-card-action-desktop'}"
+      : 'zavod-card-action-desktop'} {snoozeMenuOpen ? 'opacity-100! pointer-events-auto!' : ''}"
   >
-    <Tooltip text={actionTooltipText} placement="top">
-      <button
-        type="button"
-        data-testid={isArchived
-          ? `session-restore-btn-${item.nodeId}-${item.id}`
-          : `session-archive-btn-${item.nodeId}-${item.id}`}
-        aria-label="{actionLabel}: {item.title || item.id}"
-        disabled={actionDisabled}
-        onclick={(e) => {
-          e.stopPropagation();
-          if (isArchived) {
-            onRestore(item, e.currentTarget);
-          } else {
-            onArchive(item, e.currentTarget);
-          }
-        }}
-        class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-6 w-6'}"
-      >
-        <Icon name={isArchived ? "archive-restore" : "archive"} size={13} />
-      </button>
-    </Tooltip>
+    {#if !isArchived && snooze}
+      {#if snoozeEntry}
+        <Tooltip text="Вернуть в список" placement="top">
+          <button
+            type="button"
+            data-testid="session-unsnooze-btn-{item.nodeId}-{item.id}"
+            aria-label="Вернуть в список: {item.title || item.id}"
+            onclick={(e) => {
+              e.stopPropagation();
+              snooze.unsnooze(item.nodeId, item.id);
+            }}
+            class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+          >
+            <Icon name="undo-2" size={14} />
+          </button>
+        </Tooltip>
+      {:else}
+        <Popover.Root
+          bind:open={snoozeMenuOpen}
+          onOpenChange={(next) => {
+            if (next) {
+              snoozeMenuNowMs = Date.now();
+              customSnoozeOpen = false;
+            }
+          }}
+        >
+          <Popover.Trigger>
+            {#snippet child({ props })}
+              <button
+                {...props}
+                type="button"
+                data-testid="session-snooze-btn-{item.nodeId}-{item.id}"
+                aria-label="Отложить: {item.title || item.id}"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  const nextOpen = !snoozeMenuOpen;
+                  if (nextOpen) {
+                    snoozeMenuNowMs = Date.now();
+                    customSnoozeOpen = false;
+                  }
+                  snoozeMenuOpen = nextOpen;
+                }}
+                class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+              >
+                <Icon name="alarm-clock" size={14} />
+              </button>
+            {/snippet}
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              side="right"
+              align="start"
+              sideOffset={6}
+              collisionPadding={8}
+              data-testid="session-snooze-menu"
+              style="z-index: var(--zavod-z-menu);"
+              class="z-[var(--zavod-z-menu)] w-[252px] rounded-[10px] border border-[#42433f] bg-[#171817] p-[5px] text-[14px] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+            >
+              {#if customSnoozeOpen}
+                <form
+                  class="flex flex-col gap-2 p-1.5"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now());
+                    if (until !== null) {
+                      snooze.snoozeTimed(item.nodeId, item.id, until);
+                      customSnoozeOpen = false;
+                      snoozeMenuOpen = false;
+                    }
+                  }}
+                >
+                  <label class="text-[12px] text-[#aaa9a2]">
+                    Через сколько вернуть
+                    <input
+                      type="text"
+                      bind:value={customSnoozeDraft}
+                      placeholder="45м, 2ч, 3д"
+                      class="mt-1 w-full rounded-[6px] border border-[#4a4b47] bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                    />
+                  </label>
+                  <div class="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        customSnoozeOpen = false;
+                      }}
+                      class="rounded-[6px] px-2 py-1 text-[12px] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                    >
+                      Назад
+                    </button>
+                    <button
+                      type="submit"
+                      class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white cursor-pointer"
+                    >
+                      Отложить
+                    </button>
+                  </div>
+                </form>
+              {:else}
+                {#each snoozePresets as preset (preset.id)}
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
+                      snoozeMenuOpen = false;
+                    }}
+                    class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                  >
+                    <span>{preset.label}</span>
+                    <span class="text-[13px] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
+                  </button>
+                {/each}
+                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    snooze.snoozeForever(item.nodeId, item.id);
+                    snoozeMenuOpen = false;
+                  }}
+                  class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                >
+                  <span>Без срока</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    customSnoozeOpen = true;
+                  }}
+                  class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                >
+                  <span>Другой срок…</span>
+                </button>
+              {/if}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      {/if}
+    {/if}
+
+    {#if !snoozeEntry}
+      <Tooltip text={actionTooltipText} placement="top">
+        <button
+          type="button"
+          data-testid={isArchived
+            ? `session-restore-btn-${item.nodeId}-${item.id}`
+            : `session-archive-btn-${item.nodeId}-${item.id}`}
+          aria-label="{actionLabel}: {item.title || item.id}"
+          disabled={actionDisabled}
+          onclick={(e) => {
+            e.stopPropagation();
+            if (isArchived) {
+              onRestore(item, e.currentTarget);
+            } else {
+              onArchive(item, e.currentTarget);
+            }
+          }}
+          class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+        >
+          <Icon name={isArchived ? "archive-restore" : "archive"} size={14} />
+        </button>
+      </Tooltip>
+    {/if}
   </div>
 
   {#if error}
@@ -441,7 +621,7 @@
     --sub: #8c8b85;
     position: relative;
     border: 0;
-    border-radius: 10px;
+    border-radius: 8px;
     background: transparent;
     box-shadow: none;
     color: var(--chalk, #ecebe6);
@@ -502,11 +682,15 @@
     background: rgba(240, 236, 224, 0.05);
   }
 
-  /* Archived cards */
+  /* Archived & snoozed cards */
   .zavod-session-card[data-archived="true"] {
     --sig: #999992;
     background: #222321;
     color: #abaead;
+  }
+
+  .zavod-session-card[data-snoozed="true"] {
+    background: #111110 !important;
   }
 
   .zavod-session-card[data-archived="false"][data-stale="false"]:not([data-tone="calm"]):hover {
@@ -522,8 +706,8 @@
     display: block;
     width: 100%;
     border: 0;
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 8px;
+    padding: 10px 10px 9px;
     background: transparent;
     color: inherit;
     font-family: var(--sans, system-ui, sans-serif);
@@ -568,8 +752,8 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 13.5px;
-    font-weight: 400;
+    font-size: 14px;
+    font-weight: 440;
     line-height: 19px;
     color: var(--chalk, #ecebe6);
   }
@@ -584,11 +768,11 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    margin: 4px 0 0;
-    font-size: 12px;
+    margin: 5px 0 0;
+    font-size: 13px;
     font-weight: 400;
-    line-height: 16.5px;
-    color: #9c9b95;
+    line-height: 19px;
+    color: #c2c5c1;
     overflow-wrap: anywhere;
   }
 
@@ -605,7 +789,7 @@
     font-size: 12px;
     font-weight: 400;
     line-height: 16px;
-    color: var(--sub);
+    color: #aaaeaa;
   }
 
   .zavod-card-meta[data-has-preview="true"] {
@@ -617,7 +801,7 @@
   }
 
   .zavod-card-node-icon {
-    color: #6b6a64;
+    color: #aaaeaa;
   }
 
   .zavod-card-offline {
@@ -629,7 +813,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    color: var(--sub);
+    color: #aaaeaa;
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-project {
@@ -666,6 +850,9 @@
 
   .zavod-card-action {
     position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 2px;
     transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
@@ -689,7 +876,7 @@
     justify-content: center;
     border: 0;
     border-radius: 6px;
-    background: rgba(17, 17, 16, 0.85);
+    background: transparent;
     color: #c2c5c1;
     cursor: pointer;
     transition:

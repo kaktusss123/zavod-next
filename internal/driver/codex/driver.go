@@ -175,6 +175,15 @@ func (d *Driver) initialize(ctx context.Context, tr *transport.JsonRpcStdioTrans
 	return nil
 }
 
+func effectiveCodexCwd(spec domain.LaunchSpec) string {
+	if len(spec.Projects) == 1 {
+		if p := strings.TrimSpace(spec.Projects[0].CanonicalPath); p != "" {
+			return p
+		}
+	}
+	return spec.WorkspaceDir
+}
+
 func (d *Driver) handshake(
 	ctx context.Context,
 	tr *transport.JsonRpcStdioTransport,
@@ -185,6 +194,7 @@ func (d *Driver) handshake(
 		return err
 	}
 
+	cwd := effectiveCodexCwd(spec)
 	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
 
 	var openRes transport.CallResult
@@ -192,7 +202,7 @@ func (d *Driver) handshake(
 		openRes = tr.Call(ctx, "thread/resume", threadResumeParams{
 			ThreadID:       spec.NativeSessionID,
 			Model:          spec.ModelID,
-			Cwd:            spec.WorkspaceDir,
+			Cwd:            cwd,
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandboxMode,
 			ExcludeTurns:   true,
@@ -205,7 +215,7 @@ func (d *Driver) handshake(
 	if !resuming {
 		openRes = tr.Call(ctx, "thread/start", threadStartParams{
 			Model:          spec.ModelID,
-			Cwd:            spec.WorkspaceDir,
+			Cwd:            cwd,
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandboxMode,
 		}, nil)

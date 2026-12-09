@@ -1228,10 +1228,10 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       resolveUserMessageDeliveryView(registeredTurn.userMessages[1], "started"),
     ).toMatchObject({
       isPendingSteer: false,
-      showNotice: true,
+      showNotice: false,
       boxed: false,
       bubbleVariant: "normal",
-      headline: "Уточнение зарегистрировано в ходе",
+      headline: null,
     });
   });
 

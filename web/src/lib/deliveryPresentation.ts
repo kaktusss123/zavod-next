@@ -261,10 +261,7 @@ export function resolveUserMessageDeliveryView(
 
   if (delivery.inputMode === "steer") {
     if (delivery.firstRegisteredSeq !== undefined) {
-      return makeView({
-        showNotice: true,
-        headline: "Уточнение зарегистрировано в ходе",
-      });
+      return CLEAN_VIEW;
     }
     if (!turnEnded) {
       return makeView({
@@ -283,10 +280,13 @@ export function resolveUserMessageDeliveryView(
         details: [NO_AUTO_RETRY_NOTE],
       });
     }
+    if (turnStatus === "completed") {
+      return CLEAN_VIEW;
+    }
     return makeView({
       showNotice: true,
-      boxed: true,
-      tone: "warning",
+      boxed: false,
+      tone: "neutral",
       headline: "Уточнение передано, но место в ходе неизвестно",
     });
   }

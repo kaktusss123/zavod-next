@@ -299,11 +299,7 @@ export function buildSearchPaletteResults(
         input.activeSession.sessionId === summary.id,
     );
     const duplicateTitle = (titleCounts.get(title.toLowerCase()) ?? 0) > 1;
-    const disambiguator = duplicateTitle
-      ? summary.firstProjectName
-        ? `${summary.firstProjectName} · ${shortId(summary.id)}`
-        : shortId(summary.id)
-      : null;
+    const disambiguator = duplicateTitle ? shortId(summary.id) : null;
     const updatedAtMs = Date.parse(summary.updatedAt) || 0;
     const recentOrder = recentRank.get(addr) ?? Number.MAX_SAFE_INTEGER;
 

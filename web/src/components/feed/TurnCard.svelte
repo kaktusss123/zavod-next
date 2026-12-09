@@ -1,7 +1,6 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    Loader2,
     Sparkles,
   } from "lucide-svelte";
   import { untrack } from "svelte";
@@ -18,10 +17,11 @@
     formatElapsedClock,
   } from "../../lib/serverClock.js";
   import {
+    extractToolDisplayPath,
     formatActiveActionCaption,
     formatRussianFileCount,
     groupExpandedActions,
-    parseCleanPath,
+    resolveToolDisplayCategory,
   } from "../../lib/toolPresentation.js";
   import {
     type XRayActionGroup,
@@ -56,6 +56,7 @@
     defaultActionGroupExpanded?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
+    resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
   }
 
@@ -74,6 +75,7 @@
     defaultActionGroupExpanded = false,
     onInspectSubagent,
     onOpenFileLink,
+    resolveAttachmentUrl,
     onPreviewAttachment,
   }: Props = $props();
 
@@ -231,6 +233,18 @@
     return seg.actions.filter((a): a is XRayToolCall => a.kind === "tool_call");
   }
 
+  function formatGroupActionSummary(seg: XRayActionGroup): string {
+    const tools = segmentTools(seg);
+    if (tools.length === 0) return seg.actionSummary;
+    const categories: string[] = [];
+    for (const t of tools) {
+      const cat = resolveToolDisplayCategory(t);
+      if (!categories.includes(cat)) categories.push(cat);
+    }
+    const noun = tools.length === 1 ? "action" : "actions";
+    return `${tools.length} ${noun} · ${categories.join(", ")}`;
+  }
+
   function isGroupExpanded(groupId: string): boolean {
     if (readingState && streamAddress) {
       return readingState.isGroupExpanded(
@@ -282,6 +296,7 @@
         turnStatus={turn.status}
         turnRuntimeSettings={turn.runtimeSettings}
         isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
+        {resolveAttachmentUrl}
         {onPreviewAttachment}
       />
     {:else if segment.kind === "action_group"}
@@ -345,7 +360,7 @@
             {/if}
           </span>
 
-          <span class="zavod-strip-label min-w-0">{segment.actionSummary}</span>
+          <span class="zavod-strip-label min-w-0">{formatGroupActionSummary(segment)}</span>
         </button>
 
         {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
@@ -391,7 +406,7 @@
                 {@const batchOpen = Boolean(expandedReadBatches[entry.id])}
                 {@const previewNames = entry.tools
                   .slice(0, 3)
-                  .map((t) => parseCleanPath(t.summary || t.name).name)}
+                  .map((t) => extractToolDisplayPath(t))}
                 {@const extraCount = entry.tools.length - previewNames.length}
                 <div class="min-w-0" data-testid="read-batch-row">
                   <div class="flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12.5px] hover:bg-[#f0ece009]">
@@ -516,9 +531,9 @@
   {/each}
 
   {#if isActiveTurn && !hasAgentActivity && !isOffline}
-    <div class="flex items-center gap-2 text-xs text-text-muted" role="status">
-      <Loader2 class="h-3.5 w-3.5 animate-spin text-status-running" />
-      <span>Выполняется...</span>
+    <div class="zavod-active-series" role="status">
+      <span class="h-[7px] w-[7px] shrink-0 rounded-full bg-[#4fd69c] animate-pulse" aria-hidden="true"></span>
+      <span class="font-normal text-[#bdbeb8]">Думаю</span>
     </div>
   {/if}
 

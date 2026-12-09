@@ -2,7 +2,6 @@
   import {
     ChevronDown,
     ChevronUp,
-    Globe,
     Search,
     Terminal,
     X,
@@ -34,7 +33,7 @@
     onQueryChange,
     onToggleIncludeTools,
     onStepMatch,
-    onOpenGlobalSearch,
+    onOpenGlobalSearch: _onOpenGlobalSearch,
     onClose,
   }: Props = $props();
 
@@ -89,10 +88,10 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="find-bar-l zavod-column-track shrink-0 border-b border-[#30322f] bg-[#131513] text-[13px] leading-[18px] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
+    class="find-bar-l shrink-0 border-b border-[#30322f] bg-[#131513] px-[10px] text-[13px] leading-[18px] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
   >
     <div
-      class="zavod-column-shell flex flex-wrap items-center gap-[3px] {isPhone
+      class="mx-auto flex w-full max-w-[740px] flex-wrap items-center gap-[3px] {isPhone
         ? 'py-[2px]'
         : 'py-[4px]'}"
     >
@@ -108,7 +107,7 @@
           value={query}
           oninput={(event) => onQueryChange(event.currentTarget.value)}
           onkeydown={handleKeydown}
-          placeholder="Найти в разговоре..."
+          placeholder="В разговоре"
           class="min-w-0 flex-1 border-0 bg-transparent px-[5px] py-[6px] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] shadow-none focus:shadow-none focus:outline-none {isPhone
             ? 'min-h-[44px] text-[16px] leading-[20px]'
             : 'text-[14.5px] leading-[20px]'}"
@@ -173,19 +172,6 @@
           class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
         >
           <ChevronDown class="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          data-testid="session-search-to-global-btn"
-          aria-label="Перейти к общему поиску"
-          onclick={() => onOpenGlobalSearch(query)}
-          class="inline-flex items-center justify-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[13px] text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {isPhone
-            ? 'min-h-[44px] min-w-[44px]'
-            : 'h-8 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
-        >
-          <Globe class="h-4 w-4 shrink-0" />
-          <span class="hidden sm:inline">Общий</span>
         </button>
 
         <button

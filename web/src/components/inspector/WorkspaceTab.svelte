@@ -558,7 +558,7 @@
             aria-label="Attach project"
             aria-expanded={showAttachForm}
             onclick={() => void toggleAttachForm()}
-            class="inline-flex h-6 w-6 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
+            class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
               ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
               : ''}"
           >
@@ -907,15 +907,15 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 0 14px 20px;
+    padding: 0 15px 20px;
     overflow-anchor: none;
   }
 
   .zavod-rl-sec {
-    background: #171716;
+    background: #1c1c1a;
     border: 0;
-    border-radius: 10px;
-    padding: 12px 11px;
+    border-radius: 11px;
+    padding: 12px 9px;
     margin: 0 0 10px;
   }
 

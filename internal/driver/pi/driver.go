@@ -64,6 +64,11 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err != nil {
 		return nil, err
 	}
+	if len(spec.Projects) == 1 {
+		if p := strings.TrimSpace(spec.Projects[0].CanonicalPath); p != "" {
+			cwd = p
+		}
+	}
 	args := []string{"--session-dir", dir}
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {

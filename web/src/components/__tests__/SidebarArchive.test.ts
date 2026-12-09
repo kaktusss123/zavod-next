@@ -384,7 +384,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
 
     try {
       // Global search hides archive section, then clearing restores archive depth (80) and scrollTop (650)
-      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!.click();
+      stores.archive.searchOpen = true;
       await flushAll();
       const globalInput = host.querySelector<HTMLInputElement>(
         'input[aria-label="Filter sessions"]',
@@ -574,7 +574,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       expect(
         menu.querySelector('[data-testid="session-header-archive-btn"]')?.textContent,
       ).toContain("Восстановить из архива");
-      expect(menu.textContent).toContain("Delete session");
+      expect(menu.textContent).toContain("Переименовать…");
     } finally {
       unmount(component);
     }

@@ -310,7 +310,7 @@ func (d *Driver) fetchCatalog(ctx context.Context) (catalog, error) {
 	}
 	defer func() { _ = os.RemoveAll(cwd) }()
 
-	tr, err := d.startTransport(probeCtx, cwd, nil, nil, nil)
+	tr, err := d.startTransport(probeCtx, cwd, cwd, nil, nil, nil)
 	if tr != nil {
 		defer func() { _ = d.closeTransport(tr) }()
 	}

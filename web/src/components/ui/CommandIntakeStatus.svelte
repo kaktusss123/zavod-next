@@ -157,8 +157,16 @@
     }
   }
 
+  const visibleNotices = $derived(
+    intake.notices.filter(
+      (n) =>
+        n.status !== "accepted" &&
+        (n.status !== "applied" || Boolean(n.lostInviteId) || n.isDirectInput),
+    ),
+  );
+
   const hasContent = $derived(
-    intake.storageWarning || intake.notices.length > 0,
+    intake.storageWarning || visibleNotices.length > 0,
   );
 
   $effect(() => {
@@ -185,8 +193,8 @@
     >
       <span class="intake-summary" aria-live="polite" aria-atomic="true">
         {intake.storageWarning ? "Восстановление доступно только в этой вкладке" : "Сверка команд"}
-        {#if intake.notices.length > 0}
-          <span class="intake-count"> · {intake.notices.length}</span>
+        {#if visibleNotices.length > 0}
+          <span class="intake-count"> · {visibleNotices.length}</span>
         {/if}
       </span>
       <span class="intake-chevron" aria-hidden="true">{expanded ? "▴" : "▾"}</span>
@@ -198,9 +206,9 @@
 
     {#if expanded}
       <div id={panelId} class="intake-panel">
-        {#if intake.notices.length > 0}
+        {#if visibleNotices.length > 0}
           <ul class="entry-list">
-            {#each intake.notices as notice, noticeIndex (JSON.stringify(notice.address))}
+            {#each visibleNotices as notice, noticeIndex (JSON.stringify(notice.address))}
               {@const kind = operationLabel(notice)}
               <li class="entry">
                 <div class="entry-title">{kind} · {notice.targetLabel}</div>

@@ -53,9 +53,10 @@
   interface InputBreakdown {
     readonly totalLabel: string;
     readonly hasCacheSplit: boolean;
+    readonly total: number;
     readonly cachePct: number;
-    readonly cacheLabel: string;
-    readonly newLabel: string;
+    readonly cacheLabel: string | null;
+    readonly newLabel: string | null;
   }
 
   const rootInputBreakdown = $derived.by<InputBreakdown | null>(() => {
@@ -76,7 +77,7 @@
           : String(rounded);
 
     const roundedTotal = Math.round(total / step);
-    const hasCacheSplit = rawCache !== null;
+    const hasCacheSplit = rawCache !== null && rawNew !== null;
     const roundedCache =
       rawCache !== null
         ? rawCache === 0
@@ -92,11 +93,12 @@
         : 0;
 
     return {
-      totalLabel: fmt(roundedTotal),
+      totalLabel: total === 0 ? "0" : fmt(roundedTotal),
       hasCacheSplit,
+      total,
       cachePct,
-      cacheLabel: rawCache === 0 ? "0" : fmt(roundedCache),
-      newLabel: rawNew === 0 ? "0" : fmt(roundedNew),
+      cacheLabel: rawCache === null ? null : rawCache === 0 ? "0" : fmt(roundedCache),
+      newLabel: rawNew === null ? null : rawNew === 0 ? "0" : fmt(roundedNew),
     };
   });
 
@@ -108,13 +110,23 @@
         })
       : null,
   );
+
+  const hasRenderableUsage = $derived(
+    usage.context !== null ||
+      rootInputBreakdown !== null ||
+      (usage.root !== null && usage.root.outputTokens !== null) ||
+      rootCost !== null ||
+      (usage.root?.isPartial === true &&
+        usage.root.totalTurnCount > usage.root.turnCountWithUsage) ||
+      usage.children.length > 0,
+  );
 </script>
 
 <div
   data-testid="usage-tab"
   class="zavod-rl-upper flex h-full flex-col overflow-y-auto overflow-x-hidden"
 >
-  {#if !usage.hasAnyData}
+  {#if !usage.hasAnyData || !hasRenderableUsage}
     <p data-testid="usage-empty-state" class="zavod-mu">
       Среда не передала расход токенов.
     </p>
@@ -169,8 +181,14 @@
             </div>
             {#if rootInputBreakdown.hasCacheSplit}
               <div class="zavod-mix" aria-hidden="true">
-                <b class="ch" style="width: {rootInputBreakdown.cachePct}%;"></b>
-                <b style="flex: 1;"></b>
+                {#if rootInputBreakdown.total > 0}
+                  {#if rootInputBreakdown.cachePct > 0}
+                    <b class="ch" style="width: {rootInputBreakdown.cachePct}%;"></b>
+                  {/if}
+                  {#if rootInputBreakdown.cachePct < 100}
+                    <b style="flex: 1;"></b>
+                  {/if}
+                {/if}
               </div>
               <div class="zavod-uk zavod-mu">
                 <span>
@@ -182,8 +200,10 @@
                   <span>новые <span data-testid="usage-input-tokens">{rootInputBreakdown.newLabel}</span></span>
                 </span>
               </div>
-            {:else}
+            {:else if rootInputBreakdown.newLabel !== null}
               <span class="sr-only" data-testid="usage-input-tokens">{rootInputBreakdown.newLabel}</span>
+            {:else if rootInputBreakdown.cacheLabel !== null}
+              <span class="sr-only" data-testid="usage-cache-read">{rootInputBreakdown.cacheLabel}</span>
             {/if}
           {/if}
 
@@ -256,7 +276,7 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 4px 14px 20px;
+    padding: 1px 14px 20px 15px;
     overflow-anchor: none;
     font-family: var(--font-sans);
     font-size: 13px;
@@ -342,6 +362,7 @@
     height: 6px;
     border-radius: 3px;
     overflow: hidden;
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .zavod-mix b {

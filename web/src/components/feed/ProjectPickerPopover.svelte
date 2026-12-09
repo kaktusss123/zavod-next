@@ -245,7 +245,7 @@
     <!-- Header -->
     <div class="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-1">
       <div class="flex min-w-0 items-baseline gap-1.5">
-        <span class="shrink-0 text-[14px] font-medium text-[#ededed]">
+        <span class="shrink-0 text-[14px] font-[550] text-[#ededed]">
           Проекты
         </span>
         {#if nodeDisplayName}
@@ -255,23 +255,6 @@
         {/if}
       </div>
       <div class="flex shrink-0 items-center gap-0.5">
-        {#if nodeId}
-          <button
-            type="button"
-            disabled={loading}
-            onclick={() => onLoadKnownProjects(nodeId)}
-            aria-label="Обновить список проектов"
-            class="inline-flex items-center justify-center rounded-[7px] text-[#aaaaaa] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-40 cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-7 w-7'}"
-          >
-            <Icon
-              name="refresh-cw"
-              size={13}
-              class={loading ? "animate-spin" : ""}
-            />
-          </button>
-        {/if}
         <button
           type="button"
           onclick={closeAndCancel}
@@ -286,7 +269,7 @@
     </div>
 
     <!-- Mode bar & search -->
-    <div class="shrink-0 space-y-2 px-3 pt-1.5 pb-2">
+    <div class="shrink-0 space-y-2 px-[10px] pt-1.5 pb-2">
       <div class="flex items-center justify-between gap-2">
         <div class="inline-flex items-center gap-[2px]" role="tablist" aria-label="Режим выбора проектов">
           <button
@@ -294,9 +277,9 @@
             role="tab"
             aria-selected={activeTab === "projects"}
             onclick={() => selectTab("projects")}
-            class="rounded-[7px] px-[10px] text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="inline-flex items-center rounded-[7px] px-[10px] text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
               ? 'min-h-[44px] py-1.5'
-              : 'py-[6px]'} {activeTab === 'projects'
+              : 'h-[30px]'} {activeTab === 'projects'
               ? 'bg-[#262626] font-medium text-white'
               : 'bg-transparent text-[#dddddd] hover:bg-[#303030]'}"
           >
@@ -307,9 +290,9 @@
             role="tab"
             aria-selected={activeTab === "folders"}
             onclick={() => selectTab("folders")}
-            class="rounded-[7px] px-[10px] text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="inline-flex items-center rounded-[7px] px-[10px] text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
               ? 'min-h-[44px] py-1.5'
-              : 'py-[6px]'} {activeTab === 'folders'
+              : 'h-[30px]'} {activeTab === 'folders'
               ? 'bg-[#262626] font-medium text-white'
               : 'bg-transparent text-[#dddddd] hover:bg-[#303030]'}"
           >
@@ -324,7 +307,7 @@
           onclick={toggleManualAdd}
           class="inline-flex items-center gap-1 rounded-[7px] px-[10px] text-[13px] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
             ? 'min-h-[44px] py-1.5'
-            : 'py-[6px]'} {manualFormVisible ? 'bg-[#262626] text-white' : 'text-[#dddddd]'}"
+            : 'h-[30px]'} {manualFormVisible ? 'bg-[#262626] text-white' : 'text-[#dddddd]'}"
         >
           <span>Добавить</span>
           <Icon
@@ -343,9 +326,9 @@
           bind:value={searchQuery}
           placeholder="Найти по имени или пути"
           aria-label="Поиск проекта по имени или пути"
-          class="w-full min-w-0 rounded-[8px] border border-[#393939] bg-[#1e1e1e] px-[10px] text-[13px] text-[#eeeeee] placeholder:text-[#999999] focus:border-[#555555] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#9ebce3] {isPhone
+          class="w-full min-w-0 rounded-[8px] border border-[#393939] bg-[#1e1e1e] px-[10px] text-[13px] text-[#eeeeee] placeholder:text-[#999999] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] {isPhone
             ? 'min-h-[44px] py-2 pr-11'
-            : 'py-[8px] pr-7'}"
+            : 'h-[34px] pr-7'}"
         />
         {#if searchQuery}
           <button
@@ -656,7 +639,7 @@
           side="bottom"
           align="start"
           sideOffset={-47}
-          alignOffset={-7}
+          alignOffset={0}
           collisionPadding={8}
           avoidCollisions={true}
           sticky="always"

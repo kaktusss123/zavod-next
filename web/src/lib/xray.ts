@@ -769,6 +769,28 @@ export function projectStreamTurns(
             if (payload.deliveryAttemptId) {
               lastSeg.message.deliveryAttemptId = payload.deliveryAttemptId;
             }
+          } else if (
+            !messageId &&
+            lastSeg &&
+            lastSeg.kind === "assistant_message" &&
+            !lastSeg.message.messageId &&
+            payload.text.trim().length > 0 &&
+            lastSeg.message.text.trim() === payload.text.trim()
+          ) {
+            lastSeg.message.text = payload.text;
+            lastSeg.message.streaming = false;
+            if (payload.phase) {
+              lastSeg.message.phase = payload.phase;
+            }
+            if (payload.attachments?.length) {
+              lastSeg.message.attachments = [...payload.attachments];
+            }
+            if (payload.deliveryState) {
+              lastSeg.message.deliveryState = payload.deliveryState;
+            }
+            if (payload.deliveryAttemptId) {
+              lastSeg.message.deliveryAttemptId = payload.deliveryAttemptId;
+            }
           } else {
             const msg: XRayMessage = {
               id: `msg-${ev.seq}`,
@@ -799,6 +821,17 @@ export function projectStreamTurns(
 
       case "thinking": {
         const turn = resolveTurn(ev);
+        const trimmedThinking = payload.text.trim();
+        if (
+          payload.finished &&
+          !payload.delta &&
+          trimmedThinking.length > 0 &&
+          turn.actions.some(
+            (act) => act.kind === "thinking" && act.text.trim() === trimmedThinking,
+          )
+        ) {
+          break;
+        }
         closeOpenAssistant(turn);
         const lastSeg = turn.segments[turn.segments.length - 1];
         const lastGroupAction =
@@ -1081,12 +1114,36 @@ export function projectStreamTurns(
   for (const turn of turns) {
     const pendingSteers = pendingSteersByTurn.get(turn);
     if (pendingSteers) {
+      const terminal =
+        turn.status === "completed" ||
+        turn.status === "failed" ||
+        turn.status === "interrupted" ||
+        turn.status === "uncertain";
       for (const msg of pendingSteers) {
-        turn.segments.push({
-          kind: "user_message",
+        const seg = {
+          kind: "user_message" as const,
           id: msg.id,
           message: msg,
-        });
+        };
+        if (terminal) {
+          const insertIdx = turn.segments.findIndex((existing) => {
+            const existingSeq =
+              existing.kind === "user_message" ||
+              existing.kind === "assistant_message"
+                ? existing.message.seq
+                : existing.kind === "action_group"
+                  ? existing.actions[0]?.seq
+                  : existing.kind === "permission_history"
+                    ? existing.entry.seq
+                    : existing.entries[0]?.seq;
+            return existingSeq !== undefined && existingSeq > msg.seq;
+          });
+          if (insertIdx >= 0) {
+            turn.segments.splice(insertIdx, 0, seg);
+            continue;
+          }
+        }
+        turn.segments.push(seg);
       }
     }
 

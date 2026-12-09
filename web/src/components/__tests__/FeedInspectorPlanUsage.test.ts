@@ -287,7 +287,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     expect(runningRows).toHaveLength(1);
     expect(runningRows[0].getAttribute("data-stream-id")).toBe("sess-1:sub-1");
     expect(inspTarget.querySelector('[data-testid="work-context-percent"]')?.getAttribute("data-context-band")).toBe("danger");
-    expect(inspTarget.querySelector('[data-testid="work-context-percent"]')?.textContent?.trim()).toBe("90.1%");
+    expect(inspTarget.querySelector('[data-testid="work-context-percent"]')?.textContent?.trim()).toBe("90,1%");
     expect(inspTarget.querySelector('[data-testid="work-footer-cost"]')).toBeNull(); // Unknown cost omitted!
 
     // 3. Agents tab with missing explicit target NEVER falls back to sub-1; shows known owner outcome.

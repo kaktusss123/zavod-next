@@ -26,14 +26,14 @@ function createMemoryStorage(): Pick<Storage, "getItem" | "setItem"> & {
 }
 
 describe("LayoutStore geometry, breakpoints, and persistence", () => {
-  it("starts with desktop defaults (left 248 open, right 340 closed) and persists changes", () => {
+  it("starts with desktop defaults (left 248 open, right 340 open) and persists changes", () => {
     const storage = createMemoryStorage();
     const layout = new LayoutStore({ viewportWidth: 1365, storage });
 
     expect(layout.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
     expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
     expect(layout.leftOpen).toBe(true);
-    expect(layout.rightOpen).toBe(false);
+    expect(layout.rightOpen).toBe(true);
     expect(layout.mode).toBe("pinned");
     expect(layout.pinThreshold).toBe(1148);
 
@@ -74,7 +74,8 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     const storage = createMemoryStorage();
     const layout = new LayoutStore({ viewportWidth: 1148, storage });
 
-    // Right panel is closed, yet threshold still uses 248 + 340 + 560 = 1148
+    // Close right panel explicitly; threshold still uses 248 + 340 + 560 = 1148
+    layout.closeRight();
     expect(layout.rightOpen).toBe(false);
     expect(layout.pinThreshold).toBe(1148);
     expect(layout.mode).toBe("pinned");

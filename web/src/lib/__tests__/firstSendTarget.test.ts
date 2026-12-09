@@ -161,7 +161,7 @@ describe("firstSendTarget helpers", () => {
       expect(getPermissionModeKind(agyCap.permissionModeKinds, unknown)).toBeNull();
       const meta = getPermissionModeMeta(unknown, agyCap.permissionModeKinds);
       expect(meta).toMatchObject({ label: unknown, elevated: false });
-      expect(meta.description).toContain("не переданы");
+      expect(meta.description).toBe("Режим среды");
     }
 
     // Confirmed ordinary mode is preferred regardless of catalog ordering

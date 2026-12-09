@@ -1205,7 +1205,7 @@
             data-testid="changes-empty-clean"
             class="rounded-[11px] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
           >
-            No local git changes detected.
+            Нет локальных изменений
           </div>
         {/if}
       {:else if files.length > 0 && visibleFiles.length === 0}

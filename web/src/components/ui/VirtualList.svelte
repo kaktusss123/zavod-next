@@ -273,6 +273,23 @@
 
   $effect(() => {
     const el = scrollElement;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let prevHeight = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nextHeight = el.clientHeight;
+      if (nextHeight !== prevHeight) {
+        prevHeight = nextHeight;
+        if (followBottom && pinnedToBottom) {
+          scrollToBottom();
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  $effect(() => {
+    const el = scrollElement;
     if (!el) return;
     if (items.length > 0) {
       el.tabIndex = 0;
@@ -467,7 +484,7 @@
       type="button"
       onclick={handleJumpToBottom}
       aria-label="К свежему тексту"
-      class="zavod-latest-pill inline-flex items-center gap-1.5 text-[14px] leading-[18px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+      class="zavod-latest-pill inline-flex items-center gap-[5px] text-[14px] leading-[21px] font-normal whitespace-nowrap transition-colors cursor-pointer"
     >
       <ArrowDown class="h-3.5 w-3.5 shrink-0" />
       <span>К свежему тексту</span>
@@ -491,7 +508,7 @@
     border-radius: 22px;
     background: #232722;
     color: #ffffff;
-    padding: 10px 18px;
+    padding: 10px 15px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.53);
   }
 

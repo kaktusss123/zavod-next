@@ -14,7 +14,11 @@
     computeConfirmedElapsedMs,
     formatElapsedClock,
   } from "../../lib/serverClock.js";
-  import { formatToolStation, type StationChip } from "../../lib/toolPresentation.js";
+  import {
+    formatToolOutputText,
+    formatToolStation,
+    type StationChip,
+  } from "../../lib/toolPresentation.js";
   import {
     formatJsonSafe,
     formatRawArguments,
@@ -102,9 +106,10 @@
         hasAncestorCycle(ancestorStreamIds, tool.childStreamId),
     ),
   );
+  let formattedOutput = $derived(formatToolOutputText(tool.output));
   let hasDetails = $derived(
     Boolean(
-      tool.output ||
+      formattedOutput ||
         tool.error ||
         tool.rawArguments ||
         station.scriptLines.length > 0 ||
@@ -115,17 +120,17 @@
   function chipClasses(tone: StationChip["tone"]): string {
     switch (tone) {
       case "bad":
-        return "text-[#ef6b60] ring-[#ef6b60]/40";
+        return "text-[#ef6b60] border-[#ef6b60]/35 bg-[#ef6b60]/[0.06]";
       case "warn":
-        return "text-[#e9a43b] ring-[#e9a43b]/40";
+        return "text-[#e9a43b] border-[#e9a43b]/35 bg-[#e9a43b]/[0.06]";
       case "pass":
-        return "bg-[#b4b2aa] text-[#0b0b0a] ring-0 font-medium";
+        return "bg-[#b4b2aa] text-[#0b0b0a] border-transparent font-medium";
       case "fail":
-        return "bg-[#ef6b60] text-[#0b0b0a] ring-0 font-medium";
+        return "bg-[#ef6b60] text-[#0b0b0a] border-transparent font-medium";
       case "ok":
-        return "text-[#a8a7a0] ring-[#ffffff1c]";
+        return "text-[#9f9f98] border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.035)]";
       default:
-        return "text-[#8e8e88] ring-[#ffffff18]";
+        return "text-[#8e8e88] border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.03)]";
     }
   }
 </script>
@@ -187,14 +192,14 @@
         {#if chip.title}
           <Tooltip text={chip.title} placement="top">
             <span
-              class="inline-flex max-w-[180px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] ring-1 ring-inset {chipClasses(chip.tone)}"
+              class="inline-flex max-w-[180px] truncate rounded-[4px] border px-[7px] py-[1px] font-mono text-[10.5px] leading-[15.75px] {chipClasses(chip.tone)}"
             >
               {chip.text}
             </span>
           </Tooltip>
         {:else}
           <span
-            class="inline-flex max-w-[180px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] ring-1 ring-inset {chipClasses(chip.tone)}"
+            class="inline-flex max-w-[180px] truncate rounded-[4px] border px-[7px] py-[1px] font-mono text-[10.5px] leading-[15.75px] {chipClasses(chip.tone)}"
           >
             {chip.text}
           </span>
@@ -287,7 +292,7 @@
         </div>
       {/if}
 
-      {#if tool.output}
+      {#if formattedOutput}
         <div class="rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
           {#if tool.outputTruncated}
             <div class="mb-1 flex items-center justify-end">
@@ -298,7 +303,7 @@
             class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.55] {tool.status === 'failed'
               ? 'text-[#ef6b60]'
               : 'text-[#b4b2aa]'}"
-          >{tool.output}</pre>
+          >{formattedOutput}</pre>
         </div>
       {/if}
 

@@ -23,6 +23,7 @@
     turnStatus?: TurnStatus;
     turnRuntimeSettings?: TurnRuntimeSettingsSnapshot;
     isPrimaryTurnMessage?: boolean;
+    resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
   }
 
@@ -32,8 +33,18 @@
     turnStatus,
     turnRuntimeSettings,
     isPrimaryTurnMessage = false,
+    resolveAttachmentUrl,
     onPreviewAttachment,
   }: Props = $props();
+
+  let brokenThumbs = $state<Record<string, true>>({});
+
+  function isRasterImageAttachment(att: AttachmentRef): boolean {
+    if (att.mimeType && /^image\/(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(att.mimeType)) {
+      return true;
+    }
+    return /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(att.name);
+  }
 
   const clipboard = new ClipboardCopyController();
   const copyKey = $derived(message.id);
@@ -46,7 +57,7 @@
   );
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
-    normal: "border border-[#3a5449]/35 bg-[#293f37]",
+    normal: "border border-[#40594e] bg-[#293f37]",
     pending_steer: "border border-dashed border-[rgba(240,236,224,0.46)] bg-[#293f37]",
     warning: "border border-status-warning/50 bg-[#293f37]",
     uncertain: "border border-status-uncertain/50 bg-[#293f37]",
@@ -86,10 +97,11 @@
   <div
     data-user-bubble="true"
     data-delivery-waiting={isWaitingBubble ? "true" : undefined}
-    title={isWaitingBubble ? (view.headline ?? "Ожидает подтверждения") : undefined}
-    aria-label={isWaitingBubble ? (view.headline ?? "Ожидает подтверждения") : undefined}
     class="w-fit max-w-full min-w-0 rounded-[22px] pt-[10px] pr-[14px] pb-[10px] pl-[13px] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
   >
+    {#if isWaitingBubble}
+      <span class="sr-only">{view.headline ?? "Ожидает подтверждения"}</span>
+    {/if}
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
       <div
         data-message-body="true"
@@ -102,17 +114,42 @@
     {#if message.attachments.length > 0 || (message.secretFiles && message.secretFiles.length > 0)}
       <div class="{message.text ? 'mt-2' : ''} flex flex-wrap gap-1.5">
         {#each message.attachments as att (att.id)}
+          {@const thumbUrl =
+            isRasterImageAttachment(att) && !brokenThumbs[att.id]
+              ? (resolveAttachmentUrl?.(att) ?? null)
+              : null}
           {#if onPreviewAttachment}
-            <button
-              type="button"
-              data-testid="user-message-attachment-btn"
-              data-attachment-id={att.id}
-              onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
-              class="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[11px] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
-            >
-              <Icon name="paperclip" size={11} class="shrink-0 opacity-80" />
-              <span>{att.name}</span>
-            </button>
+            {#if thumbUrl}
+              <button
+                type="button"
+                data-testid="user-message-attachment-btn"
+                data-attachment-id={att.id}
+                aria-label="Открыть изображение {att.name}"
+                onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
+                class="group/thumb relative overflow-hidden rounded-[10px] border border-[rgba(240,236,224,0.16)] bg-[#1a2924] transition-colors hover:border-[#ffffff48] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer"
+              >
+                <img
+                  src={thumbUrl}
+                  alt={att.name}
+                  loading="lazy"
+                  onerror={() => {
+                    brokenThumbs = { ...brokenThumbs, [att.id]: true };
+                  }}
+                  class="block max-h-[120px] max-w-[180px] min-h-[44px] min-w-[44px] object-cover"
+                />
+              </button>
+            {:else}
+              <button
+                type="button"
+                data-testid="user-message-attachment-btn"
+                data-attachment-id={att.id}
+                onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
+                class="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[11px] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
+              >
+                <Icon name="paperclip" size={11} class="shrink-0 opacity-80" />
+                <span>{att.name}</span>
+              </button>
+            {/if}
           {:else}
             <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
               <Icon name="paperclip" size={11} class="shrink-0" />
@@ -138,16 +175,21 @@
         : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
     >
       {#if formattedTime}
-        <time datetime={message.createdAt} class="text-[13px] leading-[20px] tabular-nums text-[#999a95]">
+        <time
+          datetime={message.createdAt}
+          class="text-[13px] leading-[20px] tabular-nums text-[#999a95]"
+        >
           {formattedTime}
         </time>
       {/if}
 
-      <TurnSettingsPanel
-        runtimeSettings={effectiveTurnSettings}
-        savedSettings={message.savedSettings}
-        isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
-      />
+      <div class="sr-only focus-within:not-sr-only has-[[aria-expanded=true]]:not-sr-only">
+        <TurnSettingsPanel
+          runtimeSettings={effectiveTurnSettings}
+          savedSettings={message.savedSettings}
+          isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
+        />
+      </div>
 
       <button
         type="button"
@@ -203,14 +245,8 @@
         role={view.role}
         data-delivery-notice="true"
         data-delivery-tone={view.tone}
-        class="flex max-w-full min-w-0 items-center gap-1.5 px-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] {view.tone ===
-        'running'
-          ? 'text-status-running'
-          : 'text-text-secondary'}"
+        class="flex max-w-full min-w-0 items-center gap-1.5 px-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-text-secondary"
       >
-        {#if view.tone === "running"}
-          <Icon name="loader-circle" size={12} class="shrink-0 animate-spin" />
-        {/if}
         <span>{view.headline}</span>
       </div>
     {/if}

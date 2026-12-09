@@ -31,7 +31,7 @@ interface PermissionModeKindSpec {
 const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeKindSpec>> = {
   workspace_on_request: {
     label: "По запросу",
-    description: "Запись в проекте. Выход за границы требует согласия",
+    description: "Запись в проекте, остальное с запросом",
     icon: "pencil-line",
     defaultEligible: true,
     elevated: false,
@@ -39,7 +39,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   workspace_untrusted: {
     label: "С проверкой",
-    description: "Запись в проекте. Подтверждение для неизвестных команд",
+    description: "Запись в проекте, команды с запросом",
     icon: "lock-keyhole",
     defaultEligible: true,
     elevated: false,
@@ -47,7 +47,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   unrestricted: {
     label: "Полный доступ",
-    description: "Команды и запись вне проекта без подтверждения",
+    description: "Команды и запись без подтверждения",
     icon: "shield-off",
     defaultEligible: false,
     elevated: true,
@@ -55,15 +55,15 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   manual: {
     label: "По умолчанию",
-    description: "Среда может запросить разрешение на конкретное действие",
-    icon: "pencil-line",
+    description: "Запрашивает разрешение на действия",
+    icon: "lock-keyhole",
     defaultEligible: true,
     elevated: false,
     warmAccent: false,
   },
   automatic: {
     label: "Авто",
-    description: "Среда сама разрешает часть операций",
+    description: "Часть операций разрешается сама",
     icon: "sparkles",
     defaultEligible: false,
     elevated: true,
@@ -132,7 +132,7 @@ export function getPermissionModeMeta(
   if (kind === null) {
     return {
       label: mode,
-      description: "Сведения о правах этого режима не переданы узлом.",
+      description: "Режим среды",
       icon: "shield",
       elevated: false,
       warmAccent: false,
@@ -141,7 +141,7 @@ export function getPermissionModeMeta(
   const spec = PERMISSION_MODE_KINDS[kind];
   return {
     label: spec.label,
-    description: `${spec.description}.`,
+    description: spec.description,
     icon: spec.icon,
     elevated: spec.elevated,
     warmAccent: spec.warmAccent,

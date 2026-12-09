@@ -68,25 +68,29 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
       props: { stores, layout, autoStart: false },
     });
 
-    async function renameTo(nextTitle: string): Promise<void> {
-      host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
-      await flushAll();
+    async function renameTo(nextTitle: string): Promise<HTMLInputElement> {
+      const existingMenu = document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]');
+      if (!existingMenu) {
+        host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+        await flushAll();
+      }
       const menu = document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]')!;
       Array.from(menu.querySelectorAll("button"))
-        .find((b) => b.textContent?.includes("Rename session"))!
+        .find((b) => b.textContent?.includes("Переименовать…"))!
         .click();
       await flushAll();
-      const input = host.querySelector<HTMLInputElement>('input[aria-label="Session title"]')!;
+      const input = document.body.querySelector<HTMLInputElement>('input[aria-label="Название сессии"]')!;
       input.value = nextTitle;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await flushAll();
+      return input;
     }
 
     try {
       await flushAll();
-      await renameTo("First delayed title");
-      host.querySelector<HTMLButtonElement>('button[aria-label="Cancel rename"]')!.click();
+      const firstInput = await renameTo("First delayed title");
+      firstInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await flushAll();
       await renameTo("Second fresh title");
 

@@ -11,6 +11,7 @@
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import type { SnoozeStore } from "../../stores/snooze.svelte.js";
   import SessionHeader from "../feed/SessionHeader.svelte";
   import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
@@ -21,6 +22,7 @@
     session: Session | null;
     sessionStore: SessionStore;
     archive: ArchiveStore;
+    snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
     signals: SidebarSignalSummary;
@@ -43,6 +45,7 @@
     session,
     sessionStore,
     archive,
+    snooze,
     firstSend,
     summary,
     signals,
@@ -267,6 +270,7 @@
             {session}
             {sessionStore}
             {archive}
+            {snooze}
             {summary}
             {wsConnected}
             {summarySynced}

@@ -323,6 +323,9 @@ export function resolveMarkdownFileTarget(
   if (candidates.length === 1) {
     return { status: "resolved", candidate: candidates[0]! };
   }
+  if (projects.length === 1 && !parsed.path.startsWith("uploads/")) {
+    return { status: "resolved", candidate: candidates[0]! };
+  }
   return { status: "ambiguous", candidates };
 }
 
@@ -343,11 +346,93 @@ function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;");
 }
 
+const CODE_TOKEN_RE =
+  /(#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|\b(?:if|then|else|fi|for|in|do|done|while|case|esac|function|return|export|local|const|let|var|async|await|import|from|type|interface|func|package|struct|class|def|try|catch|throw|new|true|false|null|undefined|nil|test|git|npm|go|rg|grep|sed|ls|cat|curl|docker|kubectl|echo|cd)\b|\b\d+(?:\.\d+)?\b|--?[a-zA-Z0-9_-]+)/g;
+
+function highlightCodeHtml(source: string, lang: string): string {
+  if (!lang || source.length > 24_000) {
+    return escapeHtml(source);
+  }
+  const lower = lang.toLowerCase();
+  const hashComments = new Set([
+    "sh",
+    "bash",
+    "zsh",
+    "shell",
+    "py",
+    "python",
+    "yaml",
+    "yml",
+    "toml",
+    "rb",
+    "ruby",
+    "makefile",
+    "make",
+  ]);
+  const slashComments = new Set([
+    "js",
+    "ts",
+    "jsx",
+    "tsx",
+    "mjs",
+    "cjs",
+    "go",
+    "rust",
+    "rs",
+    "java",
+    "c",
+    "cpp",
+    "cs",
+    "css",
+    "scss",
+    "jsonc",
+    "svelte",
+  ]);
+  const allowHash = hashComments.has(lower);
+  const allowSlash = slashComments.has(lower);
+  let out = "";
+  let lastIndex = 0;
+  CODE_TOKEN_RE.lastIndex = 0;
+  for (const match of source.matchAll(CODE_TOKEN_RE)) {
+    const idx = match.index ?? 0;
+    const tok = match[0];
+    if (idx > lastIndex) {
+      out += escapeHtml(source.slice(lastIndex, idx));
+    }
+    let cls: string | null = null;
+    if (tok.startsWith("#")) {
+      cls = allowHash ? "tok-comment" : null;
+    } else if (tok.startsWith("//")) {
+      cls = allowSlash ? "tok-comment" : null;
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+      cls = "tok-string";
+    } else if (tok.startsWith("-")) {
+      cls = "tok-flag";
+    } else if (/^\d/.test(tok)) {
+      cls = "tok-number";
+    } else {
+      cls = "tok-keyword";
+    }
+    out += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
+    lastIndex = idx + tok.length;
+  }
+  if (lastIndex < source.length) {
+    out += escapeHtml(source.slice(lastIndex));
+  }
+  return out;
+}
+
 const markdownParser = new Marked({
   gfm: true,
   breaks: true,
   async: false,
   renderer: {
+    code({ text, lang }: Tokens.Code): string {
+      const safeLang = (lang ?? "").trim().split(/\s+/)[0] ?? "";
+      const langClass = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : "";
+      const head = `<div class="zavod-code-head"><span class="zavod-code-lang">${escapeHtml(safeLang)}</span><button type="button" class="zavod-code-copy" data-zavod-code-copy="true">Copy</button></div>`;
+      return `<div class="zavod-code-block">${head}<pre><code${langClass}>${highlightCodeHtml(text, safeLang)}</code></pre></div>`;
+    },
     link(this, { href, title, tokens }: Tokens.Link): string {
       const label = this.parser.parseInline(tokens);
       if (!href) return label;
@@ -407,7 +492,7 @@ function getPurifier(): DOMPurifyInstance | null {
 
 const SANITIZE_CONFIG: DOMPurifyConfig = {
   USE_PROFILES: { html: true },
-  ADD_ATTR: ["data-zavod-file-href"],
+  ADD_ATTR: ["data-zavod-file-href", "data-zavod-code-copy"],
   FORBID_TAGS: ["style", "iframe", "object", "embed", "form", "script"],
   FORBID_ATTR: ["style"],
 };

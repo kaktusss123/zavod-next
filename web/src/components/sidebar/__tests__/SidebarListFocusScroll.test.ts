@@ -364,7 +364,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       expect(document.activeElement).toBe(archiveInput);
 
       // 2. Global search: focused archived card moves to active externally -> focus follows relocated card.
-      await clickWithFocus(q(root, "sidebar-search-btn"));
+      stores.archive.searchOpen = true;
+      await flushAll();
       const globalInput = root.querySelector<HTMLInputElement>(
         '[data-testid="sidebar-filter-bar"] input',
       )!;
@@ -418,7 +419,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       expect(archiveScroll.scrollTop).toBe(160);
 
       // Global search shows unified list; clear returns to expanded archive with scroll.
-      await clickWithFocus(q(root, "sidebar-search-btn"));
+      stores.archive.searchOpen = true;
+      await flushAll();
       await typeInto(root.querySelector<HTMLInputElement>('[data-testid="sidebar-filter-bar"] input')!, "VM");
       expect(root.querySelector('[data-testid="sidebar-main-list"]')).not.toBeNull();
       await clickWithFocus(q(root, "sidebar-filter-clear"));
@@ -474,7 +476,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
 
       await withMountedApp(stores, 1365, async ({ root }) => {
         if (mode === "global") {
-          await clickWithFocus(q(root, "sidebar-search-btn"));
+          stores.archive.searchOpen = true;
+          await flushAll();
         } else {
           await clickWithFocus(q(root, "archive-group-toggle"));
         }
@@ -530,7 +533,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
 
     await withMountedApp(stores, 1365, async ({ root }) => {
       const searchBtn = q<HTMLButtonElement>(root, "sidebar-search-btn");
-      await clickWithFocus(searchBtn);
+      stores.archive.searchOpen = true;
+      await flushAll();
       const globalInput = root.querySelector<HTMLInputElement>(
         '[data-testid="sidebar-filter-bar"] input',
       )!;
@@ -591,7 +595,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       setScrollGeometry(mainList, 720, 2600);
       scrollTo(mainList, 320);
 
-      await clickWithFocus(q(root, "sidebar-search-btn"));
+      stores.archive.searchOpen = true;
+      await flushAll();
       const globalInput = root.querySelector<HTMLInputElement>(
         '[data-testid="sidebar-filter-bar"] input',
       )!;
@@ -700,7 +705,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
           await flushAll();
         };
 
-        await clickWithFocus(searchBtn);
+        stores.archive.searchOpen = true;
+        await flushAll();
         const globalInput = root.querySelector<HTMLInputElement>(
           '[data-testid="sidebar-filter-bar"] input',
         )!;
@@ -724,7 +730,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
         if (layout.isOverlay) expect(layout.leftOpen).toBe(true);
 
         // Escape from status filter button clears filter first, then closes bar.
-        await clickWithFocus(searchBtn);
+        stores.archive.searchOpen = true;
+        await flushAll();
         const runningBtn = getRunningBtn();
         await clickWithFocus(runningBtn);
         await pressEscape(runningBtn);
@@ -737,7 +744,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
         if (layout.isOverlay) expect(layout.leftOpen).toBe(true);
 
         // Escape from clear button with only status filter recovers focus to input.
-        await clickWithFocus(searchBtn);
+        stores.archive.searchOpen = true;
+        await flushAll();
         await clickWithFocus(getRunningBtn());
         const clearBtn = q<HTMLButtonElement>(root, "sidebar-filter-clear");
         clearBtn.focus();

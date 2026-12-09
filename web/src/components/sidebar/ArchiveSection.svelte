@@ -268,11 +268,11 @@
     data-testid="archive-section"
     data-expanded={archive.archiveExpanded ? "true" : "false"}
     aria-label="Архив"
-    class="zavod-archive-section flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel {archive.archiveExpanded
+    class="zavod-archive-section flex shrink-0 flex-col bg-bg-panel {archive.archiveExpanded
       ? 'min-h-0 flex-1'
       : ''}"
   >
-    <div class="zavod-archive-header flex items-center justify-between gap-1 px-2 py-1.5">
+    <div class="zavod-archive-header flex items-center justify-between gap-1 {isPhone ? 'px-2 py-1.5' : 'h-[34px] px-[8px]'}">
       <button
         bind:this={headerToggleEl}
         type="button"
@@ -280,14 +280,14 @@
         aria-expanded={archive.archiveOpen}
         aria-controls="zavod-archive-panel"
         onclick={handleToggleOpen}
-        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'min-h-[44px]'
-          : ''}"
+        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] text-left text-[13px] leading-[18px] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          ? 'min-h-[44px] px-1.5 py-1'
+          : 'h-[34px] pl-[6px] pr-[8px]'}"
       >
-        <span class="flex min-w-0 items-center gap-1.5">
+        <span class="flex min-w-0 items-center gap-[8px]">
           <Icon
             name={archive.archiveOpen ? "chevron-down" : "chevron-right"}
-            size={13}
+            size={14}
             class="text-text-muted"
           />
           <span class="truncate">Архив</span>

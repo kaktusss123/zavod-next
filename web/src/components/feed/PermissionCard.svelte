@@ -172,7 +172,7 @@
     data-testid={`permission-option-${opt.kind}`}
     data-permission-option={opt.key}
     aria-describedby={describedBy}
-    class="!rounded-[8px] !border-[#3a3b37] !bg-[#222320] !px-3.5 !py-1.5 !font-normal !text-[#ecebe6] hover:!bg-[#2c2d29] hover:!text-white {opt.exactAnswerJson === undefined
+    class="!rounded-[8px] !border-[#40463d] !bg-[#21251f] !px-[10px] !py-[7px] !text-[13px] !font-normal !text-[#e1e5dd] hover:!bg-[#343c31] hover:!text-[#e1e5dd] {opt.exactAnswerJson === undefined
       ? touchBtnClass
       : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
     disabled={!canWrite}
@@ -189,10 +189,10 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[14px] border border-[#594b2f] bg-[#10100f] p-4 text-[#ecebe6] transition-colors focus-within:border-[#8c7240] focus:outline-none"
+  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[12px] border border-[#79603c] bg-transparent p-[14px] text-[14px] leading-[1.6] text-[#d8dbd4] transition-colors focus-within:border-[#9e7c4d] focus:outline-none"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="min-w-0 flex-1 text-[16px] font-normal leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+    <h2 class="min-w-0 flex-1 text-[14px] font-normal leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {displayTitle}
     </h2>
 
@@ -207,44 +207,21 @@
           Ещё {remainingCount}
         </button>
       {/if}
-      {#if !spec.secretBlocked}
-        {#if spec.canUseRawJson && spec.mode !== "raw_fallback"}
-          <button
-            type="button"
-            data-testid="permission-mode-toggle-btn"
-            aria-pressed={isJsonMode}
-            onclick={actions.onToggleJsonMode}
-            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
-          >
-            {isJsonMode ? "Форма" : "JSON"}
-          </button>
-        {:else if !spec.canUseRawJson}
-          <button
-            type="button"
-            data-testid="permission-raw-view-btn"
-            aria-expanded={showRawProposal}
-            onclick={() => (showRawProposal = !showRawProposal)}
-            class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
-          >
-            JSON
-          </button>
-        {/if}
-      {/if}
     </div>
   </div>
 
-  <div class="mt-2 space-y-2">
+  <div class="mt-1.5 space-y-1.5">
     {#if spec.command}
       <pre
         data-testid="permission-command"
-        class="m-0 max-h-40 overflow-y-auto bg-transparent p-0 font-mono text-[15px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto bg-transparent p-0 font-sans text-[14px] leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{spec.command}</pre>
     {/if}
 
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
-        class="text-[15px] leading-snug text-[#ecebe6] break-words [overflow-wrap:anywhere]"
+        class="text-[14px] leading-[1.6] text-[#d8dbd4] break-words [overflow-wrap:anywhere]"
       >
         Каталог · <span class="whitespace-pre-wrap">{spec.cwd}</span>
       </p>
@@ -253,30 +230,16 @@
     {#if displayReasonBelow}
       <p
         data-testid="permission-description"
-        class="text-[15px] leading-snug text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="text-[14px] leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >
         {displayReasonBelow}
       </p>
-    {/if}
-
-    {#if spec.actionDetails}
-      <pre
-        data-testid="permission-details"
-        class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-      >{formatJsonSafe(spec.actionDetails)}</pre>
     {/if}
 
     {#if !spec.secretBlocked && !hasActionDetails}
       <p data-testid="permission-unknown-details" class="text-xs text-[#c6c4ba]">
         Сведения о действии не указаны.
       </p>
-    {/if}
-
-    {#if spec.permissionsPayload}
-      <pre
-        data-testid="permission-requested-json"
-        class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-      >{formatJsonSafe(spec.permissionsPayload)}</pre>
     {/if}
 
     {#if spec.discrepancyNote}
@@ -301,21 +264,11 @@
       <p
         data-testid="permission-scope-note"
         class={confirmOptions.length === 0
-          ? "text-[15px] leading-snug text-[#ecebe6]"
+          ? "text-[14px] leading-[1.6] text-[#d8dbd4]"
           : "text-xs leading-snug text-text-secondary"}
       >
         {scopeNoteText}
       </p>
-    {/if}
-
-    {#if showRawProposal && !spec.secretBlocked && !isJsonMode}
-      <pre
-        data-testid="permission-raw-proposal"
-        class="max-h-44 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code p-2.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-      >{formatJsonSafe({
-          payloadJson: dialog.payloadJson,
-          schemaJson: dialog.schemaJson,
-        })}</pre>
     {/if}
 
     {#if spec.secretBlocked}
@@ -372,24 +325,11 @@
       {/if}
 
       {#if quickOptions.length > 0}
-        <div class={hasQuickMeta ? "space-y-1.5 pt-1.5" : "flex flex-wrap items-center gap-2 pt-1.5"}>
+        <div class="flex flex-wrap items-center gap-2 pt-1.5">
           {#each quickOptions as opt (opt.key)}
-            {@const metaText = formatOptionMeta(opt.meta)}
-            {@const metaId = metaText ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
-            {#if hasQuickMeta}
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                {@render optionBtn(opt, metaId)}
-                {#if metaText}
-                  <span
-                    id={metaId}
-                    data-testid="permission-option-meta"
-                    class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                  >{metaText}</span>
-                {/if}
-              </div>
-            {:else}
-              {@render optionBtn(opt)}
-            {/if}
+            {@const quickMeta = formatOptionMeta(opt.meta)}
+            {@const quickDetailId = quickMeta ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
+            {@render optionBtn(opt, quickDetailId)}
           {/each}
         </div>
       {/if}
@@ -489,6 +429,82 @@
       >
         {writeDisabledReason}
       </p>
+    {/if}
+
+    {#if !spec.secretBlocked}
+      <details
+        data-testid="permission-technical-details"
+        open={isJsonMode || showRawProposal}
+        class="pt-1 text-xs text-[#999992]"
+      >
+        <summary class="inline-flex cursor-pointer select-none items-center gap-1.5 text-[12px] text-[#999992] hover:text-[#ecebe6]">
+          Технические детали
+        </summary>
+        <div class="mt-1.5 space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            {#if spec.canUseRawJson && spec.mode !== "raw_fallback"}
+              <button
+                type="button"
+                data-testid="permission-mode-toggle-btn"
+                aria-pressed={isJsonMode}
+                onclick={actions.onToggleJsonMode}
+                class="rounded-[7px] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+              >
+                {isJsonMode ? "Форма" : "JSON"}
+              </button>
+            {:else if !spec.canUseRawJson}
+              <button
+                type="button"
+                data-testid="permission-raw-view-btn"
+                aria-expanded={showRawProposal}
+                onclick={() => (showRawProposal = !showRawProposal)}
+                class="rounded-[7px] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+              >
+                JSON
+              </button>
+            {/if}
+          </div>
+
+          {#if hasQuickMeta}
+            <div class="space-y-1">
+              {#each quickOptions as opt (opt.key)}
+                {@const metaText = formatOptionMeta(opt.meta)}
+                {#if metaText}
+                  <div
+                    id={`${optionIdPrefix}-${opt.key}-meta`}
+                    data-testid="permission-option-meta"
+                    class="font-mono text-xs text-[#aaa9a2] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                  >{opt.label} · {metaText}</div>
+                {/if}
+              {/each}
+            </div>
+          {/if}
+
+          {#if spec.actionDetails}
+            <pre
+              data-testid="permission-details"
+              class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            >{formatJsonSafe(spec.actionDetails)}</pre>
+          {/if}
+
+          {#if spec.permissionsPayload}
+            <pre
+              data-testid="permission-requested-json"
+              class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            >{formatJsonSafe(spec.permissionsPayload)}</pre>
+          {/if}
+
+          {#if showRawProposal && !isJsonMode}
+            <pre
+              data-testid="permission-raw-proposal"
+              class="max-h-44 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code p-2.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            >{formatJsonSafe({
+                payloadJson: dialog.payloadJson,
+                schemaJson: dialog.schemaJson,
+              })}</pre>
+          {/if}
+        </div>
+      </details>
     {/if}
   </div>
 </section>

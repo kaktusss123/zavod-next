@@ -251,13 +251,13 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
           .centered,
       ).toBe("false");
 
-      // Move focus to sidebar search before snapshot arrives -> late snapshot must not steal focus
+      // Move focus to sidebar command palette input before snapshot arrives -> late snapshot must not steal focus
       host
         .querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!
         .click();
       await flushAll();
-      const searchInput = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Filter sessions"]',
+      const searchInput = document.body.querySelector<HTMLInputElement>(
+        '[data-testid="command-palette"] input',
       )!;
       searchInput.focus();
       expect(document.activeElement).toBe(searchInput);

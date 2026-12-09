@@ -55,7 +55,7 @@
   );
 
   const usageSummary = $derived(
-    hasActiveSession
+    hasActiveSession && visibleTab !== "usage"
       ? projectSessionUsage(
           session.events,
           session.streams,
@@ -107,9 +107,8 @@
   aria-label="Session details"
   class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
 >
-  <!-- 50px header matching desktop/sheet reference: close button at right: 6px, top: 10px -->
-  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[6px] pl-[14px]">
-    <h2 class="zavod-details-heading text-[14px] text-[#ecebe6]">Session details</h2>
+  <div class="relative flex h-[48px] shrink-0 items-center justify-between pr-[6px] pl-[15px]">
+    <h2 class="zavod-details-heading text-[13px] leading-[19.5px] font-semibold text-[#ecebe6]">Session details</h2>
 
     <Tooltip text="Hide session details" placement="left">
       <button
@@ -198,51 +197,55 @@
       </Tabs.Content>
 
       {#if visibleTab !== "usage" && (usageSummary?.context || footerCostLabel)}
-        <button
-          type="button"
-          data-testid="work-usage-footer"
-          onclick={() => onTabChange("usage")}
-          class="flex shrink-0 items-center gap-2.5 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[14px] py-2.5 text-left transition-colors hover:bg-[rgba(240,236,224,0.035)] cursor-pointer"
-        >
-          {#if usageSummary?.context}
-            <span
-              data-testid="work-context-percent"
-              data-context-band={usageSummary.context.band}
-              class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#aaa9a2]"
-            >
-              {usageSummary.context.percentLabel}
-            </span>
-            <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
-              <div
-                data-testid="work-context-bar"
+        <div class="shrink-0 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[15px] pb-[20px]">
+          <button
+            type="button"
+            data-testid="work-usage-footer"
+            onclick={() => onTabChange("usage")}
+            class="flex min-h-[40px] w-full items-center gap-[8px] py-[8px] text-left transition-colors hover:text-[#ecebe6] cursor-pointer"
+          >
+            {#if usageSummary?.context}
+              <span
+                data-testid="work-context-percent"
                 data-context-band={usageSummary.context.band}
-                style="width: {usageSummary.context.barPercent}%;"
-                class="h-full rounded-full transition-all {summaryBarColor(usageSummary.context.band)}"
-              ></div>
-            </div>
-          {:else}
-            <span class="min-w-0 flex-1"></span>
-          {/if}
+                class="shrink-0 text-[12px] leading-[18px] font-normal tabular-nums text-[#ecebe6]"
+              >
+                {usageSummary.context.percentLabel.replace(".", ",")}
+              </span>
+              <div class="h-[4px] min-w-0 flex-1 overflow-hidden rounded-[4px] bg-[#080807]">
+                <div
+                  data-testid="work-context-bar"
+                  data-context-band={usageSummary.context.band}
+                  style="width: {usageSummary.context.barPercent}%;"
+                  class="h-full rounded-[4px] transition-all {summaryBarColor(usageSummary.context.band)}"
+                ></div>
+              </div>
+            {:else}
+              <span class="min-w-0 flex-1"></span>
+            {/if}
 
-          {#if footerCostLabel}
-            <span
-              data-testid="work-footer-cost"
-              class="shrink-0 font-mono text-[12px] leading-[18px] font-semibold tabular-nums text-[#ecebe6]"
-            >
-              {footerCostLabel}
-            </span>
-          {/if}
+            {#if footerCostLabel}
+              <span
+                data-testid="work-footer-cost"
+                class="shrink-0 font-mono text-[12px] leading-[18px] font-semibold tabular-nums text-[#ecebe6]"
+              >
+                {footerCostLabel}
+              </span>
+            {/if}
 
-          <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
-        </button>
+            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
+          </button>
+        </div>
       {/if}
     </Tabs.Root>
   {:else}
     <div
       data-testid="details-empty-state"
-      class="px-[14px] py-4 text-[13px] leading-[1.5] text-[#999992]"
+      class="px-[31px] pt-[15px] pb-4 text-[14px] leading-[21px] text-[#aaa9a2]"
     >
-      Здесь появятся план, файлы и исполнители новой сессии.
+      {session.activeSessionId
+        ? "Загрузка деталей сессии…"
+        : "Здесь появятся план, файлы и исполнители новой сессии."}
     </div>
   {/if}
 </aside>
@@ -256,11 +259,11 @@
 
   .zavod-details-heading {
     font-family: var(--font-sans);
-    font-weight: 550;
+    font-weight: 600;
   }
 
   .zavod-rl-tabs-wrap {
-    margin: 0 14px 8px;
+    margin: 0 15px 8px;
     border-bottom: 1px solid rgba(240, 236, 224, 0.07);
   }
 

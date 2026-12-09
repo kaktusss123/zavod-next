@@ -205,26 +205,25 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(document.activeElement).toBe(sheetOpenBtn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Switch to pinned mode (1365) and toggle Details -> focus tracks open/close toggle without tooltip
+      // Switch to pinned mode (1365) and toggle Details -> focus tracks close/open toggle without tooltip
       layout.setViewportWidth(1365);
-      await flushAll();
-
-      const pinnedOpenBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="details-toggle-btn"]',
-      )!;
-      pinnedOpenBtn.click();
       await flushAll();
 
       const pinnedCloseBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="details-close-btn"]',
       )!;
-      expect(document.activeElement).toBe(pinnedCloseBtn);
-      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
-
       pinnedCloseBtn.click();
       await flushAll();
+      const pinnedOpenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      expect(document.activeElement).toBe(pinnedOpenBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      pinnedOpenBtn.click();
+      await flushAll();
       expect(document.activeElement).toBe(
-        host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]'),
+        host.querySelector<HTMLButtonElement>('[data-testid="details-close-btn"]'),
       );
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
