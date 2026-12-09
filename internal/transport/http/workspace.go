@@ -6,8 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
+	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -303,4 +308,82 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 		return nil, invalidReceiptError(isLocal, err.Error())
 	}
 	return api.PutSessionUpload200JSONResponse(convert.AttachmentRefToAPI(att)), nil
+}
+
+type peerUploadContentRouter interface {
+	ReadUploadContent(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, []byte, error)
+}
+
+var safeInlineRasterMimes = map[string]struct{}{
+	"image/png":  {},
+	"image/jpeg": {},
+	"image/webp": {},
+	"image/gif":  {},
+	"image/bmp":  {},
+	"image/avif": {},
+}
+
+// HandleGetSessionUploadContent streams verified raw bytes for a previously uploaded
+// attachment so the UI can preview sent images and files safely.
+func (s *Server) HandleGetSessionUploadContent(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	nodeID := chi.URLParam(r, "nodeId")
+	sessionID := chi.URLParam(r, "id")
+	attachmentID := chi.URLParam(r, "attachmentId")
+	if strings.TrimSpace(nodeID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
+		convert.WriteError(w, fmt.Errorf("%w: nodeId, sessionId, and attachmentId are required", domain.ErrBadRequest))
+		return
+	}
+
+	isLocal, err := s.isLocalNode(ctx, nodeID)
+	if err != nil {
+		convert.WriteError(w, err)
+		return
+	}
+
+	var (
+		att  domain.AttachmentRef
+		data []byte
+	)
+	if isLocal {
+		svc, ok := s.engine.(domain.UploadContentService)
+		if !ok {
+			convert.WriteError(w, domain.ErrUnsupportedCapability)
+			return
+		}
+		att, data, err = svc.ReadUploadContent(ctx, sessionID, attachmentID)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			convert.WriteError(w, pErr)
+			return
+		}
+		contentPeers, ok := peers.(peerUploadContentRouter)
+		if !ok {
+			convert.WriteError(w, domain.ErrUnsupportedCapability)
+			return
+		}
+		att, data, err = contentPeers.ReadUploadContent(ctx, nodeID, sessionID, attachmentID)
+	}
+	if err != nil {
+		convert.WriteError(w, err)
+		return
+	}
+
+	mediaType, _, _ := mime.ParseMediaType(att.MimeType)
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	disposition := "attachment"
+	contentType := "application/octet-stream"
+	if _, ok := safeInlineRasterMimes[mediaType]; ok {
+		contentType = mediaType
+		disposition = "inline"
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": att.Name}))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }

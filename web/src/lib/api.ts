@@ -135,6 +135,11 @@ export interface ZavodApi {
     sessionId: string,
     attachmentId: string,
   ): Promise<AttachmentRef>;
+  getSessionUploadContent?(
+    nodeId: string,
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<Blob>;
   putSessionUpload(
     nodeId: string,
     sessionId: string,
@@ -630,6 +635,23 @@ export function createZavodApi(
 
     getSessionUpload(nodeId, sessionId, attachmentId) {
       return run(() => fetchSessionUpload(nodeId, sessionId, attachmentId));
+    },
+
+    getSessionUploadContent(nodeId, sessionId, attachmentId) {
+      return run(async () => {
+        const path = `/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(attachmentId)}/content`;
+        const response = await getFetch()(`${normalizedBaseUrl}${path}`);
+        if (!response.ok) {
+          let errBody: ErrorResponse | undefined;
+          try {
+            errBody = (await response.json()) as ErrorResponse;
+          } catch {
+            errBody = undefined;
+          }
+          throw toApiError(errBody, response);
+        }
+        return response.blob();
+      });
     },
 
     putSessionUpload(nodeId, sessionId, attachmentId, file) {

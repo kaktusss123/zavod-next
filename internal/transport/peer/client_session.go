@@ -420,6 +420,21 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.GetUpload(ctx, req.SessionID, req.AttachmentID)
 
+	case MethodReadUploadContent:
+		svc, ok := eng.(domain.UploadContentService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req getUploadReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		att, data, err := svc.ReadUploadContent(ctx, req.SessionID, req.AttachmentID)
+		if err != nil {
+			return nil, err
+		}
+		return uploadContentResp{Attachment: att, Data: data}, nil
+
 	case MethodListSecretFiles:
 		svc, ok := eng.(domain.SecretFileService)
 		if !ok {

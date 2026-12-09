@@ -151,6 +151,11 @@ type EngineService interface {
 	SubscribeSession(ctx context.Context, sessionID string, afterEpoch string, afterSeq int64) (SessionSubscription, error)
 }
 
+// UploadContentService optionally serves verified raw upload bytes for attachment preview.
+type UploadContentService interface {
+	ReadUploadContent(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, []byte, error)
+}
+
 // DeliveryGuard protects CLI stdin writes against races with Stop or Delete.
 type DeliveryGuard struct {
 	LaunchAttemptID   int64

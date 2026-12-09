@@ -1,15 +1,11 @@
 <script lang="ts">
   import {
-    CheckCircle2,
     ChevronDown,
     ChevronRight,
-    Clock,
     Code2,
-    Loader2,
     LockKeyhole,
     Network,
     PanelRightOpen,
-    XCircle,
   } from "lucide-svelte";
   import type { Snippet } from "svelte";
   import type { Stream } from "../../gen/client.js";
@@ -18,11 +14,10 @@
     computeConfirmedElapsedMs,
     formatElapsedClock,
   } from "../../lib/serverClock.js";
+  import { formatToolStation, type StationChip } from "../../lib/toolPresentation.js";
   import {
     formatJsonSafe,
     formatRawArguments,
-    formatToolSummary,
-    type ToolCallCategory,
     type XRayToolCall,
   } from "../../lib/xray.js";
   import type {
@@ -91,32 +86,7 @@
     else localShowInlineSubagent = !localShowInlineSubagent;
   }
 
-  const categoryLabels: Record<ToolCallCategory, string> = {
-    read: "READ",
-    write: "WRITE",
-    edit: "EDIT",
-    bash: "BASH",
-    web: "WEB",
-    search: "SEARCH",
-    subagent: "SUBAGENT",
-    other: "TOOL",
-  };
-
-  const categoryTones: Record<
-    ToolCallCategory,
-    "neutral" | "accent" | "online" | "running" | "waiting" | "warning"
-  > = {
-    read: "neutral",
-    write: "accent",
-    edit: "warning",
-    bash: "running",
-    web: "accent",
-    search: "neutral",
-    subagent: "waiting",
-    other: "neutral",
-  };
-
-  let safeSummary = $derived(formatToolSummary(tool));
+  let station = $derived(formatToolStation(tool));
   let isLiveRunning = $derived(tool.status === "running" && isTurnActive && !isOffline);
   let elapsedLabel = $derived(
     isLiveRunning && tool.startedAt
@@ -137,84 +107,109 @@
       tool.output ||
         tool.error ||
         tool.rawArguments ||
+        station.scriptLines.length > 0 ||
         (tool.childOutcomes && tool.childOutcomes.length > 0),
     ),
   );
+
+  function chipClasses(tone: StationChip["tone"]): string {
+    switch (tone) {
+      case "bad":
+        return "text-[#ef6b60] ring-[#ef6b60]/40";
+      case "warn":
+        return "text-[#e9a43b] ring-[#e9a43b]/40";
+      case "pass":
+        return "bg-[#b4b2aa] text-[#0b0b0a] ring-0 font-medium";
+      case "fail":
+        return "bg-[#ef6b60] text-[#0b0b0a] ring-0 font-medium";
+      case "ok":
+        return "text-[#a8a7a0] ring-[#ffffff1c]";
+      default:
+        return "text-[#8e8e88] ring-[#ffffff18]";
+    }
+  }
 </script>
 
-<div class="group py-1" data-tool-call-id={tool.id}>
-  <div class="flex items-center gap-2 text-xs">
-    <!-- Status icon -->
-    <span class="flex w-4 shrink-0 items-center justify-center">
+<div
+  class="zavod-station min-w-0"
+  data-tool-call-id={tool.id}
+  data-error={tool.status === "failed" ? "true" : undefined}
+>
+  <div class="zavod-st-head flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12.5px]">
+    <!-- Calm 7px lamp dot matching design system -->
+    <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
       {#if isLiveRunning}
-        <Loader2 class="h-3.5 w-3.5 animate-spin text-status-running" />
+        <span class="h-[7px] w-[7px] rounded-full bg-[#4fd69c] animate-pulse"></span>
       {:else if tool.status === "running"}
-        <Clock class="h-3.5 w-3.5 text-text-muted" aria-label="Не завершено" />
+        <span
+          class="h-[7px] w-[7px] rounded-full border-[1.5px] border-[#e9a43b] bg-transparent"
+          aria-label="Не завершено"
+        ></span>
       {:else if tool.status === "failed"}
-        <XCircle class="h-3.5 w-3.5 text-status-danger" />
+        <span class="h-[7px] w-[7px] rounded-full bg-[#ef6b60]"></span>
       {:else}
-        <CheckCircle2 class="h-3.5 w-3.5 text-status-online/80" />
+        <span class="h-[7px] w-[7px] rounded-full bg-[#5a5a55]"></span>
       {/if}
     </span>
 
-    <!-- Category pill -->
-    <Badge
-      tone={categoryTones[tool.category]}
-      mono
-      class="w-[68px] shrink-0 justify-center text-[10px] tracking-wide"
-    >
-      {categoryLabels[tool.category]}
-    </Badge>
+    <!-- Plain muted mono uppercase verb (no noisy pill box) -->
+    <span class="w-[50px] shrink-0 font-mono text-[11px] tracking-[0.06em] uppercase text-[#8b8b85]">
+      {station.verb}
+    </span>
 
-    <!-- Primary label (redacted safe summary in both text and tooltip) -->
-    <Tooltip text={safeSummary} placement="top" class="min-w-0 flex-1">
-      <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary">
-        {safeSummary}
+    <!-- Clean parsed subject (dim directory + bright filename, or parsed shell command) -->
+    <Tooltip text={station.fullTooltip} placement="top" class="min-w-0 flex-1">
+      <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[12px] leading-[1.45]">
+        {#each station.subjectParts as part, idx (idx)}
+          <span
+            class={part.tone === "dim"
+              ? "shrink truncate text-[#8b8b85]"
+              : "min-w-0 truncate text-[#e5e4de]"}
+          >
+            {part.text}
+          </span>
+        {/each}
       </span>
     </Tooltip>
 
-    <!-- Metadata badges -->
-    <div class="flex shrink-0 items-center gap-1">
+    <!-- Quiet right-side context chips & underlined more toggle -->
+    <div class="ml-auto flex shrink-0 items-center gap-1.5">
       {#if elapsedLabel}
-        <span data-testid="tool-elapsed-clock">
-          <Badge tone="running" mono>
-            {elapsedLabel}
-          </Badge>
+        <span
+          data-testid="tool-elapsed-clock"
+          class="font-mono text-[11px] tabular-nums text-[#8e8e88]"
+        >
+          {elapsedLabel}
         </span>
       {/if}
 
-      {#if tool.statusReason}
-        <Badge tone={tool.status === "failed" ? "danger" : "warning"} mono>
-          {tool.statusReason}
-        </Badge>
-      {/if}
-      {#if tool.cwd}
-        <Tooltip text="cwd: {tool.cwd}" placement="top">
-          <Badge tone="neutral" mono>
-            {tool.cwd.split("/").filter(Boolean).slice(-2).join("/") || tool.cwd}
-          </Badge>
-        </Tooltip>
-      {/if}
-
-      {#if tool.exitCode !== undefined}
-        <Badge tone={tool.exitCode === 0 ? "online" : "danger"} mono>
-          exit {tool.exitCode}
-        </Badge>
-      {/if}
-
-      {#if tool.lineCount !== undefined}
-        <Badge tone="neutral" mono>
-          {tool.lineCount} {tool.lineCount === 1 ? "line" : "lines"}
-        </Badge>
-      {/if}
+      {#each station.chips as chip (chip.text)}
+        {#if chip.title}
+          <Tooltip text={chip.title} placement="top">
+            <span
+              class="inline-flex max-w-[180px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] ring-1 ring-inset {chipClasses(chip.tone)}"
+            >
+              {chip.text}
+            </span>
+          </Tooltip>
+        {:else}
+          <span
+            class="inline-flex max-w-[180px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] ring-1 ring-inset {chipClasses(chip.tone)}"
+          >
+            {chip.text}
+          </span>
+        {/if}
+      {/each}
 
       {#if tool.secretFile}
         <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top">
-          <span data-testid="tool-secret-file-chip" data-secret-id={tool.secretFile.id}>
-            <Badge tone="neutral" mono>
-              <LockKeyhole class="h-2.5 w-2.5 shrink-0" />
-              <span class="max-w-[160px] truncate">{tool.secretFile.name}</span>
-            </Badge>
+          <span
+            data-testid="tool-secret-file-chip"
+            data-secret-id={tool.secretFile.id}
+            class="inline-flex max-w-[160px] items-center gap-1 truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] text-[#a8a7a0] ring-1 ring-inset ring-[#ffffff1c]"
+          >
+            <LockKeyhole class="h-2.5 w-2.5 shrink-0" />
+            <span class="truncate">{tool.secretFile.name}</span>
           </span>
         </Tooltip>
       {/if}
@@ -225,7 +220,7 @@
           data-focus-id="tool-subagent:{tool.id}"
           aria-expanded={showInlineSubagent}
           onclick={() => toggleSection("subagent")}
-          class="inline-flex items-center gap-1 rounded border border-status-waiting/30 bg-status-waiting-soft px-1.5 py-0.5 text-[10px] font-medium text-status-waiting hover:bg-status-waiting/20 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10 cursor-pointer"
         >
           <Network class="h-2.5 w-2.5" />
           {showInlineSubagent ? "hide subagent" : childStream?.title || "subagent"}
@@ -238,7 +233,7 @@
               data-focus-id="tool-inspect:{tool.id}"
               onclick={() => onInspectSubagent(tool.childStreamId!)}
               aria-label="Inspect subagent in right panel"
-              class="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="rounded p-0.5 text-[#8e8e88] hover:bg-[#ffffff0d] hover:text-[#ecebe6] cursor-pointer"
             >
               <PanelRightOpen class="h-3.5 w-3.5" />
             </button>
@@ -252,7 +247,7 @@
           data-focus-id="tool-more:{tool.id}"
           aria-expanded={showMore}
           onclick={() => toggleSection("more")}
-          class="rounded border border-border-subtle bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted hover:border-border-default hover:text-text-primary cursor-pointer"
+          class="font-mono text-[11px] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
         >
           {showMore ? "less" : "more"}
         </button>
@@ -261,33 +256,60 @@
   </div>
 
   {#if showMore}
-    <div class="mt-1.5 ml-6 space-y-2 rounded-md border border-border-subtle bg-bg-code p-2.5">
+    <div class="mt-1 mb-2 ml-[64px] space-y-2">
+      {#if station.scriptLines.length > 0}
+        <div class="space-y-0.5 font-mono text-[11.5px] leading-[1.5]">
+          {#each station.scriptLines as line, idx (idx)}
+            <div class="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+              <span class="shrink-0 text-[#5a5a55]">$</span>
+              {#if line.envPrefix}
+                <span class="shrink truncate text-[#8b8b85]">{line.envPrefix}</span>
+              {/if}
+              <span class="shrink-0 font-medium text-[#e5e4de]">{line.prog}</span>
+              <span class="min-w-0 truncate">
+                {#each line.args as arg, argIdx (argIdx)}
+                  <span class={arg.dim ? "text-[#8b8b85]" : "text-[#c4c3bc]"}>{arg.text}</span>
+                {/each}
+              </span>
+            </div>
+          {/each}
+          {#if station.moreScriptCount > 0}
+            <div class="text-[11px] text-[#8b8b85]">
+              … ещё {station.moreScriptCount}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
       {#if tool.error}
-        <div class="rounded border border-status-danger/30 bg-status-danger-soft px-2 py-1.5 font-mono text-[11px] text-status-danger">
+        <div class="rounded-[6px] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[11.5px] text-[#ef6b60]">
           {tool.error}
         </div>
       {/if}
 
       {#if tool.output}
-        <div>
-          <div class="mb-1 flex items-center justify-between text-[10px] text-text-muted">
-            <span class="uppercase tracking-wider">Output</span>
-            {#if tool.outputTruncated}
+        <div class="rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
+          {#if tool.outputTruncated}
+            <div class="mb-1 flex items-center justify-end">
               <Badge tone="warning">truncated</Badge>
-            {/if}
-          </div>
-          <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-4.5 text-text-secondary">{tool.output}</pre>
+            </div>
+          {/if}
+          <pre
+            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.55] {tool.status === 'failed'
+              ? 'text-[#ef6b60]'
+              : 'text-[#b4b2aa]'}"
+          >{tool.output}</pre>
         </div>
       {/if}
 
       <!-- Technical details nested disclosure -->
-      <div class="border-t border-border-subtle pt-1.5">
+      <div class="pt-0.5">
         <button
           type="button"
           data-focus-id="tool-tech:{tool.id}"
           aria-expanded={showTechnical}
           onclick={() => toggleSection("technical")}
-          class="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text-primary cursor-pointer"
+          class="inline-flex items-center gap-1 font-mono text-[11px] text-[#8b8b85] underline decoration-[#484842] underline-offset-[3px] hover:text-[#ecebe6] cursor-pointer"
         >
           {#if showTechnical}
             <ChevronDown class="h-3 w-3" />
@@ -302,18 +324,18 @@
           <div class="mt-2 space-y-2">
             {#if tool.rawArguments}
               <div>
-                <div class="mb-1 text-[10px] uppercase tracking-wider text-text-faint">
+                <div class="mb-1 text-[10px] uppercase tracking-wider text-[#8b8b85]">
                   rawArguments
                 </div>
-                <pre class="max-h-56 overflow-auto rounded border border-border-subtle bg-bg-panel p-2 font-mono text-[10px] leading-4 text-text-secondary">{formatRawArguments(tool.rawArguments)}</pre>
+                <pre class="max-h-56 overflow-auto rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[10.5px] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(tool.rawArguments)}</pre>
               </div>
             {/if}
 
             <div>
-              <div class="mb-1 text-[10px] uppercase tracking-wider text-text-faint">
+              <div class="mb-1 text-[10px] uppercase tracking-wider text-[#8b8b85]">
                 Canonical ToolCallEventPayload
               </div>
-              <pre class="max-h-56 overflow-auto rounded border border-border-subtle bg-bg-panel p-2 font-mono text-[10px] leading-4 text-text-secondary">{formatJsonSafe(tool.canonical)}</pre>
+              <pre class="max-h-56 overflow-auto rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[10.5px] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(tool.canonical)}</pre>
             </div>
           </div>
         {/if}
@@ -322,9 +344,9 @@
   {/if}
 
   {#if showInlineSubagent && tool.childStreamId && renderSubagent}
-    <div class="mt-2 ml-6 rounded-md border border-status-waiting/25 bg-bg-panel/80 p-2.5">
-      <div class="mb-2 flex items-center justify-between border-b border-border-subtle pb-1.5 text-[11px]">
-        <div class="flex items-center gap-1.5 text-status-waiting">
+    <div class="mt-2 ml-[64px] rounded-[8px] border border-[#e9a43b]/25 bg-[#121210] p-2.5">
+      <div class="mb-2 flex items-center justify-between border-b border-[#ffffff12] pb-1.5 text-[11px]">
+        <div class="flex items-center gap-1.5 text-[#e9a43b]">
           <Network class="h-3 w-3" />
           <span class="font-medium">{childStream?.title || tool.childStreamId}</span>
         </div>
@@ -333,7 +355,7 @@
         {/if}
       </div>
       {#if isChildCycle}
-        <p data-testid="subagent-cycle-guard" class="text-[11px] text-status-warning">
+        <p data-testid="subagent-cycle-guard" class="text-[11px] text-[#e9a43b]">
           Ссылка ведёт на родительский поток ({tool.childStreamId}); рекурсивный показ остановлен.
         </p>
       {:else}
@@ -342,3 +364,9 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .zavod-st-head:hover {
+    background: rgba(240, 236, 224, 0.035);
+  }
+</style>

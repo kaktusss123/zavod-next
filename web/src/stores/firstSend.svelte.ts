@@ -587,7 +587,7 @@ export class FirstSendStore {
   ): FirstSendActionResult {
     const cur = this.attempt;
 
-    if (deliveryState === "delivered") {
+    if (deliveryState === "delivered" || deliveryState === "dispatching") {
       const shouldNavigate = this.onHomeView;
       this.resetAttemptState(true, nodeId);
       if (!shouldNavigate) {

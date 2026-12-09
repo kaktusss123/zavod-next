@@ -1,0 +1,1284 @@
+import {
+  formatToolSummary,
+  redactSecretsInSummary,
+  type ToolCallCategory,
+  type XRayActionItem,
+  type XRayToolCall,
+} from "./xray.js";
+
+export interface SubjectSegment {
+  readonly text: string;
+  readonly tone: "bright" | "dim";
+}
+
+export interface StationChip {
+  readonly text: string;
+  readonly tone: "plain" | "ok" | "bad" | "pass" | "fail" | "warn";
+  readonly title?: string;
+}
+
+export interface ParsedScriptArg {
+  readonly text: string;
+  readonly dim: boolean;
+}
+
+export interface ParsedScriptLine {
+  readonly envPrefix: string;
+  readonly prog: string;
+  readonly args: readonly ParsedScriptArg[];
+}
+
+export interface ParsedShellCommand {
+  readonly parsed: boolean;
+  readonly title: string;
+  readonly context: readonly StationChip[];
+  readonly scriptLines: readonly ParsedScriptLine[];
+  readonly moreScriptCount: number;
+  readonly firstProg: string;
+  readonly firstQuery: string | null;
+}
+
+export interface ToolStationView {
+  readonly verb: string;
+  readonly subjectParts: readonly SubjectSegment[];
+  readonly fullTooltip: string;
+  readonly chips: readonly StationChip[];
+  readonly scriptLines: readonly ParsedScriptLine[];
+  readonly moreScriptCount: number;
+}
+
+export interface ActiveActionCaption {
+  readonly verb: string;
+  readonly detail: string;
+}
+
+export type ExpandedActionEntry =
+  | { readonly kind: "action"; readonly action: XRayActionItem }
+  | {
+      readonly kind: "read_batch";
+      readonly id: string;
+      readonly tools: readonly XRayToolCall[];
+    };
+
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, "g");
+const ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const SECRET_ENV_NAME_RE =
+  /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL|AUTH|COOKIE|BEARER)/i;
+const SHELL_WRAPPER_RE =
+  /^(?:(?:\/usr\/bin\/)?env[ \t]+)?(?:\/[^\s'"]+\/)?(?:ba|z|da|k|a)?sh(?:[ \t]+(?:--login|-[A-Za-z]*))*[ \t]+(-[A-Za-z]*c[A-Za-z]*)[ \t]+([\s\S]+)$/;
+const FILE_PREFIX_RE = /^(?:File|Read|Edit|Write|View|Open|Inspect)\s+/i;
+
+const KUBE_PROGS = new Set(["kubectl", "helm", "k9s", "kustomize", "oc"]);
+const SSH_PROGS = new Set(["ssh", "scp", "rsync", "sftp"]);
+const SCRIPT_PROGS = new Set([
+  "node",
+  "python",
+  "python3",
+  "go",
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "deno",
+  "uv",
+  "pytest",
+  "vitest",
+  "jest",
+  "ruby",
+  "perl",
+  "make",
+  "cargo",
+  "tsx",
+  "bash",
+  "sh",
+  "zsh",
+]);
+const INSPECT_PROGS = new Set([
+  "rg",
+  "grep",
+  "egrep",
+  "fgrep",
+  "find",
+  "fd",
+  "ls",
+  "cat",
+  "sed",
+  "awk",
+  "wc",
+  "head",
+  "tail",
+  "tree",
+  "stat",
+  "file",
+  "du",
+  "df",
+  "sort",
+  "uniq",
+  "jq",
+  "yq",
+  "cut",
+  "tr",
+  "diff",
+  "less",
+]);
+const HTTP_PROGS = new Set(["curl", "grpcurl", "wget", "http", "httpie"]);
+const COMPOUND_START: Record<string, string> = {
+  for: "for loop",
+  select: "select loop",
+  while: "while loop",
+  until: "until loop",
+  if: "if",
+  case: "case",
+  "{": "block",
+};
+const COMPOUND_OPEN = new Set(["for", "while", "until", "if", "case", "select", "{"]);
+const COMPOUND_CLOSE = new Set(["done", "fi", "esac", "}"]);
+const COMPOUND_KEYWORD = new Set(["then", "do", "else", "elif", "!", "time"]);
+const UNEXPECTED_LEADING = new Set(["do", "then", "else", "elif", "fi", "done", "esac", "}", ";;", "in"]);
+const KUBE_VALUE_FLAGS = new Set([
+  "-n",
+  "--namespace",
+  "--context",
+  "-f",
+  "-o",
+  "-l",
+  "--kubeconfig",
+  "--kube-context",
+  "--kube-apiserver",
+  "-c",
+  "--container",
+  "--selector",
+  "-p",
+  "--output",
+]);
+const RG_VALUE_FLAGS = new Set([
+  "-g",
+  "--glob",
+  "-t",
+  "--type",
+  "-T",
+  "--type-not",
+  "-m",
+  "--max-count",
+  "-A",
+  "-B",
+  "-C",
+  "--context",
+  "--max-depth",
+  "--color",
+  "-e",
+  "--regexp",
+]);
+
+type ShellFamily = "git" | "kube" | "ssh" | "script" | "inspect" | "http" | "other";
+
+const FAMILY_GROUP_NAME: Record<ShellFamily, string> = {
+  git: "git",
+  kube: "kubectl",
+  ssh: "ssh",
+  script: "scripts",
+  inspect: "inspect",
+  http: "http",
+  other: "shell",
+};
+
+function isFlag(word: string): boolean {
+  return /^--?[A-Za-z]/.test(word);
+}
+
+function truncateText(text: string, maxLen = 44): string {
+  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+}
+
+function collapseWs(text: string): string {
+  return text.replace(ANSI_RE, "").replace(/\s+/g, " ").trim();
+}
+
+function baseName(raw: string): string {
+  const trimmed = raw.replace(/\/+$/, "");
+  return trimmed.split("/").pop() ?? trimmed;
+}
+
+function progBase(raw: string): string {
+  const tail = raw.split("/").pop() ?? raw;
+  return tail || raw;
+}
+
+function classifyFamily(prog: string): ShellFamily {
+  if (prog === "git") return "git";
+  if (KUBE_PROGS.has(prog)) return "kube";
+  if (SSH_PROGS.has(prog)) return "ssh";
+  if (SCRIPT_PROGS.has(prog)) return "script";
+  if (INSPECT_PROGS.has(prog)) return "inspect";
+  if (HTTP_PROGS.has(prog)) return "http";
+  return "other";
+}
+
+export function shortenDirPath(raw: string): string {
+  let clean = raw.trim().replace(/^["']|["']$/g, "");
+  clean = clean
+    .replace(/^\$HOME(?=\/|$)/, "~")
+    .replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~")
+    .replace(/^\/root(?=\/|$)/, "~");
+  const taskMatch = /^~\/\.agent-kit\/tasks\/([^/]+)\/([^/]+)(\/.*)?$/.exec(clean);
+  if (taskMatch) {
+    const rest = taskMatch[3] && taskMatch[3] !== "/" ? taskMatch[3] : "";
+    const shortRest = rest.length > 24 ? `/…${rest.slice(-20)}` : rest;
+    return `${taskMatch[2]}${shortRest}`;
+  }
+  if (clean.length > 34) {
+    const segs = clean.split("/").filter(Boolean);
+    if (segs.length > 2) {
+      return `…/${segs.slice(-2).join("/")}`;
+    }
+  }
+  return clean || "/";
+}
+
+function shortenPathArg(raw: string): string {
+  if (raw.length <= 28 || (raw.match(/\//g) ?? []).length < 2) return raw;
+  const unquoted = raw.replace(/^["']|["']$/g, "");
+  const normalized = unquoted.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+  const segs = normalized.split("/").filter(Boolean);
+  if (segs.length <= 3) return normalized;
+  return `…/${segs.slice(-3).join("/")}`;
+}
+
+/**
+ * Strips driver prefixes (`File `, `Read `), collapses relative traversal noise (`../../../`)
+ * and user home directories, and splits into dim directory + bright filename segments.
+ */
+export function parseCleanPath(rawPath: string): {
+  readonly dir: string;
+  readonly name: string;
+  readonly full: string;
+  readonly parts: readonly SubjectSegment[];
+} {
+  const safe = collapseWs(redactSecretsInSummary(rawPath));
+  let cleaned = safe.replace(FILE_PREFIX_RE, "").trim();
+  // Strip noisy leading relative traversals emitted relative to session subdirs.
+  cleaned = cleaned.replace(/^(?:\.\.\/)+/, "");
+  cleaned = cleaned
+    .replace(/^\/?(?:Users|home)\/[^/]+(?=\/|$)/, "~")
+    .replace(/^\/?root(?=\/|$)/, "~");
+
+  // Drop common `~/repos/<repo>/` or `repos/<repo>/` wrapper prefix.
+  const reposMatch = /^(?:~\/)?repos\/([^/]+)\/(.+)$/.exec(cleaned);
+  if (reposMatch) {
+    cleaned = `${reposMatch[1]}/${reposMatch[2]}`;
+  }
+
+  const slash = cleaned.lastIndexOf("/");
+  if (slash < 0) {
+    return {
+      dir: "",
+      name: cleaned,
+      full: safe,
+      parts: [{ text: cleaned, tone: "bright" }],
+    };
+  }
+
+  let dir = cleaned.slice(0, slash + 1);
+  const name = cleaned.slice(slash + 1);
+  if (dir.length > 42) {
+    const segs = dir.split("/").filter(Boolean);
+    if (segs.length > 2) {
+      dir = `…/${segs.slice(-2).join("/")}/`;
+    }
+  }
+  const parts: SubjectSegment[] = name
+    ? [
+        { text: dir, tone: "dim" },
+        { text: name, tone: "bright" },
+      ]
+    : [{ text: dir, tone: "bright" }];
+
+  return { dir, name: name || dir, full: safe, parts };
+}
+
+function unwrapShellCommand(raw: string): string {
+  const trimmed = raw.trim();
+  const match = SHELL_WRAPPER_RE.exec(trimmed);
+  if (!match) return trimmed;
+  const body = (match[2] ?? "").trim();
+  if (body.length < 2) return trimmed;
+  const quote = body.charAt(0);
+  if (quote === "'") {
+    let out = "";
+    let i = 1;
+    while (i < body.length) {
+      const ch = body.charAt(i);
+      if (ch === "'") {
+        if (body.slice(i, i + 4) === "'\\''") {
+          out += "'";
+          i += 4;
+          continue;
+        }
+        if (body.slice(i, i + 5) === "'\"'\"'") {
+          out += "'";
+          i += 5;
+          continue;
+        }
+        return i === body.length - 1 && out.trim() !== "" ? out : trimmed;
+      }
+      out += ch;
+      i += 1;
+    }
+    return trimmed;
+  }
+  if (quote === '"') {
+    let out = "";
+    let i = 1;
+    while (i < body.length) {
+      const ch = body.charAt(i);
+      if (ch === "\\") {
+        if (i + 1 >= body.length) return trimmed;
+        const next = body.charAt(i + 1);
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          out += next;
+        } else if (next !== "\n") {
+          out += ch + next;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        return i === body.length - 1 && out.trim() !== "" ? out : trimmed;
+      }
+      out += ch;
+      i += 1;
+    }
+    return trimmed;
+  }
+  return trimmed;
+}
+
+function scanBalancedParens(src: string, start: number): number {
+  let depth = 0;
+  let i = start;
+  while (i < src.length) {
+    const ch = src.charAt(i);
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const end = src.indexOf("'", i + 1);
+      i = end < 0 ? src.length : end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < src.length && src.charAt(i) !== '"') {
+        i += src.charAt(i) === "\\" ? 2 : 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth <= 0) return i + 1;
+    }
+    i += 1;
+  }
+  return src.length;
+}
+
+interface ShellWord {
+  readonly raw: string;
+  readonly value: string;
+}
+
+function tokenizeSegment(seg: string): ShellWord[] {
+  const words: ShellWord[] = [];
+  let raw = "";
+  let value = "";
+  let active = false;
+  const flush = () => {
+    if (active) {
+      words.push({ raw, value });
+      raw = "";
+      value = "";
+      active = false;
+    }
+  };
+  let i = 0;
+  while (i < seg.length) {
+    const ch = seg.charAt(i);
+    if (ch === " " || ch === "\t" || ch === "\n") {
+      flush();
+      i += 1;
+      continue;
+    }
+    if (ch === "|" && seg.charAt(i + 1) !== "|") {
+      flush();
+      words.push({ raw: "|", value: "|" });
+      i += seg.charAt(i + 1) === "&" ? 2 : 1;
+      continue;
+    }
+    active = true;
+    if (ch === "\\") {
+      raw += ch + seg.charAt(i + 1);
+      value += seg.charAt(i + 1);
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const end = seg.indexOf("'", i + 1);
+      const stop = end < 0 ? seg.length : end;
+      raw += seg.slice(i, stop + 1);
+      value += seg.slice(i + 1, stop);
+      i = stop + 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let inner = "";
+      while (j < seg.length && seg.charAt(j) !== '"') {
+        if (seg.charAt(j) === "\\") {
+          inner += seg.charAt(j + 1);
+          j += 2;
+        } else if (seg.charAt(j) === "$" && seg.charAt(j + 1) === "(") {
+          const end = scanBalancedParens(seg, j + 1);
+          inner += seg.slice(j, end);
+          j = end;
+        } else {
+          inner += seg.charAt(j);
+          j += 1;
+        }
+      }
+      raw += seg.slice(i, j + 1);
+      value += inner;
+      i = j + 1;
+      continue;
+    }
+    if ((ch === "$" && seg.charAt(i + 1) === "(") || ch === "(") {
+      const end = scanBalancedParens(seg, ch === "$" ? i + 1 : i);
+      raw += seg.slice(i, end);
+      value += seg.slice(i, end);
+      i = end;
+      continue;
+    }
+    raw += ch;
+    value += ch;
+    i += 1;
+  }
+  flush();
+  return words;
+}
+
+function compoundDelta(seg: string): number {
+  const words = tokenizeSegment(seg);
+  let delta = 0;
+  let atCmdStart = true;
+  for (const w of words) {
+    if (w.raw === "|") {
+      atCmdStart = true;
+      continue;
+    }
+    if (atCmdStart) {
+      if (COMPOUND_KEYWORD.has(w.raw)) continue;
+      if (COMPOUND_OPEN.has(w.raw)) delta += 1;
+      else if (COMPOUND_CLOSE.has(w.raw)) delta -= 1;
+      atCmdStart = false;
+    }
+  }
+  return delta;
+}
+
+function splitShellSegments(src: string): string[] {
+  const segs: string[] = [];
+  const seps: string[] = [];
+  let cur = "";
+  let pendingSep = "";
+  const push = () => {
+    const trimmed = cur.trim();
+    if (trimmed !== "") {
+      segs.push(trimmed);
+      seps.push(segs.length === 1 ? "" : pendingSep || "\n");
+      pendingSep = "";
+    }
+    cur = "";
+  };
+  let i = 0;
+  let atWordStart = true;
+  while (i < src.length) {
+    const ch = src.charAt(i);
+    const next = src.charAt(i + 1);
+    if (ch === "\\") {
+      if (next === "\n") {
+        cur += " ";
+        i += 2;
+        continue;
+      }
+      cur += ch + next;
+      i += 2;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === "'") {
+      const end = src.indexOf("'", i + 1);
+      const stop = end < 0 ? src.length : end + 1;
+      cur += src.slice(i, stop);
+      i = stop;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < src.length && src.charAt(j) !== '"') {
+        if (src.charAt(j) === "\\") j += 2;
+        else if (src.charAt(j) === "$" && src.charAt(j + 1) === "(") {
+          j = scanBalancedParens(src, j + 1);
+        } else {
+          j += 1;
+        }
+      }
+      const stop = Math.min(j + 1, src.length);
+      cur += src.slice(i, stop);
+      i = stop;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === "`") {
+      const end = src.indexOf("`", i + 1);
+      const stop = end < 0 ? src.length : end + 1;
+      cur += src.slice(i, stop);
+      i = stop;
+      atWordStart = false;
+      continue;
+    }
+    if ((ch === "$" && next === "(") || ch === "(") {
+      const end = scanBalancedParens(src, ch === "$" ? i + 1 : i);
+      cur += src.slice(i, end);
+      i = end;
+      atWordStart = false;
+      continue;
+    }
+    if (ch === "#" && atWordStart) {
+      const nl = src.indexOf("\n", i);
+      i = nl < 0 ? src.length : nl;
+      continue;
+    }
+    if (ch === "\n") {
+      push();
+      if (pendingSep === "") pendingSep = "\n";
+      i += 1;
+      atWordStart = true;
+      continue;
+    }
+    if (ch === ";" || (ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      push();
+      const op = ch === ";" ? (next === ";" ? ";;" : ";") : ch + next;
+      if (pendingSep === "" || pendingSep === "\n") pendingSep = op;
+      i += op.length;
+      atWordStart = true;
+      continue;
+    }
+    cur += ch;
+    atWordStart = ch === " " || ch === "\t";
+    i += 1;
+  }
+  push();
+
+  const merged: string[] = [];
+  let depth = 0;
+  segs.forEach((seg, idx) => {
+    const delta = compoundDelta(seg);
+    if (depth > 0 && merged.length > 0) {
+      const sep = seps[idx] ?? "\n";
+      merged[merged.length - 1] +=
+        sep === "\n" ? `\n${seg}` : sep === ";" || sep === ";;" ? `${sep} ${seg}` : ` ${sep} ${seg}`;
+    } else {
+      merged.push(seg);
+    }
+    depth = Math.max(0, depth + delta);
+  });
+  return merged;
+}
+
+interface AnalyzedSegment {
+  readonly text: string;
+  readonly words: readonly ShellWord[];
+  readonly env: ReadonlyArray<{ readonly name: string; readonly value: string; readonly raw: string }>;
+  readonly progAt: number;
+  readonly prog: string;
+  readonly cmdWords: readonly ShellWord[];
+  readonly heredoc: boolean;
+  readonly compound: string | null;
+}
+
+function analyzeSegment(text: string): AnalyzedSegment {
+  const words = tokenizeSegment(text);
+  const env: Array<{ name: string; value: string; raw: string }> = [];
+  let progAt = 0;
+  while (progAt < words.length) {
+    const w = words[progAt];
+    const m = w ? ENV_ASSIGN_RE.exec(w.raw) : null;
+    if (!w || !m) break;
+    env.push({ name: m[1] ?? "", value: m[2] ?? "", raw: w.raw });
+    progAt += 1;
+  }
+  const pipeIdx = words.findIndex((w, idx) => idx >= progAt && w.raw === "|");
+  const cmdWords = words.slice(progAt, pipeIdx < 0 ? words.length : pipeIdx);
+  const firstRaw = words[progAt]?.raw ?? "";
+  const compound =
+    progAt === 0 && firstRaw.startsWith("(")
+      ? "subshell"
+      : env.length === 0
+        ? (COMPOUND_START[firstRaw] ?? null)
+        : null;
+  return {
+    text,
+    words,
+    env,
+    progAt,
+    prog: progBase(words[progAt]?.value ?? ""),
+    cmdWords,
+    heredoc: /<<-?[ \t]*[\\'"]?[A-Za-z_]/.test(text),
+    compound,
+  };
+}
+
+function isEchoSeparator(seg: AnalyzedSegment): boolean {
+  if ((seg.prog !== "echo" && seg.prog !== "printf") || seg.env.length > 0 || seg.progAt !== 0) {
+    return false;
+  }
+  return seg.words
+    .slice(1)
+    .every((w) => /^-[neE]+$/.test(w.raw) || /^(["']?)(?:[-=\s]|\\n)*\1$/.test(w.raw));
+}
+
+function formatEnvChip(name: string, value: string): StationChip {
+  const cleanVal = value.replace(/^["']|["']$/g, "");
+  if (name === "KUBECONFIG") {
+    const shortName = (cleanVal.split("/").filter(Boolean).pop() ?? cleanVal).replace(
+      /\.(ya?ml|conf|cfg)$/i,
+      "",
+    );
+    return { text: `kube: ${shortName || cleanVal}`, tone: "plain", title: `KUBECONFIG=${cleanVal}` };
+  }
+  if (SECRET_ENV_NAME_RE.test(name) || cleanVal === "[REDACTED]") {
+    return { text: `${name}=[REDACTED]`, tone: "plain" };
+  }
+  const shortVal = cleanVal.length > 14 ? `${cleanVal.slice(0, 12)}…` : cleanVal;
+  return cleanVal.length > 14
+    ? { text: `${name}=${shortVal}`, tone: "plain", title: `${name}=${cleanVal}` }
+    : { text: `${name}=${shortVal}`, tone: "plain" };
+}
+
+function extractInspectQuery(prog: string, args: readonly string[]): string | null {
+  if (prog === "rg" || prog === "grep" || prog === "egrep" || prog === "fgrep") {
+    if (args.includes("--files")) {
+      const target = args.find((a) => !isFlag(a));
+      return target ? `--files ${shortenDirPath(target)}` : "--files";
+    }
+    for (let i = 0; i < args.length; i += 1) {
+      const cur = args[i] ?? "";
+      if (RG_VALUE_FLAGS.has(cur)) {
+        if (cur === "-e" || cur === "--regexp") {
+          return args[i + 1] ?? null;
+        }
+        i += 1;
+        continue;
+      }
+      if (!isFlag(cur)) return cur;
+    }
+  }
+  return null;
+}
+
+function summarizeSingleSegment(seg: AnalyzedSegment): string {
+  const prog = seg.prog;
+  const args = seg.cmdWords.slice(1).map((w) => w.value);
+  const family = classifyFamily(prog);
+
+  if (prog === "") return "shell";
+  if (seg.compound) return `shell · ${seg.compound}`;
+
+  if (family === "git") {
+    const rest: string[] = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const cur = args[i] ?? "";
+      if (cur === "-C" || cur === "-c" || cur === "--git-dir" || cur === "--work-tree") {
+        i += 1;
+        continue;
+      }
+      if (rest.length === 0 && isFlag(cur)) continue;
+      rest.push(cur);
+    }
+    const label = truncateText(rest.slice(0, 3).join(" "));
+    return `git · ${label || "git"}`;
+  }
+
+  if (family === "kube") {
+    const rest: string[] = [];
+    for (let i = 0; i < args.length && rest.length < 2; i += 1) {
+      const cur = args[i] ?? "";
+      if (KUBE_VALUE_FLAGS.has(cur)) {
+        i += 1;
+        continue;
+      }
+      if (!isFlag(cur)) rest.push(cur);
+    }
+    return `${prog} · ${truncateText(rest.join(" ")) || prog}`;
+  }
+
+  if (prog === "ssh") {
+    const skip = new Set(["-p", "-i", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-b", "-c"]);
+    let host: string | null = null;
+    let i = 0;
+    for (; i < args.length; i += 1) {
+      const cur = args[i] ?? "";
+      if (skip.has(cur)) {
+        i += 1;
+        continue;
+      }
+      if (!isFlag(cur)) {
+        host = cur;
+        i += 1;
+        break;
+      }
+    }
+    const remote = args.slice(i).find((a) => !isFlag(a));
+    const hostLabel = host ? (host.split("@").pop() ?? host) : "";
+    const cmdLabel = remote ? (remote.split(/\s+/)[0] ?? remote) : "";
+    return `ssh ${hostLabel}${cmdLabel ? ` · ${truncateText(cmdLabel, 28)}` : ""}`.trim();
+  }
+
+  if (family === "ssh") {
+    const last = [...args].reverse().find((a) => !isFlag(a));
+    const cleaned = last ? last.replace(/^[^@/:]+@/, "").replace(/\/+$/, "") : "";
+    return `${prog} · ${truncateText(cleaned.includes(":") ? cleaned : baseName(cleaned))}`.replace(
+      / · $/,
+      "",
+    );
+  }
+
+  if (family === "script") {
+    const firstArg = args.find((a) => !isFlag(a));
+    const inline =
+      seg.heredoc ||
+      args.includes("-e") ||
+      args.includes("-c") ||
+      args.includes("-") ||
+      args.includes("--eval") ||
+      args.includes("-p");
+    if (
+      ["node", "python", "python3", "ruby", "perl", "deno", "tsx", "bash", "sh", "zsh"].includes(
+        prog,
+      ) &&
+      (inline || firstArg === undefined)
+    ) {
+      return `${prog} script`;
+    }
+    if (["node", "python", "python3", "tsx", "bash", "sh"].includes(prog)) {
+      return `${prog} · ${truncateText(baseName(firstArg ?? ""))}`;
+    }
+    const sub = args.filter((a) => !isFlag(a)).slice(0, 2).join(" ");
+    return `${prog} · ${truncateText(sub) || prog}`;
+  }
+
+  if (family === "inspect") {
+    const query = extractInspectQuery(prog, args);
+    if (query) {
+      return `${prog} · ${truncateText(query, 38)}`;
+    }
+    const nonFlags = args.filter((a) => !isFlag(a));
+    const takeLast = ["ls", "cat", "head", "tail", "wc", "stat", "file", "du"].includes(prog);
+    const chosen = takeLast ? (nonFlags[nonFlags.length - 1] ?? "") : (nonFlags[0] ?? "");
+    const pretty =
+      ["ls", "cat", "head", "tail", "wc"].includes(prog) && chosen
+        ? baseName(chosen)
+        : chosen.includes("/")
+          ? shortenDirPath(chosen)
+          : chosen;
+    return `${prog}${pretty ? ` · ${truncateText(pretty, 38)}` : ""}`;
+  }
+
+  if (family === "http") {
+    const url = args.find(
+      (a) =>
+        /^(https?:\/\/|grpc:\/\/)?[\w.-]+(:\d+)?(\/|$)/.test(a) &&
+        !isFlag(a) &&
+        (a.includes(".") || a.includes(":") || a.includes("/")),
+    );
+    const shortUrl = url ? url.replace(/^[a-z]+:\/\//, "").replace(/\?.*$/, "") : "";
+    return `${prog}${shortUrl ? ` · ${truncateText(shortUrl, 40)}` : ""}`;
+  }
+
+  const first = args.find((a) => !isFlag(a));
+  return `${prog}${first ? ` · ${truncateText(first, 32)}` : ""}`;
+}
+
+function detectTestResultChip(
+  output: string | undefined,
+  scriptLines: readonly ParsedScriptLine[],
+  exitCode?: number,
+): StationChip | null {
+  if (!output) return null;
+  const progs = new Set(scriptLines.map((l) => l.prog));
+  const clean = output.replace(ANSI_RE, "");
+
+  // Vitest / Jest summary line: "Tests  12 passed (12)" or "2 failed | 10 passed"
+  if (progs.has("npm") || progs.has("pnpm") || progs.has("yarn") || progs.has("vitest") || progs.has("jest")) {
+    const failMatch = /\b(\d+)\s+failed\b/i.exec(clean);
+    if (failMatch) {
+      return { text: `FAIL ${failMatch[1]}`, tone: "fail" };
+    }
+    const passMatch = /\bTests\s+(\d+)\s+passed\b/i.exec(clean);
+    if (passMatch && (exitCode === undefined || exitCode === 0)) {
+      return { text: `PASS ${passMatch[1]}`, tone: "pass" };
+    }
+  }
+
+  // Go test summary lines: "--- PASS:" / "--- FAIL:" / "ok  pkg"
+  if (progs.has("go")) {
+    const failCount = (clean.match(/^---\s+FAIL:/gm) ?? []).length;
+    if (failCount > 0) {
+      return { text: `FAIL ${failCount}`, tone: "fail" };
+    }
+    const okPkgs = (clean.match(/^ok\s+\S+/gm) ?? []).length;
+    if (okPkgs > 0 && (exitCode === undefined || exitCode === 0)) {
+      return { text: `PASS ${okPkgs} pkg`, tone: "pass" };
+    }
+  }
+
+  // Pytest summary line: "12 passed" / "1 failed, 11 passed"
+  if (progs.has("pytest") || progs.has("uv") || progs.has("python") || progs.has("python3")) {
+    const failMatch = /\b(\d+)\s+failed\b/i.exec(clean);
+    if (failMatch) return { text: `FAIL ${failMatch[1]}`, tone: "fail" };
+    const passMatch = /\b(\d+)\s+passed\b/i.exec(clean);
+    if (passMatch && (exitCode === undefined || exitCode === 0)) {
+      return { text: `PASS ${passMatch[1]}`, tone: "pass" };
+    }
+  }
+
+  return null;
+}
+
+export function parseShellCommand(
+  rawCommand: string,
+  output?: string,
+  exitCode?: number,
+): ParsedShellCommand {
+  const safeRaw = redactSecretsInSummary(rawCommand);
+  const unwrapped = unwrapShellCommand(safeRaw);
+  const fallback: ParsedShellCommand = {
+    parsed: false,
+    title: truncateText(collapseWs(unwrapped), 60),
+    context: [],
+    scriptLines: [],
+    moreScriptCount: 0,
+    firstProg: "",
+    firstQuery: null,
+  };
+
+  try {
+    const rawSegs = splitShellSegments(unwrapped);
+    let segs = rawSegs
+      .map((s) => analyzeSegment(s))
+      .filter((s) => s.words.length > 0 && !isEchoSeparator(s));
+
+    if (
+      segs.length === 0 ||
+      segs.some((s) => UNEXPECTED_LEADING.has(s.words[s.progAt]?.raw ?? ""))
+    ) {
+      return fallback;
+    }
+
+    const context: StationChip[] = [];
+    const seenChipText = new Set<string>();
+    const addChip = (chip: StationChip) => {
+      if (!seenChipText.has(chip.text)) {
+        seenChipText.add(chip.text);
+        context.push(chip);
+      }
+    };
+
+    // Extract leading `cd <dir>`
+    let cdDir: string | null = null;
+    const first = segs[0];
+    if (
+      first &&
+      first.prog === "cd" &&
+      first.cmdWords.length === 2 &&
+      first.env.length === 0 &&
+      first.words.length === 2
+    ) {
+      cdDir = first.cmdWords[1]?.value ?? null;
+      segs = segs.slice(1);
+    }
+    if (cdDir !== null) {
+      const dir = cdDir;
+      segs = segs.filter(
+        (s) =>
+          s.prog !== "cd" ||
+          s.cmdWords.length !== 2 ||
+          s.words.length !== 2 ||
+          s.cmdWords[1]?.value !== dir,
+      );
+      addChip({ text: `in ${shortenDirPath(dir)}`, tone: "plain", title: dir });
+    }
+
+    if (segs.length === 0) {
+      return {
+        parsed: true,
+        title: `cd · ${shortenDirPath(cdDir ?? "")}`,
+        context,
+        scriptLines: [],
+        moreScriptCount: 0,
+        firstProg: "cd",
+        firstQuery: null,
+      };
+    }
+
+    // Shared env vars across all segments
+    const sharedEnv = (segs[0]?.env ?? []).filter((e) =>
+      segs.every((s) => s.env.some((x) => x.name === e.name && x.value === e.value)),
+    );
+    for (const e of sharedEnv) {
+      addChip(formatEnvChip(e.name, e.value));
+    }
+
+    // Shared `git -C <dir>` across all git segments
+    const gitDirs = segs
+      .filter((s) => s.prog === "git")
+      .map((s) => (s.cmdWords[1]?.value === "-C" ? (s.cmdWords[2]?.value ?? null) : null));
+    const sharedGitDir =
+      gitDirs.length > 0 && gitDirs.every((d) => d !== null && d === gitDirs[0])
+        ? (gitDirs[0] ?? null)
+        : null;
+    if (sharedGitDir !== null) {
+      addChip({
+        text: `in ${shortenDirPath(sharedGitDir)}`,
+        tone: "plain",
+        title: sharedGitDir,
+      });
+    }
+
+    // Build clean script lines
+    const allLines: ParsedScriptLine[] = segs.map((seg) => {
+      if (seg.compound) {
+        return {
+          envPrefix: "",
+          prog: seg.compound,
+          args: [{ text: truncateText(collapseWs(seg.text), 70), dim: true }],
+        };
+      }
+      const envPrefix = seg.env
+        .filter((e) => !sharedEnv.some((sh) => sh.name === e.name && sh.value === e.value))
+        .map((e) =>
+          SECRET_ENV_NAME_RE.test(e.name) ? `${e.name}=[REDACTED]` : shortenPathArg(e.raw),
+        )
+        .join(" ");
+
+      let cmdSlice = seg.words.slice(seg.progAt);
+      const prog = progBase(cmdSlice[0]?.value ?? "");
+      if (prog === "git" && sharedGitDir !== null && cmdSlice[1]?.value === "-C") {
+        cmdSlice = [cmdSlice[0], ...cmdSlice.slice(3)];
+      }
+      const pipeIdx = cmdSlice.findIndex((w) => w.raw === "|");
+      const args: Array<{ text: string; dim: boolean }> = [];
+      const pushArg = (text: string, dim: boolean) => {
+        const prev = args[args.length - 1];
+        if (prev && prev.dim === dim) {
+          prev.text += ` ${text}`;
+        } else {
+          args.push({ text: args.length > 0 ? ` ${text}` : text, dim });
+        }
+      };
+
+      cmdSlice.slice(1).forEach((w, idx) => {
+        const pos = idx + 1;
+        const dim =
+          (pipeIdx >= 0 && pos >= pipeIdx) ||
+          isFlag(w.raw) ||
+          /^<<-?/.test(w.raw) ||
+          /^\d?[<>]/.test(w.raw);
+        const rawText = w.raw.includes("\n")
+          ? `${w.raw.slice(0, w.raw.indexOf("\n"))}…`
+          : shortenPathArg(w.raw);
+        pushArg(rawText, dim);
+      });
+
+      return {
+        envPrefix,
+        prog: prog || (cmdSlice[0]?.raw ?? ""),
+        args,
+      };
+    });
+
+    const testChip = detectTestResultChip(output, allLines, exitCode);
+    if (testChip) addChip(testChip);
+
+    let title: string;
+    if (segs.length === 1 && segs[0]) {
+      title = summarizeSingleSegment(segs[0]);
+    } else {
+      const families = new Set(segs.map((s) => classifyFamily(s.prog)));
+      const progs = new Set(segs.map((s) => s.prog));
+      if (families.size === 1) {
+        const fam = [...families][0] ?? "other";
+        const groupLabel = progs.size === 1 ? ([...progs][0] ?? FAMILY_GROUP_NAME[fam]) : FAMILY_GROUP_NAME[fam];
+        title = `${groupLabel} · ${segs.length} commands`;
+      } else {
+        title = `shell · ${segs.length} commands`;
+      }
+    }
+
+    const firstSeg = segs[0];
+    const firstQuery = firstSeg
+      ? extractInspectQuery(
+          firstSeg.prog,
+          firstSeg.cmdWords.slice(1).map((w) => w.value),
+        )
+      : null;
+
+    return {
+      parsed: true,
+      title,
+      context,
+      scriptLines: allLines.slice(0, 6),
+      moreScriptCount: Math.max(0, allLines.length - 6),
+      firstProg: firstSeg?.prog ?? "",
+      firstQuery,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+const CATEGORY_VERBS: Readonly<Record<ToolCallCategory, string>> = {
+  read: "READ",
+  write: "WRITE",
+  edit: "EDIT",
+  bash: "BASH",
+  web: "WEB",
+  search: "SEARCH",
+  subagent: "AGENT",
+  other: "TOOL",
+};
+
+function extractRawArgField(rawArguments: string | undefined, keys: readonly string[]): string | null {
+  if (!rawArguments) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawArguments);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    for (const key of keys) {
+      const val = record[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveToolRawInput(tool: XRayToolCall): string {
+  const summary = tool.summary?.trim();
+  if (summary) return summary;
+  if (tool.category === "bash") {
+    return (
+      extractRawArgField(tool.rawArguments, ["command", "cmd", "CommandLine", "script"]) ??
+      tool.name
+    );
+  }
+  if (tool.category === "read" || tool.category === "edit" || tool.category === "write") {
+    return (
+      extractRawArgField(tool.rawArguments, ["path", "file_path", "filePath", "Path", "TargetFile"]) ??
+      tool.name
+    );
+  }
+  if (tool.category === "search") {
+    return (
+      extractRawArgField(tool.rawArguments, ["query", "Query", "pattern", "Pattern"]) ??
+      tool.name
+    );
+  }
+  return tool.name;
+}
+
+/**
+ * Projects a single tool call into its calm station-row representation:
+ * verb, clean parsed subject segments, quiet context chips, and optional script lines.
+ */
+export function formatToolStation(tool: XRayToolCall): ToolStationView {
+  const rawInput = resolveToolRawInput(tool);
+  const safeSummary = tool.summary?.trim()
+    ? formatToolSummary(tool)
+    : formatToolSummary({ ...tool, summary: rawInput });
+  const chips: StationChip[] = [];
+  const seen = new Set<string>();
+  const addChip = (chip: StationChip) => {
+    if (!seen.has(chip.text)) {
+      seen.add(chip.text);
+      chips.push(chip);
+    }
+  };
+
+  let subjectParts: readonly SubjectSegment[] = [{ text: safeSummary, tone: "bright" }];
+  let scriptLines: readonly ParsedScriptLine[] = [];
+  let moreScriptCount = 0;
+
+  if (tool.category === "bash") {
+    const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
+    subjectParts = [{ text: parsed.title, tone: "bright" }];
+    for (const c of parsed.context) addChip(c);
+    scriptLines = parsed.scriptLines;
+    moreScriptCount = parsed.moreScriptCount;
+  } else if (
+    tool.category === "read" ||
+    tool.category === "edit" ||
+    tool.category === "write"
+  ) {
+    const clean = parseCleanPath(rawInput);
+    subjectParts = clean.parts;
+  } else if (tool.category === "search") {
+    const cleaned = safeSummary.replace(/^(?:Search|Grep|Find)\s+/i, "").trim();
+    subjectParts = [{ text: cleaned || safeSummary, tone: "bright" }];
+  }
+
+  if (tool.cwd) {
+    const cwdChip = `in ${shortenDirPath(tool.cwd)}`;
+    if (!chips.some((c) => c.text.startsWith("in "))) {
+      addChip({ text: cwdChip, tone: "plain", title: `cwd: ${tool.cwd}` });
+    }
+  }
+
+  if (tool.exitCode !== undefined) {
+    addChip({
+      text: `exit ${tool.exitCode}`,
+      tone: tool.exitCode === 0 ? "ok" : "bad",
+    });
+  }
+
+  if (tool.lineCount !== undefined) {
+    addChip({
+      text: `${tool.lineCount} ${tool.lineCount === 1 ? "line" : "lines"}`,
+      tone: "plain",
+    });
+  }
+
+  if (tool.statusReason) {
+    addChip({
+      text: tool.statusReason,
+      tone: tool.status === "failed" ? "bad" : "warn",
+    });
+  }
+
+  return {
+    verb: CATEGORY_VERBS[tool.category],
+    subjectParts,
+    fullTooltip: safeSummary,
+    chips,
+    scriptLines,
+    moreScriptCount,
+  };
+}
+
+/**
+ * Formats a concise first-person Russian active action caption for the live series bar.
+ */
+export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCaption {
+  const rawInput = resolveToolRawInput(tool);
+  const safeSummary = tool.summary?.trim()
+    ? formatToolSummary(tool)
+    : formatToolSummary({ ...tool, summary: rawInput });
+
+  switch (tool.category) {
+    case "read": {
+      const clean = parseCleanPath(rawInput);
+      return { verb: "Читаю", detail: clean.name };
+    }
+    case "edit": {
+      const clean = parseCleanPath(rawInput);
+      return { verb: "Редактирую", detail: clean.name };
+    }
+    case "write": {
+      const clean = parseCleanPath(rawInput);
+      return { verb: "Записываю", detail: clean.name };
+    }
+    case "search": {
+      const cleaned = safeSummary.replace(/^(?:Search|Grep|Find)\s+/i, "").trim();
+      return { verb: "Ищу", detail: truncateText(cleaned || "в файлах", 48) };
+    }
+    case "web": {
+      const cleaned = safeSummary.replace(/^https?:\/\//, "").replace(/\?.*$/, "");
+      return { verb: "Открываю", detail: truncateText(cleaned, 48) };
+    }
+    case "subagent":
+      return { verb: "Запускаю", detail: truncateText(safeSummary, 48) };
+    case "bash": {
+      const parsed = parseShellCommand(rawInput);
+      if (parsed.firstProg === "rg" || parsed.firstProg === "grep") {
+        const q = parsed.firstQuery?.replace(/^['"]|['"]$/g, "");
+        return { verb: "Ищу", detail: q ? truncateText(q, 48) : "в файлах" };
+      }
+      if (parsed.parsed) {
+        return { verb: "Выполняю", detail: parsed.title };
+      }
+      return { verb: "Выполняю", detail: truncateText(safeSummary, 48) };
+    }
+    default:
+      return { verb: "Выполняю", detail: truncateText(safeSummary, 48) };
+  }
+}
+
+function isGroupableRead(action: XRayActionItem): action is XRayToolCall {
+  return (
+    action.kind === "tool_call" &&
+    action.category === "read" &&
+    action.status === "completed" &&
+    !action.error &&
+    !action.childStreamId &&
+    !action.secretFile
+  );
+}
+
+/**
+ * Collapses consecutive completed `read` tool calls (2+) into a single expandable
+ * batch entry so long read bursts stay scannable without losing access to any file.
+ */
+export function groupExpandedActions(
+  actions: readonly XRayActionItem[],
+): ExpandedActionEntry[] {
+  const result: ExpandedActionEntry[] = [];
+  let readRun: XRayToolCall[] = [];
+
+  const flushReads = () => {
+    if (readRun.length === 0) return;
+    if (readRun.length === 1) {
+      result.push({ kind: "action", action: readRun[0] });
+    } else {
+      result.push({
+        kind: "read_batch",
+        id: `read-batch:${readRun[0].id}:${readRun.length}`,
+        tools: readRun,
+      });
+    }
+    readRun = [];
+  };
+
+  for (const action of actions) {
+    if (isGroupableRead(action)) {
+      readRun.push(action);
+    } else {
+      flushReads();
+      result.push({ kind: "action", action });
+    }
+  }
+  flushReads();
+  return result;
+}
+
+export function formatRussianFileCount(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} файл`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} файла`;
+  return `${count} файлов`;
+}
