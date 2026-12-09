@@ -107,7 +107,7 @@ describe("toolPresentation", () => {
       "exit 0",
     ]);
 
-    // Falls back to rawArguments.command when driver omits summary (e.g. pi bash)
+    // Falls back to rawArguments.command when driver omits summary or uses a generic placeholder (e.g. pi bash)
     const piBash = formatToolStation(
       makeTool({
         category: "bash",
@@ -117,6 +117,34 @@ describe("toolPresentation", () => {
       }),
     );
     expect(piBash.subjectParts[0]?.text).toBe("echo · hello-from-pi");
+
+    const genericBash = formatToolStation(
+      makeTool({
+        category: "bash",
+        name: "bash",
+        summary: "bash",
+        rawArguments: JSON.stringify({ command: "echo hello-from-pi" }),
+      }),
+    );
+    expect(genericBash.subjectParts[0]?.text).toBe("echo · hello-from-pi");
+
+    const whitespaceSummary = formatToolStation(
+      makeTool({
+        category: "bash",
+        name: "bash",
+        summary: "   ",
+      }),
+    );
+    expect(whitespaceSummary.subjectParts[0]?.text).toBe("bash script");
+
+    const whitespaceRead = formatToolStation(
+      makeTool({
+        category: "read",
+        name: "read_file",
+        summary: "   ",
+      }),
+    );
+    expect(whitespaceRead.subjectParts[0]?.text).toBe("read_file");
   });
 
   it("formats first-person Russian active captions", () => {

@@ -116,28 +116,43 @@
 
   .markdown-body :global(:not(pre) > code) {
     font-family: var(--font-mono);
-    font-size: 0.9em;
-    padding: 2px 6px;
+    font-size: 0.88em;
+    padding: 1px 5px;
     border-radius: 4px;
-    background-color: #191a18;
+    background-color: rgba(240, 236, 224, 0.065);
     border: 0;
     color: #dcdbd4;
     white-space: normal;
     overflow-wrap: anywhere;
   }
 
-  .markdown-body :global(a[data-zavod-file-href]),
+  .markdown-body :global(a[data-zavod-file-href]) {
+    background-color: transparent;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    font-family: inherit;
+    font-size: inherit;
+    color: #53d19a;
+    text-decoration: underline;
+    text-decoration-color: rgba(83, 209, 154, 0.48);
+    text-underline-offset: 3px;
+  }
+
   .markdown-body :global(a[data-zavod-file-href] > code) {
     background-color: transparent;
     border: 0;
     padding: 0;
     border-radius: 0;
-    color: #53d19a;
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
   }
 
   .markdown-body :global(a[data-zavod-file-href]:hover),
   .markdown-body :global(a[data-zavod-file-href]:hover > code) {
     color: #72e0b0;
+    text-decoration-color: rgba(114, 224, 176, 0.78);
   }
 
   .markdown-body :global(pre) {

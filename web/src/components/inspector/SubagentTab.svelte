@@ -429,8 +429,8 @@
   }
 
   .zavod-rl-sec {
-    background: #161715;
-    border: 1px solid rgba(240, 236, 224, 0.06);
+    background: #171716;
+    border: 0;
     border-radius: 10px;
     padding: 12px 11px;
     margin: 0 0 10px;

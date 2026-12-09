@@ -1078,28 +1078,40 @@ function extractRawArgField(rawArguments: string | undefined, keys: readonly str
   return null;
 }
 
+function isGenericToolSummary(summary: string, tool: XRayToolCall): boolean {
+  const lower = summary.toLowerCase();
+  if (lower === tool.name.toLowerCase()) return true;
+  if (tool.category === "bash" && (lower === "bash" || lower === "bash script" || lower === "shell" || lower === "sh")) {
+    return true;
+  }
+  return false;
+}
+
 function resolveToolRawInput(tool: XRayToolCall): string {
-  const summary = tool.summary?.trim();
-  if (summary) return summary;
+  const summary = tool.summary?.trim() || undefined;
+  if (summary && !isGenericToolSummary(summary, tool)) return summary;
   if (tool.category === "bash") {
     return (
       extractRawArgField(tool.rawArguments, ["command", "cmd", "CommandLine", "script"]) ??
+      summary ??
       tool.name
     );
   }
   if (tool.category === "read" || tool.category === "edit" || tool.category === "write") {
     return (
       extractRawArgField(tool.rawArguments, ["path", "file_path", "filePath", "Path", "TargetFile"]) ??
+      summary ??
       tool.name
     );
   }
   if (tool.category === "search") {
     return (
       extractRawArgField(tool.rawArguments, ["query", "Query", "pattern", "Pattern"]) ??
+      summary ??
       tool.name
     );
   }
-  return tool.name;
+  return summary ?? tool.name;
 }
 
 /**
@@ -1108,9 +1120,7 @@ function resolveToolRawInput(tool: XRayToolCall): string {
  */
 export function formatToolStation(tool: XRayToolCall): ToolStationView {
   const rawInput = resolveToolRawInput(tool);
-  const safeSummary = tool.summary?.trim()
-    ? formatToolSummary(tool)
-    : formatToolSummary({ ...tool, summary: rawInput });
+  const safeSummary = formatToolSummary({ ...tool, summary: rawInput });
   const chips: StationChip[] = [];
   const seen = new Set<string>();
   const addChip = (chip: StationChip) => {

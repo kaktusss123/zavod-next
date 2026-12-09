@@ -676,13 +676,19 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       });
       await flushAll();
 
-      const secretsBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-secrets-btn"]',
-      )!;
-      expect(secretsBtn.disabled).toBe(false);
+      // When a session has no secrets yet, the padlock stays out of the bottom bar and lives in the `+` menu.
+      expect(document.querySelector('[data-testid="composer-secrets-btn"]')).toBeNull();
 
-      // Open secret panel, fill form, and start async create on Session A.
-      secretsBtn.click();
+      const addBtn = document.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!;
+      addBtn.click();
+      await flushAll();
+      const secretMenuItem = document.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-popup-item"][data-item-kind="secret-files"]',
+      )!;
+      expect(secretMenuItem.disabled).toBe(false);
+
+      // Open secret panel from `+` menu, fill form, and start async create on Session A.
+      secretMenuItem.click();
       await flushAll();
       Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
         .find((b) => b.textContent?.includes("Добавить секрет"))!
@@ -730,7 +736,11 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       ]);
       expect(stores.composer.getDraft("node-mac", "sess-b").selectedSecretFileIds).toEqual([]);
 
-      // Node goes offline -> secret-files trigger button becomes disabled.
+      // Switch back to Session A (which owns the selected secret) and take node offline -> padlock badge becomes disabled.
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.includes("Session A"))!
+        .click();
+      await flushAll();
       stores.shell.nodes = {
         "node-mac": {
           nodeId: "node-mac",

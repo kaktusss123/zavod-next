@@ -191,6 +191,11 @@ describe("Child verdict matrix, multi-turn child, missing target, and cycle guar
       detail: "",
       remainder: "All green",
     });
+    expect(extractVerdictFromText("**PASS** — Все 12 сценариев прошли")).toEqual({
+      verdict: "PASS",
+      detail: "",
+      remainder: "Все 12 сценариев прошли",
+    });
     expect(extractVerdictFromText("PASS")).toBeNull();
     expect(extractVerdictFromText("**pass**")).toBeNull();
     expect(extractVerdictFromText("**PASSING**")).toBeNull();

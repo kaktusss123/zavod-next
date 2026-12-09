@@ -1,5 +1,4 @@
 import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
-import type { ComposerPopupSource } from "../../lib/composerPopupController.svelte.js";
 import {
   UNAVAILABLE_SKILLS_NOTE,
   type BuildCommandItemsOptions,
@@ -258,15 +257,7 @@ export function buildSessionComposerView(
 
 export function resolvePopupFooterNote(
   isCommandPopup: boolean,
-  popupSource: ComposerPopupSource,
-  mode: "draft" | "session",
-  materialProjectsCount: number,
 ): string | undefined {
   if (isCommandPopup) return UNAVAILABLE_SKILLS_NOTE;
-  if (popupSource === "button" && materialProjectsCount === 0) {
-    return mode === "draft"
-      ? "Проекты не выбраны. Выберите их ниже, чтобы вставлять пути."
-      : "К сессии не прикреплены проекты.";
-  }
   return undefined;
 }

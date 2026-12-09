@@ -196,11 +196,20 @@
     };
   });
 
-  let headerTitle = $derived.by(() => {
+  let workspaceState = $derived(
+    inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
+  );
+  let headerProjectName = $derived.by(() => {
     if (projectFilter) return projectFilter;
     if (filteredProjects.length === 1) return filteredProjects[0]!.name;
-    return "Изменения";
+    return null;
   });
+  let headerBranch = $derived(
+    headerProjectName
+      ? (workspaceState.projectBranches?.[headerProjectName] ?? null)
+      : null,
+  );
+  let headerTitle = $derived(headerProjectName ?? "Изменения");
 
   function formatRussianFileCount(count: number): string {
     const mod100 = Math.abs(count) % 100;
@@ -845,9 +854,19 @@
         >
           <ArrowLeft class="h-4 w-4 shrink-0 text-[#aaa9a2]" />
           <span class="truncate">{headerTitle}</span>
+          {#if headerBranch}
+            <span class="shrink-0 font-normal text-[#8e8e88]">/</span>
+            <span class="truncate font-normal text-[#b4b2aa]">{headerBranch}</span>
+          {/if}
         </button>
       {:else}
-        <span class="truncate text-[15px] font-[550] text-[#ecece7]">{headerTitle}</span>
+        <span class="inline-flex min-w-0 items-center gap-2 text-[15px] font-[550] text-[#ecece7]">
+          <span class="truncate">{headerTitle}</span>
+          {#if headerBranch}
+            <span class="shrink-0 font-normal text-[#8e8e88]">/</span>
+            <span class="truncate font-normal text-[#b4b2aa]">{headerBranch}</span>
+          {/if}
+        </span>
       {/if}
     </div>
 
@@ -859,11 +878,11 @@
         aria-label="Filter diff by project"
         value={projectFilter}
         onchange={handleProjectFilterChange}
-        class="max-w-[180px] truncate rounded-[6px] border-0 bg-[#20201e] px-2.5 py-[5px] text-[12px] text-[#ecece7] transition-colors hover:bg-[#30302d] focus:outline-none cursor-pointer"
+        class="max-w-[180px] truncate rounded-[6px] border-0 bg-transparent px-2 py-[5px] text-[12px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecece7] focus:outline-none cursor-pointer"
       >
-        <option value="">All attached projects</option>
+        <option value="" class="bg-[#171716] text-[#ecece7]">Все проекты</option>
         {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
-          <option value={proj.name}>{proj.name}</option>
+          <option value={proj.name} class="bg-[#171716] text-[#ecece7]">{proj.name}</option>
         {/each}
       </select>
 
@@ -1362,9 +1381,8 @@
   }
 
   .zavod-tree-file[aria-current="true"] {
-    background: #192922;
+    background: #20201e;
     color: #ecebe6;
-    box-shadow: inset 2px 0 0 #4fd69c;
   }
 
   .zavod-diff-card {
@@ -1376,7 +1394,7 @@
   }
 
   .zavod-diff-card.is-selected {
-    border-color: rgba(79, 214, 156, 0.4);
+    border-color: rgba(240, 236, 224, 0.16);
   }
 
   .zavod-diff-card-head {

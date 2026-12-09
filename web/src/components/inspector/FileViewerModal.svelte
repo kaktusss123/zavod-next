@@ -14,6 +14,13 @@
   import type { FileContent } from "../../gen/client.js";
   import type { LineResolution } from "../../lib/diffFiles.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    detectSyntaxLanguage,
+    splitTokensWithMatches,
+    syntaxTokenColorClass,
+    tokenizeCodeLine,
+    type HighlightedSegment,
+  } from "../../lib/syntaxHighlight.js";
   import type { FileLinkCandidate } from "../../lib/markdown.js";
   import type { FileRootIdentity } from "../../stores/inspector.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -84,11 +91,6 @@
     readonly lineIdx: number;
     readonly start: number;
     readonly end: number;
-  }
-
-  interface LineSegment {
-    readonly text: string;
-    readonly matchIdx: number | null;
   }
 
   let dialogEl = $state<HTMLElement | null>(null);
@@ -200,24 +202,24 @@
     return map;
   });
 
-  function splitLineSegments(line: string, lineIdx: number): LineSegment[] {
+  const syntaxLang = $derived(
+    detectSyntaxLanguage(file?.path || requestedPath),
+  );
+
+  function splitLineSegments(line: string, lineIdx: number): readonly HighlightedSegment[] {
+    const tokens = tokenizeCodeLine(line, syntaxLang);
     const lineMatches = matchesByLine[lineIdx];
     if (!lineMatches || lineMatches.length === 0) {
-      return [{ text: line, matchIdx: null }];
+      return tokens.map((tok) => ({
+        text: tok.text,
+        kind: tok.kind,
+        matchIdx: null,
+      }));
     }
-    const segments: LineSegment[] = [];
-    let cursor = 0;
-    for (const m of lineMatches) {
-      if (m.start > cursor) {
-        segments.push({ text: line.slice(cursor, m.start), matchIdx: null });
-      }
-      segments.push({ text: line.slice(m.start, m.end), matchIdx: m.idx });
-      cursor = m.end;
-    }
-    if (cursor < line.length) {
-      segments.push({ text: line.slice(cursor), matchIdx: null });
-    }
-    return segments;
+    return splitTokensWithMatches(
+      tokens,
+      lineMatches.map((m) => ({ start: m.start, end: m.end, matchIdx: m.idx })),
+    );
   }
 
   function updateSearch(nextQuery: string, nextIdx = 0): void {
@@ -391,16 +393,6 @@
                   Назад
                 </button>
               {/if}
-              {#if canReturnToMessage && canGoBack && onGoBack}
-                <button
-                  type="button"
-                  data-testid="file-viewer-back-btn"
-                  onclick={onGoBack}
-                  class="inline-flex min-h-[44px] items-center rounded-[6px] px-2 text-[12px] text-[#999992] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
-                >
-                  Назад
-                </button>
-              {/if}
               {#if canReturnToSearch && onReturnToSearch}
                 <button
                   type="button"
@@ -506,17 +498,6 @@
                 class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
-                Назад
-              </button>
-            {/if}
-
-            {#if canReturnToMessage && canGoBack && onGoBack}
-              <button
-                type="button"
-                data-testid="file-viewer-back-btn"
-                onclick={onGoBack}
-                class="inline-flex shrink-0 items-center rounded-[6px] px-1.5 py-1 text-[12px] text-[#999992] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
-              >
                 Назад
               </button>
             {/if}
@@ -827,7 +808,7 @@
                         class="rounded-[2px] px-0.5 {seg.matchIdx === activeMatchIdx
                           ? 'bg-[#4fd69c] font-medium text-[#0b0b0a]'
                           : 'bg-[#21382f] text-[#a2e5bd]'}"
-                      >{seg.text}</mark>{:else}{seg.text}{/if}{/each}</td>
+                      >{seg.text}</mark>{:else if seg.kind === "plain"}{seg.text}{:else}<span class={syntaxTokenColorClass(seg.kind)}>{seg.text}</span>{/if}{/each}</td>
                 </tr>
               {/each}
             </tbody>
