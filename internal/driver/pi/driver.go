@@ -51,6 +51,18 @@ func (d *Driver) transportConfig(cwd string, args ...string) transport.Config {
 	}
 }
 
+func effectivePiCwd(fallbackCwd string, projects []domain.ProjectRef) string {
+	if len(projects) == 1 {
+		if p := strings.TrimSpace(projects[0].CanonicalPath); p != "" && filepath.IsAbs(p) {
+			clean := filepath.Clean(p)
+			if info, err := os.Stat(clean); err == nil && info.IsDir() {
+				return clean
+			}
+		}
+	}
+	return fallbackCwd
+}
+
 func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -64,11 +76,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err != nil {
 		return nil, err
 	}
-	if len(spec.Projects) == 1 {
-		if p := strings.TrimSpace(spec.Projects[0].CanonicalPath); p != "" {
-			cwd = p
-		}
-	}
+	cwd = effectivePiCwd(cwd, spec.Projects)
 	args := []string{"--session-dir", dir}
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {

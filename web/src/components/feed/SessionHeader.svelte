@@ -161,11 +161,18 @@
     const nextTitle = raw.length > 64 ? `${raw.slice(0, 61).trimEnd()}…` : raw;
     menuOpen = false;
     if (nextTitle === session.title) return;
+    const requestId = ++renameRequestId;
     busy = true;
+    renameError = null;
     try {
       await sessionStore.patchSession({ title: nextTitle });
+    } catch (err) {
+      if (requestId !== renameRequestId) return;
+      renameError = err instanceof Error ? err.message : "Не удалось переименовать задачу";
     } finally {
-      busy = false;
+      if (requestId === renameRequestId) {
+        busy = false;
+      }
     }
   }
 

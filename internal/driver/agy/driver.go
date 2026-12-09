@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -66,8 +67,11 @@ func newSessionParams(cwd, sessionID string) sessionOpenParams {
 
 func effectiveAgyCwd(spec domain.LaunchSpec) string {
 	if len(spec.Projects) == 1 {
-		if path := strings.TrimSpace(spec.Projects[0].CanonicalPath); path != "" {
-			return filepath.Clean(path)
+		if path := strings.TrimSpace(spec.Projects[0].CanonicalPath); path != "" && filepath.IsAbs(path) {
+			clean := filepath.Clean(path)
+			if info, err := os.Stat(clean); err == nil && info.IsDir() {
+				return clean
+			}
 		}
 	}
 	return spec.WorkspaceDir
@@ -83,13 +87,26 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir st
 		}
 	}
 	addDir := func(raw string) {
-		if strings.TrimSpace(raw) == "" {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
 			return
 		}
-		dir := filepath.Clean(raw)
-		if !seen[dir] {
-			args = append(args, "--add-dir", dir)
-			seen[dir] = true
+		dir := filepath.Clean(trimmed)
+		keys := []string{dir}
+		if abs, err := filepath.Abs(dir); err == nil {
+			keys = append(keys, abs)
+			if canonical, err := filepath.EvalSymlinks(abs); err == nil {
+				keys = append(keys, canonical)
+			}
+		}
+		for _, k := range keys {
+			if seen[k] {
+				return
+			}
+		}
+		args = append(args, "--add-dir", dir)
+		for _, k := range keys {
+			seen[k] = true
 		}
 	}
 	addDir(workspaceDir)

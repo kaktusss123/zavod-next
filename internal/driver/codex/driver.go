@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -177,8 +179,11 @@ func (d *Driver) initialize(ctx context.Context, tr *transport.JsonRpcStdioTrans
 
 func effectiveCodexCwd(spec domain.LaunchSpec) string {
 	if len(spec.Projects) == 1 {
-		if p := strings.TrimSpace(spec.Projects[0].CanonicalPath); p != "" {
-			return p
+		if p := strings.TrimSpace(spec.Projects[0].CanonicalPath); p != "" && filepath.IsAbs(p) {
+			clean := filepath.Clean(p)
+			if info, err := os.Stat(clean); err == nil && info.IsDir() {
+				return clean
+			}
 		}
 	}
 	return spec.WorkspaceDir

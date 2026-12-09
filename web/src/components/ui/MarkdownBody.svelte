@@ -21,12 +21,15 @@
       const codeEl = block?.querySelector("pre code");
       const text = codeEl?.textContent ?? "";
       if (text && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).then(() => {
-          copyBtn.textContent = "Copied";
-          window.setTimeout(() => {
-            if (copyBtn.isConnected) copyBtn.textContent = "Copy";
-          }, 1500);
-        });
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            copyBtn.textContent = "Copied";
+            window.setTimeout(() => {
+              if (copyBtn.isConnected) copyBtn.textContent = "Copy";
+            }, 1500);
+          })
+          .catch(() => {});
       }
       return;
     }

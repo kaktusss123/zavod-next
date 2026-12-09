@@ -156,6 +156,7 @@
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let addButtonEl = $state<HTMLButtonElement | null>(null);
+  let popupRef = $state<{ openSubview(next: "projects" | "jira" | "mr"): void } | null>(null);
   let fieldBoxEl = $state<HTMLDivElement | null>(null);
   let columnEl = $state<HTMLDivElement | null>(null);
   let isComposing = $state(false);
@@ -457,7 +458,8 @@
     mode === "session" &&
       sessionDraft.submitting &&
       sessionDraft.pendingSubmission?.fromDraft === true &&
-      sessionDraft.pendingSubmission.mode !== "queue",
+      sessionDraft.pendingSubmission.mode !== "queue" &&
+      sessionDraft.draftEditSeq === sessionDraft.pendingSubmission.draftEditSeq,
   );
   const textareaValue = $derived(
     mode === "draft"
@@ -724,6 +726,18 @@
 
   function applyPopupItem(item: ComposerPopupItem): void {
     if (item.disabled) return;
+    if (item.kind === "project-submenu") {
+      popupRef?.openSubview("projects");
+      return;
+    }
+    if (item.kind === "jira-link" && !item.value) {
+      popupRef?.openSubview("jira");
+      return;
+    }
+    if (item.kind === "mr-link" && !item.value) {
+      popupRef?.openSubview("mr");
+      return;
+    }
     const wasTrigger = popup.source === "trigger";
     const match = popup.triggerMatch;
     popup.reset();
@@ -1032,6 +1046,7 @@
         <ComposerRunline />
       {/if}
       <ComposerPopup
+        bind:this={popupRef}
         open={activePopupOpen}
         listId={popupListId}
         title={activePopupTitle}

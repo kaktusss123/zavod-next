@@ -40,6 +40,7 @@ export interface FirstSendStoreOptions {
   readonly getNode: (nodeId: string) => NodeInfo | undefined;
   readonly isConnected?: () => boolean;
   readonly generateId?: () => string;
+  readonly getPreferredPermissionModes?: () => Readonly<Record<string, string>>;
 }
 
 const DISCONNECTED_REASON =
@@ -72,6 +73,7 @@ export class FirstSendStore {
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
   private readonly isConnected: () => boolean;
   private readonly generateId: () => string;
+  private readonly getPreferredPermissionModes: () => Readonly<Record<string, string>>;
   private attemptEpoch = 0;
 
   constructor(options: FirstSendStoreOptions) {
@@ -79,6 +81,7 @@ export class FirstSendStore {
     this.getNode = options.getNode;
     this.isConnected = options.isConnected ?? (() => true);
     this.generateId = options.generateId ?? uuidv7;
+    this.getPreferredPermissionModes = options.getPreferredPermissionModes ?? (() => ({}));
     this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
   }
 
@@ -147,7 +150,11 @@ export class FirstSendStore {
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
     this.draft = node
-      ? reconcileDraftWithCapabilities(base, node.capabilities)
+      ? reconcileDraftWithCapabilities(
+          base,
+          node.capabilities,
+          this.getPreferredPermissionModes(),
+        )
       : {
           ...base,
           harness: null,
@@ -176,7 +183,11 @@ export class FirstSendStore {
     const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
     this.draft =
       node && harness
-        ? reconcileDraftWithCapabilities({ ...this.draft, harness }, node.capabilities)
+        ? reconcileDraftWithCapabilities(
+            { ...this.draft, harness },
+            node.capabilities,
+            this.getPreferredPermissionModes(),
+          )
         : {
             ...this.draft,
             harness,
@@ -237,7 +248,11 @@ export class FirstSendStore {
 
   syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
     if (this.isLaunchLocked || this.draft.nodeId !== nodeId) return;
-    const next = populateMissingDraftCapabilities(this.draft, capabilities);
+    const next = populateMissingDraftCapabilities(
+      this.draft,
+      capabilities,
+      this.getPreferredPermissionModes(),
+    );
     if (next !== this.draft) this.draft = next;
   }
 

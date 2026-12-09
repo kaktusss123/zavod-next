@@ -1,6 +1,13 @@
 import { sessionAddressKey } from "../lib/sessionList.js";
 
 const STORAGE_KEY = "zavod:snoozed:v1";
+const MAX_VALID_DATE_MS = 8_640_000_000_000_000;
+const MAX_CUSTOM_SNOOZE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export function isValidSnoozeTimestamp(ms: number): boolean {
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_VALID_DATE_MS;
+}
 
 export type SnoozeEntry =
   | { readonly kind: "timed"; readonly untilMs: number }
@@ -14,6 +21,7 @@ export interface SnoozePreset {
 }
 
 function formatClockMs(ms: number): string {
+  if (!isValidSnoozeTimestamp(ms)) return "—";
   return new Intl.DateTimeFormat("ru-RU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -112,17 +120,25 @@ export function buildSnoozePresets(nowMs = Date.now()): readonly SnoozePreset[] 
 }
 
 export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): number | null {
+  if (!isValidSnoozeTimestamp(nowMs)) return null;
   const trimmed = raw.trim().toLowerCase();
   const m = /^(\d+)\s*(m|м|мин|h|ч|d|д|w|н)$/i.exec(trimmed);
   if (!m) return null;
   const amount = Number.parseInt(m[1] ?? "0", 10);
-  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (!Number.isSafeInteger(amount) || amount <= 0) return null;
   const unit = (m[2] ?? "").toLowerCase();
-  if (unit === "m" || unit === "м" || unit === "мин") return nowMs + amount * 60 * 1000;
-  if (unit === "h" || unit === "ч") return nowMs + amount * 60 * 60 * 1000;
-  if (unit === "d" || unit === "д") return nowMs + amount * 24 * 60 * 60 * 1000;
-  if (unit === "w" || unit === "н") return nowMs + amount * 7 * 24 * 60 * 60 * 1000;
-  return null;
+  let unitMs = 0;
+  if (unit === "m" || unit === "м" || unit === "мин") unitMs = 60 * 1000;
+  else if (unit === "h" || unit === "ч") unitMs = 60 * 60 * 1000;
+  else if (unit === "d" || unit === "д") unitMs = 24 * 60 * 60 * 1000;
+  else if (unit === "w" || unit === "н") unitMs = 7 * 24 * 60 * 60 * 1000;
+  else return null;
+  const deltaMs = amount * unitMs;
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0 || deltaMs > MAX_CUSTOM_SNOOZE_MS) {
+    return null;
+  }
+  const untilMs = nowMs + deltaMs;
+  return isValidSnoozeTimestamp(untilMs) ? untilMs : null;
 }
 
 function localDayStartMs(ms: number): number {
@@ -131,6 +147,9 @@ function localDayStartMs(ms: number): number {
 }
 
 export function formatSnoozeUntil(untilMs: number, nowMs = Date.now()): string {
+  if (!isValidSnoozeTimestamp(untilMs) || !isValidSnoozeTimestamp(nowMs)) {
+    return "Отложено";
+  }
   const dayDiff = Math.round(
     (localDayStartMs(untilMs) - localDayStartMs(nowMs)) / 86_400_000,
   );
@@ -166,7 +185,7 @@ function loadEntries(): Record<string, SnoozeEntry> {
       } else if (
         obj.kind === "timed" &&
         typeof obj.untilMs === "number" &&
-        Number.isFinite(obj.untilMs)
+        isValidSnoozeTimestamp(obj.untilMs)
       ) {
         out[key] = { kind: "timed", untilMs: obj.untilMs };
       }
@@ -190,22 +209,35 @@ export class SnoozeStore {
   entries = $state<Record<string, SnoozeEntry>>(loadEntries());
   timedOpen = $state(false);
   foreverOpen = $state(false);
+  private expiryTick = $state(0);
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  get(nodeId: string, sessionId: string, nowMs = Date.now()): SnoozeEntry | null {
+  constructor() {
+    this.scheduleNextExpiry();
+  }
+
+  get(nodeId: string, sessionId: string, nowMs?: number): SnoozeEntry | null {
+    void this.expiryTick;
     const key = sessionAddressKey(nodeId, sessionId);
     const entry = this.entries[key];
     if (!entry) return null;
-    if (entry.kind === "timed" && entry.untilMs <= nowMs) {
-      return null;
+    if (entry.kind === "timed") {
+      if (!isValidSnoozeTimestamp(entry.untilMs)) return null;
+      const effectiveNow = nowMs ?? Date.now();
+      if (entry.untilMs <= effectiveNow) {
+        return null;
+      }
     }
     return entry;
   }
 
   snoozeTimed(nodeId: string, sessionId: string, untilMs: number): void {
+    if (!isValidSnoozeTimestamp(untilMs)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const next: Record<string, SnoozeEntry> = { ...this.entries, [key]: { kind: "timed", untilMs } };
     this.entries = next;
     saveEntries(next);
+    this.scheduleNextExpiry();
   }
 
   snoozeForever(nodeId: string, sessionId: string): void {
@@ -213,6 +245,7 @@ export class SnoozeStore {
     const next: Record<string, SnoozeEntry> = { ...this.entries, [key]: { kind: "forever" } };
     this.entries = next;
     saveEntries(next);
+    this.scheduleNextExpiry();
   }
 
   unsnooze(nodeId: string, sessionId: string): void {
@@ -222,6 +255,7 @@ export class SnoozeStore {
     delete next[key];
     this.entries = next;
     saveEntries(next);
+    this.scheduleNextExpiry();
   }
 
   clearForNodeSessions(nodeId: string, sessionIds: readonly string[]): void {
@@ -237,6 +271,41 @@ export class SnoozeStore {
     if (changed) {
       this.entries = next;
       saveEntries(next);
+      this.scheduleNextExpiry();
     }
+  }
+
+  destroy(): void {
+    if (this.expiryTimer !== null) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+  }
+
+  private scheduleNextExpiry(): void {
+    if (this.expiryTimer !== null) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+    if (typeof setTimeout === "undefined") return;
+    const now = Date.now();
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const entry of Object.values(this.entries)) {
+      if (
+        entry.kind === "timed" &&
+        isValidSnoozeTimestamp(entry.untilMs) &&
+        entry.untilMs > now &&
+        entry.untilMs < earliest
+      ) {
+        earliest = entry.untilMs;
+      }
+    }
+    if (!Number.isFinite(earliest)) return;
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliest - now + 50));
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = null;
+      this.expiryTick += 1;
+      this.scheduleNextExpiry();
+    }, delay);
   }
 }

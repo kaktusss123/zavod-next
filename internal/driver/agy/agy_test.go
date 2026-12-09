@@ -1052,3 +1052,31 @@ func TestSubagentToolCallEmitsBeforeChildUpsertAndKeepsChildIDOnSecretMark(t *te
 		t.Fatalf("secret tool_call dropped child stream link: %+v", secretPayload)
 	}
 }
+
+func TestEffectiveAgyCwd(t *testing.T) {
+	wsDir := t.TempDir()
+	projDir := t.TempDir()
+	projDir2 := t.TempDir()
+
+	if got := effectiveAgyCwd(domain.LaunchSpec{WorkspaceDir: wsDir}); got != wsDir {
+		t.Fatalf("0 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectiveAgyCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: projDir}},
+	}); got != projDir {
+		t.Fatalf("1 project cwd = %q, want %q", got, projDir)
+	}
+	if got := effectiveAgyCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: projDir}, {CanonicalPath: projDir2}},
+	}); got != wsDir {
+		t.Fatalf("2 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectiveAgyCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: filepath.Join(wsDir, "missing-dir")}},
+	}); got != wsDir {
+		t.Fatalf("missing project cwd = %q, want %q", got, wsDir)
+	}
+}

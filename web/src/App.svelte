@@ -74,6 +74,9 @@
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
+  import {
+    applyNodeAliasesToList,
+  } from "./stores/preferences.svelte.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
     buildProjectRootIdentity,
@@ -1209,12 +1212,16 @@
     isEmptyQuery: true,
   });
 
+  const displayNodeList = $derived(
+    applyNodeAliasesToList(app.shell.nodeList, app.preferences.nodeAliases),
+  );
+
   const paletteResult = $derived.by<SearchPaletteResult>(() => {
     if (!paletteOpen) return EMPTY_PALETTE_RESULT;
     return buildSearchPaletteResults({
       query: paletteQuery,
       nodeFilter: paletteNodeFilter,
-      nodes: app.shell.nodeList,
+      nodes: displayNodeList,
       sessionsByNode: app.shell.sessionsByNode,
       wsConnected: app.ws.status === "connected",
       nodeSummarySynced: app.shell.nodeSummarySynced,
@@ -1484,6 +1491,7 @@
       session={app.session}
       archive={app.archive}
       snooze={app.snooze}
+      preferences={app.preferences}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
       onOpenCommandPalette={() => openCommandPalette()}
@@ -1834,7 +1842,7 @@
           composer={app.composer}
           firstSend={app.firstSend}
           preferences={app.preferences}
-          nodes={app.shell.nodeList}
+          nodes={displayNodeList}
           {nodesLoaded}
           nodesLoading={app.shell.loadingNodes}
           nodesError={app.shell.error}

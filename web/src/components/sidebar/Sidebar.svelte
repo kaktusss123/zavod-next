@@ -19,6 +19,11 @@
     findDetachedArchiveErrors,
   } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
+  import {
+    applyNodeAliasesToList,
+    applyNodeAliasesToMap,
+    type PreferencesStore,
+  } from "../../stores/preferences.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
@@ -38,6 +43,7 @@
     session: SessionStore;
     archive: ArchiveStore;
     snooze?: SnoozeStore;
+    preferences?: PreferencesStore;
     isPhone?: boolean;
     onOpenCreate: (triggerEl?: HTMLElement | null) => void;
     onOpenCommandPalette?: (triggerEl?: HTMLElement | null) => void;
@@ -59,6 +65,7 @@
     session,
     archive,
     snooze,
+    preferences,
     isPhone = false,
     onOpenCreate,
     onOpenCommandPalette,
@@ -119,17 +126,28 @@
   );
   const activeSessions = $derived(sessionLists.activeSessions);
   const archivedSessions = $derived(sessionLists.archivedSessions);
+  const displayNodeList = $derived(
+    preferences
+      ? applyNodeAliasesToList(shell.nodeList, preferences.nodeAliases)
+      : shell.nodeList,
+  );
+  const displayNodesById = $derived(
+    preferences
+      ? applyNodeAliasesToMap(shell.nodes, preferences.nodeAliases)
+      : shell.nodes,
+  );
+
   const visibleActiveSessions = $derived.by(() => {
     if (!snooze) return activeSessions;
-    return activeSessions.filter((item) => !snooze.get(item.nodeId, item.id, staleNowMs));
+    return activeSessions.filter((item) => !snooze.get(item.nodeId, item.id));
   });
   const snoozedTimedSessions = $derived.by(() => {
     if (!snooze) return [];
     return activeSessions
-      .filter((item) => snooze.get(item.nodeId, item.id, staleNowMs)?.kind === "timed")
+      .filter((item) => snooze.get(item.nodeId, item.id)?.kind === "timed")
       .sort((a, b) => {
-        const ea = snooze.get(a.nodeId, a.id, staleNowMs);
-        const eb = snooze.get(b.nodeId, b.id, staleNowMs);
+        const ea = snooze.get(a.nodeId, a.id);
+        const eb = snooze.get(b.nodeId, b.id);
         return (
           (ea?.kind === "timed" ? ea.untilMs : Number.MAX_SAFE_INTEGER) -
           (eb?.kind === "timed" ? eb.untilMs : Number.MAX_SAFE_INTEGER)
@@ -139,7 +157,7 @@
   const snoozedForeverSessions = $derived.by(() => {
     if (!snooze) return [];
     return activeSessions.filter(
-      (item) => snooze.get(item.nodeId, item.id, staleNowMs)?.kind === "forever",
+      (item) => snooze.get(item.nodeId, item.id)?.kind === "forever",
     );
   });
 
@@ -157,7 +175,7 @@
       ? filterSidebarSessions(
           activeSessions,
           archivedSessions,
-          shell.nodes,
+          displayNodesById,
           archive.searchQuery,
           archive.statusFilter,
         )
@@ -401,7 +419,7 @@
 {#snippet cardList(items: readonly SessionSummary[])}
   <SessionCardList
     {items}
-    nodesById={shell.nodes}
+    nodesById={displayNodesById}
     localNodeId={shell.localNodeId}
     activeNodeId={session.activeNodeId}
     activeSessionId={session.activeSessionId}
@@ -514,7 +532,7 @@
   >
     <!-- In-place expandable node switcher + offline node banners -->
     <NodeSwitcher
-      nodes={shell.nodeList}
+      nodes={displayNodeList}
       localNodeId={shell.localNodeId}
       selectedNodeFilter={archive.selectedNodeFilter}
       open={archive.nodeMenuOpen}
@@ -695,7 +713,7 @@
 
       <ArchiveSection
         items={archivedSessions}
-        nodesById={shell.nodes}
+        nodesById={displayNodesById}
         localNodeId={shell.localNodeId}
         activeNodeId={session.activeNodeId}
         activeSessionId={session.activeSessionId}

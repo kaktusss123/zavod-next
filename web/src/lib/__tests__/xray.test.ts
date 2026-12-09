@@ -996,6 +996,65 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     });
   });
 
+  it("finalizes an open streaming thinking block on snapshot and deduplicates later replays", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Check" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: { kind: "thinking", text: "Need ", delta: true, finished: false },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "thinking", text: "check.", delta: true, finished: false },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:04Z",
+        payload: { kind: "thinking", text: "Need check.", delta: false, finished: true },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:05Z",
+        payload: { kind: "thinking", text: "Need check.", delta: false, finished: true },
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:06Z",
+        payload: { kind: "thinking", text: "Second thought.", delta: false, finished: true },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root");
+    const thoughts = turn.actions.filter((a) => a.kind === "thinking");
+    expect(thoughts).toHaveLength(2);
+    expect(thoughts[0]).toMatchObject({ text: "Need check.", finished: true });
+    expect(thoughts[1]).toMatchObject({ text: "Second thought.", finished: true });
+  });
+
   it("places a mid-turn steer user message chronologically between segments", () => {
     const events: StreamEvent[] = [
       {

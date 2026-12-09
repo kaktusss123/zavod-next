@@ -821,28 +821,32 @@ export function projectStreamTurns(
 
       case "thinking": {
         const turn = resolveTurn(ev);
-        const trimmedThinking = payload.text.trim();
-        if (
-          payload.finished &&
-          !payload.delta &&
-          trimmedThinking.length > 0 &&
-          turn.actions.some(
-            (act) => act.kind === "thinking" && act.text.trim() === trimmedThinking,
-          )
-        ) {
-          break;
-        }
-        closeOpenAssistant(turn);
         const lastSeg = turn.segments[turn.segments.length - 1];
         const lastGroupAction =
           lastSeg && lastSeg.kind === "action_group"
             ? lastSeg.actions[lastSeg.actions.length - 1]
             : undefined;
-        if (
-          lastGroupAction &&
+        const canFinishOpenThinking =
+          lastGroupAction !== undefined &&
           lastGroupAction.kind === "thinking" &&
-          !lastGroupAction.finished
+          !lastGroupAction.finished;
+        const trimmedThinking = payload.text.trim();
+        if (
+          !canFinishOpenThinking &&
+          payload.finished &&
+          !payload.delta &&
+          trimmedThinking.length > 0 &&
+          turn.actions.some(
+            (act) =>
+              act.kind === "thinking" &&
+              act.finished &&
+              act.text.trim() === trimmedThinking,
+          )
         ) {
+          break;
+        }
+        closeOpenAssistant(turn);
+        if (canFinishOpenThinking) {
           if (payload.delta) {
             lastGroupAction.text += payload.text;
           } else if (payload.text) {

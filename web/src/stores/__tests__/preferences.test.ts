@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTION_GROUP_DEFAULT_STORAGE_KEY,
+  applyNodeAliasesToList,
+  applyNodeAliasesToMap,
   BUSY_SUBMIT_PREFERENCE_STORAGE_KEY,
+  DEFAULT_ACCESS_MODES_STORAGE_KEY,
+  NODE_ALIASES_STORAGE_KEY,
   PreferencesStore,
+  READING_FONT_STORAGE_KEY,
   type PreferencesStorage,
 } from "../preferences.svelte.js";
 
@@ -100,5 +105,45 @@ describe("PreferencesStore browser preferences, section reset, and concurrent un
     });
     // Concurrent edit is preserved and synced rather than clobbered.
     expect(prefs.busySubmitMode).toBe("queue");
+  });
+
+  it("persists reading font, harness default access modes, and node aliases with malformed-JSON safety", () => {
+    const malformedStorage = createMemoryStorage({
+      [READING_FONT_STORAGE_KEY]: "invalid-font",
+      [DEFAULT_ACCESS_MODES_STORAGE_KEY]: "null",
+      [NODE_ALIASES_STORAGE_KEY]: JSON.stringify({ n1: 123, n2: "  Work Mac  " }),
+    });
+    const safePrefs = new PreferencesStore({ storage: malformedStorage });
+    expect(safePrefs.readingFont).toBe("system");
+    expect(safePrefs.harnessDefaultModes).toEqual({});
+    expect(safePrefs.nodeAliases).toEqual({ n2: "Work Mac" });
+
+    safePrefs.setReadingFont("mono");
+    expect(document.documentElement.style.getPropertyValue("--zavod-reading-font")).toBe(
+      "var(--font-mono)",
+    );
+    safePrefs.setHarnessDefaultMode("agy", "auto");
+    safePrefs.setNodeAlias("n1", "Studio Mac", "local-host");
+
+    const reloaded = new PreferencesStore({ storage: malformedStorage });
+    expect(reloaded.readingFont).toBe("mono");
+    expect(reloaded.harnessDefaultModes).toEqual({ agy: "auto" });
+    expect(reloaded.getNodeDisplayName({ nodeId: "n1", name: "local-host" })).toBe(
+      "Studio Mac",
+    );
+
+    const nodes = [
+      {
+        nodeId: "n1",
+        name: "local-host",
+        role: "local" as const,
+        state: "online" as const,
+        capabilities: [],
+      },
+    ];
+    expect(applyNodeAliasesToList(nodes, reloaded.nodeAliases)[0]?.name).toBe("Studio Mac");
+    expect(
+      applyNodeAliasesToMap({ n1: nodes[0]! }, reloaded.nodeAliases).n1?.name,
+    ).toBe("Studio Mac");
   });
 });

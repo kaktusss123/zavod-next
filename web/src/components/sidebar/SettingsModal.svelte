@@ -21,6 +21,7 @@
     type BusySubmitPreference,
     type LocalFieldChange,
     type PreferencesStore,
+    type ReadingFontPreference,
     type SectionResetBatch,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
@@ -127,42 +128,13 @@
     });
   });
 
-  let readingFont = $state<"system" | "sans" | "mono">(
-    typeof window !== "undefined"
-      ? ((window.localStorage?.getItem("zavod:reading-font") as
-          | "system"
-          | "sans"
-          | "mono"
-          | null) ?? "system")
-      : "system",
-  );
-  let harnessDefaultModes = $state<Record<string, string>>(
-    (() => {
-      if (typeof window === "undefined") return {};
-      try {
-        const raw = window.localStorage?.getItem("zavod:default-access-modes");
-        return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-      } catch {
-        return {};
-      }
-    })(),
-  );
+  const readingFont = $derived(preferences.readingFont);
+  const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
   let nodeRefreshing = $state(false);
-  let nodeAliases = $state<Record<string, string>>(
-    (() => {
-      if (typeof window === "undefined") return {};
-      try {
-        const raw = window.localStorage?.getItem("zavod:node-aliases:v1");
-        return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-      } catch {
-        return {};
-      }
-    })(),
-  );
   let nodeNameDrafts = $state<Record<string, string>>({});
 
   function getSavedNodeName(node: NodeInfo): string {
-    return nodeAliases[node.nodeId]?.trim() || node.name;
+    return preferences.getNodeDisplayName(node);
   }
 
   function getNodeNameDraft(node: NodeInfo): string {
@@ -176,50 +148,18 @@
   }
 
   function saveNodeName(node: NodeInfo): void {
-    const trimmed = getNodeNameDraft(node).trim();
-    const next = { ...nodeAliases };
-    if (trimmed && trimmed !== node.name) {
-      next[node.nodeId] = trimmed;
-    } else {
-      delete next[node.nodeId];
-    }
-    nodeAliases = next;
+    preferences.setNodeAlias(node.nodeId, getNodeNameDraft(node), node.name);
     const nextDrafts = { ...nodeNameDrafts };
     delete nextDrafts[node.nodeId];
     nodeNameDrafts = nextDrafts;
-    try {
-      window.localStorage?.setItem("zavod:node-aliases:v1", JSON.stringify(next));
-    } catch {
-      // Ignore storage errors.
-    }
   }
 
-  function setReadingFont(next: "system" | "sans" | "mono"): void {
-    readingFont = next;
-    try {
-      window.localStorage?.setItem("zavod:reading-font", next);
-    } catch {
-      // Ignore storage errors.
-    }
-    if (typeof document !== "undefined") {
-      const value =
-        next === "mono"
-          ? "var(--font-mono)"
-          : next === "sans"
-            ? '"Inter", system-ui, -apple-system, sans-serif'
-            : "var(--font-sans)";
-      document.documentElement.style.setProperty("--zavod-reading-font", value);
-    }
+  function setReadingFont(next: ReadingFontPreference): void {
+    preferences.setReadingFont(next);
   }
 
   function setHarnessDefaultMode(harness: string, mode: string): void {
-    const next = { ...harnessDefaultModes, [harness]: mode };
-    harnessDefaultModes = next;
-    try {
-      window.localStorage?.setItem("zavod:default-access-modes", JSON.stringify(next));
-    } catch {
-      // Ignore storage errors.
-    }
+    preferences.setHarnessDefaultMode(harness, mode);
   }
 
   const BUSY_OPTIONS: readonly {
@@ -342,6 +282,7 @@
     if (!railNeedle) return nodes;
     return nodes.filter((node) => {
       const haystack = [
+        getSavedNodeName(node),
         node.name,
         node.nodeId,
         node.role,

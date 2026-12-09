@@ -53,7 +53,7 @@
     }
   });
 
-  function openSubview(next: "projects" | "jira" | "mr"): void {
+  export function openSubview(next: "projects" | "jira" | "mr"): void {
     subview = next;
     refDraft = "";
     if (next === "jira" || next === "mr") {

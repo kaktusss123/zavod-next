@@ -92,6 +92,7 @@ export function createAppStores(options?: {
     api,
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
+    getPreferredPermissionModes: () => preferences.harnessDefaultModes,
   });
   function clearRemovedSessions(
     nodeId: string,
@@ -156,7 +157,9 @@ export function createAppStores(options?: {
       offConnect();
       inspector.destroy();
       archive.destroy();
+      snooze.destroy();
       firstSend.destroy();
+      preferences.destroy();
       ws.disconnect();
     },
   };
