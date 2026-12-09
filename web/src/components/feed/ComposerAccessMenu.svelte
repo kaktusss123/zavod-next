@@ -60,6 +60,7 @@
     value ? getPermissionModeMeta(value, permissionModeKinds) : null,
   );
   const isElevated = $derived(Boolean(activeMeta?.elevated));
+  const isWarmAccent = $derived(Boolean(activeMeta?.warmAccent));
   const valueUnavailable = $derived(
     hasCapability && value !== null && !modes.includes(value),
   );
@@ -167,7 +168,7 @@
                 : ''}"
             class="inline-flex items-center justify-center rounded-[7px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'h-11 w-11 shrink-0 p-0'
-              : 'min-h-[28px] min-w-0 max-w-[200px] gap-[5px] px-2 py-[5px]'} {isElevated
+              : 'min-h-[28px] min-w-0 max-w-[200px] gap-[5px] px-2 py-[5px]'} {isWarmAccent
               ? 'text-[#d6b996] hover:text-[#e6ccb0]'
               : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
                 ? 'text-[#efb17e] hover:text-[#f5c49b]'
@@ -273,14 +274,14 @@
                   <Icon
                     name={meta.icon}
                     size={15}
-                    class="mt-[2px] shrink-0 {meta.elevated
+                    class="mt-[2px] shrink-0 {meta.warmAccent
                       ? 'text-[#efb17e]'
                       : 'text-[#d8d8d8]'}"
                   />
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
-                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.elevated
+                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.warmAccent
                           ? 'text-[#efb17e]'
                           : 'text-[#f0f0f0]'}"
                       >{modeDisplayLabel}</span>

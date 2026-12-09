@@ -326,7 +326,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
     expect(inspTarget.querySelector('[data-testid="usage-cache-read"]')?.textContent?.trim()).toBe("0");
-    expect(inspTarget.querySelector('[data-testid="usage-cost"]')?.textContent?.trim()).toBe("неизвестно");
+    expect(inspTarget.querySelector('[data-testid="usage-cost"]')).toBeNull();
     expect(inspTarget.querySelector('[data-testid="usage-context-bar"]')?.getAttribute("data-context-band")).toBe("danger");
 
     unmount(usageComp);

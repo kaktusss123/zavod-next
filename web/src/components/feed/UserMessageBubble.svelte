@@ -47,11 +47,12 @@
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
     normal: "border border-[#3a5449]/35 bg-[#293f37]",
-    pending_steer: "border border-dashed border-[#5c786c] bg-[#293f37]/75",
+    pending_steer: "border border-dashed border-[rgba(240,236,224,0.46)] bg-[#293f37]",
     warning: "border border-status-warning/50 bg-[#293f37]",
     uncertain: "border border-status-uncertain/50 bg-[#293f37]",
     danger: "border border-status-danger/50 bg-[#293f37]",
   };
+  const isWaitingBubble = $derived(view.bubbleVariant === "pending_steer");
 
   const noticeClasses: Readonly<Record<DeliveryNoticeTone, string>> = {
     neutral: "border-border-default bg-bg-surface text-text-secondary",
@@ -84,6 +85,9 @@
 >
   <div
     data-user-bubble="true"
+    data-delivery-waiting={isWaitingBubble ? "true" : undefined}
+    title={isWaitingBubble ? (view.headline ?? "Ожидает подтверждения") : undefined}
+    aria-label={isWaitingBubble ? (view.headline ?? "Ожидает подтверждения") : undefined}
     class="w-fit max-w-full min-w-0 rounded-[22px] pt-[10px] pr-[14px] pb-[10px] pl-[13px] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
   >
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
@@ -126,46 +130,48 @@
     {/if}
   </div>
 
-  <div
-    class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
-    'idle'
-      ? 'opacity-100'
-      : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
-  >
-    {#if formattedTime}
-      <time datetime={message.createdAt} class="text-[13px] leading-[20px] tabular-nums text-[#999a95]">
-        {formattedTime}
-      </time>
-    {/if}
-
-    <TurnSettingsPanel
-      runtimeSettings={effectiveTurnSettings}
-      savedSettings={message.savedSettings}
-      isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
-    />
-
-    <button
-      type="button"
-      data-copy-message="true"
-      aria-label={copyState === "copied"
-        ? "Сообщение скопировано"
-        : copyState === "error"
-          ? "Не удалось скопировать сообщение"
-          : "Скопировать сообщение"}
-      onclick={() => void handleCopy()}
-      class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+  {#if !isWaitingBubble}
+    <div
+      class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
+      'idle'
+        ? 'opacity-100'
+        : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
     >
-      {#if copyState === "copied"}
-        <Icon name="check" size={12} class="shrink-0 text-status-online" />
-        <span class="text-status-online" role="status">Скопировано</span>
-      {:else if copyState === "error"}
-        <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
-        <span class="text-status-danger" role="alert">Не удалось скопировать</span>
-      {:else}
-        <Icon name="copy" size={12} class="shrink-0" />
+      {#if formattedTime}
+        <time datetime={message.createdAt} class="text-[13px] leading-[20px] tabular-nums text-[#999a95]">
+          {formattedTime}
+        </time>
       {/if}
-    </button>
-  </div>
+
+      <TurnSettingsPanel
+        runtimeSettings={effectiveTurnSettings}
+        savedSettings={message.savedSettings}
+        isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
+      />
+
+      <button
+        type="button"
+        data-copy-message="true"
+        aria-label={copyState === "copied"
+          ? "Сообщение скопировано"
+          : copyState === "error"
+            ? "Не удалось скопировать сообщение"
+            : "Скопировать сообщение"}
+        onclick={() => void handleCopy()}
+        class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+      >
+        {#if copyState === "copied"}
+          <Icon name="check" size={12} class="shrink-0 text-status-online" />
+          <span class="text-status-online" role="status">Скопировано</span>
+        {:else if copyState === "error"}
+          <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
+          <span class="text-status-danger" role="alert">Не удалось скопировать</span>
+        {:else}
+          <Icon name="copy" size={12} class="shrink-0" />
+        {/if}
+      </button>
+    </div>
+  {/if}
 
   {#if view.showNotice && view.headline}
     {#if view.boxed}

@@ -1,5 +1,11 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
+  import { ChevronRight } from "lucide-svelte";
+  import {
+    formatCostUsd,
+    projectSessionUsage,
+    type ContextBand,
+  } from "../../lib/usageMetrics.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -41,6 +47,46 @@
   let visibleTab = $derived<Exclude<InspectorTab, "changes">>(
     activeTab === "changes" ? "workspace" : activeTab,
   );
+
+  const isStale = $derived(
+    session.isOfflineSnapshot ||
+      session.subscriptionError === "node_offline" ||
+      session.subscriptionError === "connection_unavailable",
+  );
+
+  const usageSummary = $derived(
+    hasActiveSession
+      ? projectSessionUsage(
+          session.events,
+          session.streams,
+          session.rootStream?.id ?? null,
+          {
+            ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+            isStale,
+          },
+        )
+      : null,
+  );
+
+  const footerCostLabel = $derived(
+    usageSummary?.root
+      ? formatCostUsd(usageSummary.root.costUsd, {
+          estimated: usageSummary.root.costEstimated,
+          partial: usageSummary.root.costPartial,
+        })
+      : null,
+  );
+
+  function summaryBarColor(band: ContextBand): string {
+    switch (band) {
+      case "normal":
+        return "bg-[#b4b2aa]";
+      case "warning":
+        return "bg-[#ffc658]";
+      case "danger":
+        return "bg-[#ff766e]";
+    }
+  }
 
   function handleOpenChanges(projectName?: string): void {
     if (session.activeNodeId && session.activeSessionId) {
@@ -140,7 +186,6 @@
             onTabChange("subagent");
           }}
           onOpenChanges={handleOpenChanges}
-          onOpenUsage={() => onTabChange("usage")}
         />
       </Tabs.Content>
 
@@ -151,6 +196,46 @@
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">
         <UsageTab {session} />
       </Tabs.Content>
+
+      {#if visibleTab !== "usage" && (usageSummary?.context || footerCostLabel)}
+        <button
+          type="button"
+          data-testid="work-usage-footer"
+          onclick={() => onTabChange("usage")}
+          class="flex shrink-0 items-center gap-2.5 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[14px] py-2.5 text-left transition-colors hover:bg-[rgba(240,236,224,0.035)] cursor-pointer"
+        >
+          {#if usageSummary?.context}
+            <span
+              data-testid="work-context-percent"
+              data-context-band={usageSummary.context.band}
+              class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#aaa9a2]"
+            >
+              {usageSummary.context.percentLabel}
+            </span>
+            <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
+              <div
+                data-testid="work-context-bar"
+                data-context-band={usageSummary.context.band}
+                style="width: {usageSummary.context.barPercent}%;"
+                class="h-full rounded-full transition-all {summaryBarColor(usageSummary.context.band)}"
+              ></div>
+            </div>
+          {:else}
+            <span class="min-w-0 flex-1"></span>
+          {/if}
+
+          {#if footerCostLabel}
+            <span
+              data-testid="work-footer-cost"
+              class="shrink-0 font-mono text-[12px] leading-[18px] font-semibold tabular-nums text-[#ecebe6]"
+            >
+              {footerCostLabel}
+            </span>
+          {/if}
+
+          <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
+        </button>
+      {/if}
     </Tabs.Root>
   {:else}
     <div

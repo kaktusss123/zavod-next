@@ -268,13 +268,10 @@ export function resolveUserMessageDeliveryView(
     }
     if (!turnEnded) {
       return makeView({
-        showNotice: true,
+        showNotice: false,
         isPendingSteer: true,
         bubbleVariant: "pending_steer",
-        headline:
-          delivery.outcome === "dispatching"
-            ? "Уточнение отправляется..."
-            : "Уточнение ждёт места в ходе",
+        headline: "Ожидает подтверждения",
       });
     }
     if (delivery.outcome === "dispatching") {
@@ -318,8 +315,8 @@ export function resolveUserMessageDeliveryView(
   }
 
   return makeView({
-    showNotice: true,
-    tone: "running",
-    headline: "Отправляется...",
+    showNotice: false,
+    bubbleVariant: "pending_steer",
+    headline: "Ожидает подтверждения",
   });
 }

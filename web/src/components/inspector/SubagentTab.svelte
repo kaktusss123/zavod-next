@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertTriangle, ArrowLeft, Network } from "lucide-svelte";
+  import { AlertTriangle, ArrowLeft } from "lucide-svelte";
   import { tick } from "svelte";
   import {
     collectChildOutcomes,
@@ -9,6 +9,7 @@
     type ChildRunSummary,
     type ChildVerdict,
   } from "../../lib/childVerdict.js";
+  import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import StreamFeed from "../feed/StreamFeed.svelte";
@@ -58,6 +59,58 @@
       return timeB - timeA;
     });
   });
+
+  function countDuplicateLabels(runs: readonly ChildRunSummary[]): Record<string, number> {
+    const counts: Record<string, number> = Object.create(null);
+    for (const run of runs) {
+      const label = run.stream.title?.trim();
+      if (label) counts[label] = (counts[label] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  const activeLabelCounts = $derived(countDuplicateLabels(activeRuns));
+  const finishedLabelCounts = $derived(countDuplicateLabels(finishedRuns));
+
+  let nowMs = $state(Date.now());
+  $effect(() => {
+    if (isStale || activeRuns.length === 0) return;
+    nowMs = Date.now();
+    const timer = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  function formatDurationMs(elapsedMs: number | null): string | null {
+    if (elapsedMs === null || elapsedMs < 1000) return null;
+    const totalSeconds = Math.floor(elapsedMs / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+    return `${seconds}s`;
+  }
+
+  function formatRunningDuration(startedAt?: string): string | null {
+    const elapsedMs = computeConfirmedElapsedMs(
+      startedAt,
+      nowMs,
+      session.serverTimeOffsetMs,
+    );
+    return formatDurationMs(elapsedMs);
+  }
+
+  function formatFinishedDuration(startedAt?: string, finishedAt?: string): string | null {
+    if (!startedAt || !finishedAt) return null;
+    const startMs = Date.parse(startedAt);
+    const endMs = Date.parse(finishedAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return null;
+    }
+    return formatDurationMs(endMs - startMs);
+  }
 
   const requestedId = $derived(session.selectedSubagentStreamId);
 
@@ -112,7 +165,7 @@
       case "running":
         return "running";
       case "completed":
-        return "online";
+        return "neutral";
       case "failed":
         return "danger";
       case "interrupted":
@@ -299,9 +352,8 @@
       />
     </div>
   {:else if allRunSummaries.length === 0}
-    <div class="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-[13px] text-[#aaa9a2]">
-      <Network class="h-5 w-5 text-[#5a5852]" />
-      <p>В этой сессии пока нет дочерних запусков.</p>
+    <div class="zavod-rl-upper pt-1">
+      <p class="text-[12px] leading-[18px] text-[#aaa9a2]">Нет запусков</p>
     </div>
   {:else}
     <div
@@ -312,15 +364,16 @@
       {#if activeRuns.length > 0}
         <section data-testid="agents-active-group" class="zavod-rl-sec">
           <div class="zavod-rl-sec-head">
-            <span class="zavod-rl-sec-title">
-              Активные ({activeRuns.length})
-            </span>
+            <div class="flex items-center gap-2">
+              <span class="zavod-rl-sec-title">Running agents</span>
+              <span class="text-[12px] tabular-nums text-[#aaa9a2]">{activeRuns.length}</span>
+            </div>
           </div>
           <div>
             {#each activeRuns as run (run.stream.id)}
-              {@const outcome = run.latestOutcome}
-              {@const tone = outcomeTone(outcome.state, outcome.verdict)}
               {@const taskSnippet = run.turns[0]?.userMessages[0]?.text?.trim()}
+              {@const duration = formatRunningDuration(run.stream.startedAt)}
+              {@const isDup = Boolean(run.stream.title?.trim() && (activeLabelCounts[run.stream.title.trim()] ?? 0) > 1)}
               <button
                 type="button"
                 data-testid="agent-row"
@@ -329,20 +382,22 @@
                 onclick={() => openRun(run.stream.id)}
                 class="zavod-who-k zavod-plain-k"
               >
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex items-baseline justify-between gap-2">
                   <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-center gap-1.5">
-                      <strong class="truncate font-medium text-[#ecebe6]">
+                    <span class="flex min-w-0 items-baseline gap-1.5">
+                      <strong class="truncate font-semibold text-[#ecece7]">
                         {run.stream.title || run.shortId}
                       </strong>
-                      <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
+                      <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
                         {run.shortId}
-                      </span>
+                      </code>
                     </span>
                   </Tooltip>
-                  <span class="zavod-outcome-k shrink-0" data-tone={tone}>
-                    {outcomeBadgeText(outcome.label, outcome.verdict)}
-                  </span>
+                  {#if duration}
+                    <span class="shrink-0 text-[12px] tabular-nums text-[#aaa9a2]">
+                      {duration}
+                    </span>
+                  {/if}
                 </div>
                 {#if run.parentLabel && run.parentLabel !== "основной поток"}
                   <div class="zavod-sub-k truncate">
@@ -350,7 +405,7 @@
                   </div>
                 {/if}
                 {#if taskSnippet}
-                  <p class="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-[#9c9b95]">
+                  <p class="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-[#aaa9a2]">
                     {taskSnippet}
                   </p>
                 {/if}
@@ -368,14 +423,17 @@
       {#if finishedRuns.length > 0}
         <section data-testid="agents-finished-group" class="zavod-rl-sec">
           <div class="zavod-rl-sec-head">
-            <span class="zavod-rl-sec-title">
-              Завершённые ({finishedRuns.length})
-            </span>
+            <div class="flex items-center gap-2">
+              <span class="zavod-rl-sec-title">Finished agents</span>
+              <span class="text-[12px] tabular-nums text-[#aaa9a2]">{finishedRuns.length}</span>
+            </div>
           </div>
           <div>
             {#each finishedRuns as run (run.stream.id)}
               {@const outcome = run.latestOutcome}
               {@const tone = outcomeTone(outcome.state, outcome.verdict)}
+              {@const duration = formatFinishedDuration(run.stream.startedAt, run.stream.finishedAt)}
+              {@const isDup = Boolean(run.stream.title?.trim() && (finishedLabelCounts[run.stream.title.trim()] ?? 0) > 1)}
               <button
                 type="button"
                 data-testid="agent-row"
@@ -384,15 +442,20 @@
                 onclick={() => openRun(run.stream.id)}
                 class="zavod-who-k zavod-plain-k"
               >
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex items-baseline justify-between gap-2">
                   <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-center gap-1.5">
-                      <strong class="truncate font-medium text-[#ecebe6]">
+                    <span class="flex min-w-0 items-baseline gap-1.5">
+                      <strong class="truncate font-semibold text-[#ecece7]">
                         {run.stream.title || run.shortId}
                       </strong>
-                      <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
+                      <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
                         {run.shortId}
-                      </span>
+                      </code>
+                      {#if duration}
+                        <span class="shrink-0 text-[12px] tabular-nums text-[#aaa9a2]">
+                          {duration}
+                        </span>
+                      {/if}
                     </span>
                   </Tooltip>
                   <span
@@ -490,8 +553,27 @@
     margin: 2px 0 0;
     font-size: 12px;
     line-height: 17px;
-    color: #9c9b95;
+    color: #aaa9a2;
     overflow-wrap: anywhere;
+  }
+
+  .zavod-id-code {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: #aaa9a2;
+  }
+
+  .zavod-id-dup {
+    flex: none;
+    border-radius: 3px;
+    background: #aaa9a2;
+    padding: 0 4px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: #10100f;
   }
 
   .zavod-outcome-k {

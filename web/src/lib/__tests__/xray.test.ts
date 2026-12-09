@@ -1149,6 +1149,16 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(resolveUserMessageDeliveryView(pendingSteer, "started")).toMatchObject({
       isPendingSteer: true,
       bubbleVariant: "pending_steer",
+      showNotice: false,
+    });
+    expect(
+      resolveUserMessageDeliveryView(
+        { inputMode: "send", deliveryState: "dispatching" },
+        "started",
+      ),
+    ).toMatchObject({
+      bubbleVariant: "pending_steer",
+      showNotice: false,
     });
 
     // Once registered at seq 5 (and duplicated at seq 7), steer moves to seq 5 before tc-3 (seq 6),

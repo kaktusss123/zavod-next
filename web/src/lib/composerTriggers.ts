@@ -283,8 +283,8 @@ export function buildMaterialPopupItems(
       label: "Файл из проекта",
       detail:
         options.mode === "draft"
-          ? "Выберите проект ниже, чтобы вставлять пути."
-          : "Сначала привяжите проект к сессии.",
+          ? "Выберите проект ниже"
+          : "Нет привязанных проектов",
       disabled: true,
     });
   }
@@ -316,8 +316,8 @@ export function buildMaterialPopupItems(
       label: "Секретные файлы…",
       detail:
         selectedCount > 0
-          ? `Выбрано для отправки: ${selectedCount}`
-          : "Передать ключ или конфиг без показа в ленте.",
+          ? `Выбрано: ${selectedCount}`
+          : "Ключ или конфиг без показа в ленте",
       disabled: options.canManageSecrets === false,
       disabledReason: options.secretsDisabledReason,
     });
