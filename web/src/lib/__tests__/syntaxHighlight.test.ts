@@ -25,6 +25,14 @@ describe("syntaxHighlight", () => {
     expect(tokens.some((t) => t.kind === "comment" && t.text.includes("// keep"))).toBe(true);
   });
 
+  it("handles Go raw backtick strings with trailing backslash without bleeding", () => {
+    const line = 'const raw = `C:\\` // comment';
+    const tokens = tokenizeCodeLine(line, "go");
+    expect(tokens.map((t) => t.text).join("")).toBe(line);
+    expect(tokens.some((t) => t.kind === "string" && t.text === "`C:\\`")).toBe(true);
+    expect(tokens.some((t) => t.kind === "comment" && t.text === "// comment")).toBe(true);
+  });
+
   it("tokenizes JSON keys as properties and values by type", () => {
     const line = '  "enabled": true,';
     const tokens = tokenizeCodeLine(line, "json");

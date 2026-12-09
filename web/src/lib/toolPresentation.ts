@@ -1088,7 +1088,7 @@ function isGenericToolSummary(summary: string, tool: XRayToolCall): boolean {
 }
 
 function resolveToolRawInput(tool: XRayToolCall): string {
-  const summary = tool.summary?.trim();
+  const summary = tool.summary?.trim() || undefined;
   if (summary && !isGenericToolSummary(summary, tool)) return summary;
   if (tool.category === "bash") {
     return (

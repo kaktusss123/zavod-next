@@ -1968,7 +1968,7 @@
             projectName,
           );
         }
-        app.inspector.closeFile();
+        app.inspector.closeFile({ clearFocusTarget: true });
         openInspectorTab("changes");
       }
     : undefined}

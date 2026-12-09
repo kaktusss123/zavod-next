@@ -1,5 +1,4 @@
 import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
-import type { ComposerPopupSource } from "../../lib/composerPopupController.svelte.js";
 import {
   UNAVAILABLE_SKILLS_NOTE,
   type BuildCommandItemsOptions,
@@ -258,9 +257,6 @@ export function buildSessionComposerView(
 
 export function resolvePopupFooterNote(
   isCommandPopup: boolean,
-  _popupSource: ComposerPopupSource,
-  _mode: "draft" | "session",
-  _materialProjectsCount: number,
 ): string | undefined {
   if (isCommandPopup) return UNAVAILABLE_SKILLS_NOTE;
   return undefined;

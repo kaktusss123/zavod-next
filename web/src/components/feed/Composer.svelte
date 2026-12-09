@@ -568,7 +568,7 @@
     isCommandPopup ? "Команды приложения" : "Материалы",
   );
   const activePopupFooterNote = $derived(
-    resolvePopupFooterNote(isCommandPopup, popup.source, mode, materialProjects.length),
+    resolvePopupFooterNote(isCommandPopup),
   );
   const addButtonDisabled = $derived(textareaReadonly && attachDisabled);
   const popupListId = "composer-material-listbox";
@@ -695,6 +695,21 @@
     return true;
   }
 
+  function refreshAndPruneSecretFiles(
+    targetNodeId: string,
+    targetSessionId: string,
+  ): void {
+    void composer.secretFiles.refresh(targetNodeId, targetSessionId).then((items) => {
+      if (items !== null) {
+        composer.pruneSecretFiles(
+          targetNodeId,
+          targetSessionId,
+          items.map((item) => item.id),
+        );
+      }
+    });
+  }
+
   function applyPopupItem(item: ComposerPopupItem): void {
     if (item.disabled) return;
     const wasTrigger = popup.source === "trigger";
@@ -735,20 +750,8 @@
 
     if (item.kind === "secret-files" && mode === "session" && nodeId && activeSessionId) {
       if (sessionWriteDisabledReason !== null) return;
-      const targetNodeId = nodeId;
-      const targetSessionId = activeSessionId;
       secretPanelOpen = true;
-      void composer.secretFiles
-        .refresh(targetNodeId, targetSessionId)
-        .then((items) => {
-          if (items !== null) {
-            composer.pruneSecretFiles(
-              targetNodeId,
-              targetSessionId,
-              items.map((entry) => entry.id),
-            );
-          }
-        });
+      refreshAndPruneSecretFiles(nodeId, activeSessionId);
     }
   }
 
@@ -947,19 +950,7 @@
         onClose={() => {
           secretPanelOpen = false;
         }}
-        onRefresh={() => {
-          const targetNodeId = nodeId;
-          const targetSessionId = activeSessionId;
-          void composer.secretFiles.refresh(targetNodeId, targetSessionId).then((items) => {
-            if (items !== null) {
-              composer.pruneSecretFiles(
-                targetNodeId,
-                targetSessionId,
-                items.map((item) => item.id),
-              );
-            }
-          });
-        }}
+        onRefresh={() => refreshAndPruneSecretFiles(nodeId, activeSessionId)}
         onCreate={async (params) => {
           const targetNodeId = nodeId;
           const targetSessionId = activeSessionId;
@@ -1187,22 +1178,10 @@
                   aria-label="Секретные файлы задачи"
                   onclick={() => {
                     if (secretsDisabled) return;
-                    const targetNodeId = nodeId;
-                    const targetSessionId = activeSessionId;
                     const nextOpen = !secretPanelOpen;
                     secretPanelOpen = nextOpen;
                     if (nextOpen) {
-                      void composer.secretFiles
-                        .refresh(targetNodeId, targetSessionId)
-                        .then((items) => {
-                          if (items !== null) {
-                            composer.pruneSecretFiles(
-                              targetNodeId,
-                              targetSessionId,
-                              items.map((item) => item.id),
-                            );
-                          }
-                        });
+                      refreshAndPruneSecretFiles(nodeId, activeSessionId);
                     }
                   }}
                   class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||

@@ -127,6 +127,15 @@ describe("toolPresentation", () => {
       }),
     );
     expect(genericBash.subjectParts[0]?.text).toBe("echo · hello-from-pi");
+
+    const whitespaceSummary = formatToolStation(
+      makeTool({
+        category: "bash",
+        name: "bash",
+        summary: "   ",
+      }),
+    );
+    expect(whitespaceSummary.subjectParts[0]?.text).toBe("bash");
   });
 
   it("formats first-person Russian active captions", () => {

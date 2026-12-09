@@ -316,15 +316,16 @@ function pushToken(out: SyntaxToken[], text: string, kind: SyntaxTokenKind): voi
   out.push({ text, kind });
 }
 
-function scanQuoted(line: string, start: number, quote: string): number {
+function scanQuoted(
+  line: string,
+  start: number,
+  quote: string,
+  allowEscapes: boolean,
+): number {
   let i = start + 1;
   while (i < line.length) {
     const ch = line[i]!;
-    if (ch === "\\" && quote !== "`") {
-      i += 2;
-      continue;
-    }
-    if (ch === "\\" && quote === "`") {
+    if (allowEscapes && ch === "\\") {
       i += 2;
       continue;
     }
@@ -394,7 +395,7 @@ export function tokenizeCodeLine(
 
     // Strings
     if (ch === '"' || ch === "'" || (ch === "`" && (lang === "ts" || lang === "go" || lang === "shell"))) {
-      const stop = scanQuoted(line, i, ch);
+      const stop = scanQuoted(line, i, ch, !(lang === "go" && ch === "`"));
       const tokenText = line.slice(i, stop);
       // JSON property keys: `"key":`
       if (lang === "json" && ch === '"') {
