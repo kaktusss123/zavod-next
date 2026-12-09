@@ -7,6 +7,11 @@
     type FileLineTarget,
     type UnifiedDiffLine,
   } from "../../lib/diffFiles.js";
+  import {
+    detectSyntaxLanguage,
+    syntaxTokenColorClass,
+    tokenizeCodeLine,
+  } from "../../lib/syntaxHighlight.js";
   import type { ChangesDiffStore } from "../../stores/changesDiff.svelte.js";
   import Badge from "../ui/Badge.svelte";
 
@@ -40,7 +45,33 @@
   const parsedLines = $derived(
     file.patch ? parseUnifiedDiffPatch(file.patch) : [],
   );
+  const syntaxLang = $derived(detectSyntaxLanguage(file.path));
   const sideLabel = $derived(diffSideLabel(file));
+
+  const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s*(.*))?$/;
+
+  function formatHunkHeader(raw: string): string {
+    const match = HUNK_HEADER_RE.exec(raw.trim());
+    if (!match) return raw;
+    const oldStart = Number.parseInt(match[1]!, 10);
+    const oldCount = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
+    const newStart = Number.parseInt(match[3]!, 10);
+    const newCount = match[4] !== undefined ? Number.parseInt(match[4], 10) : 1;
+    const context = (match[5] ?? "").trim();
+    let rangeLabel: string;
+    if (newCount === 0 || newStart === 0) {
+      rangeLabel =
+        oldCount <= 1
+          ? `Удалена строка ${oldStart}`
+          : `Удалены строки ${oldStart}–${oldStart + oldCount - 1}`;
+    } else {
+      rangeLabel =
+        newCount <= 1
+          ? `Строка ${newStart}`
+          : `Строки ${newStart}–${newStart + newCount - 1}`;
+    }
+    return context ? `${rangeLabel} · ${context}` : rangeLabel;
+  }
   const showMetaBar = $derived(
     Boolean(
       file.staged ||
@@ -164,8 +195,8 @@
     >
       {#each parsedLines as line, idx (idx)}
         {#if line.kind === "hunk"}
-          <div class="mt-2 rounded-t-[5px] bg-[#1c1c1a] px-[10px] py-[6px] font-sans text-[12px] leading-[18px] text-[#aaa9a2]">
-            {line.text}
+          <div class="mt-2 rounded-t-[5px] bg-[#181817] px-[10px] py-[5px] font-sans text-[12px] leading-[18px] text-[#8e8e88]">
+            {formatHunkHeader(line.text)}
           </div>
         {:else if line.kind === "meta"}
           <div class="px-3.5 py-0.5 text-[11px] text-[#666660]">
@@ -181,14 +212,15 @@
           )}
           {@const rowClass =
             line.kind === "add"
-              ? "bg-[#173329] text-[#a2e5bd] py-[1px]"
+              ? "bg-[#173329] text-[#e6f2eb] py-[1px]"
               : line.kind === "del"
-                ? "bg-[#372120] text-[#efaaa4] py-[1px]"
+                ? "bg-[#372120] text-[#f3e1df] py-[1px]"
                 : "text-[#d6d5cf]"}
           {@const oldNumClass =
             line.kind === "del" ? "text-[#efaaa4] opacity-72" : "text-[#999992] opacity-72"}
           {@const newNumClass =
             line.kind === "add" ? "text-[#a2e5bd] opacity-72" : "text-[#999992] opacity-72"}
+          {@const tokens = tokenizeCodeLine(line.content, syntaxLang)}
           <div class="flex items-start px-2 {rowClass}">
             <span
               class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums {oldNumClass}"
@@ -217,7 +249,7 @@
                 {line.newLine ?? ""}
               </span>
             {/if}
-            <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#a2e5bd]">+</span>{line.content}{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#efaaa4]">-</span>{line.content}{:else}<span class="inline-block w-4 select-none"> </span>{line.content}{/if}</span>
+            <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#a2e5bd]">+</span>{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#efaaa4]">-</span>{:else}<span class="inline-block w-4 select-none"> </span>{/if}{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
           </div>
         {/if}
       {/each}

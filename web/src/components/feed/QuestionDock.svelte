@@ -471,6 +471,10 @@
                     <Icon name="chevron-right" size={14} />
                   </button>
                 </div>
+              {:else}
+                <span class="text-[12px] font-medium text-[#e4bf82]">
+                  Вопрос агента
+                </span>
               {/if}
             </div>
 
@@ -499,7 +503,7 @@
                   onclick={() => toggleJsonMode(activeDialog, spec.secretBlocked)}
                   class="shrink-0 rounded-[7px] px-1.5 py-0.5 font-mono text-[11px] text-text-muted transition-colors hover:bg-[#222320] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
                 >
-                  {activeIsJsonMode ? "Форма" : "JSON"}
+                  {activeIsJsonMode ? "Форма" : "Ввод JSON"}
                 </button>
               {/if}
               <button
@@ -649,7 +653,7 @@
                   <summary
                     class="cursor-pointer select-none rounded text-[11px] text-text-muted/75 hover:text-text-secondary focus-visible:outline-2 focus-visible:outline-[#eabd78] {payloadSummaryClass}"
                   >
-                    Исходные данные запроса (JSON)
+                    Исходные данные
                   </summary>
                   <pre
                     data-testid="question-payload-json"

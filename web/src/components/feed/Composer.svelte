@@ -556,6 +556,11 @@
           canPickFile: !attachDisabled,
           fileDisabledReason: modeView.attachDisabledReason,
           openedByTrigger: popup.source === "trigger",
+          includeEmptyProjectRow: true,
+          includeSecretFiles: mode === "session" && Boolean(nodeId && activeSessionId),
+          canManageSecrets: sessionWriteDisabledReason === null,
+          secretsDisabledReason: sessionWriteDisabledReason ?? undefined,
+          selectedSecretCount: sessionDraft.selectedSecretFileIds.length,
         }),
   );
   const activePopupOpen = $derived(popup.isOpen(activePopupItems));
@@ -725,6 +730,25 @@
         restoreTextareaCursor(replaced.cursor, false);
       }
       fileInputEl?.click();
+      return;
+    }
+
+    if (item.kind === "secret-files" && mode === "session" && nodeId && activeSessionId) {
+      if (sessionWriteDisabledReason !== null) return;
+      const targetNodeId = nodeId;
+      const targetSessionId = activeSessionId;
+      secretPanelOpen = true;
+      void composer.secretFiles
+        .refresh(targetNodeId, targetSessionId)
+        .then((items) => {
+          if (items !== null) {
+            composer.pruneSecretFiles(
+              targetNodeId,
+              targetSessionId,
+              items.map((entry) => entry.id),
+            );
+          }
+        });
     }
   }
 
@@ -1141,60 +1165,63 @@
 
           {#if mode === "session" && nodeId && activeSessionId}
             {@const selectedSecretCount = sessionDraft.selectedSecretFileIds.length}
+            {@const knownSecretCount = sessionSecrets?.items.length ?? 0}
             {@const secretsDisabledReason = sessionWriteDisabledReason ?? undefined}
             {@const secretsDisabled = secretsDisabledReason !== undefined}
-            <Tooltip
-              text="Секретные файлы задачи"
-              detail={secretsDisabled
-                ? secretsDisabledReason
-                : selectedSecretCount > 0
-                  ? `Выбрано: ${selectedSecretCount}`
-                  : undefined}
-              disabled={activePopupOpen}
-              placement="top"
-            >
-              <button
-                type="button"
-                data-testid="composer-secrets-btn"
-                disabled={secretsDisabled}
-                aria-expanded={secretPanelOpen ? "true" : "false"}
-                aria-label="Секретные файлы задачи"
-                onclick={() => {
-                  if (secretsDisabled) return;
-                  const targetNodeId = nodeId;
-                  const targetSessionId = activeSessionId;
-                  const nextOpen = !secretPanelOpen;
-                  secretPanelOpen = nextOpen;
-                  if (nextOpen) {
-                    void composer.secretFiles
-                      .refresh(targetNodeId, targetSessionId)
-                      .then((items) => {
-                        if (items !== null) {
-                          composer.pruneSecretFiles(
-                            targetNodeId,
-                            targetSessionId,
-                            items.map((item) => item.id),
-                          );
-                        }
-                      });
-                  }
-                }}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
-                selectedSecretCount > 0
-                  ? 'bg-[#202020] text-white opacity-100'
-                  : 'text-[#8e8e88] opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+            {#if secretPanelOpen || selectedSecretCount > 0 || knownSecretCount > 0}
+              <Tooltip
+                text="Секретные файлы задачи"
+                detail={secretsDisabled
+                  ? secretsDisabledReason
+                  : selectedSecretCount > 0
+                    ? `Выбрано: ${selectedSecretCount}`
+                    : undefined}
+                disabled={activePopupOpen}
+                placement="top"
               >
-                <Icon name="lock-keyhole" size={14} />
-                {#if selectedSecretCount > 0}
-                  <span
-                    data-testid="composer-secrets-count"
-                    class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white"
-                  >
-                    {selectedSecretCount}
-                  </span>
-                {/if}
-              </button>
-            </Tooltip>
+                <button
+                  type="button"
+                  data-testid="composer-secrets-btn"
+                  disabled={secretsDisabled}
+                  aria-expanded={secretPanelOpen ? "true" : "false"}
+                  aria-label="Секретные файлы задачи"
+                  onclick={() => {
+                    if (secretsDisabled) return;
+                    const targetNodeId = nodeId;
+                    const targetSessionId = activeSessionId;
+                    const nextOpen = !secretPanelOpen;
+                    secretPanelOpen = nextOpen;
+                    if (nextOpen) {
+                      void composer.secretFiles
+                        .refresh(targetNodeId, targetSessionId)
+                        .then((items) => {
+                          if (items !== null) {
+                            composer.pruneSecretFiles(
+                              targetNodeId,
+                              targetSessionId,
+                              items.map((item) => item.id),
+                            );
+                          }
+                        });
+                    }
+                  }}
+                  class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
+                  selectedSecretCount > 0
+                    ? 'bg-[#202020] text-white opacity-100'
+                    : 'text-[#8e8e88] opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+                >
+                  <Icon name="lock-keyhole" size={14} />
+                  {#if selectedSecretCount > 0}
+                    <span
+                      data-testid="composer-secrets-count"
+                      class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white"
+                    >
+                      {selectedSecretCount}
+                    </span>
+                  {/if}
+                </button>
+              </Tooltip>
+            {/if}
           {/if}
         </div>
 

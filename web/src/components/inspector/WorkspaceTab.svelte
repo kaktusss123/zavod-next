@@ -272,6 +272,16 @@
       mutating ||
       Boolean(workspaceState.mutationError),
   );
+  let hasWorkspaceSection = $derived(
+    Boolean(
+      (workspace && workspace.projects.length > 0) ||
+        session.projects.length > 0 ||
+        showAttachForm ||
+        Boolean(error) ||
+        session.sandboxRestartRequired ||
+        session.restarting,
+    ),
+  );
   let mutationDisabledReason = $derived<string | undefined>(
     writeDisabledReason ?? (mutating ? "Updating projects..." : undefined),
   );
@@ -298,7 +308,16 @@
     }
     try {
       const result = await session.inspectWorkspace();
-      if (isCurrent()) workspace = result;
+      if (isCurrent()) {
+        workspace = result;
+        if (result) {
+          const branches: Record<string, string> = {};
+          for (const item of result.projects) {
+            if (item.branch) branches[item.project.name] = item.branch;
+          }
+          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches);
+        }
+      }
     } catch (err) {
       if (isCurrent()) {
         loadError = err instanceof Error ? err.message : "Failed to inspect workspace";
@@ -533,11 +552,13 @@
                   onclick={() => jumpToToolCall(entry.toolCallId)}
                   class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
-                    : entry.status === 'in_progress'
-                      ? 'font-[550] text-[#ecebe6]'
-                      : entry.status === 'completed'
-                        ? 'text-[#aaa9a2]'
-                        : 'text-[#bdbeb8]'}"
+                    : isBlockedPlanStatus(entry.status)
+                      ? 'text-[#ff766e]'
+                      : entry.status === 'in_progress'
+                        ? 'font-[550] text-[#ecebe6]'
+                        : entry.status === 'completed'
+                          ? 'text-[#aaa9a2]'
+                          : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </button>
@@ -545,11 +566,13 @@
                 <span
                   class="min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
-                    : entry.status === 'in_progress'
-                      ? 'font-[550] text-[#ecebe6]'
-                      : entry.status === 'completed'
-                        ? 'text-[#aaa9a2]'
-                        : 'text-[#bdbeb8]'}"
+                    : isBlockedPlanStatus(entry.status)
+                      ? 'text-[#ff766e]'
+                      : entry.status === 'in_progress'
+                        ? 'font-[550] text-[#ecebe6]'
+                        : entry.status === 'completed'
+                          ? 'text-[#aaa9a2]'
+                          : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </span>
@@ -560,11 +583,12 @@
       </section>
     {/if}
 
-    <!-- 2. Workspace card -->
-    <section
-      data-testid="work-workspace-card"
-      class="zavod-rl-sec"
-    >
+    <!-- 2. Workspace card (omitted when no projects are attached and attach form is closed) -->
+    {#if hasWorkspaceSection}
+      <section
+        data-testid="work-workspace-card"
+        class="zavod-rl-sec"
+      >
       <div class="zavod-rl-sec-head">
         <span class="zavod-rl-sec-title">Workspace</span>
         <Tooltip
@@ -835,12 +859,9 @@
             </div>
           {/each}
         </div>
-      {:else}
-        <p class="zavod-sub-k">
-          No projects attached yet.
-        </p>
       {/if}
     </section>
+    {/if}
 
     <!-- 3. Running agents card (ONLY confirmed-active subagents; omitted when empty or stale) -->
     {#if runningAgentSummaries.length > 0}
@@ -903,6 +924,28 @@
         </div>
       </section>
     {/if}
+
+    {#if !hasWorkspaceSection}
+      <div class="pt-1">
+        <Tooltip
+          text="Привязать проект"
+          detail={mutationDisabledReason}
+          placement="top"
+        >
+          <button
+            type="button"
+            data-testid="workspace-attach-toggle"
+            aria-label="Attach project"
+            aria-expanded="false"
+            onclick={() => void toggleAttachForm()}
+            class="inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-[12px] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer"
+          >
+            <FolderPlus class="h-3.5 w-3.5" />
+            <span>Привязать проект</span>
+          </button>
+        </Tooltip>
+      </div>
+    {/if}
   </div>
 
   <!-- Pinned Work context & usage footer (single sleek row matching history.png) -->
@@ -954,8 +997,8 @@
   }
 
   .zavod-rl-sec {
-    background: #161715;
-    border: 1px solid rgba(240, 236, 224, 0.06);
+    background: #171716;
+    border: 0;
     border-radius: 10px;
     padding: 12px 11px;
     margin: 0 0 10px;

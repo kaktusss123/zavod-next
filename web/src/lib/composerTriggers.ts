@@ -10,7 +10,11 @@ export interface CursorTriggerMatch {
   readonly query: string;
 }
 
-export type ComposerPopupItemKind = "project-path" | "local-file" | "command";
+export type ComposerPopupItemKind =
+  | "project-path"
+  | "local-file"
+  | "secret-files"
+  | "command";
 
 export type ComposerCommandId = "model" | "access" | "projects" | "files";
 
@@ -39,6 +43,11 @@ export interface BuildMaterialItemsOptions {
   readonly canPickFile: boolean;
   readonly fileDisabledReason?: string;
   readonly openedByTrigger: boolean;
+  readonly includeSecretFiles?: boolean;
+  readonly canManageSecrets?: boolean;
+  readonly secretsDisabledReason?: string;
+  readonly selectedSecretCount?: number;
+  readonly includeEmptyProjectRow?: boolean;
 }
 
 export interface BuildCommandItemsOptions {
@@ -262,6 +271,24 @@ export function buildMaterialPopupItems(
     });
   }
 
+  if (
+    options.includeEmptyProjectRow &&
+    !options.openedByTrigger &&
+    options.projects.length === 0
+  ) {
+    items.push({
+      id: "action:project-file-empty",
+      kind: "project-path",
+      icon: "folder",
+      label: "Файл из проекта",
+      detail:
+        options.mode === "draft"
+          ? "Выберите проект ниже, чтобы вставлять пути."
+          : "Сначала привяжите проект к сессии.",
+      disabled: true,
+    });
+  }
+
   const includeFileAction =
     !options.openedByTrigger || matchesLocalFileQuery(options.query);
   if (includeFileAction) {
@@ -277,6 +304,22 @@ export function buildMaterialPopupItems(
       badge: options.mode === "draft" ? "черновик" : "на узел",
       disabled: !options.canPickFile,
       disabledReason: options.fileDisabledReason,
+    });
+  }
+
+  if (options.includeSecretFiles && options.mode === "session" && !options.openedByTrigger) {
+    const selectedCount = options.selectedSecretCount ?? 0;
+    items.push({
+      id: "action:secret-files",
+      kind: "secret-files",
+      icon: "lock-keyhole",
+      label: "Секретные файлы…",
+      detail:
+        selectedCount > 0
+          ? `Выбрано для отправки: ${selectedCount}`
+          : "Передать ключ или конфиг без показа в ленте.",
+      disabled: options.canManageSecrets === false,
+      disabledReason: options.secretsDisabledReason,
     });
   }
 

@@ -561,29 +561,35 @@
               </span>
               <span>1 action</span>
               <span class="exToolsM">· bash</span>
-              <Icon name="chevron-down" size={13} class="exChevM" />
+              <Icon
+                name={expandedPreview ? "chevron-down" : "chevron-right"}
+                size={13}
+                class="exChevM"
+              />
             </div>
 
-            <div class="exExpandedCardM">
-              <div class="exExpandedHeadM">
-                <div class="exDetailItemM">
-                  <span aria-hidden="true" class="exDotM"></span>
-                  <span class="exVerbM">BASH</span>
-                  <span class="exCmdTextM">npm · run test</span>
+            {#if expandedPreview}
+              <div class="exExpandedCardM">
+                <div class="exExpandedHeadM">
+                  <div class="exDetailItemM">
+                    <span aria-hidden="true" class="exDotM"></span>
+                    <span class="exVerbM">BASH</span>
+                    <span class="exCmdTextM">npm · run test</span>
+                  </div>
+                  <div class="exExpandedMetaM">
+                    <span class="exExitM">exit 0</span>
+                    <span class="exMoreM">more</span>
+                  </div>
                 </div>
-                <div class="exExpandedMetaM">
-                  <span class="exExitM">exit 0</span>
-                  <span class="exMoreM">more</span>
+
+                <div class="exShellLineM">
+                  <span class="exPromptM">$ </span>
+                  <span class="exCmdTextM">npm</span> run test -- composer-persistence --run
                 </div>
-              </div>
 
-              <div class="exShellLineM">
-                <span class="exPromptM">$ </span>
-                <span class="exCmdTextM">npm</span> run test -- composer-persistence --run
+                <div class="exOutputBoxM">12 runs per scenario</div>
               </div>
-
-              <div class="exOutputBoxM">12 runs per scenario</div>
-            </div>
+            {/if}
           </div>
         </div>
       </div>
@@ -1396,7 +1402,7 @@
     min-width: 0;
     min-height: 0;
     display: grid;
-    grid-template-columns: 288px minmax(0, 1fr);
+    grid-template-columns: 304px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     position: relative;
   }
@@ -1509,14 +1515,14 @@
   .itM {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 11px;
     width: 100%;
     min-height: 40px;
     margin-bottom: 2px;
     padding: 8px 12px;
     border-radius: 9px;
     color: #999;
-    font-size: 15px;
+    font-size: 14.5px;
   }
 
   .itM:hover {
@@ -1981,8 +1987,8 @@
   }
 
   .exCountStrongM {
-    font-weight: 500;
-    color: var(--chalk);
+    font-weight: 400;
+    color: #c4c4c4;
   }
 
   .exToolsM {
@@ -2248,7 +2254,7 @@
     }
 
     .shellM {
-      grid-template-columns: 240px minmax(0, 1fr);
+      grid-template-columns: 272px minmax(0, 1fr);
     }
 
     .itM {

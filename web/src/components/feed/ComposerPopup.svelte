@@ -154,7 +154,7 @@
                   </span>
                 {/if}
               </span>
-              {#if item.kind !== "local-file"}
+              {#if item.kind !== "local-file" && item.kind !== "secret-files" && !item.disabled}
                 <span
                   aria-hidden="true"
                   class="shrink-0 self-center text-[18px] leading-none text-[#aaaaaa]"

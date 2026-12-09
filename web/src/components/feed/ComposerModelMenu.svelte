@@ -268,7 +268,7 @@
             {/if}
 
             {#if isPhone}
-              <span class="flex min-w-0 flex-col items-end leading-tight">
+              <span class="flex min-w-0 flex-col items-start leading-tight">
                 <span class="max-w-full truncate text-[13px] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                   {modelLabel}
                 </span>
@@ -443,7 +443,7 @@
                     placeholder="Поиск моделей"
                     aria-label="Поиск моделей"
                     bind:value={modelSearch}
-                    class="mb-1 h-[31px] w-full shrink-0 rounded-[7px] border-0 bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-2 focus:outline-offset-[-2px] focus:outline-[#9ebce3]"
+                    class="mb-1 h-[31px] w-full shrink-0 rounded-[7px] border border-transparent bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:border-[#585957] focus:outline-none"
                   />
                   {#if filteredModels.length === 0}
                     <div

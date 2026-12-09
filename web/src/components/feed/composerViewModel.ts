@@ -258,15 +258,10 @@ export function buildSessionComposerView(
 
 export function resolvePopupFooterNote(
   isCommandPopup: boolean,
-  popupSource: ComposerPopupSource,
-  mode: "draft" | "session",
-  materialProjectsCount: number,
+  _popupSource: ComposerPopupSource,
+  _mode: "draft" | "session",
+  _materialProjectsCount: number,
 ): string | undefined {
   if (isCommandPopup) return UNAVAILABLE_SKILLS_NOTE;
-  if (popupSource === "button" && materialProjectsCount === 0) {
-    return mode === "draft"
-      ? "Проекты не выбраны. Выберите их ниже, чтобы вставлять пути."
-      : "К сессии не прикреплены проекты.";
-  }
   return undefined;
 }

@@ -46,7 +46,7 @@
   );
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
-    normal: "border border-[#40594e] bg-[#293f37]",
+    normal: "border border-[#3a5449]/35 bg-[#293f37]",
     pending_steer: "border border-dashed border-[#5c786c] bg-[#293f37]/75",
     warning: "border border-status-warning/50 bg-[#293f37]",
     uncertain: "border border-status-uncertain/50 bg-[#293f37]",

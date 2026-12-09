@@ -317,7 +317,7 @@
             <ChevronRight class="h-3 w-3" />
           {/if}
           <Code2 class="h-3 w-3" />
-          <span>Technical details</span>
+          <span>Технические детали</span>
         </button>
 
         {#if showTechnical}

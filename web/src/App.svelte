@@ -5,6 +5,7 @@
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
+  import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
@@ -71,7 +72,7 @@
   import { ShellFocusController } from "./lib/shellFocus.js";
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
-  import { projectStreamTurns } from "./lib/xray.js";
+  import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
     buildProjectRootIdentity,
@@ -792,6 +793,15 @@
             : {}),
         })
       : [],
+  );
+  const rootPlan = $derived(
+    app.session.rootStream
+      ? projectStreamPlan(app.session.events, app.session.rootStream.id, {
+          ...(app.session.activeSessionId
+            ? { sessionId: app.session.activeSessionId }
+            : {}),
+        })
+      : null,
   );
   const lastKnownTurnLaunchSettings = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
@@ -1595,6 +1605,7 @@
                 sessionStatus={app.session.session.status}
                 dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
                 queueFeed={feedQueue}
+                hidePlanStrip={hasDialogSurface}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
                 searchQuery={localSearchOpen ? localSearchQuery : ""}
@@ -1688,6 +1699,9 @@
             Внутри запроса есть прокрутка
           </div>
         </div>
+      {/if}
+      {#if rootPlan && rootPlan.entries.length > 0}
+        <FeedPlanStrip plan={rootPlan} />
       {/if}
     {/if}
 
@@ -1944,6 +1958,20 @@
   onReturnToSearch={() => {
     navigation.returnToSearch();
   }}
+  onOpenChanges={app.inspector.viewer.root?.rootKind === "project"
+    ? () => {
+        const projectName = app.inspector.viewer.root?.projectName ?? null;
+        if (projectName && app.session.activeNodeId && app.session.activeSessionId) {
+          app.inspector.changes.setProjectFilter(
+            app.session.activeNodeId,
+            app.session.activeSessionId,
+            projectName,
+          );
+        }
+        app.inspector.closeFile();
+        openInspectorTab("changes");
+      }
+    : undefined}
   onScrollTopChange={(top) => app.inspector.setViewerScrollTop(top)}
   onClose={() => app.inspector.closeFile()}
   onAfterClose={() => shellFocus.handleFileViewerAfterClose()}

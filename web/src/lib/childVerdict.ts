@@ -123,7 +123,10 @@ export function extractVerdictFromText(rawText?: string | null): ExtractedVerdic
   if (!match) return null;
   const verdict = match[1] as ChildVerdict;
   const rawDetail = (match[2] ?? "").replace(/^[\s—–\-:·]+/, "").trim();
-  const remainder = rawText.slice(match[0].length).trim();
+  const remainder = rawText
+    .slice(match[0].length)
+    .replace(/^[\s—–\-:·]+/, "")
+    .trim();
   return {
     verdict,
     detail: rawDetail,

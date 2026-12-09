@@ -31,6 +31,7 @@
     type ReadingStreamAddress,
   } from "../../stores/readingState.svelte.js";
   import VirtualList from "../ui/VirtualList.svelte";
+  import FeedPlanStrip from "./FeedPlanStrip.svelte";
   import FeedQueueSection, {
     type FeedQueueRowEntry,
     type FeedQueueView,
@@ -67,6 +68,7 @@
     dialogAnswerMode?: DialogAckMode;
     queueFeed?: FeedQueueView | null;
     nested?: boolean;
+    hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
     defaultActionGroupExpanded?: boolean;
     searchQuery?: string;
@@ -97,6 +99,7 @@
     dialogAnswerMode,
     queueFeed = null,
     nested = false,
+    hidePlanStrip = false,
     reserveScrollbarGutter = false,
     defaultActionGroupExpanded = false,
     searchQuery = "",
@@ -530,52 +533,8 @@
       </VirtualList>
     </div>
 
-    {#if rootPlan && rootPlan.entries.length > 0}
-      {@const currentEntry =
-        rootPlan.inProgressEntry ??
-        rootPlan.entries.find((e) => e.status === "pending") ??
-        rootPlan.entries[rootPlan.entries.length - 1]}
-      <div class="zavod-column-track shrink-0 pt-1.5 pb-1">
-        <div
-          data-testid="feed-plan-strip"
-          data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
-          class="zavod-column-shell flex flex-col gap-0.5 text-[13px] leading-[19px]"
-        >
-          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            {#if rootPlan.explanation}
-              <span class="min-w-0 truncate font-semibold text-[#ecebe6]">
-                {rootPlan.explanation}
-              </span>
-            {/if}
-            <span
-              data-testid="feed-plan-counter"
-              class="shrink-0 tabular-nums text-[12px] text-[#8e8e88]"
-            >
-              {rootPlan.closedCount}/{rootPlan.totalCount}
-            </span>
-            {#if rootPlan.isFromPreviousTurn}
-              <span
-                data-testid="feed-plan-stale-turn"
-                class="shrink-0 text-[12px] text-[#d7a461]"
-              >
-                прошлый ход
-              </span>
-            {/if}
-          </div>
-
-          <div class="flex min-w-0 items-baseline gap-2">
-            <span class="shrink-0 font-semibold text-[#4fd69c]">Сейчас</span>
-            <span
-              data-testid="feed-plan-current"
-              class="min-w-0 truncate text-[#d6d5d0] {currentEntry.status === 'cancelled'
-                ? 'line-through text-text-muted'
-                : ''}"
-            >
-              {currentEntry.text}
-            </span>
-          </div>
-        </div>
-      </div>
+    {#if !hidePlanStrip && rootPlan && rootPlan.entries.length > 0}
+      <FeedPlanStrip plan={rootPlan} />
     {/if}
   </div>
 {/if}

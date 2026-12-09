@@ -515,7 +515,7 @@
 
   .zavod-session-card[data-active="true"],
   .zavod-session-card:has([data-session-select-btn="true"][aria-current="true"]) {
-    box-shadow: inset 0 0 0 1px rgba(240, 236, 224, 0.32);
+    box-shadow: inset 0 0 0 1px rgba(240, 236, 224, 0.36);
   }
 
   .zavod-session-select-btn {
@@ -654,9 +654,9 @@
 
   .zavod-card-pip {
     display: block;
-    width: 2.5px;
-    height: 10px;
-    border-radius: 1px;
+    width: 3px;
+    height: 11px;
+    border-radius: 1.5px;
     background: #4fd69c;
   }
 
