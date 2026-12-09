@@ -261,20 +261,14 @@ export function resolveUserMessageDeliveryView(
 
   if (delivery.inputMode === "steer") {
     if (delivery.firstRegisteredSeq !== undefined) {
-      return makeView({
-        showNotice: true,
-        headline: "Уточнение зарегистрировано в ходе",
-      });
+      return CLEAN_VIEW;
     }
     if (!turnEnded) {
       return makeView({
-        showNotice: true,
+        showNotice: false,
         isPendingSteer: true,
         bubbleVariant: "pending_steer",
-        headline:
-          delivery.outcome === "dispatching"
-            ? "Уточнение отправляется..."
-            : "Уточнение ждёт места в ходе",
+        headline: "Ожидает подтверждения",
       });
     }
     if (delivery.outcome === "dispatching") {
@@ -286,10 +280,13 @@ export function resolveUserMessageDeliveryView(
         details: [NO_AUTO_RETRY_NOTE],
       });
     }
+    if (turnStatus === "completed") {
+      return CLEAN_VIEW;
+    }
     return makeView({
       showNotice: true,
-      boxed: true,
-      tone: "warning",
+      boxed: false,
+      tone: "neutral",
       headline: "Уточнение передано, но место в ходе неизвестно",
     });
   }
@@ -318,8 +315,8 @@ export function resolveUserMessageDeliveryView(
   }
 
   return makeView({
-    showNotice: true,
-    tone: "running",
-    headline: "Отправляется...",
+    showNotice: false,
+    bubbleVariant: "pending_steer",
+    headline: "Ожидает подтверждения",
   });
 }

@@ -1,13 +1,21 @@
+import type { NodeInfo } from "../gen/client.js";
 import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
 
 export type BusySubmitPreference = "steer" | "queue";
 export type ActionGroupDefaultPreference = "collapsed" | "expanded";
+export type ReadingFontPreference = "system" | "sans" | "mono";
 
 export const BUSY_SUBMIT_PREFERENCE_STORAGE_KEY = "zavod.busySubmitPreference.v1";
 export const DEFAULT_BUSY_SUBMIT_PREFERENCE: BusySubmitPreference = "steer";
 
 export const ACTION_GROUP_DEFAULT_STORAGE_KEY = "zavod.actionGroupDefault.v1";
 export const DEFAULT_ACTION_GROUP_PREFERENCE: ActionGroupDefaultPreference = "collapsed";
+
+export const READING_FONT_STORAGE_KEY = "zavod:reading-font";
+export const DEFAULT_READING_FONT_PREFERENCE: ReadingFontPreference = "system";
+
+export const DEFAULT_ACCESS_MODES_STORAGE_KEY = "zavod:default-access-modes";
+export const NODE_ALIASES_STORAGE_KEY = "zavod:node-aliases:v1";
 
 export type PreferencesStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -61,6 +69,79 @@ export function parseActionGroupDefault(
   return DEFAULT_ACTION_GROUP_PREFERENCE;
 }
 
+export function parseReadingFont(
+  raw: string | null | undefined,
+): ReadingFontPreference {
+  if (raw === "system" || raw === "sans" || raw === "mono") {
+    return raw;
+  }
+  return DEFAULT_READING_FONT_PREFERENCE;
+}
+
+export function parseStringRecord(
+  raw: string | null | undefined,
+): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim().length > 0) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function applyReadingFontToDocument(font: ReadingFontPreference): void {
+  if (typeof document === "undefined") return;
+  const value =
+    font === "mono"
+      ? "var(--font-mono)"
+      : font === "sans"
+        ? '"Inter", system-ui, -apple-system, sans-serif'
+        : "var(--font-sans)";
+  document.documentElement.style.setProperty("--zavod-reading-font", value);
+}
+
+export function applyNodeAliasesToList(
+  nodes: readonly NodeInfo[],
+  aliases: Readonly<Record<string, string>>,
+): readonly NodeInfo[] {
+  let changed = false;
+  const mapped = nodes.map((node) => {
+    const alias = aliases[node.nodeId]?.trim();
+    if (!alias || alias === node.name) return node;
+    changed = true;
+    return { ...node, name: alias };
+  });
+  return changed ? mapped : nodes;
+}
+
+export function applyNodeAliasesToMap(
+  nodesById: Readonly<Record<string, NodeInfo>>,
+  aliases: Readonly<Record<string, string>>,
+): Readonly<Record<string, NodeInfo>> {
+  let changed = false;
+  const out: Record<string, NodeInfo> = {};
+  for (const [id, node] of Object.entries(nodesById)) {
+    const alias = aliases[id]?.trim();
+    if (alias && alias !== node.name) {
+      out[id] = { ...node, name: alias };
+      changed = true;
+    } else {
+      out[id] = node;
+    }
+  }
+  return changed ? out : nodesById;
+}
+
 function safeReadKey(storage: PreferencesStorage | null, key: string): {
   readonly ok: boolean;
   readonly raw: string | null;
@@ -94,6 +175,9 @@ export class PreferencesStore {
   actionGroupDefault = $state<ActionGroupDefaultPreference>(
     DEFAULT_ACTION_GROUP_PREFERENCE,
   );
+  readingFont = $state<ReadingFontPreference>(DEFAULT_READING_FONT_PREFERENCE);
+  harnessDefaultModes = $state<Record<string, string>>({});
+  nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
   private readonly storage: PreferencesStorage | null;
@@ -108,6 +192,13 @@ export class PreferencesStore {
       this.busySubmitMode = parseBusySubmitPreference(event.newValue);
     } else if (event.key === ACTION_GROUP_DEFAULT_STORAGE_KEY) {
       this.actionGroupDefault = parseActionGroupDefault(event.newValue);
+    } else if (event.key === READING_FONT_STORAGE_KEY) {
+      this.readingFont = parseReadingFont(event.newValue);
+      applyReadingFontToDocument(this.readingFont);
+    } else if (event.key === DEFAULT_ACCESS_MODES_STORAGE_KEY) {
+      this.harnessDefaultModes = parseStringRecord(event.newValue);
+    } else if (event.key === NODE_ALIASES_STORAGE_KEY) {
+      this.nodeAliases = parseStringRecord(event.newValue);
     }
   };
 
@@ -133,6 +224,22 @@ export class PreferencesStore {
     this.actionGroupDefault = groupRead.ok
       ? parseActionGroupDefault(groupRead.raw)
       : this.actionGroupDefault;
+
+    const fontRead = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
+    this.readingFont = fontRead.ok
+      ? parseReadingFont(fontRead.raw)
+      : this.readingFont;
+    applyReadingFontToDocument(this.readingFont);
+
+    const modesRead = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
+    if (modesRead.ok) {
+      this.harnessDefaultModes = parseStringRecord(modesRead.raw);
+    }
+
+    const aliasesRead = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
+    if (aliasesRead.ok) {
+      this.nodeAliases = parseStringRecord(aliasesRead.raw);
+    }
   }
 
   setBusySubmitMode(next: BusySubmitPreference): void {
@@ -145,6 +252,41 @@ export class PreferencesStore {
     const validated = parseActionGroupDefault(next);
     this.actionGroupDefault = validated;
     this.persistValue(ACTION_GROUP_DEFAULT_STORAGE_KEY, validated);
+  }
+
+  setReadingFont(next: ReadingFontPreference): void {
+    const validated = parseReadingFont(next);
+    this.readingFont = validated;
+    applyReadingFontToDocument(validated);
+    this.persistValue(READING_FONT_STORAGE_KEY, validated);
+  }
+
+  setHarnessDefaultMode(harness: string, mode: string): void {
+    const trimmed = mode.trim();
+    const next = { ...this.harnessDefaultModes };
+    if (trimmed) {
+      next[harness] = trimmed;
+    } else {
+      delete next[harness];
+    }
+    this.harnessDefaultModes = next;
+    this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, JSON.stringify(next));
+  }
+
+  getNodeDisplayName(node: Pick<NodeInfo, "nodeId" | "name">): string {
+    return this.nodeAliases[node.nodeId]?.trim() || node.name;
+  }
+
+  setNodeAlias(nodeId: string, alias: string, defaultName: string): void {
+    const trimmed = alias.trim();
+    const next = { ...this.nodeAliases };
+    if (trimmed && trimmed !== defaultName) {
+      next[nodeId] = trimmed;
+    } else {
+      delete next[nodeId];
+    }
+    this.nodeAliases = next;
+    this.persistValue(NODE_ALIASES_STORAGE_KEY, JSON.stringify(next));
   }
 
   getModifiedFieldsForSection(

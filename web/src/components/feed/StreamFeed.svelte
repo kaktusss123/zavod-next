@@ -38,6 +38,8 @@
   } from "./FeedQueueSection.svelte";
   import TurnCard from "./TurnCard.svelte";
   import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
+  import UserMessageBubble from "./UserMessageBubble.svelte";
+  import type { PendingSubmission } from "../../lib/sessionSubmission.js";
 
   type FeedRow =
     | {
@@ -46,6 +48,11 @@
         readonly turn: XRayTurn;
         readonly turnIndex: number;
         readonly settingsTransition?: TurnSettingsTransition;
+      }
+    | {
+        readonly kind: "optimistic_pending";
+        readonly id: string;
+        readonly submission: PendingSubmission;
       }
     | FeedQueueRowEntry;
 
@@ -67,6 +74,7 @@
     sessionStatus?: Session["status"];
     dialogAnswerMode?: DialogAckMode;
     queueFeed?: FeedQueueView | null;
+    optimisticPending?: PendingSubmission | null;
     nested?: boolean;
     hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
@@ -98,6 +106,7 @@
     sessionStatus,
     dialogAnswerMode,
     queueFeed = null,
+    optimisticPending = null,
     nested = false,
     hidePlanStrip = false,
     reserveScrollbarGutter = false,
@@ -190,11 +199,34 @@
       turnIndex,
       settingsTransition: transitions[turnIndex],
     }));
+    if (
+      !nested &&
+      optimisticPending &&
+      optimisticPending.mode !== "queue" &&
+      !turns.some((t) =>
+        t.segments.some(
+          (s) =>
+            s.kind === "user_message" &&
+            s.message.commandId === optimisticPending.commandId,
+        ),
+      )
+    ) {
+      rows.push({
+        kind: "optimistic_pending",
+        id: `optimistic:${optimisticPending.commandId}`,
+        submission: optimisticPending,
+      });
+    }
     if (!nested && queueFeed) {
       rows.push(...queueFeed.rows);
     }
     return rows;
   });
+
+  function resolveAttachmentUrl(att: AttachmentRef): string | null {
+    if (!nodeId || !sessionId || !att.id || isOffline) return null;
+    return `/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(att.id)}/content`;
+  }
 
   function isTurnActive(turn: XRayTurn, index: number): boolean {
     return isTurnActiveInFeed(turn, index === turns.length - 1, sessionStatus);
@@ -203,6 +235,7 @@
   function estimateRowSize(index: number): number {
     const row = feedRows[index];
     if (!row || row.kind === "turn") return 140;
+    if (row.kind === "optimistic_pending") return 72;
     if (row.kind === "queue_header") return 34;
     if (row.kind === "queue_resume") return 56;
     if (row.kind === "queue_notices") return 120;
@@ -500,7 +533,7 @@
         class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
-        contentClass="zavod-column-shell"
+        contentClass="zavod-column-shell pr-[1px]"
       >
         {#snippet row(entry)}
           {#if entry.kind === "turn"}
@@ -523,6 +556,27 @@
                 {defaultActionGroupExpanded}
                 {onInspectSubagent}
                 {onOpenFileLink}
+                {resolveAttachmentUrl}
+                {onPreviewAttachment}
+              />
+            </div>
+          {:else if entry.kind === "optimistic_pending"}
+            <div class="pt-[12px] pb-[12px]">
+              <UserMessageBubble
+                segmentId={entry.id}
+                message={{
+                  id: entry.submission.commandId,
+                  seq: 0,
+                  role: "user",
+                  createdAt: "",
+                  commandId: entry.submission.commandId,
+                  text: entry.submission.text,
+                  attachments: [...entry.submission.attachments],
+                  deliveryState: "dispatching",
+                  inputMode: entry.submission.mode,
+                  streaming: false,
+                }}
+                {resolveAttachmentUrl}
                 {onPreviewAttachment}
               />
             </div>

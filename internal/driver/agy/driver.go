@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -64,7 +65,19 @@ func newSessionParams(cwd, sessionID string) sessionOpenParams {
 	return sessionOpenParams{SessionID: sessionID, Cwd: cwd, MCPServers: []any{}}
 }
 
-func (d *Driver) startTransport(ctx context.Context, cwd string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
+func effectiveAgyCwd(spec domain.LaunchSpec) string {
+	if len(spec.Projects) == 1 {
+		if path := strings.TrimSpace(spec.Projects[0].CanonicalPath); path != "" && filepath.IsAbs(path) {
+			clean := filepath.Clean(path)
+			if info, err := os.Stat(clean); err == nil && info.IsDir() {
+				return clean
+			}
+		}
+	}
+	return spec.WorkspaceDir
+}
+
+func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
 	args := []string{"acp"}
 	seen := map[string]bool{filepath.Clean(cwd): true}
 	if abs, err := filepath.Abs(cwd); err == nil {
@@ -73,15 +86,32 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, projects []doma
 			seen[canonical] = true
 		}
 	}
+	addDir := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		dir := filepath.Clean(trimmed)
+		keys := []string{dir}
+		if abs, err := filepath.Abs(dir); err == nil {
+			keys = append(keys, abs)
+			if canonical, err := filepath.EvalSymlinks(abs); err == nil {
+				keys = append(keys, canonical)
+			}
+		}
+		for _, k := range keys {
+			if seen[k] {
+				return
+			}
+		}
+		args = append(args, "--add-dir", dir)
+		for _, k := range keys {
+			seen[k] = true
+		}
+	}
+	addDir(workspaceDir)
 	for _, project := range projects {
-		if project.CanonicalPath == "" {
-			continue
-		}
-		dir := filepath.Clean(project.CanonicalPath)
-		if !seen[dir] {
-			args = append(args, "--add-dir", dir)
-			seen[dir] = true
-		}
+		addDir(project.CanonicalPath)
 	}
 	cfg := transport.Config{
 		Binary:            d.cfg.BinaryPath,
@@ -113,7 +143,8 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		return nil, err
 	}
 	s := newSession(d.cfg, spec, sink, d.cfg.journalDirectory())
-	tr, err := d.startTransport(ctx, spec.WorkspaceDir, spec.Projects, s, onSpawned)
+	runCwd := effectiveAgyCwd(spec)
+	tr, err := d.startTransport(ctx, runCwd, spec.WorkspaceDir, spec.Projects, s, onSpawned)
 	if tr != nil {
 		s.tr.Store(tr)
 	}
@@ -187,7 +218,7 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	if nativeID != "" {
 		method = "session/load"
 	}
-	if err := call(ctx, tr, method, newSessionParams(s.spec.WorkspaceDir, nativeID), &metadata); err != nil {
+	if err := call(ctx, tr, method, newSessionParams(effectiveAgyCwd(s.spec), nativeID), &metadata); err != nil {
 		var rpcErr *transport.RPCError
 		if nativeID != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32002 &&
 			strings.HasPrefix(rpcErr.Message, "Session not found:") {

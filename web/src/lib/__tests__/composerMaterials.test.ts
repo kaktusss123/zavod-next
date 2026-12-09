@@ -228,7 +228,7 @@ describe("composerTriggers", () => {
     expect(formatBacktickPath("/work/a`b")).toBe("``/work/a`b``");
   });
 
-  it("explains draft vs session upload behavior and hides @ popup when nothing matches", () => {
+  it("builds 4-item + menu in draft and session modes and hides @ popup when nothing matches", () => {
     const draftItems = buildMaterialPopupItems({
       mode: "draft",
       projects: [{ path: "/work/app" }],
@@ -236,8 +236,13 @@ describe("composerTriggers", () => {
       canPickFile: true,
       openedByTrigger: false,
     });
-    expect(draftItems.map((i) => i.kind)).toEqual(["project-path", "local-file"]);
-    expect(draftItems[1].detail).toContain("Локальный выбор до создания сессии");
+    expect(draftItems.map((i) => i.kind)).toEqual([
+      "project-submenu",
+      "local-file",
+      "jira-link",
+      "mr-link",
+    ]);
+    expect(draftItems[1].detail).toContain("Прикрепить к сообщению");
 
     const sessionItems = buildMaterialPopupItems({
       mode: "session",
@@ -246,7 +251,13 @@ describe("composerTriggers", () => {
       canPickFile: true,
       openedByTrigger: false,
     });
-    expect(sessionItems[1].detail).toContain("Сразу загружается в папку сессии");
+    expect(sessionItems.map((i) => i.kind)).toEqual([
+      "project-submenu",
+      "local-file",
+      "jira-link",
+      "mr-link",
+    ]);
+    expect(sessionItems[1].detail).toContain("Прикрепить к сообщению");
 
     const emptyTrigger = buildMaterialPopupItems({
       mode: "draft",

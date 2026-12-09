@@ -9,6 +9,7 @@
     listId: string;
     title: string;
     items: readonly ComposerPopupItem[];
+    projectPaths?: readonly { readonly path: string; readonly name?: string }[];
     activeIndex: number;
     anchorEl: HTMLElement | null;
     emptyText?: string;
@@ -17,6 +18,7 @@
     ignoreOutsideEl?: HTMLElement | null;
     textareaEl?: HTMLElement | null;
     onSelect: (item: ComposerPopupItem) => void;
+    onInsertReference?: (value: string) => void;
     onHoverIndex: (index: number) => void;
     onClose: () => void;
   }
@@ -26,6 +28,7 @@
     listId,
     title,
     items,
+    projectPaths = [],
     activeIndex,
     anchorEl,
     emptyText = "Ничего не найдено",
@@ -34,9 +37,37 @@
     ignoreOutsideEl = null,
     textareaEl = null,
     onSelect,
+    onInsertReference,
     onHoverIndex,
     onClose,
   }: Props = $props();
+
+  let subview = $state<null | "projects" | "jira" | "mr">(null);
+  let refDraft = $state("");
+  let refInputEl = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    if (!open) {
+      subview = null;
+      refDraft = "";
+    }
+  });
+
+  export function openSubview(next: "projects" | "jira" | "mr"): void {
+    subview = next;
+    refDraft = "";
+    if (next === "jira" || next === "mr") {
+      void tick().then(() => refInputEl?.focus());
+    }
+  }
+
+  function submitReference(): void {
+    const trimmed = refDraft.trim();
+    if (!trimmed) return;
+    onInsertReference?.(trimmed);
+    subview = null;
+    refDraft = "";
+  }
 
   $effect(() => {
     if (!open || activeIndex < 0 || activeIndex >= items.length) return;
@@ -72,7 +103,7 @@
       customAnchor={anchorEl}
       side="top"
       align="start"
-      sideOffset={8}
+      sideOffset={4}
       collisionPadding={8}
       avoidCollisions={true}
       sticky="always"
@@ -88,9 +119,155 @@
       onInteractOutside={handleInteractOutside}
       data-testid="composer-suggestion-popup"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(300px,calc(100vw-16px))] max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex {subview !== null
+        ? 'w-[min(480px,calc(100vw-16px))]'
+        : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
-      {#if items.length === 0}
+      {#if subview === "projects"}
+        <div class="flex flex-col gap-0.5">
+          <button
+            type="button"
+            onclick={() => (subview = null)}
+            class="flex w-full items-center gap-2 rounded-[8px] px-[10px] py-[7px] text-left text-[13px] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+          >
+            <Icon name="arrow-left" size={14} class="shrink-0" />
+            <span>Файл из проекта</span>
+          </button>
+          <div class="my-0.5 border-t border-[#303030]"></div>
+          {#if projectPaths.length === 0}
+            <div class="px-2.5 py-2 text-[13px] text-[#aaaaaa]">
+              Сначала выберите проект
+            </div>
+          {:else}
+            {#each projectPaths as proj (proj.path)}
+              {@const base = proj.name?.trim() || proj.path.split("/").filter(Boolean).pop() || proj.path}
+              <button
+                type="button"
+                onclick={() => {
+                  onSelect({
+                    id: `project:${proj.path}`,
+                    kind: "project-path",
+                    icon: "folder",
+                    label: base,
+                    detail: proj.path,
+                    value: proj.path,
+                  });
+                  subview = null;
+                }}
+                class="flex w-full items-start gap-2.5 rounded-[8px] px-[10px] py-[7px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+              >
+                <Icon name="folder" size={16} class="mt-[2px] shrink-0 text-[#cccccc]" />
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[13.5px] text-[#ededed]">{base}</span>
+                  <span class="block truncate text-[11.5px] text-[#aaaaaa]">{proj.path}</span>
+                </span>
+              </button>
+            {/each}
+          {/if}
+        </div>
+      {:else if subview === "jira"}
+        {@const jiraKey = refDraft.trim() || "PROJ-123"}
+        <div class="flex flex-col gap-1.5 p-1">
+          <div class="flex items-center justify-between gap-2 border-b border-[#303030] pb-1.5">
+            <button
+              type="button"
+              onclick={() => (subview = null)}
+              class="inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+            >
+              <Icon name="chevron-left" size={14} class="shrink-0" />
+              <span>Задачи</span>
+            </button>
+            <input
+              bind:this={refInputEl}
+              type="text"
+              bind:value={refDraft}
+              placeholder="Ключ или ссылка (например, PROJ-123)"
+              onkeydown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  subview = null;
+                } else if (e.key === "Enter" && refDraft.trim()) {
+                  e.preventDefault();
+                  submitReference();
+                }
+              }}
+              class="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[12.5px] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#9ebce3] focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onclick={() => {
+              onSelect({
+                id: `jira:${jiraKey}`,
+                kind: "jira-link",
+                icon: "circle-dot",
+                label: jiraKey,
+                detail: "Только ссылка",
+                value: jiraKey,
+              });
+              subview = null;
+            }}
+            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[13.5px] text-[#ededed]">{jiraKey}</span>
+              <span class="block truncate text-[12px] text-[#aaaaaa]">Вставить ключ или ссылку на задачу</span>
+            </span>
+            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">Только ссылка</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              onSelect({
+                id: `jira-desc:${jiraKey}`,
+                kind: "jira-link",
+                icon: "circle-dot",
+                label: `${jiraKey} с описанием`,
+                detail: "Добавить снимок",
+                value: `${jiraKey} (добавь контекст и описание задачи)`,
+              });
+              subview = null;
+            }}
+            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[13.5px] text-[#ededed]">{jiraKey} с описанием</span>
+              <span class="block truncate text-[12px] text-[#aaaaaa]">Сохранить текст задачи с сообщением</span>
+            </span>
+            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">Добавить снимок</span>
+          </button>
+        </div>
+      {:else if subview === "mr"}
+        <div class="flex flex-col gap-1.5 p-1">
+          <div class="flex items-center justify-between gap-2 border-b border-[#303030] pb-1.5">
+            <button
+              type="button"
+              onclick={() => (subview = null)}
+              class="inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+            >
+              <Icon name="chevron-left" size={14} class="shrink-0" />
+              <span>MR и PR</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onclick={() => {
+              subview = null;
+              onClose();
+            }}
+            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block text-[13.5px] text-[#ededed]">Вставьте адрес в сообщение</span>
+              <span class="block text-[12px] leading-[17px] text-[#aaaaaa]">
+                Содержимое запроса не загружается. Отдельный синтаксис пока не выбран.
+              </span>
+            </span>
+            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">К тексту</span>
+          </button>
+        </div>
+      {:else if items.length === 0}
         <div class="px-2.5 py-2 text-[13px] text-[#aaaaaa]">
           {emptyText}
         </div>
@@ -126,7 +303,20 @@
                 e.preventDefault();
               }}
               onclick={() => {
-                if (!item.disabled) onSelect(item);
+                if (item.disabled) return;
+                if (item.kind === "project-submenu") {
+                  openSubview("projects");
+                  return;
+                }
+                if (item.kind === "jira-link") {
+                  openSubview("jira");
+                  return;
+                }
+                if (item.kind === "mr-link") {
+                  openSubview("mr");
+                  return;
+                }
+                onSelect(item);
               }}
               class="flex w-full items-start gap-2.5 rounded-[8px] px-[10px] py-[8px] text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
                 ? 'min-h-[44px]'

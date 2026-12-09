@@ -143,7 +143,10 @@ describe("firstSendTarget helpers", () => {
     };
     expect(getPermissionModeMeta("default", agyCap.permissionModeKinds).description).not.toContain("каждого");
     const autoMeta = getPermissionModeMeta("auto", agyCap.permissionModeKinds);
-    expect(autoMeta).toMatchObject({ label: "Авто", elevated: true });
+    expect(autoMeta).toMatchObject({ label: "Авто", elevated: true, warmAccent: false });
+    expect(
+      getPermissionModeMeta("full-access", { "full-access": "unrestricted" }),
+    ).toMatchObject({ label: "Полный доступ", elevated: true, warmAccent: true });
     expect(autoMeta.description.toLowerCase()).not.toContain("полный доступ");
     expect(getPermissionModeMeta("plan", agyCap.permissionModeKinds)).toMatchObject({
       label: "План",
@@ -158,7 +161,7 @@ describe("firstSendTarget helpers", () => {
       expect(getPermissionModeKind(agyCap.permissionModeKinds, unknown)).toBeNull();
       const meta = getPermissionModeMeta(unknown, agyCap.permissionModeKinds);
       expect(meta).toMatchObject({ label: unknown, elevated: false });
-      expect(meta.description).toContain("не переданы");
+      expect(meta.description).toBe("Режим среды");
     }
 
     // Confirmed ordinary mode is preferred regardless of catalog ordering

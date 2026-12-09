@@ -13,6 +13,7 @@ import { QueueStore } from "./queue.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
+import { SnoozeStore } from "./snooze.svelte.js";
 import { WSStore, type WSStoreOptions } from "./ws.svelte.js";
 
 export interface AppStores {
@@ -27,6 +28,7 @@ export interface AppStores {
   firstSend: FirstSendStore;
   inspector: InspectorStore;
   archive: ArchiveStore;
+  snooze: SnoozeStore;
   readingState: ReadingStateStore;
   preferences: PreferencesStore;
   start(): void;
@@ -90,6 +92,7 @@ export function createAppStores(options?: {
     api,
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
+    getPreferredPermissionModes: () => preferences.harnessDefaultModes,
   });
   function clearRemovedSessions(
     nodeId: string,
@@ -111,6 +114,7 @@ export function createAppStores(options?: {
     }
   }
   const archive = new ArchiveStore(api, shell, ws);
+  const snooze = new SnoozeStore();
 
   const offFrame = ws.onFrame((frame) => {
     shell.handleFrame(frame);
@@ -139,6 +143,7 @@ export function createAppStores(options?: {
     firstSend,
     inspector,
     archive,
+    snooze,
     readingState,
     preferences,
     start() {
@@ -152,7 +157,9 @@ export function createAppStores(options?: {
       offConnect();
       inspector.destroy();
       archive.destroy();
+      snooze.destroy();
       firstSend.destroy();
+      preferences.destroy();
       ws.disconnect();
     },
   };

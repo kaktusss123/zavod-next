@@ -2,7 +2,6 @@
   import {
     AlertTriangle,
     Check,
-    ChevronRight,
     Circle,
     CircleDot,
     FolderPlus,
@@ -17,11 +16,6 @@
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
-  import {
-    formatCostUsd,
-    projectSessionUsage,
-    type ContextBand,
-  } from "../../lib/usageMetrics.js";
   import { projectStreamPlan } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -38,7 +32,6 @@
     active?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
-    onOpenUsage?: () => void;
   }
 
   let {
@@ -48,7 +41,6 @@
     active = true,
     onInspectSubagent,
     onOpenChanges,
-    onOpenUsage,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
@@ -83,27 +75,6 @@
       }),
     );
   });
-
-  const usageSummary = $derived(
-    projectSessionUsage(
-      session.events,
-      session.streams,
-      session.rootStream?.id ?? null,
-      {
-        ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-        isStale,
-      },
-    ),
-  );
-
-  const footerCostLabel = $derived(
-    usageSummary.root
-      ? formatCostUsd(usageSummary.root.costUsd, {
-          estimated: usageSummary.root.costEstimated,
-          partial: usageSummary.root.costPartial,
-        })
-      : null,
-  );
 
   interface ProjectDiffStats {
     readonly uniquePaths: number;
@@ -174,17 +145,6 @@
     if (mod10 === 1) return `${count} файл`;
     if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
     return `${count} файлов`;
-  }
-
-  function workContextBarColor(band: ContextBand): string {
-    switch (band) {
-      case "normal":
-        return "bg-[#b4b2aa]";
-      case "warning":
-        return "bg-[#ffc658]";
-      case "danger":
-        return "bg-[#ff766e]";
-    }
   }
 
   function isBlockedPlanStatus(status: string): boolean {
@@ -510,7 +470,7 @@
               class="zavod-rl-seg {entry.status === 'in_progress'
                 ? 'bg-[#4fd69c]'
                 : isBlockedPlanStatus(entry.status)
-                  ? 'bg-[#ff766e]'
+                  ? 'bg-[#e69a90]'
                   : entry.status === 'completed'
                     ? 'bg-[#bdbeb8]'
                     : entry.status === 'cancelled'
@@ -539,7 +499,7 @@
                 {:else if entry.status === "in_progress"}
                   <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
                 {:else if isBlockedPlanStatus(entry.status)}
-                  <AlertTriangle class="h-3.5 w-3.5 text-[#ff766e]" />
+                  <AlertTriangle class="h-3.5 w-3.5 text-[#e69a90]" />
                 {:else if entry.status === "cancelled"}
                   <Minus class="h-3.5 w-3.5 text-[#73716a]" />
                 {:else}
@@ -552,13 +512,11 @@
                   onclick={() => jumpToToolCall(entry.toolCallId)}
                   class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
-                    : isBlockedPlanStatus(entry.status)
-                      ? 'text-[#ff766e]'
-                      : entry.status === 'in_progress'
-                        ? 'font-[550] text-[#ecebe6]'
-                        : entry.status === 'completed'
-                          ? 'text-[#aaa9a2]'
-                          : 'text-[#bdbeb8]'}"
+                    : entry.status === 'in_progress'
+                      ? 'font-[550] text-[#ecebe6]'
+                      : entry.status === 'completed'
+                        ? 'text-[#aaa9a2]'
+                        : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </button>
@@ -566,13 +524,11 @@
                 <span
                   class="min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
-                    : isBlockedPlanStatus(entry.status)
-                      ? 'text-[#ff766e]'
-                      : entry.status === 'in_progress'
-                        ? 'font-[550] text-[#ecebe6]'
-                        : entry.status === 'completed'
-                          ? 'text-[#aaa9a2]'
-                          : 'text-[#bdbeb8]'}"
+                    : entry.status === 'in_progress'
+                      ? 'font-[550] text-[#ecebe6]'
+                      : entry.status === 'completed'
+                        ? 'text-[#aaa9a2]'
+                        : 'text-[#bdbeb8]'}"
                 >
                   {entry.text}
                 </span>
@@ -602,7 +558,7 @@
             aria-label="Attach project"
             aria-expanded={showAttachForm}
             onclick={() => void toggleAttachForm()}
-            class="inline-flex h-6 w-6 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
+            class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
               ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
               : ''}"
           >
@@ -947,60 +903,19 @@
       </div>
     {/if}
   </div>
-
-  <!-- Pinned Work context & usage footer (single sleek row matching history.png) -->
-  <button
-    type="button"
-    data-testid="work-usage-footer"
-    onclick={() => onOpenUsage?.()}
-    class="flex shrink-0 items-center gap-2.5 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[14px] py-2.5 text-left transition-colors hover:bg-[rgba(240,236,224,0.035)] cursor-pointer"
-  >
-    {#if usageSummary.context}
-      <span
-        data-testid="work-context-percent"
-        data-context-band={usageSummary.context.band}
-        class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#ecebe6]"
-      >
-        {usageSummary.context.percentLabel}
-      </span>
-      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
-        <div
-          data-testid="work-context-bar"
-          data-context-band={usageSummary.context.band}
-          style="width: {usageSummary.context.barPercent}%;"
-          class="h-full rounded-full transition-all {workContextBarColor(usageSummary.context.band)}"
-        ></div>
-      </div>
-    {:else}
-      <span data-testid="work-context-unknown" class="min-w-0 flex-1 truncate text-[12px] leading-[18px] text-[#8e8e88]">
-        Использование
-      </span>
-    {/if}
-
-    {#if footerCostLabel}
-      <span
-        data-testid="work-footer-cost"
-        class="shrink-0 text-[12px] leading-[18px] font-medium tabular-nums text-[#ecebe6]"
-      >
-        {footerCostLabel}
-      </span>
-    {/if}
-
-    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
-  </button>
 </div>
 
 <style>
   .zavod-rl-upper {
-    padding: 0 14px 20px;
+    padding: 0 15px 20px;
     overflow-anchor: none;
   }
 
   .zavod-rl-sec {
-    background: #171716;
+    background: #1c1c1a;
     border: 0;
-    border-radius: 10px;
-    padding: 12px 11px;
+    border-radius: 11px;
+    padding: 12px 9px;
     margin: 0 0 10px;
   }
 

@@ -11,8 +11,11 @@ export interface CursorTriggerMatch {
 }
 
 export type ComposerPopupItemKind =
+  | "project-submenu"
   | "project-path"
   | "local-file"
+  | "jira-link"
+  | "mr-link"
   | "secret-files"
   | "command";
 
@@ -251,42 +254,38 @@ export function buildMaterialPopupItems(
   const seen = new Set<string>();
   const needle = options.query.trim().toLowerCase();
 
-  for (const project of options.projects) {
-    if (!project.path || seen.has(project.path)) continue;
-    seen.add(project.path);
-    const label = project.name?.trim() || pathBasename(project.path);
-    const matches =
-      !needle ||
-      matchesProjectQuery(project.path, needle) ||
-      label.toLowerCase().includes(needle);
-    if (!matches) continue;
+  if (!options.openedByTrigger) {
     items.push({
-      id: `project:${project.path}`,
-      kind: "project-path",
-      icon: "folder",
-      label,
-      detail: project.path,
-      badge: "путь",
-      value: project.path,
-    });
-  }
-
-  if (
-    options.includeEmptyProjectRow &&
-    !options.openedByTrigger &&
-    options.projects.length === 0
-  ) {
-    items.push({
-      id: "action:project-file-empty",
-      kind: "project-path",
+      id: "action:project-submenu",
+      kind: "project-submenu",
       icon: "folder",
       label: "Файл из проекта",
       detail:
-        options.mode === "draft"
-          ? "Выберите проект ниже, чтобы вставлять пути."
-          : "Сначала привяжите проект к сессии.",
-      disabled: true,
+        options.projects.length > 0
+          ? "Вставить путь в сообщение"
+          : "Сначала выберите проект",
+      disabled: options.projects.length === 0,
     });
+  } else {
+    for (const project of options.projects) {
+      if (!project.path || seen.has(project.path)) continue;
+      seen.add(project.path);
+      const label = project.name?.trim() || pathBasename(project.path);
+      const matches =
+        !needle ||
+        matchesProjectQuery(project.path, needle) ||
+        label.toLowerCase().includes(needle);
+      if (!matches) continue;
+      items.push({
+        id: `project:${project.path}`,
+        kind: "project-path",
+        icon: "folder",
+        label,
+        detail: project.path,
+        badge: "путь",
+        value: project.path,
+      });
+    }
   }
 
   const includeFileAction =
@@ -296,15 +295,30 @@ export function buildMaterialPopupItems(
       id: "action:local-file",
       kind: "local-file",
       icon: "paperclip",
-      label: "Выбрать файл с устройства…",
-      detail:
-        options.mode === "draft"
-          ? "Локальный выбор до создания сессии, загрузится при отправке."
-          : "Сразу загружается в папку сессии на машине.",
-      badge: options.mode === "draft" ? "черновик" : "на узел",
+      label: "Файл с устройства",
+      detail: "Прикрепить к сообщению",
       disabled: !options.canPickFile,
       disabledReason: options.fileDisabledReason,
     });
+  }
+
+  if (!options.openedByTrigger) {
+    items.push(
+      {
+        id: "action:jira-link",
+        kind: "jira-link",
+        icon: "circle-dot",
+        label: "Задача Jira",
+        detail: "По номеру, названию или ссылке",
+      },
+      {
+        id: "action:mr-link",
+        kind: "mr-link",
+        icon: "external-link",
+        label: "Ссылка на MR или PR",
+        detail: "Только ссылка, без загрузки кода",
+      },
+    );
   }
 
   if (options.includeSecretFiles && options.mode === "session" && !options.openedByTrigger) {
@@ -316,8 +330,8 @@ export function buildMaterialPopupItems(
       label: "Секретные файлы…",
       detail:
         selectedCount > 0
-          ? `Выбрано для отправки: ${selectedCount}`
-          : "Передать ключ или конфиг без показа в ленте.",
+          ? `Выбрано: ${selectedCount}`
+          : "Ключ или конфиг без показа в ленте",
       disabled: options.canManageSecrets === false,
       disabledReason: options.secretsDisabledReason,
     });

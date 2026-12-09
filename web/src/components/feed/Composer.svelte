@@ -156,6 +156,7 @@
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let addButtonEl = $state<HTMLButtonElement | null>(null);
+  let popupRef = $state<{ openSubview(next: "projects" | "jira" | "mr"): void } | null>(null);
   let fieldBoxEl = $state<HTMLDivElement | null>(null);
   let columnEl = $state<HTMLDivElement | null>(null);
   let isComposing = $state(false);
@@ -453,8 +454,21 @@
         !matchesSubmissionContent(pending, sessionDraft.text, acceptedAttachments)),
   );
 
+  const isOptimisticInFlight = $derived(
+    mode === "session" &&
+      sessionDraft.submitting &&
+      sessionDraft.pendingSubmission?.fromDraft === true &&
+      sessionDraft.pendingSubmission.mode !== "queue" &&
+      sessionDraft.draftEditSeq === sessionDraft.pendingSubmission.draftEditSeq,
+  );
   const textareaValue = $derived(
-    mode === "draft" ? firstSend.draft.text : sessionDraft.text,
+    mode === "draft"
+      ? firstSend.busy
+        ? ""
+        : firstSend.draft.text
+      : isOptimisticInFlight
+        ? ""
+        : sessionDraft.text,
   );
   const textareaReadonly = $derived(
     mode === "draft" ? firstSend.isTextLocked : !sessionReady,
@@ -712,6 +726,18 @@
 
   function applyPopupItem(item: ComposerPopupItem): void {
     if (item.disabled) return;
+    if (item.kind === "project-submenu") {
+      popupRef?.openSubview("projects");
+      return;
+    }
+    if (item.kind === "jira-link" && !item.value) {
+      popupRef?.openSubview("jira");
+      return;
+    }
+    if (item.kind === "mr-link" && !item.value) {
+      popupRef?.openSubview("mr");
+      return;
+    }
     const wasTrigger = popup.source === "trigger";
     const match = popup.triggerMatch;
     popup.reset();
@@ -745,6 +771,20 @@
         restoreTextareaCursor(replaced.cursor, false);
       }
       fileInputEl?.click();
+      return;
+    }
+
+    if (item.kind === "jira-link" || item.kind === "mr-link") {
+      if (textareaReadonly) return;
+      const snippet =
+        item.value ?? (item.kind === "jira-link" ? "JIRA-" : "https://");
+      const current = textareaValue;
+      const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
+      const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
+      const prefix = start > 0 && !/\s/.test(current[start - 1] ?? "") ? " " : "";
+      const replaced = replaceTextRange(current, start, end, `${prefix}${snippet}`);
+      setActiveDraftText(replaced.text);
+      restoreTextareaCursor(replaced.cursor, true);
       return;
     }
 
@@ -850,7 +890,7 @@
   data-testid="composer-footer"
   data-centered={centered ? "true" : "false"}
   data-mode={mode}
-  class="zavod-column-track shrink-0 bg-bg-canvas {centered ? 'py-4' : 'composer-footer-docked pt-2 pb-[22px]'}"
+  class="zavod-column-track shrink-0 {centered ? 'bg-transparent py-4' : 'composer-footer-docked bg-bg-canvas pt-2 pb-[22px]'}"
 >
   <div
     bind:this={columnEl}
@@ -1006,17 +1046,30 @@
         <ComposerRunline />
       {/if}
       <ComposerPopup
+        bind:this={popupRef}
         open={activePopupOpen}
         listId={popupListId}
         title={activePopupTitle}
         items={activePopupItems}
+        projectPaths={materialProjects}
         activeIndex={popup.activeIndex}
-        anchorEl={fieldBoxEl}
+        anchorEl={popup.source === "button" ? addButtonEl : fieldBoxEl}
         footerNote={activePopupFooterNote}
         {isPhone}
         ignoreOutsideEl={addButtonEl}
         {textareaEl}
         onSelect={applyPopupItem}
+        onInsertReference={(refText) => {
+          popup.reset();
+          if (textareaReadonly) return;
+          const current = textareaValue;
+          const start = textareaEl?.selectionStart ?? current.length;
+          const end = textareaEl?.selectionEnd ?? current.length;
+          const prefix = start > 0 && !/\s/.test(current[start - 1] ?? "") ? " " : "";
+          const replaced = replaceTextRange(current, start, end, `${prefix}${refText}`);
+          setActiveDraftText(replaced.text);
+          restoreTextareaCursor(replaced.cursor, true);
+        }}
         onHoverIndex={(idx) => {
           popup.activeIndex = idx;
         }}
@@ -1095,8 +1148,8 @@
           : undefined}
         placeholder={modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
-          ? 'min-h-[52px]'
-          : 'min-h-[36px]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[8px] border-0 bg-transparent px-[5px] py-[6px] text-[16px] leading-[1.48] text-[#e5e4de] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
+          ? 'min-h-[59.34px]'
+          : 'min-h-[36px]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[8px] border-0 bg-transparent px-[5px] py-[6px] text-[16px] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
       ></textarea>
 
       <div

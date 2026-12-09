@@ -171,6 +171,30 @@ const RG_VALUE_FLAGS = new Set([
   "--regexp",
 ]);
 
+const FD_VALUE_FLAGS = new Set([
+  "-d",
+  "--max-depth",
+  "--min-depth",
+  "--exact-depth",
+  "-t",
+  "--type",
+  "-e",
+  "--extension",
+  "-E",
+  "--exclude",
+  "-c",
+  "--color",
+  "--base-directory",
+  "--search-path",
+  "-S",
+  "--size",
+  "-j",
+  "--threads",
+]);
+
+const SHELL_SEARCH_PROGS = new Set(["rg", "grep", "egrep", "fgrep", "fd"]);
+const SHELL_READ_PROGS = new Set(["head", "tail", "cat", "sed", "bat", "nl"]);
+
 type ShellFamily = "git" | "kube" | "ssh" | "script" | "inspect" | "http" | "other";
 
 const FAMILY_GROUP_NAME: Record<ShellFamily, string> = {
@@ -297,61 +321,97 @@ export function parseCleanPath(rawPath: string): {
   return { dir, name: name || dir, full: safe, parts };
 }
 
-function unwrapShellCommand(raw: string): string {
-  const trimmed = raw.trim();
-  const match = SHELL_WRAPPER_RE.exec(trimmed);
-  if (!match) return trimmed;
-  const body = (match[2] ?? "").trim();
-  if (body.length < 2) return trimmed;
-  const quote = body.charAt(0);
-  if (quote === "'") {
-    let out = "";
-    let i = 1;
-    while (i < body.length) {
-      const ch = body.charAt(i);
-      if (ch === "'") {
-        if (body.slice(i, i + 4) === "'\\''") {
-          out += "'";
-          i += 4;
-          continue;
-        }
-        if (body.slice(i, i + 5) === "'\"'\"'") {
-          out += "'";
-          i += 5;
-          continue;
-        }
-        return i === body.length - 1 && out.trim() !== "" ? out : trimmed;
-      }
-      out += ch;
+function unquoteShellArg(body: string): string | null {
+  let out = "";
+  let i = 0;
+  let sawQuote = false;
+  while (i < body.length) {
+    const ch = body.charAt(i);
+    if (ch === "'") {
+      sawQuote = true;
       i += 1;
-    }
-    return trimmed;
-  }
-  if (quote === '"') {
-    let out = "";
-    let i = 1;
-    while (i < body.length) {
-      const ch = body.charAt(i);
-      if (ch === "\\") {
-        if (i + 1 >= body.length) return trimmed;
-        const next = body.charAt(i + 1);
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          out += next;
-        } else if (next !== "\n") {
-          out += ch + next;
+      let closed = false;
+      while (i < body.length) {
+        if (body.charAt(i) === "'") {
+          closed = true;
+          i += 1;
+          break;
         }
+        out += body.charAt(i);
+        i += 1;
+      }
+      if (!closed) {
+        return body.endsWith("…") || body.endsWith("...") ? out : null;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      sawQuote = true;
+      i += 1;
+      let closed = false;
+      while (i < body.length) {
+        const cur = body.charAt(i);
+        if (cur === "\\") {
+          if (i + 1 >= body.length) break;
+          const next = body.charAt(i + 1);
+          if (next === '"' || next === "\\" || next === "$" || next === "`") {
+            out += next;
+          } else if (next !== "\n") {
+            out += cur + next;
+          }
+          i += 2;
+          continue;
+        }
+        if (cur === '"') {
+          closed = true;
+          i += 1;
+          break;
+        }
+        out += cur;
+        i += 1;
+      }
+      if (!closed) {
+        return body.endsWith("…") || body.endsWith("...") ? out : null;
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 < body.length) {
+        out += body.charAt(i + 1);
         i += 2;
         continue;
       }
-      if (ch === '"') {
-        return i === body.length - 1 && out.trim() !== "" ? out : trimmed;
-      }
-      out += ch;
-      i += 1;
     }
-    return trimmed;
+    if (/\s/.test(ch)) {
+      // Unquoted whitespace means this wasn't a single shell-quoted arg.
+      return sawQuote ? null : body;
+    }
+    out += ch;
+    i += 1;
   }
-  return trimmed;
+  return out;
+}
+
+function unwrapShellCommand(raw: string): string {
+  let current = raw.trim();
+  for (let depth = 0; depth < 3; depth += 1) {
+    const match = SHELL_WRAPPER_RE.exec(current);
+    if (!match) return current;
+    const body = (match[2] ?? "").trim();
+    if (!body) return current;
+    const quote = body.charAt(0);
+    if (quote === "'" || quote === '"') {
+      const unquoted = unquoteShellArg(body);
+      if (unquoted && unquoted.trim() !== "") {
+        current = unquoted.trim();
+        continue;
+      }
+      return current;
+    }
+    // Unquoted argv-joined shell command (e.g. "/bin/zsh -lc export FOO=1 && git status")
+    current = body;
+  }
+  return current;
 }
 
 function scanBalancedParens(src: string, start: number): number {
@@ -687,6 +747,16 @@ function extractInspectQuery(prog: string, args: readonly string[]): string | nu
       if (!isFlag(cur)) return cur;
     }
   }
+  if (prog === "fd") {
+    for (let i = 0; i < args.length; i += 1) {
+      const cur = args[i] ?? "";
+      if (FD_VALUE_FLAGS.has(cur)) {
+        i += 1;
+        continue;
+      }
+      if (!isFlag(cur)) return cur;
+    }
+  }
   return null;
 }
 
@@ -898,6 +968,13 @@ export function parseShellCommand(
       }
     };
 
+    // Drop leading shell setup boilerplate (`export ...`, `unset ...`, `set -...`)
+    // whenever a substantive command follows.
+    const SHELL_BOILERPLATE_PROGS = new Set(["export", "unset", "set", "shopt", "setopt"]);
+    while (segs.length > 1 && segs[0] && SHELL_BOILERPLATE_PROGS.has(segs[0].prog)) {
+      segs = segs.slice(1);
+    }
+
     // Extract leading `cd <dir>`
     let cdDir: string | null = null;
     const first = segs[0];
@@ -909,6 +986,9 @@ export function parseShellCommand(
       first.words.length === 2
     ) {
       cdDir = first.cmdWords[1]?.value ?? null;
+      segs = segs.slice(1);
+    }
+    while (segs.length > 1 && segs[0] && SHELL_BOILERPLATE_PROGS.has(segs[0].prog)) {
       segs = segs.slice(1);
     }
     if (cdDir !== null) {
@@ -1068,14 +1148,76 @@ function extractRawArgField(rawArguments: string | undefined, keys: readonly str
     const parsed: unknown = JSON.parse(rawArguments);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
+    // Prefer Codex `actions[0].command` when available because it already contains
+    // the unwrapped inner script without outer `zsh -lc "..."` quoting.
+    if (Array.isArray(record.actions) && record.actions.length > 0) {
+      const firstAction = record.actions[0];
+      if (firstAction && typeof firstAction === "object" && !Array.isArray(firstAction)) {
+        const actionCmd = (firstAction as Record<string, unknown>).command;
+        if (typeof actionCmd === "string" && actionCmd.trim()) {
+          return actionCmd.trim();
+        }
+      }
+    }
     for (const key of keys) {
       const val = record[key];
       if (typeof val === "string" && val.trim()) return val.trim();
+      if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
+        const arr = val as string[];
+        // Handle argv shell wrapper arrays like ["/bin/zsh", "-lc", "export ...; git status"]
+        if (
+          arr.length >= 3 &&
+          /^(?:\/[^\s]+\/)?(?:ba|z|da|k|a)?sh$/.test(arr[0] ?? "") &&
+          /^-[A-Za-z]*c[A-Za-z]*$/.test(arr[1] ?? "") &&
+          (arr[2] ?? "").trim()
+        ) {
+          return arr[2]!.trim();
+        }
+        const joined = arr.join(" ").trim();
+        if (joined) return joined;
+      }
     }
   } catch {
     return null;
   }
   return null;
+}
+
+export function formatToolOutputText(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (Array.isArray(record.content)) {
+          const textParts: string[] = [];
+          for (const item of record.content) {
+            if (
+              item &&
+              typeof item === "object" &&
+              !Array.isArray(item) &&
+              typeof (item as Record<string, unknown>).text === "string"
+            ) {
+              const part = (item as Record<string, unknown>).text as string;
+              if (part.length > 0) textParts.push(part);
+            }
+          }
+          if (textParts.length > 0) {
+            return textParts.join("\n");
+          }
+          if (record.content.length === 0) {
+            return null;
+          }
+        }
+      }
+    } catch {
+      // Not valid JSON; render raw output as-is.
+    }
+  }
+  return raw;
 }
 
 function isGenericToolSummary(summary: string, tool: XRayToolCall): boolean {
@@ -1089,14 +1231,19 @@ function isGenericToolSummary(summary: string, tool: XRayToolCall): boolean {
 
 function resolveToolRawInput(tool: XRayToolCall): string {
   const summary = tool.summary?.trim() || undefined;
-  if (summary && !isGenericToolSummary(summary, tool)) return summary;
   if (tool.category === "bash") {
-    return (
-      extractRawArgField(tool.rawArguments, ["command", "cmd", "CommandLine", "script"]) ??
-      summary ??
-      tool.name
-    );
+    const fromArgs = extractRawArgField(tool.rawArguments, [
+      "command",
+      "cmd",
+      "CommandLine",
+      "script",
+      "argv",
+    ]);
+    if (fromArgs) return fromArgs;
+    if (summary && !isGenericToolSummary(summary, tool)) return summary;
+    return summary ?? tool.name;
   }
+  if (summary && !isGenericToolSummary(summary, tool)) return summary;
   if (tool.category === "read" || tool.category === "edit" || tool.category === "write") {
     return (
       extractRawArgField(tool.rawArguments, ["path", "file_path", "filePath", "Path", "TargetFile"]) ??
@@ -1112,6 +1259,20 @@ function resolveToolRawInput(tool: XRayToolCall): string {
     );
   }
   return summary ?? tool.name;
+}
+
+export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory {
+  if (tool.category !== "bash") return tool.category;
+  const parsed = parseShellCommand(resolveToolRawInput(tool), tool.output, tool.exitCode);
+  if (parsed.parsed) {
+    if (SHELL_SEARCH_PROGS.has(parsed.firstProg)) {
+      return "search";
+    }
+    if (SHELL_READ_PROGS.has(parsed.firstProg)) {
+      return "read";
+    }
+  }
+  return "bash";
 }
 
 /**
@@ -1130,12 +1291,20 @@ export function formatToolStation(tool: XRayToolCall): ToolStationView {
     }
   };
 
+  let verb = CATEGORY_VERBS[tool.category];
   let subjectParts: readonly SubjectSegment[] = [{ text: safeSummary, tone: "bright" }];
   let scriptLines: readonly ParsedScriptLine[] = [];
   let moreScriptCount = 0;
 
   if (tool.category === "bash") {
     const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
+    if (parsed.parsed) {
+      if (SHELL_SEARCH_PROGS.has(parsed.firstProg)) {
+        verb = "SEARCH";
+      } else if (SHELL_READ_PROGS.has(parsed.firstProg)) {
+        verb = "READ";
+      }
+    }
     subjectParts = [{ text: parsed.title, tone: "bright" }];
     for (const c of parsed.context) addChip(c);
     scriptLines = parsed.scriptLines;
@@ -1181,13 +1350,17 @@ export function formatToolStation(tool: XRayToolCall): ToolStationView {
   }
 
   return {
-    verb: CATEGORY_VERBS[tool.category],
+    verb,
     subjectParts,
     fullTooltip: safeSummary,
     chips,
     scriptLines,
     moreScriptCount,
   };
+}
+
+export function extractToolDisplayPath(tool: XRayToolCall): string {
+  return parseCleanPath(resolveToolRawInput(tool)).name;
 }
 
 /**

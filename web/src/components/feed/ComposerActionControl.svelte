@@ -477,9 +477,7 @@
       ? 'h-11 w-11 border-4 border-[#101010]'
       : 'h-8 w-8'}"
   >
-    {#if actions.primary.busy}
-      <Icon name="loader-circle" size={15} class="motion-safe:animate-spin" />
-    {:else if actions.primary.kind === "stop"}
+    {#if actions.primary.kind === "stop"}
       <Icon name="square" size={10} filled />
     {:else}
       <Icon name="arrow-up" size={15} />

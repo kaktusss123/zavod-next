@@ -400,6 +400,7 @@ export function reconcileDialogWithServer(
   edit: DialogEditDraft | undefined,
   evInfo: DialogEventEvidence | undefined,
   isFreshSnapshot: boolean,
+  dialogAnswerMode?: Schemas["DialogAckMode"],
 ): DialogTransition {
   const isSecret =
     isUserInputSecretBlocked(dialog) || isPermissionSecretBlocked(dialog);
@@ -457,6 +458,9 @@ export function reconcileDialogWithServer(
         };
       }
       if (op.kind === "dispatching") {
+        if (dialogAnswerMode === "written_to_stdin") {
+          return { operation: null, clearEdit: true };
+        }
         const { secret, text } = preservedFromAttemptOrEdit(
           dialog,
           op,

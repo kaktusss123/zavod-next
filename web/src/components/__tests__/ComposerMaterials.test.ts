@@ -156,8 +156,15 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     await flushAll();
     expect(popupEl()).not.toBeNull();
     expect(composerRegion.contains(popupEl()!)).toBe(false);
+    expect(popupEl()!.textContent).toContain("Файл из проекта");
+    expect(popupEl()!.textContent).toContain("Файл с устройства");
+    expect(popupEl()!.textContent).toContain("Задача Jira");
+    expect(popupEl()!.textContent).toContain("Ссылка на MR или PR");
+    Array.from(popupEl()!.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Файл из проекта"))!
+      .click();
+    await flushAll();
     expect(popupEl()!.textContent).toContain("/work/alpha");
-    expect(popupEl()!.textContent).toContain("Локальный выбор до создания сессии");
 
     pressKey(addBtn, "Escape");
     await flushAll();
@@ -198,8 +205,12 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     await flushAll();
     expect(popupEl()).not.toBeNull();
     expect(composerRegion.contains(popupEl()!)).toBe(false);
+    expect(popupEl()!.textContent).toContain("Файл из проекта");
+    Array.from(popupEl()!.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Файл из проекта"))!
+      .click();
+    await flushAll();
     expect(popupEl()!.textContent).toContain("/srv/backend");
-    expect(popupEl()!.textContent).toContain("Сразу загружается в папку сессии");
     addBtn.click();
     await flushAll();
 

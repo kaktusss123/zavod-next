@@ -104,7 +104,7 @@ func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, mes
 		ThreadID:            threadID,
 		ClientUserMessageID: messageID,
 		Input:               items,
-		Cwd:                 spec.WorkspaceDir,
+		Cwd:                 effectiveCodexCwd(spec),
 		ApprovalPolicy:      approvalPolicy,
 		SandboxPolicy:       policy,
 		Model:               model,

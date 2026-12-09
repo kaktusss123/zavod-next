@@ -95,6 +95,32 @@
 
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
+  let desktopWidth = $state(900);
+  let resizingOverlay = $state(false);
+  let resizeStartX = 0;
+  let resizeStartWidth = 900;
+
+  function startOverlayResize(event: PointerEvent): void {
+    if (isPhone || event.button !== 0) return;
+    event.preventDefault();
+    resizingOverlay = true;
+    resizeStartX = event.clientX;
+    resizeStartWidth = desktopWidth;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function moveOverlayResize(event: PointerEvent): void {
+    if (!resizingOverlay) return;
+    const maxW = Math.max(420, window.innerWidth - 248);
+    const delta = resizeStartX - event.clientX;
+    desktopWidth = Math.min(maxW, Math.max(420, Math.round(resizeStartWidth + delta)));
+  }
+
+  function endOverlayResize(event: PointerEvent): void {
+    if (!resizingOverlay) return;
+    resizingOverlay = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  }
   let scrollEl = $state<HTMLDivElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let searchOpen = $state(false);
@@ -364,9 +390,22 @@
             onAfterClose();
           }
         : undefined}
-      style="z-index: var(--zavod-z-modal);"
-      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-[248px] min-[961px]:border-l min-[961px]:border-[#393937] min-[1148px]:left-[340px]"
+      style="z-index: var(--zavod-z-modal); {isPhone ? '' : `--zavod-overlay-w: ${desktopWidth}px;`}"
+      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-overlay-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
     >
+      {#if !isPhone}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину панели"
+          data-testid="file-viewer-resize-handle"
+          onpointerdown={startOverlayResize}
+          onpointermove={moveOverlayResize}
+          onpointerup={endOverlayResize}
+          onpointercancel={endOverlayResize}
+          class="absolute inset-y-0 left-0 z-20 hidden w-[7px] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingOverlay ? 'bg-[#4fd69c]/45' : ''}"
+        ></div>
+      {/if}
       <!-- Top bar: desktop 50px and stacked phone layout -->
       {#if isPhone}
         <div class="shrink-0 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-3 py-2 space-y-1.5">

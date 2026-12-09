@@ -7,6 +7,7 @@ import type {
 import type { ApiErrorCode } from "./api.js";
 import {
   canCarryOverPermissionMode,
+  getPermissionModeKind,
   hasPermissionModeMetadataConflict,
   pickDefaultPermissionMode,
   type PermissionModeKind,
@@ -246,14 +247,29 @@ export function resolveThinkingLevelForModel(
   return currentLevel && levels.includes(currentLevel) ? currentLevel : (levels[0] ?? null);
 }
 
+function pickPreferredOrDefaultPermissionMode(
+  cap: Capabilities,
+  preferredPermissionModes?: Readonly<Record<string, string>>,
+): { readonly mode: string; readonly kind: PermissionModeKind } | null {
+  const preferred = preferredPermissionModes?.[cap.harness]?.trim();
+  if (preferred && cap.permissionModes.includes(preferred)) {
+    const kind = getPermissionModeKind(cap.permissionModeKinds, preferred);
+    if (kind !== null) {
+      return { mode: preferred, kind };
+    }
+  }
+  return pickDefaultPermissionMode(cap);
+}
+
 /**
  * Reconciles launch parameters against advertised node capabilities using
  * metadata only (no harness-name branching) and never defaults to elevated or
- * unknown access.
+ * unknown access unless explicitly saved as a per-harness preference.
  */
 export function reconcileDraftWithCapabilities(
   draft: FirstSendDraft,
   capabilities: readonly Capabilities[],
+  preferredPermissionModes?: Readonly<Record<string, string>>,
 ): FirstSendDraft {
   if (capabilities.length === 0) {
     return {
@@ -276,7 +292,7 @@ export function reconcileDraftWithCapabilities(
     permissionMode = draft.permissionMode;
     permissionModeKind = draft.permissionModeKind;
   } else {
-    const picked = pickDefaultPermissionMode(cap);
+    const picked = pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes);
     permissionMode = picked?.mode ?? null;
     permissionModeKind = picked?.kind ?? null;
   }
@@ -293,11 +309,13 @@ export function reconcileDraftWithCapabilities(
 /**
  * Populates only unset (null) launch parameters from node capabilities.
  * Never silently replaces a user's existing selection if it disappears or its
- * metadata changes, and never auto-selects elevated or unknown permission modes.
+ * metadata changes, and never auto-selects elevated or unknown permission modes
+ * unless explicitly saved as a per-harness preference.
  */
 export function populateMissingDraftCapabilities(
   draft: FirstSendDraft,
   capabilities: readonly Capabilities[],
+  preferredPermissionModes?: Readonly<Record<string, string>>,
 ): FirstSendDraft {
   if (capabilities.length === 0) return draft;
   const harness = draft.harness ?? capabilities[0].harness;
@@ -314,7 +332,9 @@ export function populateMissingDraftCapabilities(
   const thinkingLevel =
     draft.thinkingLevel === null && levels.length > 0 ? levels[0] : draft.thinkingLevel;
   const defaultPermission =
-    draft.permissionMode === null ? pickDefaultPermissionMode(cap) : null;
+    draft.permissionMode === null
+      ? pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes)
+      : null;
   const permissionMode =
     draft.permissionMode === null
       ? (defaultPermission?.mode ?? null)

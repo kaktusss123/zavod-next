@@ -80,18 +80,25 @@ describe("Session rename, disabled touch tooltips, and write availability reason
     });
 
     async function openRename(): Promise<HTMLInputElement> {
-      host
-        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
-        .click();
-      await flushAll();
+      const existingMenu = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-title-menu"]',
+      );
+      if (!existingMenu) {
+        host
+          .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+          .click();
+        await flushAll();
+      }
       const menu = document.body.querySelector<HTMLElement>(
         '[data-testid="session-title-menu"]',
       )!;
       Array.from(menu.querySelectorAll("button"))
-        .find((b) => b.textContent?.includes("Rename session"))!
+        .find((b) => b.textContent?.includes("Переименовать…"))!
         .click();
       await flushAll();
-      return host.querySelector<HTMLInputElement>('input[aria-label="Session title"]')!;
+      return document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="Название сессии"]',
+      )!;
     }
 
     function submitRename(input: HTMLInputElement, nextTitle: string): void {
@@ -115,7 +122,7 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       textarea.focus();
       p1.resolve(makeSession({ title: "Renamed title" }));
       await flushAll();
-      expect(host.querySelector('input[aria-label="Session title"]')).toBeNull();
+      expect(document.body.querySelector('input[aria-label="Название сессии"]')).toBeNull();
       expect(document.activeElement).toBe(textarea);
 
       // 409 rejection shows full accessible alert, keeps draft text, and does not steal composer focus
@@ -126,29 +133,29 @@ describe("Session rename, disabled touch tooltips, and write availability reason
       p2.reject(new ApiError(409, "conflict", "Session title conflict (409)"));
       await flushAll();
 
-      const erroredInput = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Session title"]',
+      const erroredInput = document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="Название сессии"]',
       )!;
       expect(erroredInput.value).toBe("Conflicting title");
       expect(erroredInput.getAttribute("aria-invalid")).toBe("true");
-      const alert = host.querySelector<HTMLElement>('[role="alert"]')!;
+      const alert = document.body.querySelector<HTMLElement>('[role="alert"]')!;
       expect(alert.textContent).toContain("Session title conflict (409)");
       expect(alert.className).not.toContain("truncate");
       expect(document.activeElement).toBe(textarea);
 
-      host
-        .querySelector<HTMLButtonElement>('button[aria-label="Cancel rename"]')!
-        .click();
+      erroredInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
       await flushAll();
-      expect(host.querySelector('input[aria-label="Session title"]')).toBeNull();
+      expect(document.body.querySelector('input[aria-label="Название сессии"]')).toBeNull();
 
       // Cancel during in-flight save + reopen + save newer draft: stale response must not clobber or clear busy
       const input3 = await openRename();
       submitRename(input3, "Stale title");
       await flushAll();
-      host
-        .querySelector<HTMLButtonElement>('button[aria-label="Cancel rename"]')!
-        .click();
+      input3.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
       await flushAll();
 
       const input4 = await openRename();
@@ -157,19 +164,19 @@ describe("Session rename, disabled touch tooltips, and write availability reason
 
       p3.resolve(makeSession({ title: "Stale title" }));
       await flushAll();
-      const reopenedInput = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Session title"]',
+      const reopenedInput = document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="Название сессии"]',
       )!;
       expect(reopenedInput).not.toBeNull();
       expect(reopenedInput.value).toBe("Fresh title");
       expect(
-        host.querySelector<HTMLButtonElement>('button[aria-label="Save title"]')!
+        reopenedInput.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!
           .disabled,
       ).toBe(true);
 
       p4.resolve(makeSession({ title: "Fresh title" }));
       await flushAll();
-      expect(host.querySelector('input[aria-label="Session title"]')).toBeNull();
+      expect(document.body.querySelector('input[aria-label="Название сессии"]')).toBeNull();
     } finally {
       unmount(component);
     }

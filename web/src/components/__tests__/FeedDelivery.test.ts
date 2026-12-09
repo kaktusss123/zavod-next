@@ -570,14 +570,9 @@ describe("Feed delivery rendering and steer placement", () => {
         registeredSteerEl.querySelector<HTMLElement>('[data-user-bubble="true"]')!
           .className,
       ).not.toContain("border-dashed");
-      const registeredCaption = registeredSteerEl.querySelector<HTMLElement>(
-        '[data-delivery-notice="true"]',
-      )!;
-      expect(registeredCaption.textContent).toContain(
-        "Уточнение зарегистрировано в ходе",
-      );
-      expect(registeredCaption.className).not.toContain("border ");
-      expect(registeredCaption.className).toContain("text-text-secondary");
+      expect(
+        registeredSteerEl.querySelector<HTMLElement>('[data-delivery-notice="true"]'),
+      ).toBeNull();
 
       // grp-2 disclosure remains expanded after steer registration.
       const grp2ToggleAfter = turnEl.querySelector<HTMLButtonElement>(
@@ -1039,9 +1034,9 @@ describe("Feed delivery rendering and steer placement", () => {
       ]);
       expect(userSegs[0].textContent).toContain("part2part4");
       expect(userSegs[1].textContent).toContain("Steer note");
-      expect(userSegs[1].textContent).toContain(
-        "Уточнение зарегистрировано в ходе",
-      );
+      expect(
+        userSegs[1].querySelector<HTMLElement>('[data-delivery-notice="true"]'),
+      ).toBeNull();
 
       const alerts = host.querySelectorAll<HTMLElement>(
         '[data-delivery-notice="true"][role="alert"]',

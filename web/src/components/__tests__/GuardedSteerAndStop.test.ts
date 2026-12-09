@@ -231,7 +231,6 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       expect(modal.querySelector("aside")).toBeNull();
       expect(modal.textContent).toContain("Отправка во время работы");
       expect(modal.textContent).toContain("⌘ Enter");
-      expect(modal.textContent).not.toContain("между шагами");
       const modeSelect = modal.querySelector<HTMLSelectElement>(
         '[data-testid="pref-busy-mode-select"]',
       )!;

@@ -7,6 +7,7 @@
   } from "../../gen/client.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
+  import type { SnoozeStore } from "../../stores/snooze.svelte.js";
   import SessionCard from "./SessionCard.svelte";
 
   interface Props {
@@ -23,6 +24,7 @@
     wsConnected: boolean;
     isPhone: boolean;
     archive: ArchiveStore;
+    snooze?: SnoozeStore;
     gapClass?: string;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
@@ -43,6 +45,7 @@
     wsConnected,
     isPhone,
     archive,
+    snooze,
     gapClass = "flex flex-col gap-[6px]",
     onSelect,
     onArchive,
@@ -70,6 +73,7 @@
       inFlight={archive.isInFlight(item.nodeId, item.id)}
       reconciling={archive.isReconciling(item.nodeId, item.id)}
       error={archive.getError(item.nodeId, item.id)}
+      {snooze}
       {onSelect}
       {onArchive}
       {onRestore}

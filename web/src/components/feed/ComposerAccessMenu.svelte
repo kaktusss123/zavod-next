@@ -60,6 +60,7 @@
     value ? getPermissionModeMeta(value, permissionModeKinds) : null,
   );
   const isElevated = $derived(Boolean(activeMeta?.elevated));
+  const isWarmAccent = $derived(Boolean(activeMeta?.warmAccent));
   const valueUnavailable = $derived(
     hasCapability && value !== null && !modes.includes(value),
   );
@@ -167,11 +168,11 @@
                 : ''}"
             class="inline-flex items-center justify-center rounded-[7px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'h-11 w-11 shrink-0 p-0'
-              : 'min-h-[28px] min-w-0 max-w-[200px] gap-[5px] px-2 py-[5px]'} {isElevated
-              ? 'text-[#d6b996] hover:text-[#e6ccb0]'
+              : 'min-h-[32px] min-w-0 max-w-[200px] gap-[5px] px-[6px] py-[5px]'} {isWarmAccent
+              ? 'text-[#f3ae75] hover:text-[#f8c498]'
               : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
                 ? 'text-[#efb17e] hover:text-[#f5c49b]'
-                : 'text-[#aaaaaa] hover:text-white data-[state=open]:text-white'}"
+                : 'text-[#aaaaaa] hover:text-[#e0e0dc]'}"
           >
             <Icon name={iconName} size={isPhone ? 16 : 15} class="shrink-0" />
             {#if !isPhone}
@@ -198,7 +199,7 @@
           }}
           data-testid="composer-access-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(310px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(362px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
@@ -273,14 +274,14 @@
                   <Icon
                     name={meta.icon}
                     size={15}
-                    class="mt-[2px] shrink-0 {meta.elevated
+                    class="mt-[2px] shrink-0 {meta.warmAccent
                       ? 'text-[#efb17e]'
                       : 'text-[#d8d8d8]'}"
                   />
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
-                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.elevated
+                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.warmAccent
                           ? 'text-[#efb17e]'
                           : 'text-[#f0f0f0]'}"
                       >{modeDisplayLabel}</span>

@@ -4,7 +4,10 @@
   import type { NodeInfo, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
-  import { pickDefaultPermissionMode } from "../../lib/permissionModes.js";
+  import {
+    getPermissionModeMeta,
+    pickDefaultPermissionMode,
+  } from "../../lib/permissionModes.js";
   import {
     SETTINGS_FIELDS,
     SETTINGS_SECTIONS,
@@ -18,6 +21,7 @@
     type BusySubmitPreference,
     type LocalFieldChange,
     type PreferencesStore,
+    type ReadingFontPreference,
     type SectionResetBatch,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
@@ -36,6 +40,7 @@
     canReturnToSearch?: boolean;
     onReturnToSearch?: () => void;
     onOpenPeers?: () => void;
+    onRefreshNodes?: () => Promise<void> | void;
     onClose: () => void;
     onAfterClose?: () => void;
   }
@@ -52,6 +57,7 @@
     canReturnToSearch = false,
     onReturnToSearch,
     onOpenPeers,
+    onRefreshNodes,
     onClose,
     onAfterClose,
   }: Props = $props();
@@ -122,6 +128,40 @@
     });
   });
 
+  const readingFont = $derived(preferences.readingFont);
+  const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
+  let nodeRefreshing = $state(false);
+  let nodeNameDrafts = $state<Record<string, string>>({});
+
+  function getSavedNodeName(node: NodeInfo): string {
+    return preferences.getNodeDisplayName(node);
+  }
+
+  function getNodeNameDraft(node: NodeInfo): string {
+    return Object.hasOwn(nodeNameDrafts, node.nodeId)
+      ? nodeNameDrafts[node.nodeId]!
+      : getSavedNodeName(node);
+  }
+
+  function setNodeNameDraft(nodeId: string, value: string): void {
+    nodeNameDrafts = { ...nodeNameDrafts, [nodeId]: value };
+  }
+
+  function saveNodeName(node: NodeInfo): void {
+    preferences.setNodeAlias(node.nodeId, getNodeNameDraft(node), node.name);
+    const nextDrafts = { ...nodeNameDrafts };
+    delete nextDrafts[node.nodeId];
+    nodeNameDrafts = nextDrafts;
+  }
+
+  function setReadingFont(next: ReadingFontPreference): void {
+    preferences.setReadingFont(next);
+  }
+
+  function setHarnessDefaultMode(harness: string, mode: string): void {
+    preferences.setHarnessDefaultMode(harness, mode);
+  }
+
   const BUSY_OPTIONS: readonly {
     readonly value: BusySubmitPreference;
     readonly label: string;
@@ -132,17 +172,17 @@
       value: "steer",
       label: "Уточнить сейчас",
       desktopDescription:
-        "По умолчанию кнопка пытается отправить уточнение в текущий ход. ⌘ Enter — разово поставить в очередь.",
+        "Агент получит сообщение между шагами текущего хода. ⌘ Enter отправит другим способом.",
       touchDescription:
-        "По умолчанию кнопка пытается отправить уточнение в текущий ход. Удержание кнопки откроет разовый выбор.",
+        "Агент получит сообщение между шагами текущего хода. Удержание кнопки откроет разовый выбор.",
     },
     {
       value: "queue",
       label: "Поставить в очередь",
       desktopDescription:
-        "По умолчанию кнопка добавляет сообщение в очередь. ⌘ Enter — разово попытаться уточнить текущий ход.",
+        "Сообщение пойдёт после текущего хода. ⌘ Enter отправит другим способом.",
       touchDescription:
-        "По умолчанию кнопка добавляет сообщение в очередь. Удержание кнопки откроет разовый выбор.",
+        "Сообщение пойдёт после текущего хода. Удержание кнопки откроет разовый выбор.",
     },
   ];
 
@@ -242,6 +282,7 @@
     if (!railNeedle) return nodes;
     return nodes.filter((node) => {
       const haystack = [
+        getSavedNodeName(node),
         node.name,
         node.nodeId,
         node.role,
@@ -256,7 +297,7 @@
 
   const breadcrumbCurrent = $derived.by(() => {
     if (activeSection === "nodes") {
-      return selectedNode?.name ?? "Узлы";
+      return selectedNode ? getSavedNodeName(selectedNode) : "Узлы";
     }
     return (
       SETTINGS_SECTIONS.find((s) => s.id === activeSection)?.title ?? "Общие"
@@ -734,7 +775,7 @@
                       size={16}
                     />
                     <span class="lbM">
-                      {node.name}
+                      {getSavedNodeName(node)}
                       {#if node.role === "local"}
                         <span class="subM"> · локальный</span>
                       {:else if duplicateNodeNames[node.name.trim().toLowerCase()]}
@@ -941,29 +982,50 @@
                   class="secM"
                   aria-labelledby="settings-appearance-heading"
                 >
-                  <h3 id="settings-appearance-heading">Оформление</h3>
+                  <h3 id="settings-appearance-heading">Ответы</h3>
 
                   <div class="boxM">
                     <div class="rowM">
                       <div class="txtM">
-                        <div class="ttlM">Тема</div>
+                        <div class="ttlM">Шрифт ответов</div>
                         <div class="hintM">
-                          Тёмная палитра с пониженным контрастом для длительного чтения.
+                          Гарнитура текста сообщений и ответов агента в ленте.
                         </div>
                       </div>
                       <div class="ctlM">
-                        <span class="valM">Тёмная</span>
+                        <div class="selM">
+                          <select
+                            aria-label="Шрифт ответов"
+                            data-testid="pref-reading-font-select"
+                            value={readingFont}
+                            onchange={(e) =>
+                              setReadingFont(
+                                e.currentTarget.value as "system" | "sans" | "mono",
+                              )}
+                          >
+                            <option value="system">Системный</option>
+                            <option value="sans">Геометрический</option>
+                            <option value="mono">Моноширинный</option>
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
                       </div>
                     </div>
                     <div class="rowM">
                       <div class="txtM">
-                        <div class="ttlM">Типографика</div>
-                        <div class="hintM">
-                          Системный шрифт интерфейса и моноширинный для кода и вывода.
+                        <div class="mb-1.5 text-[12px] text-[#999992]">Пример</div>
+                        <div
+                          class="text-[14.5px] leading-[1.55] text-[#ecebe6]"
+                          style="font-family: {readingFont === 'mono'
+                            ? 'var(--font-mono)'
+                            : readingFont === 'sans'
+                              ? 'Inter, system-ui, sans-serif'
+                              : 'var(--font-sans)'};"
+                        >
+                          Проверки прошли: <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">git status --short</code> чистый, сборка <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">web</code> и <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">go test</code> зелёные.
                         </div>
-                      </div>
-                      <div class="ctlM">
-                        <span class="valM">Системная</span>
                       </div>
                     </div>
                   </div>
@@ -1063,7 +1125,7 @@
                           </div>
                           <div class="ctlM">
                             <span class="valM monoM">
-                              {activeNode.name} ({activeNode.nodeId})
+                              {getSavedNodeName(activeNode)} ({activeNode.nodeId})
                             </span>
                           </div>
                         </div>
@@ -1133,11 +1195,16 @@
                     aria-labelledby="settings-access-executors-heading"
                   >
                     <h3 id="settings-access-executors-heading">
-                      Среды на узле
+                      Новые сессии
                     </h3>
                     <div class="boxM">
                       {#each accessNode.capabilities as cap (cap.harness)}
                         {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
+                        {@const selectedDefault =
+                          (harnessDefaultModes[cap.harness] &&
+                          cap.permissionModes.includes(harnessDefaultModes[cap.harness]!)
+                            ? harnessDefaultModes[cap.harness]!
+                            : safeDefaultMode?.mode) ?? ""}
                         <div class="rowM">
                           <div class="txtM">
                             <div class="ttlM">
@@ -1146,18 +1213,39 @@
                             </div>
                             <div class="hintM">
                               {cap.permissionModes.length > 0
-                                ? `Доступные режимы: ${cap.permissionModes.join(", ")}`
-                                : "В этой среде доступен один режим работы."}
+                                ? getPermissionModeMeta(
+                                    selectedDefault || cap.permissionModes[0]!,
+                                    cap.permissionModeKinds,
+                                  ).description
+                                : "В этом профиле действия выполняются без вопросов."}
                             </div>
                           </div>
                           <div class="ctlM">
-                            <span
-                              class="valM {safeDefaultMode ? 'monoM' : ''}"
-                            >
-                              {cap.permissionModes.length === 0
-                                ? "Политика среды"
-                                : (safeDefaultMode?.mode ?? "Выбор вручную")}
-                            </span>
+                            {#if cap.permissionModes.length > 0}
+                              <div class="selM">
+                                <select
+                                  aria-label="Режим доступа по умолчанию для {cap.harness}"
+                                  data-testid="pref-access-mode-{cap.harness}"
+                                  value={selectedDefault}
+                                  onchange={(e) =>
+                                    setHarnessDefaultMode(
+                                      cap.harness,
+                                      e.currentTarget.value,
+                                    )}
+                                >
+                                  {#each cap.permissionModes as modeOpt (modeOpt)}
+                                    <option value={modeOpt}>
+                                      {getPermissionModeMeta(modeOpt, cap.permissionModeKinds).label}
+                                    </option>
+                                  {/each}
+                                </select>
+                                <span class="selChevM" aria-hidden="true">
+                                  <Icon name="chevron-down" size={16} />
+                                </span>
+                              </div>
+                            {:else}
+                              <span class="valM">Без запросов</span>
+                            {/if}
                           </div>
                         </div>
                       {/each}
@@ -1168,7 +1256,7 @@
                 <section class="secM" aria-labelledby="settings-nodes-heading">
                   <div class="secHeadM">
                     <h3 id="settings-nodes-heading">
-                      {selectedNode ? selectedNode.name : "Узлы и подключения"}
+                      {selectedNode ? getSavedNodeName(selectedNode) : "Узлы и подключения"}
                     </h3>
                     {#if onOpenPeers}
                       <button
@@ -1186,16 +1274,16 @@
                   </div>
 
                   {#if selectedNode}
-                    <div
-                      data-setting-field="node:{selectedNode.nodeId}"
-                      class="boxM"
-                    >
+                    {@const savedNodeName = getSavedNodeName(selectedNode)}
+                    {@const nodeNameDraft = getNodeNameDraft(selectedNode)}
+                    {@const nodeNameDirty =
+                      nodeNameDraft.trim().length > 0 &&
+                      nodeNameDraft.trim() !== savedNodeName}
+                    <h3 class="mt-2 mb-2 text-[13px] font-medium text-[#aaa9a2]">Подключение</h3>
+                    <div class="boxM mb-5">
                       <div class="rowM">
                         <div class="txtM">
-                          <div class="ttlM">Состояние</div>
-                        </div>
-                        <div class="ctlM">
-                          <span class="nodeStateValM">
+                          <div class="ttlM flex items-center gap-2">
                             <span
                               aria-hidden="true"
                               class="lampN {selectedNode.state === 'online'
@@ -1204,25 +1292,80 @@
                             ></span>
                             <span>
                               {selectedNode.state === "online"
-                                ? "В сети"
-                                : "Недоступен"}
+                                ? "На связи"
+                                : "Недоступен"} · {selectedNode.role === "local" ? "этот узел" : "удалённый узел"}
                             </span>
-                          </span>
-                        </div>
-                      </div>
-
-                      <div class="rowM">
-                        <div class="txtM">
-                          <div class="ttlM">Роль</div>
+                          </div>
                         </div>
                         <div class="ctlM">
-                          <span class="valM monoM">{selectedNode.role}</span>
+                          {#if onRefreshNodes}
+                            <button
+                              type="button"
+                              data-testid="settings-refresh-node-btn"
+                              disabled={nodeRefreshing}
+                              onclick={() => {
+                                nodeRefreshing = true;
+                                void Promise.resolve(onRefreshNodes()).finally(() => {
+                                  nodeRefreshing = false;
+                                });
+                              }}
+                              class="noM"
+                            >
+                              {nodeRefreshing ? "Обновление…" : "Обновить"}
+                            </button>
+                          {/if}
+                        </div>
+                      </div>
+                    </div>
+
+                    <h3 class="mt-2 mb-2 text-[13px] font-medium text-[#aaa9a2]">Узел</h3>
+                    <div
+                      data-setting-field="node:{selectedNode.nodeId}"
+                      class="boxM"
+                    >
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Название</div>
+                          <div class="hintM">
+                            Имя в списке и поиске. ID и место запуска задач не меняются.
+                          </div>
+                        </div>
+                        <div class="ctlM gap-2">
+                          <input
+                            type="text"
+                            aria-label="Название узла"
+                            data-testid="settings-node-name-input"
+                            value={nodeNameDraft}
+                            oninput={(e) =>
+                              setNodeNameDraft(
+                                selectedNode.nodeId,
+                                e.currentTarget.value,
+                              )}
+                            onkeydown={(e) => {
+                              if (e.key === "Enter" && nodeNameDirty) {
+                                e.preventDefault();
+                                saveNodeName(selectedNode);
+                              }
+                            }}
+                            class="inM"
+                          />
+                          {#if nodeNameDirty}
+                            <button
+                              type="button"
+                              data-testid="settings-node-name-save-btn"
+                              onclick={() => saveNodeName(selectedNode)}
+                              class="noM"
+                            >
+                              Сохранить
+                            </button>
+                          {/if}
                         </div>
                       </div>
 
                       <div class="rowM">
                         <div class="txtM">
-                          <div class="ttlM">Идентификатор</div>
+                          <div class="ttlM">ID</div>
+                          <div class="hintM">Не меняется при переименовании.</div>
                         </div>
                         <div class="ctlM">
                           <span class="valM monoM">{selectedNode.nodeId}</span>
@@ -1342,8 +1485,8 @@
   }
 
   :global(.zavod-settings-dialog) {
-    --soot: #090908;
-    --rail: #141413;
+    --soot: #050505;
+    --rail: #111111;
     --lift: #1d1e1c;
     --seam: rgba(240, 236, 224, 0.08);
     --seam2: rgba(240, 236, 224, 0.07);
@@ -1402,7 +1545,7 @@
     min-width: 0;
     min-height: 0;
     display: grid;
-    grid-template-columns: 304px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     position: relative;
   }
@@ -1826,6 +1969,27 @@
     border-color: rgba(255, 255, 255, 0.2);
   }
 
+  .inM {
+    width: min(240px, 100%);
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid rgba(240, 236, 224, 0.12);
+    border-radius: 8px;
+    background: #151514;
+    color: var(--chalk);
+    font: inherit;
+    font-size: 14.5px;
+  }
+
+  .inM:hover {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .inM:focus {
+    outline: none;
+    border-color: var(--line-focus, rgba(240, 236, 224, 0.35));
+  }
+
   .selChevM {
     position: absolute;
     right: 10px;
@@ -1869,14 +2033,6 @@
     color: var(--chalk);
     font-size: 12.5px;
     white-space: nowrap;
-  }
-
-  .nodeStateValM {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--chalk);
-    font-size: 14px;
   }
 
   .capListM {
@@ -2254,7 +2410,7 @@
     }
 
     .shellM {
-      grid-template-columns: 272px minmax(0, 1fr);
+      grid-template-columns: 240px minmax(0, 1fr);
     }
 
     .itM {

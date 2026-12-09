@@ -12,9 +12,29 @@
   let html = $derived(renderMarkdown(content));
 
   function handleClick(event: MouseEvent): void {
-    if (!onOpenFileLink) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
+
+    const copyBtn = target.closest<HTMLButtonElement>("button[data-zavod-code-copy]");
+    if (copyBtn) {
+      const block = copyBtn.closest(".zavod-code-block");
+      const codeEl = block?.querySelector("pre code");
+      const text = codeEl?.textContent ?? "";
+      if (text && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            copyBtn.textContent = "Copied";
+            window.setTimeout(() => {
+              if (copyBtn.isConnected) copyBtn.textContent = "Copy";
+            }, 1500);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (!onOpenFileLink) return;
     const anchor = target.closest<HTMLAnchorElement>("a[data-zavod-file-href]");
     if (!anchor) return;
     const fileHref = anchor.getAttribute("data-zavod-file-href");
@@ -28,7 +48,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   onclick={handleClick}
-  class="markdown-body break-words [overflow-wrap:anywhere] font-[var(--font-sans)] text-[16px] leading-[1.64] {className || 'text-[#ecebe6]'}"
+  class="markdown-body break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] text-[16px] leading-[1.64] {className || 'text-[#ecebe6]'}"
 >
   {@html html}
 </div>
@@ -155,18 +175,92 @@
     text-decoration-color: rgba(114, 224, 176, 0.78);
   }
 
+  .markdown-body :global(.zavod-code-block) {
+    margin: 0 0 12px;
+    border-radius: 8px;
+    background-color: #0c0c0c;
+    border: 1px solid rgba(240, 236, 224, 0.08);
+    overflow: hidden;
+  }
+
+  .markdown-body :global(.zavod-code-head) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 33px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    background-color: rgba(240, 236, 224, 0.025);
+  }
+
+  .markdown-body :global(.zavod-code-lang) {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 17.22px;
+    letter-spacing: 0.42px;
+    text-transform: lowercase;
+    color: #999992;
+  }
+
+  .markdown-body :global(.zavod-code-copy) {
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    height: 22px;
+    padding: 0 7px;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    line-height: 22px;
+    color: #999992;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .markdown-body :global(.zavod-code-copy:hover) {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ecebe6;
+  }
+
+  .markdown-body :global(.tok-comment) {
+    color: #7c7e77;
+  }
+
+  .markdown-body :global(.tok-keyword) {
+    color: #79b8ff;
+  }
+
+  .markdown-body :global(.tok-string) {
+    color: #9ecfa8;
+  }
+
+  .markdown-body :global(.tok-number) {
+    color: #e3b36b;
+  }
+
+  .markdown-body :global(.tok-flag) {
+    color: #c9b2e8;
+  }
+
   .markdown-body :global(pre) {
     margin: 0 0 12px;
     padding: 10px 12px;
     max-width: 100%;
     overflow-x: auto;
     border-radius: 8px;
-    background-color: var(--well, #080807);
+    background-color: #0c0c0c;
     border: 1px solid rgba(240, 236, 224, 0.07);
     font-family: var(--font-mono);
-    font-size: 13.5px;
-    line-height: 1.55;
-    color: #ecebe6;
+    font-size: 12.5px;
+    line-height: 19.375px;
+    color: #bdbeb8;
+  }
+
+  .markdown-body :global(.zavod-code-block pre) {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .markdown-body :global(pre code) {

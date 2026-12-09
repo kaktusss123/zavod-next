@@ -434,3 +434,22 @@ func decode[T any](t *testing.T, raw []byte) T {
 	}
 	return value
 }
+
+func TestEffectivePiCwd(t *testing.T) {
+	wsDir := t.TempDir()
+	projDir := t.TempDir()
+	projDir2 := t.TempDir()
+
+	if got := effectivePiCwd(wsDir, nil); got != wsDir {
+		t.Fatalf("0 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectivePiCwd(wsDir, []domain.ProjectRef{{CanonicalPath: projDir}}); got != projDir {
+		t.Fatalf("1 project cwd = %q, want %q", got, projDir)
+	}
+	if got := effectivePiCwd(wsDir, []domain.ProjectRef{{CanonicalPath: projDir}, {CanonicalPath: projDir2}}); got != wsDir {
+		t.Fatalf("2 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectivePiCwd(wsDir, []domain.ProjectRef{{CanonicalPath: "relative/path"}}); got != wsDir {
+		t.Fatalf("relative project cwd = %q, want %q", got, wsDir)
+	}
+}

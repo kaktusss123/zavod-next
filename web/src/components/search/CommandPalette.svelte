@@ -151,6 +151,9 @@
     if (item.matchReason === "Название" || item.matchReason === "Недавняя") {
       return false;
     }
+    if (item.matchReason.startsWith("Проект:") && item.projectLabel) {
+      return false;
+    }
     return true;
   }
 
@@ -259,7 +262,7 @@
             onSelectedIndexChange(0);
           }}
           onkeydown={handleKeydown}
-          placeholder="Найти разговор, файл или настройку..."
+          placeholder="Найти сессию или настройку"
           class="palInputL"
         />
         {#if result.activeNodeFilterName}
@@ -441,7 +444,7 @@
                             />
                           </span>
                           <span class="palIdL">
-                            {@render highlighted(item.nodeLabel)}{#if item.projectLabel}&nbsp;· {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator}&nbsp;· <span class="palDisambigL">{item.disambiguator}</span>{/if}
+                            {@render highlighted(item.nodeLabel)}{#if item.projectLabel}&nbsp;· {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator && item.disambiguator !== item.projectLabel}&nbsp;· <span class="palDisambigL">{item.disambiguator}</span>{/if}
                           </span>
                         </div>
                       </div>

@@ -118,3 +118,31 @@ func TestStartHandshakeFailureWithCleanCloseDoesNotWrapErrCloseFailed(t *testing
 		t.Fatalf("did not expect domain.ErrCloseFailed when tr.Close succeeded, got %v", err)
 	}
 }
+
+func TestEffectiveCodexCwd(t *testing.T) {
+	wsDir := t.TempDir()
+	projDir := t.TempDir()
+	projDir2 := t.TempDir()
+
+	if got := effectiveCodexCwd(domain.LaunchSpec{WorkspaceDir: wsDir}); got != wsDir {
+		t.Fatalf("0 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectiveCodexCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: projDir}},
+	}); got != projDir {
+		t.Fatalf("1 project cwd = %q, want %q", got, projDir)
+	}
+	if got := effectiveCodexCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: projDir}, {CanonicalPath: projDir2}},
+	}); got != wsDir {
+		t.Fatalf("2 projects cwd = %q, want %q", got, wsDir)
+	}
+	if got := effectiveCodexCwd(domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: "relative/path"}},
+	}); got != wsDir {
+		t.Fatalf("relative project cwd = %q, want %q", got, wsDir)
+	}
+}

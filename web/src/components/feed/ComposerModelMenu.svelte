@@ -301,6 +301,7 @@
           bind:ref={menuContentEl}
           side="top"
           align="end"
+          alignOffset={-4}
           sideOffset={8}
           collisionPadding={8}
           avoidCollisions={true}
@@ -325,7 +326,7 @@
           data-testid="composer-model-menu"
           style="z-index: var(--zavod-z-menu);"
           class="z-[var(--zavod-z-menu)] flex {showExecutorRail
-            ? 'w-[min(476px,calc(100vw-16px))]'
+            ? 'w-[min(442px,calc(100vw-16px))]'
             : 'w-[min(372px,calc(100vw-16px))]'} max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {#if hasConflict}
@@ -404,9 +405,9 @@
                       aria-pressed={active}
                       disabled={disabled || (capabilitiesList.length <= 1 && active)}
                       onclick={() => onSelectHarness?.(cap.harness)}
-                      class="inline-flex items-center justify-center rounded-[9px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
+                      class="inline-flex items-center justify-center rounded-[7px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
                         ? 'min-h-[44px] min-w-[44px]'
-                        : 'h-[36px] w-[36px]'} {active
+                        : 'h-[38px] w-[37px]'} {active
                         ? 'bg-[#252525] shadow-[inset_0_0_0_1px_#414141]'
                         : 'bg-transparent hover:bg-[#303030]'}"
                     >
@@ -443,7 +444,7 @@
                     placeholder="Поиск моделей"
                     aria-label="Поиск моделей"
                     bind:value={modelSearch}
-                    class="mb-1 h-[31px] w-full shrink-0 rounded-[7px] border border-transparent bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:border-[#585957] focus:outline-none"
+                    class="mb-1 h-[31px] w-full shrink-0 rounded-[7px] border-0 bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
                   />
                   {#if filteredModels.length === 0}
                     <div
@@ -508,7 +509,7 @@
                 aria-label="Глубина"
                 class="flex min-h-0 flex-col overflow-y-auto overscroll-contain border-l border-[#303030] p-[7px]"
               >
-                <div class="mb-1 h-[31px] shrink-0 px-2 py-[6px] text-[13px] font-normal text-[#b7b7b7]">
+                <div class="mb-1 h-[31px] shrink-0 px-2 py-[6px] text-[13px] font-normal tracking-[0.52px] text-[#b7b7b7]">
                   Глубина
                 </div>
                 {#if thinkingSavedText}

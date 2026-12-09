@@ -8,6 +8,7 @@
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
+  import UserMessageBubble from "./components/feed/UserMessageBubble.svelte";
   import FileViewerModal from "./components/inspector/FileViewerModal.svelte";
   import ChangesTab, {
     type OpenDiffFileRequest,
@@ -73,6 +74,9 @@
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
+  import {
+    applyNodeAliasesToList,
+  } from "./stores/preferences.svelte.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
     buildProjectRootIdentity,
@@ -345,7 +349,7 @@
     }
     syncVisualViewportHeight();
     if (!externalLayout) {
-      layout.setScrollbarWidth(measureSystemScrollbarWidth());
+      layout.setScrollbarWidth(measureSystemScrollbarWidth() || 6);
     }
   }
 
@@ -417,7 +421,7 @@
       if (typeof window !== "undefined" && window.innerWidth > 0) {
         layout.setViewportWidth(window.innerWidth);
       }
-      layout.setScrollbarWidth(measureSystemScrollbarWidth());
+      layout.setScrollbarWidth(measureSystemScrollbarWidth() || 6);
     }
     syncVisualViewportHeight();
     navigation.setCallbacks({
@@ -665,7 +669,11 @@
       : undefined,
   );
 
-  let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
+  let activeNodeName = $derived(
+    activeNode
+      ? app.preferences.getNodeDisplayName(activeNode)
+      : app.session.activeNodeId,
+  );
   let activeSessionCursor = $derived(
     app.session.activeNodeId &&
       app.session.activeSessionId &&
@@ -873,7 +881,19 @@
   const hasQueueFeedContent = $derived(
     Boolean(feedQueue && feedQueue.rows.length > 0),
   );
-  const hasFeedContent = $derived(hasHistory || hasQueueFeedContent);
+  const activeOptimisticPending = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!nodeId || !sessionId) return null;
+    const draft = app.composer.getDraft(nodeId, sessionId);
+    if (!draft.submitting || !draft.pendingSubmission) return null;
+    return draft.pendingSubmission.mode !== "queue"
+      ? draft.pendingSubmission
+      : null;
+  });
+  const hasFeedContent = $derived(
+    hasHistory || hasQueueFeedContent || Boolean(activeOptimisticPending),
+  );
 
   const hasAuthoritativeSnapshot = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
@@ -937,6 +957,7 @@
         evs,
         isFreshSnapshot,
         snapshotReady,
+        activeCapabilities?.dialogAnswerMode,
       );
     });
   });
@@ -978,12 +999,46 @@
       app.dialogs.getOperation(nodeId, sessionId, requestId),
     );
   });
+  let changesOverlayWidth = $state(900);
+  let resizingChangesOverlay = $state(false);
+  let changesResizeStartX = 0;
+  let changesResizeStartW = 900;
+
+  function startChangesResize(event: PointerEvent): void {
+    if (layout.isPhone || event.button !== 0) return;
+    event.preventDefault();
+    resizingChangesOverlay = true;
+    changesResizeStartX = event.clientX;
+    changesResizeStartW = changesOverlayWidth;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function moveChangesResize(event: PointerEvent): void {
+    if (!resizingChangesOverlay) return;
+    const maxW = Math.max(420, window.innerWidth - 248);
+    const delta = changesResizeStartX - event.clientX;
+    changesOverlayWidth = Math.min(maxW, Math.max(420, Math.round(changesResizeStartW + delta)));
+  }
+
+  function endChangesResize(event: PointerEvent): void {
+    if (!resizingChangesOverlay) return;
+    resizingChangesOverlay = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  }
+
+  const isOptimisticFirstSend = $derived(
+    !isSessionRoute &&
+      app.firstSend.busy &&
+      (app.firstSend.draft.text.trim().length > 0 ||
+        app.firstSend.files.length > 0),
+  );
   const composerAtBottom = $derived(
-    isSessionRoute &&
-      (hasFeedContent ||
-        isJustSubmitted ||
-        hasDialogSurface ||
-        app.session.session === null),
+    isOptimisticFirstSend ||
+      (isSessionRoute &&
+        (hasFeedContent ||
+          isJustSubmitted ||
+          hasDialogSurface ||
+          app.session.session === null)),
   );
 
   $effect(() => {
@@ -1161,12 +1216,16 @@
     isEmptyQuery: true,
   });
 
+  const displayNodeList = $derived(
+    applyNodeAliasesToList(app.shell.nodeList, app.preferences.nodeAliases),
+  );
+
   const paletteResult = $derived.by<SearchPaletteResult>(() => {
     if (!paletteOpen) return EMPTY_PALETTE_RESULT;
     return buildSearchPaletteResults({
       query: paletteQuery,
       nodeFilter: paletteNodeFilter,
-      nodes: app.shell.nodeList,
+      nodes: displayNodeList,
       sessionsByNode: app.shell.sessionsByNode,
       wsConnected: app.ws.status === "connected",
       nodeSummarySynced: app.shell.nodeSummarySynced,
@@ -1435,8 +1494,11 @@
       shell={app.shell}
       session={app.session}
       archive={app.archive}
+      snooze={app.snooze}
+      preferences={app.preferences}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
+      onOpenCommandPalette={() => openCommandPalette()}
       onOpenPeers={(triggerEl) => openPeersModal("sidebar", triggerEl)}
       onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
       onSelectSession={handleSelectSession}
@@ -1454,15 +1516,16 @@
   <main
     data-testid="center-pane"
     data-permission-visible={hasVisiblePermission ? "true" : "false"}
-    class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg-canvas {hasVisiblePermission
-      ? 'permission-pane'
-      : ''}"
+    class="relative flex min-w-0 flex-1 flex-col overflow-hidden {hasActiveSession
+      ? 'bg-bg-canvas'
+      : 'bg-[#0c0d0b]'} {hasVisiblePermission ? 'permission-pane' : ''}"
   >
     <AppHeader
       {layout}
       session={app.session.session}
       sessionStore={app.session}
       archive={app.archive}
+      snooze={app.snooze}
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       signals={sidebarSignals}
@@ -1605,6 +1668,7 @@
                 sessionStatus={app.session.session.status}
                 dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
                 queueFeed={feedQueue}
+                optimisticPending={activeOptimisticPending}
                 hidePlanStrip={hasDialogSurface}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
@@ -1705,6 +1769,37 @@
       {/if}
     {/if}
 
+    {#if isOptimisticFirstSend}
+      <div
+        data-testid="optimistic-first-send-feed"
+        class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[20px] pb-[18px]"
+      >
+        <div class="zavod-column-shell pr-[1px]">
+          <UserMessageBubble
+            segmentId="optimistic-first-send"
+            message={{
+              id: "optimistic-first-send",
+              seq: 0,
+              role: "user",
+              createdAt: "",
+              text: app.firstSend.draft.text,
+              attachments: app.firstSend.files.map((item, idx) => ({
+                id: item.ref?.id ?? `draft-file-${idx}`,
+                name: item.ref?.name ?? item.file?.name ?? `Файл ${idx + 1}`,
+                relativePath: item.ref?.relativePath ?? "",
+                mimeType: item.ref?.mimeType ?? item.file?.type ?? "application/octet-stream",
+                sizeBytes: item.ref?.sizeBytes ?? item.file?.size ?? 0,
+                createdAt: "",
+              })),
+              deliveryState: "dispatching",
+              inputMode: "send",
+              streaming: false,
+            }}
+          />
+        </div>
+      </div>
+    {/if}
+
     <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
     <div
       bind:this={composerRegionEl}
@@ -1751,7 +1846,7 @@
           composer={app.composer}
           firstSend={app.firstSend}
           preferences={app.preferences}
-          nodes={app.shell.nodeList}
+          nodes={displayNodeList}
           {nodesLoaded}
           nodesLoading={app.shell.loadingNodes}
           nodesError={app.shell.error}
@@ -1857,9 +1952,22 @@
             event.preventDefault();
           }
         }}
-        style="z-index: var(--zavod-z-menu);"
-        class="fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-[248px] min-[1148px]:left-[min(340px,26vw)] min-[961px]:border-l min-[961px]:border-[#393937]"
+        style="z-index: var(--zavod-z-menu); {layout.isPhone ? '' : `--zavod-changes-w: ${changesOverlayWidth}px;`}"
+        class="fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-changes-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
       >
+        {#if !layout.isPhone}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Изменить ширину панели изменений"
+            data-testid="changes-overlay-resize-handle"
+            onpointerdown={startChangesResize}
+            onpointermove={moveChangesResize}
+            onpointerup={endChangesResize}
+            onpointercancel={endChangesResize}
+            class="absolute inset-y-0 left-0 z-20 hidden w-[7px] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
+          ></div>
+        {/if}
         <Dialog.Title class="sr-only">Changes</Dialog.Title>
         {#key app.session.openGeneration}
           <ChangesTab
@@ -1899,6 +2007,7 @@
     navigation.returnToSearch();
   }}
   onOpenPeers={() => openPeersModal("canvas", null)}
+  onRefreshNodes={() => app.shell.loadNodes()}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
 />

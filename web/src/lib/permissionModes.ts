@@ -16,6 +16,7 @@ export interface PermissionModeMeta {
   readonly description: string;
   readonly icon: PermissionModeIconName;
   readonly elevated: boolean;
+  readonly warmAccent: boolean;
 }
 
 interface PermissionModeKindSpec {
@@ -24,53 +25,57 @@ interface PermissionModeKindSpec {
   readonly icon: PermissionModeIconName;
   readonly defaultEligible: boolean;
   readonly elevated: boolean;
+  readonly warmAccent: boolean;
 }
 
 const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeKindSpec>> = {
   workspace_on_request: {
     label: "По запросу",
-    description:
-      "Запись в выбранных каталогах, вне проекта нужно разрешение",
+    description: "Запись в проекте, остальное с запросом",
     icon: "pencil-line",
     defaultEligible: true,
     elevated: false,
+    warmAccent: false,
   },
   workspace_untrusted: {
     label: "С проверкой",
-    description:
-      "Запись в выбранных каталогах, подтверждение для команд вне списка доверенных",
+    description: "Запись в проекте, команды с запросом",
     icon: "lock-keyhole",
     defaultEligible: true,
     elevated: false,
+    warmAccent: false,
   },
   unrestricted: {
     label: "Полный доступ",
-    description: "Можно менять файлы вне проекта без подтверждений",
+    description: "Команды и запись без подтверждения",
     icon: "shield-off",
     defaultEligible: false,
     elevated: true,
+    warmAccent: true,
   },
   manual: {
     label: "По умолчанию",
-    description: "Обычный режим среды, часть действий требует подтверждения",
-    icon: "pencil-line",
+    description: "Запрашивает разрешение на действия",
+    icon: "lock-keyhole",
     defaultEligible: true,
     elevated: false,
+    warmAccent: false,
   },
   automatic: {
     label: "Авто",
-    description:
-      "Автоматическое выполнение действий без предварительного вопроса в рамках среды",
+    description: "Часть операций разрешается сама",
     icon: "sparkles",
     defaultEligible: false,
     elevated: true,
+    warmAccent: false,
   },
   plan: {
     label: "План",
-    description: "Режим планирования",
+    description: "Без выполнения команд и правок",
     icon: "list-checks",
     defaultEligible: false,
     elevated: false,
+    warmAccent: false,
   },
 };
 
@@ -127,16 +132,18 @@ export function getPermissionModeMeta(
   if (kind === null) {
     return {
       label: mode,
-      description: "Сведения о правах этого режима не переданы узлом.",
+      description: "Режим среды",
       icon: "shield",
       elevated: false,
+      warmAccent: false,
     };
   }
   const spec = PERMISSION_MODE_KINDS[kind];
   return {
     label: spec.label,
-    description: `${spec.description}.`,
+    description: spec.description,
     icon: spec.icon,
     elevated: spec.elevated,
+    warmAccent: spec.warmAccent,
   };
 }

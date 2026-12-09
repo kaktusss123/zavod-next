@@ -412,11 +412,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     stores.firstSend.setProjectPaths(["/Users/demo/repos/zavod-next"]);
     host.querySelector<HTMLButtonElement>('[data-testid="draft-projects"]')!.click();
     await flushAll();
-    document.body
-      .querySelector<HTMLButtonElement>(
-        '[data-testid="draft-projects-menu"] button[aria-label="Обновить список проектов"]',
-      )!
-      .click();
+    void stores.firstSend.knownProjects.load("node-local");
     await flushAll();
 
     stores.firstSend.setNodeId("node-remote");
@@ -1655,7 +1651,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(autoBtn.textContent?.toLowerCase()).not.toContain("полный доступ");
     expect(fullReadonlyBtn.dataset.elevated).toBe("false");
     expect(fullReadonlyBtn.textContent).toContain("full-readonly");
-    expect(fullReadonlyBtn.textContent).toContain("не переданы");
+    expect(fullReadonlyBtn.textContent).toContain("Режим среды");
 
     // Pick elevated "auto", switch to legacy node -> explicit choice required even after changing model
     autoBtn.click();

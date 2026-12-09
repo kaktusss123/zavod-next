@@ -16,17 +16,20 @@
   } from "../../lib/archivePolicy.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import {
+    buildSnoozePresets,
+    type SnoozeStore,
+  } from "../../stores/snooze.svelte.js";
   import ArchiveErrorAlert from "../sidebar/ArchiveErrorAlert.svelte";
-  import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
-  import StatusBadge from "../ui/StatusBadge.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     session: Session;
     sessionStore: SessionStore;
     archive: ArchiveStore;
+    snooze?: SnoozeStore;
     summary?: SessionSummary;
     wsConnected: boolean;
     summarySynced: boolean;
@@ -40,6 +43,7 @@
     session,
     sessionStore,
     archive,
+    snooze,
     summary,
     wsConnected,
     summarySynced,
@@ -51,10 +55,10 @@
 
   let menuOpen = $state(false);
   let editingTitle = $state(false);
+  let choosingSnooze = $state(false);
   let titleDraft = $state("");
   let busy = $state(false);
   let renameError = $state<string | null>(null);
-  let confirmingDelete = $state(false);
   let titleFormEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
   let titleTriggerEl = $state<HTMLButtonElement | null>(null);
@@ -69,6 +73,11 @@
   }
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
+  let snoozeNowMs = $state(Date.now());
+  const activeSnooze = $derived(
+    snooze && activeNodeId ? snooze.get(activeNodeId, session.id) : null,
+  );
+  const snoozePresets = $derived(buildSnoozePresets(snoozeNowMs));
   const isArchived = $derived(Boolean(summary?.archivedAt ?? session.archivedAt));
   const archiveInFlight = $derived(
     activeNodeId ? archive.isInFlight(activeNodeId, session.id) : false,
@@ -123,17 +132,52 @@
 
   async function startEditTitle(): Promise<void> {
     renameRequestId += 1;
-    menuOpen = false;
-    confirmingDelete = false;
+    choosingSnooze = false;
     busy = false;
     renameError = null;
     titleDraft = session.title;
     editingTitle = true;
+    menuOpen = true;
     await tick();
     if (!editingTitle) return;
     titleInputEl?.focus();
     titleInputEl?.select();
   }
+
+  async function regenerateTitle(): Promise<void> {
+    if (!writeEnabled || busy) return;
+    const firstUserMsg = sessionStore.events.find((e) => {
+      if (e.payload.kind !== "message") return false;
+      return e.payload.role === "user" && typeof e.payload.text === "string" && e.payload.text.trim().length > 0;
+    });
+    const raw =
+      firstUserMsg && firstUserMsg.payload.kind === "message"
+        ? firstUserMsg.payload.text.replace(/\s+/g, " ").trim()
+        : "";
+    if (!raw) {
+      menuOpen = false;
+      return;
+    }
+    const nextTitle = raw.length > 64 ? `${raw.slice(0, 61).trimEnd()}…` : raw;
+    menuOpen = false;
+    if (nextTitle === session.title) return;
+    const requestId = ++renameRequestId;
+    busy = true;
+    renameError = null;
+    try {
+      await sessionStore.patchSession({ title: nextTitle });
+    } catch (err) {
+      if (requestId !== renameRequestId) return;
+      renameError = err instanceof Error ? err.message : "Не удалось переименовать задачу";
+      menuOpen = true;
+    } finally {
+      if (requestId === renameRequestId) {
+        busy = false;
+      }
+    }
+  }
+
+  let suppressCloseAutoFocus = false;
 
   async function cancelEditTitle(): Promise<void> {
     const movedOutside = isFocusOutsideForm();
@@ -141,6 +185,8 @@
     editingTitle = false;
     busy = false;
     renameError = null;
+    suppressCloseAutoFocus = movedOutside;
+    menuOpen = false;
     await tick();
     if (!movedOutside && !isUsableFocusTarget(document.activeElement)) {
       restoreFocusWithoutTooltip(titleTriggerEl);
@@ -151,6 +197,7 @@
     if (!writeEnabled || busy) return;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === session.title) {
+      editingTitle = false;
       await cancelEditTitle();
       return;
     }
@@ -162,12 +209,13 @@
       if (updated === null || reqId !== renameRequestId || !editingTitle) {
         return;
       }
-      // Keep the form open if the user typed a newer title while saving.
       if (titleDraft.trim() !== trimmed) {
         return;
       }
       const movedOutside = isFocusOutsideForm();
       editingTitle = false;
+      suppressCloseAutoFocus = movedOutside;
+      menuOpen = false;
       await tick();
       if (!movedOutside && !isUsableFocusTarget(document.activeElement)) {
         restoreFocusWithoutTooltip(titleTriggerEl);
@@ -177,7 +225,7 @@
         return;
       }
       renameError =
-        err instanceof Error ? err.message : "Could not rename session";
+        err instanceof Error ? err.message : "Не удалось переименовать сессию";
       if (!isFocusOutsideForm() && !isUsableFocusTarget(document.activeElement)) {
         titleInputEl?.focus();
       }
@@ -188,132 +236,176 @@
     }
   }
 
-  async function handleDelete(): Promise<void> {
-    if (!writeEnabled || busy) return;
-    busy = true;
-    try {
-      await sessionStore.deleteActiveSession();
-      confirmingDelete = false;
-      menuOpen = false;
-    } finally {
-      busy = false;
-    }
-  }
-
   function handleMenuOpenChange(next: boolean): void {
     menuOpen = next;
     if (!next) {
-      confirmingDelete = false;
+      renameRequestId += 1;
+      editingTitle = false;
+      busy = false;
+      choosingSnooze = false;
+      renameError = null;
     }
   }
 </script>
 
 <div class="flex min-w-0 flex-1 items-center gap-2">
-  {#if editingTitle}
-    <form
-      autocomplete="off"
-      bind:this={titleFormEl}
-      onsubmit={(e) => {
-        e.preventDefault();
-        void saveTitle();
-      }}
-      class="relative flex min-w-0 flex-1 items-center gap-1"
-    >
-      <input
-        autocomplete="off"
-        bind:this={titleInputEl}
-        type="text"
-        bind:value={titleDraft}
-        aria-label="Session title"
-        aria-invalid={renameError ? "true" : undefined}
-        aria-describedby={renameError ? renameErrorId : undefined}
-        oninput={() => {
-          if (renameError) renameError = null;
-        }}
-        onkeydown={(e) => {
-          if (e.key === "Escape") {
+  <Popover.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
+    <Popover.Trigger>
+      {#snippet child({ props })}
+        <button
+          {...props}
+          bind:this={titleTriggerEl}
+          type="button"
+          data-testid="session-title-menu-trigger"
+          class="zavod-session-title-btn"
+        >
+          <span data-testid="session-title" class="truncate">
+            {session.title || session.id}
+          </span>
+          <span class="zavod-session-title-chevron" aria-hidden="true">
+            <Icon name="chevron-down" size={14} />
+          </span>
+        </button>
+      {/snippet}
+    </Popover.Trigger>
+
+    <Popover.Portal>
+      <Popover.Content
+        align="start"
+        alignOffset={0}
+        side="bottom"
+        sideOffset={3}
+        collisionPadding={8}
+        trapFocus={false}
+        data-testid="session-title-menu"
+        onInteractOutside={(e) => {
+          if (editingTitle && busy) {
             e.preventDefault();
-            void cancelEditTitle();
           }
         }}
-        class="zavod-session-title-input min-w-0 flex-1 rounded-[7px] border {renameError
-          ? 'border-status-danger'
-          : 'border-accent'} bg-bg-field px-2 py-1 focus:outline-none"
-      />
-      {#if renameError}
-        <span
-          id={renameErrorId}
-          role="alert"
-          class="absolute top-full right-0 left-0 z-[var(--zavod-z-menu)] mt-1 rounded-md border border-status-danger/35 bg-bg-panel px-2.5 py-1.5 text-xs leading-snug break-words text-status-danger shadow-lg"
-        >
-          {renameError}
-        </span>
-      {/if}
-      <Button
-        type="submit"
-        variant="primary"
-        size="xs"
-        class="h-7 w-7 shrink-0 px-0!"
-        disabled={!writeEnabled || busy}
-        aria-label="Save title"
+        onCloseAutoFocus={(e) => {
+          if (suppressCloseAutoFocus) {
+            e.preventDefault();
+            suppressCloseAutoFocus = false;
+            return;
+          }
+          const active = document.activeElement;
+          if (active && active !== document.body && !titleFormEl?.contains(active)) {
+            e.preventDefault();
+          }
+        }}
+        style="z-index: var(--zavod-z-menu);"
+        class="zavod-session-title-menu relative z-[var(--zavod-z-menu)]"
       >
-        <Icon name="check" size={14} />
-      </Button>
-      <Button
-        variant="ghost"
-        size="xs"
-        class="h-7 w-7 shrink-0 px-0!"
-        onclick={() => void cancelEditTitle()}
-        aria-label="Cancel rename"
-      >
-        <Icon name="x" size={14} />
-      </Button>
-    </form>
-  {:else}
-    <Popover.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
-      <Popover.Trigger>
-        {#snippet child({ props })}
-          <button
-            {...props}
-            bind:this={titleTriggerEl}
-            type="button"
-            data-testid="session-title-menu-trigger"
-            class="zavod-session-title-btn"
-          >
-            <span data-testid="session-title" class="truncate">
-              {session.title || session.id}
-            </span>
-            <span class="zavod-session-title-chevron" aria-hidden="true">
-              <Icon name="chevron-down" size={14} />
-            </span>
-          </button>
-        {/snippet}
-      </Popover.Trigger>
-
-      <Popover.Portal>
-        <Popover.Content
-          align="start"
-          side="bottom"
-          sideOffset={6}
-          collisionPadding={8}
-          data-testid="session-title-menu"
-          style="z-index: var(--zavod-z-menu);"
-          class="zavod-session-title-menu relative z-[var(--zavod-z-menu)]"
-        >
-          <div class="zavod-session-menu-body">
-            <!-- Session metadata -->
-            <div class="zavod-session-menu-meta">
-              <StatusBadge status={session.status} />
-              {#if node}
-                <Badge tone={node.state === "online" ? "online" : "danger"} mono>
-                  {node.name}
-                </Badge>
+        <div class="zavod-session-menu-body">
+          {#if editingTitle}
+            <form
+              autocomplete="off"
+              bind:this={titleFormEl}
+              onsubmit={(e) => {
+                e.preventDefault();
+                void saveTitle();
+              }}
+              class="flex flex-col gap-[6px]"
+            >
+              <input
+                autocomplete="off"
+                bind:this={titleInputEl}
+                type="text"
+                bind:value={titleDraft}
+                aria-label="Название сессии"
+                aria-invalid={renameError ? "true" : undefined}
+                aria-describedby={renameError ? renameErrorId : undefined}
+                oninput={() => {
+                  if (renameError) renameError = null;
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void cancelEditTitle();
+                  }
+                }}
+                class="h-[37px] w-full rounded-[8px] border {renameError
+                  ? 'border-status-danger'
+                  : 'border-[#73716a]'} bg-[#0b0b0a] px-2.5 text-[14px] text-[#ecebe6] focus:border-[#76dcb0] focus:outline-none"
+              />
+              {#if renameError}
+                <span
+                  id={renameErrorId}
+                  role="alert"
+                  class="text-[12px] leading-snug text-status-danger"
+                >
+                  {renameError}
+                </span>
               {/if}
-              <Badge tone="neutral" mono>{session.harness}</Badge>
-            </div>
-
-            <!-- Session actions -->
+              <Button
+                type="submit"
+                variant="secondary"
+                size="md"
+                class="h-[35px] w-full justify-start px-3 !border-0 !bg-[#383936] !text-[14px] !font-normal !text-[#eeeeee] hover:!bg-[#464744]"
+                disabled={!writeEnabled || busy}
+              >
+                Сохранить
+              </Button>
+            </form>
+          {:else if choosingSnooze && snooze && activeNodeId}
             <div class="zavod-session-menu-actions">
+              <button
+                type="button"
+                onclick={() => (choosingSnooze = false)}
+                class="zavod-session-menu-item text-[#aaa9a2]!"
+              >
+                <span>← Назад</span>
+              </button>
+              <div class="my-1 border-t border-[#3b3c39]"></div>
+              {#if activeSnooze}
+                <button
+                  type="button"
+                  onclick={() => {
+                    snooze.unsnooze(activeNodeId, session.id);
+                    menuOpen = false;
+                  }}
+                  class="zavod-session-menu-item"
+                >
+                  <span>Вернуть в список</span>
+                </button>
+              {/if}
+              {#each snoozePresets as preset (preset.id)}
+                <button
+                  type="button"
+                  onclick={() => {
+                    snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
+                    menuOpen = false;
+                  }}
+                  class="zavod-session-menu-item justify-between"
+                >
+                  <span>{preset.label}</span>
+                  <span class="text-[12px] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
+                </button>
+              {/each}
+              <div class="my-1 border-t border-[#3b3c39]"></div>
+              <button
+                type="button"
+                onclick={() => {
+                  snooze.snoozeForever(activeNodeId, session.id);
+                  menuOpen = false;
+                }}
+                class="zavod-session-menu-item"
+              >
+                <span>Без срока</span>
+              </button>
+            </div>
+          {:else}
+            <div class="zavod-session-menu-actions">
+              {#if renameError}
+                <div
+                  role="alert"
+                  class="px-2.5 py-1.5 text-[12px] leading-snug text-status-danger"
+                >
+                  {renameError}
+                </div>
+              {/if}
               {#if onOpenLocalSearch}
                 <button
                   type="button"
@@ -324,18 +416,45 @@
                   }}
                   class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
-                  <Icon name="search" size={14} class="shrink-0 text-[#b0b2ad]" />
-                  <span>Поиск в разговоре</span>
+                  <span>Найти в разговоре</span>
                 </button>
               {/if}
               {#if writeEnabled}
+                {#if onOpenLocalSearch}
+                  <div class="my-1 border-t border-[#3b3c39]"></div>
+                {/if}
                 <button
                   type="button"
+                  data-testid="session-header-rename-btn"
                   onclick={() => void startEditTitle()}
                   class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
-                  <Icon name="pencil" size={14} class="shrink-0 text-[#b0b2ad]" />
-                  Rename session
+                  <span>Переименовать…</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="session-header-regenerate-title-btn"
+                  disabled={busy}
+                  onclick={() => void regenerateTitle()}
+                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                >
+                  <span>Перегенерировать название</span>
+                </button>
+              {/if}
+
+              <div class="my-1 border-t border-[#3b3c39]"></div>
+
+              {#if !isArchived && snooze && activeNodeId}
+                <button
+                  type="button"
+                  data-testid="session-header-snooze-btn"
+                  onclick={() => {
+                    snoozeNowMs = Date.now();
+                    choosingSnooze = true;
+                  }}
+                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                >
+                  <span>{activeSnooze ? "Отложено…" : "Отложить…"}</span>
                 </button>
               {/if}
 
@@ -347,13 +466,8 @@
                   onclick={handleArchiveToggle}
                   class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
-                  <Icon
-                    name={isArchived ? "archive-restore" : "archive"}
-                    size={14}
-                    class="shrink-0 text-[#b0b2ad]"
-                  />
                   <span>
-                    {isArchived ? "Восстановить из архива" : "Скрыть в архив"}
+                    {isArchived ? "Восстановить из архива" : "В архив"}
                   </span>
                 </button>
               </Tooltip>
@@ -367,48 +481,12 @@
                   onDismiss={() => archive.clearError(activeNodeId, session.id)}
                 />
               {/if}
-
-              {#if writeEnabled}
-                {#if confirmingDelete}
-                  <div class="zavod-session-menu-confirm">
-                    <span class="text-xs text-status-danger">Delete this session?</span>
-                    <div class="flex items-center gap-1">
-                      <Button
-                        variant="danger"
-                        size="xs"
-                        onclick={handleDelete}
-                        disabled={!writeEnabled || busy}
-                      >
-                        Delete
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onclick={() => (confirmingDelete = false)}
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  </div>
-                {:else}
-                  <button
-                    type="button"
-                    onclick={() => (confirmingDelete = true)}
-                    class="zavod-session-menu-item zavod-session-menu-item-danger {isPhone
-                      ? 'min-h-[44px]'
-                      : ''}"
-                  >
-                    <Icon name="trash-2" size={14} class="shrink-0" />
-                    Delete session
-                  </button>
-                {/if}
-              {/if}
             </div>
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  {/if}
+          {/if}
+        </div>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
 </div>
 
 <style>
@@ -426,7 +504,6 @@
     gap: 9px;
     min-width: 0;
     max-width: 100%;
-    margin-left: -9px;
     padding: 7px 9px;
     border: 0;
     border-radius: 7px;
@@ -434,8 +511,8 @@
     color: var(--chalk, #ecebe6);
     font-family: var(--sans, system-ui, sans-serif);
     font-size: 15px;
-    font-weight: 600;
-    line-height: 22.5px;
+    font-weight: 550;
+    line-height: 21px;
     text-align: left;
     cursor: pointer;
     transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -453,7 +530,7 @@
   }
 
   :global(.zavod-session-title-menu) {
-    width: min(264px, calc(100vw - 16px));
+    width: min(259px, calc(100vw - 16px));
     max-height: calc(100dvh - 68px);
     overflow-y: auto;
     padding: 6px;

@@ -258,30 +258,30 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       expect(menu).not.toBeNull();
       expect(menu.querySelector("select")).toBeNull();
 
-      // Rename action opens inline input inside the reserved header column
+      // Rename action opens inline input inside the title popover menu
       const renameBtn = Array.from(menu.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes("Rename session"),
+        b.textContent?.includes("Переименовать…"),
       )!;
       renameBtn.click();
       await flushAll();
 
-      const renameInput = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Session title"]',
+      const renameInput = document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="Название сессии"]',
       )!;
       expect(renameInput).not.toBeNull();
       expect(document.activeElement).toBe(renameInput);
 
-      // Escape cancels rename and returns focus to title trigger
+      // Escape cancels rename and returns focus cleanly
       renameInput.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
       await flushAll();
-      expect(host.querySelector('input[aria-label="Session title"]')).toBeNull();
+      expect(document.body.querySelector('input[aria-label="Название сессии"]')).toBeNull();
       expect(document.activeElement).toBe(
         host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]'),
       );
 
-      // Reopen menu and confirm delete works
+      // Reopen menu and confirm archive action is present without duplicate param selects
       host
         .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
         .click();
@@ -289,16 +289,9 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       const menuAgain = document.body.querySelector<HTMLElement>(
         '[data-testid="session-title-menu"]',
       )!;
-      const deleteBtn = Array.from(menuAgain.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes("Delete session"),
-      )!;
-      deleteBtn.click();
-      await flushAll();
-
-      const confirmDeleteBtn = Array.from(menuAgain.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Delete",
-      )!;
-      expect(confirmDeleteBtn).not.toBeNull();
+      expect(
+        menuAgain.querySelector('[data-testid="session-header-archive-btn"]'),
+      ).not.toBeNull();
     } finally {
       unmount(component);
     }
@@ -326,10 +319,10 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
         '[data-testid="center-header"] .zavod-column-track',
       )!;
 
-      // At 1365px with left open and Details closed, centered column already clears
-      // the right toggle button, so header track must not add asymmetric padding.
+      // At 1365px with left and Details open by default, centered column already clears
+      // edge toggle buttons, so header track must not add asymmetric padding.
       expect(layout.leftOpen).toBe(true);
-      expect(layout.rightOpen).toBe(false);
+      expect(layout.rightOpen).toBe(true);
       expect(headerTrack.style.paddingLeft).toBe("");
       expect(headerTrack.style.paddingRight).toBe("");
 

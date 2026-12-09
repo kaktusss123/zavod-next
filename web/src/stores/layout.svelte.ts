@@ -70,7 +70,7 @@ function loadPersistedLayout(
     leftWidth: LEFT_DEFAULT_WIDTH,
     rightWidth: RIGHT_DEFAULT_WIDTH,
     desktopLeftOpen: true,
-    desktopRightOpen: false,
+    desktopRightOpen: true,
   };
   if (!storage) return defaults;
   try {
@@ -118,7 +118,7 @@ export class LayoutStore {
   leftWidth = $state(LEFT_DEFAULT_WIDTH);
   rightWidth = $state(RIGHT_DEFAULT_WIDTH);
   desktopLeftOpen = $state(true);
-  desktopRightOpen = $state(false);
+  desktopRightOpen = $state(true);
   overlayPanel = $state<OverlayPanel>(null);
   isResizing = $state(false);
 
