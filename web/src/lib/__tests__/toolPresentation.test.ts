@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatActiveActionCaption,
+  formatRussianFileCount,
+  formatToolStation,
+  groupExpandedActions,
+  parseCleanPath,
+  parseShellCommand,
+} from "../toolPresentation.js";
+import type { XRayActionItem, XRayToolCall } from "../xray.js";
+
+function makeTool(overrides: Partial<XRayToolCall> = {}): XRayToolCall {
+  return {
+    kind: "tool_call",
+    id: overrides.id ?? "tc-1",
+    seq: overrides.seq ?? 1,
+    name: overrides.name ?? "bash",
+    category: overrides.category ?? "bash",
+    status: overrides.status ?? "completed",
+    outputTruncated: false,
+    createdAt: "2026-12-09T10:00:00Z",
+    canonical: {
+      kind: "tool_call",
+      toolCallId: overrides.id ?? "tc-1",
+      name: overrides.name ?? "bash",
+      category: overrides.category ?? "bash",
+      status: overrides.status ?? "completed",
+    },
+    ...overrides,
+  };
+}
+
+describe("toolPresentation", () => {
+  it("strips driver File prefix and relative traversal noise from read paths", () => {
+    const parsed = parseCleanPath("File ../../../.agents/skills/product-design/SKILL.md");
+    expect(parsed.name).toBe("SKILL.md");
+    expect(parsed.dir).toBe(".agents/skills/product-design/");
+    expect(parsed.parts).toEqual([
+      { text: ".agents/skills/product-design/", tone: "dim" },
+      { text: "SKILL.md", tone: "bright" },
+    ]);
+
+    const repoFile = parseCleanPath(
+      "File ../../../repos/zavod-next/web/src/components/feed/ProjectPickerPopover.svelte",
+    );
+    expect(repoFile.name).toBe("ProjectPickerPopover.svelte");
+    expect(repoFile.dir).toBe("zavod-next/web/src/components/feed/");
+
+    const deepFile = parseCleanPath(
+      "File /Users/vekomarnitskiy/repos/zavod-next/web/src/components/feed/nested/deep/VeryLongPathFile.svelte",
+    );
+    expect(deepFile.name).toBe("VeryLongPathFile.svelte");
+    expect(deepFile.dir).toBe("…/nested/deep/");
+
+    const traversedHome = parseCleanPath(
+      "File ../../../../../Users/vekomarnitskiy/repos/zavod-next/README.md",
+    );
+    expect(traversedHome.name).toBe("README.md");
+    expect(traversedHome.dir).toBe("zavod-next/");
+  });
+
+  it("parses rg, git -C compound commands, and redacts secret env vars", () => {
+    const rg = parseShellCommand("rg -n --files /Users/vekomarnitskiy/repos/zavod-next | head -n 120");
+    expect(rg.parsed).toBe(true);
+    expect(rg.title).toBe("rg · --files ~/repos/zavod-next");
+    expect(rg.firstProg).toBe("rg");
+
+    const rgSearch = parseShellCommand(
+      'rg -n "project|Project|folder" /Users/vekomarnitskiy/repos/zavod-next/web/src',
+    );
+    expect(rgSearch.title).toBe("rg · project|Project|folder");
+
+    const gitCompound = parseShellCommand(
+      "git -C /Users/vekomarnitskiy/repos/zavod-next status && git -C /Users/vekomarnitskiy/repos/zavod-next log -n 5 --oneline",
+    );
+    expect(gitCompound.parsed).toBe(true);
+    expect(gitCompound.title).toBe("git · 2 commands");
+    expect(gitCompound.context).toContainEqual(
+      expect.objectContaining({ text: "in ~/repos/zavod-next" }),
+    );
+    expect(gitCompound.scriptLines.map((l) => l.prog)).toEqual(["git", "git"]);
+    // Shared `-C /path` is stripped from individual script lines
+    expect(gitCompound.scriptLines[0].args.map((a) => a.text).join("")).not.toContain("-C");
+
+    const secretCmd = parseShellCommand("API_TOKEN=secret123 pytest");
+    expect(secretCmd.title).toBe("pytest · pytest");
+    expect(secretCmd.context).toContainEqual(
+      expect.objectContaining({ text: "API_TOKEN=[REDACTED]" }),
+    );
+    expect(JSON.stringify(secretCmd)).not.toContain("secret123");
+  });
+
+  it("detects test pass/fail chips and formats clean station views", () => {
+    const station = formatToolStation(
+      makeTool({
+        category: "bash",
+        summary: "cd /Users/dev/zavod-next && npm run test -- composer-persistence",
+        output: "Test Files 1 passed (1)\nTests 14 passed (14)",
+        exitCode: 0,
+      }),
+    );
+    expect(station.verb).toBe("BASH");
+    expect(station.subjectParts[0]?.text).toBe("npm · run test");
+    expect(station.chips.map((c) => c.text)).toEqual([
+      "in ~/zavod-next",
+      "PASS 14",
+      "exit 0",
+    ]);
+
+    // Falls back to rawArguments.command when driver omits summary (e.g. pi bash)
+    const piBash = formatToolStation(
+      makeTool({
+        category: "bash",
+        name: "bash",
+        summary: undefined,
+        rawArguments: JSON.stringify({ command: "echo hello-from-pi" }),
+      }),
+    );
+    expect(piBash.subjectParts[0]?.text).toBe("echo · hello-from-pi");
+  });
+
+  it("formats first-person Russian active captions", () => {
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "read",
+          name: "read",
+          summary: "File ../../../.agents/skills/product-design/SKILL.md",
+        }),
+      ),
+    ).toEqual({ verb: "Читаю", detail: "SKILL.md" });
+
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "bash",
+          name: "bash",
+          summary: 'rg -n "project-picker" web/src',
+        }),
+      ),
+    ).toEqual({ verb: "Ищу", detail: "project-picker" });
+
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "bash",
+          name: "bash",
+          summary: "git -C /Users/dev/zavod-next status",
+        }),
+      ),
+    ).toEqual({ verb: "Выполняю", detail: "git · status" });
+  });
+
+  it("groups consecutive completed read calls while preserving failed, running, and non-read items", () => {
+    const actions: XRayActionItem[] = [
+      makeTool({ id: "r1", category: "read", name: "read", summary: "a.ts" }),
+      makeTool({ id: "r2", category: "read", name: "read", summary: "b.ts" }),
+      makeTool({ id: "r3", category: "read", name: "read", summary: "c.ts" }),
+      makeTool({ id: "b1", category: "bash", name: "bash", summary: "git status" }),
+      makeTool({ id: "r4", category: "read", name: "read", summary: "d.ts" }),
+      makeTool({ id: "r5", category: "read", name: "read", status: "failed", summary: "e.ts" }),
+    ];
+
+    const grouped = groupExpandedActions(actions);
+    expect(grouped).toHaveLength(4);
+    expect(grouped[0]).toMatchObject({ kind: "read_batch" });
+    if (grouped[0].kind === "read_batch") {
+      expect(grouped[0].tools.map((t) => t.id)).toEqual(["r1", "r2", "r3"]);
+    }
+    expect(grouped[1]).toMatchObject({ kind: "action" });
+    expect(grouped[2]).toMatchObject({ kind: "action" });
+    expect(grouped[3]).toMatchObject({ kind: "action" });
+
+    expect(formatRussianFileCount(1)).toBe("1 файл");
+    expect(formatRussianFileCount(2)).toBe("2 файла");
+    expect(formatRussianFileCount(5)).toBe("5 файлов");
+    expect(formatRussianFileCount(21)).toBe("21 файл");
+  });
+});

@@ -119,6 +119,28 @@ func (h *Hub) GetUpload(ctx context.Context, nodeID, sessionID, attachmentID str
 	return res, nil
 }
 
+func (h *Hub) ReadUploadContent(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, []byte, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.AttachmentRef{}, nil, domain.ErrNodeOffline
+	}
+	var res uploadContentResp
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodReadUploadContent, getUploadReq{
+		SessionID:    sessionID,
+		AttachmentID: attachmentID,
+	}, nil, &res); err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	size := int64(len(res.Data))
+	if err := res.Attachment.ValidateUploadRef(attachmentID, &size); err != nil {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: %w", domain.ErrPeerUncertain, err)
+	}
+	return res.Attachment, res.Data, nil
+}
+
 func (h *Hub) getFirstSendRecoveryPeer(nodeID string) (*peerConn, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {

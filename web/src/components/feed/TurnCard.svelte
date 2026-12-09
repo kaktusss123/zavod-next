@@ -5,7 +5,7 @@
     Sparkles,
   } from "lucide-svelte";
   import { untrack } from "svelte";
-  import type { Stream, StreamEvent } from "../../gen/client.js";
+  import type { AttachmentRef, Stream, StreamEvent } from "../../gen/client.js";
   import {
     ActiveSeriesLabelTracker,
     toolBarHeightPx,
@@ -18,8 +18,12 @@
     formatElapsedClock,
   } from "../../lib/serverClock.js";
   import {
-    formatToolSummary,
-    type ToolCallCategory,
+    formatActiveActionCaption,
+    formatRussianFileCount,
+    groupExpandedActions,
+    parseCleanPath,
+  } from "../../lib/toolPresentation.js";
+  import {
     type XRayActionGroup,
     type XRayToolCall,
     type XRayTurn,
@@ -52,6 +56,7 @@
     defaultActionGroupExpanded?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
+    onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -69,14 +74,23 @@
     defaultActionGroupExpanded = false,
     onInspectSubagent,
     onOpenFileLink,
+    onPreviewAttachment,
   }: Props = $props();
 
   // Explicit per-group overrides (true = expanded, false = collapsed) so
   // changing defaultActionGroupExpanded preserves explicit user choices.
   let localGroupOverrides = $state<Record<string, boolean>>({});
+  let expandedReadBatches = $state<Record<string, boolean>>({});
   let nowMs = $state(Date.now());
   const seriesTracker = new ActiveSeriesLabelTracker();
   let displayedSeriesTool = $state<ActiveSeriesToolRef | null>(null);
+
+  function toggleReadBatch(batchId: string): void {
+    expandedReadBatches = {
+      ...expandedReadBatches,
+      [batchId]: !expandedReadBatches[batchId],
+    };
+  }
 
   const primaryUserMessageId = $derived(
     turn.userMessages.find((msg) => msg.inputMode !== "steer")?.id ?? null,
@@ -92,37 +106,56 @@
     if (!isActiveTurn) return null;
     for (let i = turn.segments.length - 1; i >= 0; i -= 1) {
       const seg = turn.segments[i];
-      if (seg.kind === "action_group" && seg.hasRunningAction) {
+      if (seg.kind === "assistant_message") {
+        // An assistant message already follows earlier action groups; only a later
+        // action group can be the current live series.
+        return null;
+      }
+      if (seg.kind === "action_group") {
         return seg.id;
       }
     }
     return null;
   });
 
-  const latestRunningTool = $derived.by<ActiveSeriesToolRef | null>(() => {
+  const latestActiveSeriesTool = $derived.by<ActiveSeriesToolRef | null>(() => {
     if (!isActiveTurn || !activeSeriesSegmentId) return null;
     const seg = turn.segments.find(
       (s): s is XRayActionGroup =>
         s.kind === "action_group" && s.id === activeSeriesSegmentId,
     );
     if (!seg) return null;
+    // Prefer a currently running tool; if between rapid calls, retain the latest tool
+    // in the ongoing series so the caption stays steady instead of flickering blank.
     for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
       const act = seg.actions[i];
       if (act.kind === "tool_call" && act.status === "running") {
+        const cap = formatActiveActionCaption(act);
         return {
           id: act.id,
-          label: formatToolSummary(act),
+          label: `${cap.verb}|${cap.detail}`,
           startedAt: act.startedAt,
+        };
+      }
+    }
+    for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
+      const act = seg.actions[i];
+      if (act.kind === "tool_call") {
+        const cap = formatActiveActionCaption(act);
+        return {
+          id: act.id,
+          label: `${cap.verb}|${cap.detail}`,
+          startedAt: undefined,
         };
       }
     }
     return null;
   });
 
-  // Track 5s hold window for active series label without shifting on each delta,
-  // and clear immediately on completion or offline/stale disconnect.
+  // Track 5s hold window for active series label without clearing between fast calls,
+  // and clear immediately when the series or turn finishes.
   $effect(() => {
-    const latest = latestRunningTool;
+    const latest = latestActiveSeriesTool;
     const offline = isOffline;
     if (!latest) {
       untrack(() => {
@@ -144,7 +177,7 @@
     if (res.pendingNext && res.nextSwitchAtMs !== null) {
       const delay = Math.max(0, res.nextSwitchAtMs - Date.now());
       const timer = setTimeout(() => {
-        const current = latestRunningTool;
+        const current = latestActiveSeriesTool;
         if (!current || isOffline) return;
         const switched = seriesTracker.sync(current, Date.now());
         displayedSeriesTool = switched.tool;
@@ -185,22 +218,13 @@
     withAncestorStreamId(ancestorStreamIds, streamAddress?.streamId),
   );
 
-  const ACTION_VERBS: Readonly<Record<ToolCallCategory, string>> = {
-    bash: "Выполняю",
-    read: "Читаю",
-    edit: "Меняю",
-    write: "Записываю",
-    search: "Ищу",
-    web: "Открываю",
-    subagent: "Запускаю",
-    other: "Выполняю",
-  };
-
-  function getActiveSeriesVerb(toolId: string): string {
-    const match = turn.actions.find(
-      (a): a is XRayToolCall => a.kind === "tool_call" && a.id === toolId,
-    );
-    return match ? ACTION_VERBS[match.category] : "Выполняю";
+  function splitActiveSeriesCaption(encoded: string): { verb: string; detail: string } {
+    const pipe = encoded.indexOf("|");
+    if (pipe < 0) return { verb: "Выполняю", detail: encoded };
+    return {
+      verb: encoded.slice(0, pipe),
+      detail: encoded.slice(pipe + 1),
+    };
   }
 
   function segmentTools(seg: XRayActionGroup): readonly XRayToolCall[] {
@@ -258,13 +282,15 @@
         turnStatus={turn.status}
         turnRuntimeSettings={turn.runtimeSettings}
         isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
+        {onPreviewAttachment}
       />
     {:else if segment.kind === "action_group"}
       {@const expanded = isGroupExpanded(segment.id)}
       {@const isSeriesActive = activeSeriesSegmentId === segment.id}
       {@const toolsInGroup = segmentTools(segment)}
-      {@const isGroupRunningOnline = segment.hasRunningAction && isActiveTurn && !isOffline}
+      {@const isGroupRunningOnline = (segment.hasRunningAction || isSeriesActive) && isActiveTurn && !isOffline}
       {@const firstFailedToolId = toolsInGroup.find((t) => t.status === "failed")?.id ?? null}
+      {@const expandedEntries = expanded ? groupExpandedActions(segment.actions) : []}
       <!-- Inline X-Ray Action Strip (borderless ticks + summary directly on canvas) -->
       <div
         data-segment-id={segment.id}
@@ -323,7 +349,7 @@
         </button>
 
         {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
-          {@const activeVerb = getActiveSeriesVerb(displayedSeriesTool.id)}
+          {@const caption = splitActiveSeriesCaption(displayedSeriesTool.label)}
           <div
             data-testid="active-tool-series"
             data-stale={isOffline ? "true" : "false"}
@@ -334,8 +360,10 @@
               data-tool-id={displayedSeriesTool.id}
               class="min-w-0 truncate"
             >
-              <span class="font-normal text-[#bdbeb8]">{activeVerb}</span>
-              <span class="ml-1 font-medium text-[#deded8]">{displayedSeriesTool.label}</span>
+              <span class="font-normal text-[#bdbeb8]">{caption.verb}</span>
+              {#if caption.detail}
+                <span class="ml-1 font-medium text-[#deded8]">{caption.detail}</span>
+              {/if}
             </span>
             {#if displayedSeriesClock}
               <span
@@ -357,15 +385,63 @@
         {/if}
 
         {#if expanded}
-          <div class="mt-2 ml-2.5 space-y-1.5 border-l border-border-default pl-3.5">
-            {#each segment.actions as action (action.id)}
-              {#if action.kind === "thinking"}
-                <div class="py-1" data-action-id={action.id}>
+          <div class="mt-2 ml-2 space-y-0.5 border-l border-[#ffffff14] pl-3">
+            {#each expandedEntries as entry (entry.kind === "read_batch" ? entry.id : entry.action.id)}
+              {#if entry.kind === "read_batch"}
+                {@const batchOpen = Boolean(expandedReadBatches[entry.id])}
+                {@const previewNames = entry.tools
+                  .slice(0, 3)
+                  .map((t) => parseCleanPath(t.summary || t.name).name)}
+                {@const extraCount = entry.tools.length - previewNames.length}
+                <div class="min-w-0" data-testid="read-batch-row">
+                  <div class="flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12.5px] hover:bg-[#f0ece009]">
+                    <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
+                      <span class="h-[7px] w-[7px] rounded-full bg-[#5a5a55]"></span>
+                    </span>
+                    <span class="w-[50px] shrink-0 font-mono text-[11px] tracking-[0.06em] uppercase text-[#8b8b85]">
+                      READ
+                    </span>
+                    <span class="min-w-0 flex-1 truncate font-mono text-[12px] leading-[1.45]">
+                      <span class="text-[#e5e4de]">{formatRussianFileCount(entry.tools.length)}</span>
+                      <span class="ml-1 text-[#8b8b85]">
+                        · {previewNames.join(", ")}{extraCount > 0 ? ` +${extraCount}` : ""}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-expanded={batchOpen}
+                      onclick={() => toggleReadBatch(entry.id)}
+                      class="shrink-0 font-mono text-[11px] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
+                    >
+                      {batchOpen ? "less" : "more"}
+                    </button>
+                  </div>
+                  {#if batchOpen}
+                    <div class="mt-0.5 ml-4 space-y-0.5 border-l border-[#ffffff10] pl-2.5">
+                      {#each entry.tools as readTool (readTool.id)}
+                        <ToolCallRow
+                          tool={readTool}
+                          childStream={findStream(readTool.childStreamId)}
+                          isTurnActive={isActiveTurn}
+                          {isOffline}
+                          {serverTimeOffsetMs}
+                          {nowMs}
+                          ancestorStreamIds={nextAncestorStreamIds}
+                          {readingState}
+                          {streamAddress}
+                          {onInspectSubagent}
+                        />
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {:else if entry.action.kind === "thinking"}
+                <div class="py-1" data-action-id={entry.action.id}>
                   <div class="flex items-start gap-2">
                     <Sparkles class="mt-0.5 h-3 w-3 shrink-0 text-text-faint" />
                     <p class="whitespace-pre-wrap break-words text-xs italic leading-relaxed text-text-muted">
-                      {action.text}
-                      {#if !action.finished && isActiveTurn && !isOffline}
+                      {entry.action.text}
+                      {#if !entry.action.finished && isActiveTurn && !isOffline}
                         <span class="ml-1 inline-block h-2.5 w-1 animate-pulse bg-text-muted align-middle"></span>
                       {/if}
                     </p>
@@ -373,8 +449,8 @@
                 </div>
               {:else}
                 <ToolCallRow
-                  tool={action}
-                  childStream={findStream(action.childStreamId)}
+                  tool={entry.action}
+                  childStream={findStream(entry.action.childStreamId)}
                   isTurnActive={isActiveTurn}
                   {isOffline}
                   {serverTimeOffsetMs}
@@ -398,6 +474,7 @@
                       {streams}
                       nested={true}
                       {onInspectSubagent}
+                      {onPreviewAttachment}
                     />
                   {/snippet}
                 </ToolCallRow>

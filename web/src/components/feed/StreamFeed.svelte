@@ -1,7 +1,7 @@
 <script lang="ts">
   import { AlertCircle, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
-  import type { Session, Stream, StreamEvent } from "../../gen/client.js";
+  import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
@@ -74,6 +74,7 @@
     searchJumpSeq?: number;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
+    onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
     onScrollbarWidthChange?: (width: number) => void;
   }
 
@@ -103,6 +104,7 @@
     searchJumpSeq = 0,
     onInspectSubagent,
     onOpenFileLink,
+    onPreviewAttachment,
     onScrollbarWidthChange,
   }: Props = $props();
 
@@ -518,6 +520,7 @@
                 {defaultActionGroupExpanded}
                 {onInspectSubagent}
                 {onOpenFileLink}
+                {onPreviewAttachment}
               />
             </div>
           {:else if queueFeed}

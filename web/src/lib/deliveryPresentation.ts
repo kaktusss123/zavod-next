@@ -295,6 +295,7 @@ export function resolveUserMessageDeliveryView(
   }
 
   if (
+    delivery.receiptState === "delivered" ||
     delivery.outcome === "delivered" ||
     delivery.outcome === "acknowledged" ||
     delivery.outcome === "registered" ||

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import type { AttachmentRef } from "../../gen/client.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
@@ -22,6 +23,7 @@
     turnStatus?: TurnStatus;
     turnRuntimeSettings?: TurnRuntimeSettingsSnapshot;
     isPrimaryTurnMessage?: boolean;
+    onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -30,6 +32,7 @@
     turnStatus,
     turnRuntimeSettings,
     isPrimaryTurnMessage = false,
+    onPreviewAttachment,
   }: Props = $props();
 
   const clipboard = new ClipboardCopyController();
@@ -95,10 +98,23 @@
     {#if message.attachments.length > 0 || (message.secretFiles && message.secretFiles.length > 0)}
       <div class="{message.text ? 'mt-2' : ''} flex flex-wrap gap-1.5">
         {#each message.attachments as att (att.id)}
-          <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
-            <Icon name="paperclip" size={11} class="shrink-0" />
-            <span>{att.name}</span>
-          </Badge>
+          {#if onPreviewAttachment}
+            <button
+              type="button"
+              data-testid="user-message-attachment-btn"
+              data-attachment-id={att.id}
+              onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
+              class="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[11px] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
+            >
+              <Icon name="paperclip" size={11} class="shrink-0 opacity-80" />
+              <span>{att.name}</span>
+            </button>
+          {:else}
+            <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">
+              <Icon name="paperclip" size={11} class="shrink-0" />
+              <span>{att.name}</span>
+            </Badge>
+          {/if}
         {/each}
         {#each message.secretFiles ?? [] as secret (secret.id)}
           <Badge tone="neutral" mono class="max-w-full whitespace-normal break-all">

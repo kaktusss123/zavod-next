@@ -62,6 +62,7 @@ const (
 	MethodReadFile                   = "read_file"
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
+	MethodReadUploadContent          = "read_upload_content"
 	MethodPutUpload                  = "put_upload"
 	MethodListSecretFiles            = "list_secret_files"
 )
@@ -179,6 +180,11 @@ type inputReceiptReq struct {
 type getUploadReq struct {
 	SessionID    string `json:"sessionId"`
 	AttachmentID string `json:"attachmentId"`
+}
+
+type uploadContentResp struct {
+	Attachment domain.AttachmentRef `json:"attachment"`
+	Data       []byte               `json:"data"`
 }
 
 func isBinaryUploadRPC(header binaryHeader) bool {

@@ -32,4 +32,10 @@ func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLim
 			convert.WriteError(w, fmt.Errorf("%w: %w", domain.ErrBadRequest, err))
 		},
 	})
+
+	if contentSrv, ok := srv.(interface {
+		HandleGetSessionUploadContent(http.ResponseWriter, *http.Request)
+	}); ok {
+		router.Get("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}/content", contentSrv.HandleGetSessionUploadContent)
+	}
 }

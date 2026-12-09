@@ -169,6 +169,33 @@ export function createPendingFile(
   return { attachmentId, file, ref: null, status: "pending", issue: null };
 }
 
+const MAX_AUTO_TITLE_CHARS = 64;
+
+/**
+ * Derives a readable one-line initial session title from the first user prompt
+ * (or first attached filename when the prompt has no text).
+ */
+export function deriveInitialSessionTitle(
+  text: string,
+  attachmentNames: readonly string[] = [],
+): string {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+|>\s+)+/, "").trim())
+    .find((line) => line.length > 0);
+  const normalized = (firstLine ?? "").replace(/\s+/g, " ").trim();
+  const base =
+    normalized ||
+    attachmentNames.map((n) => n.trim()).find((n) => n.length > 0) ||
+    "";
+  if (!base) return "";
+  if (base.length <= MAX_AUTO_TITLE_CHARS) return base;
+  const slice = base.slice(0, MAX_AUTO_TITLE_CHARS - 1);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(MAX_AUTO_TITLE_CHARS * 0.55) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
 export function deduplicatePaths(paths: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -441,7 +468,12 @@ export function validateLaunchDraft(
     return { ok: false, reason: "Введите сообщение или прикрепите файл перед отправкой." };
   }
 
-  const trimmedTitle = draft.title.trim();
+  const trimmedTitle =
+    draft.title.trim() ||
+    deriveInitialSessionTitle(
+      draft.text,
+      activeFiles.map((f) => f.ref?.name ?? f.file?.name ?? ""),
+    );
   const projectPaths = deduplicatePaths(draft.projectPaths);
   const req: Schemas["CreateSessionRequest"] = {
     harness: cap.harness,

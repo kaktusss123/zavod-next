@@ -976,4 +976,37 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     lockedStore.setPermissionMode(null);
     expect(lockedStore.draft).toBe(draftBefore);
   });
+
+  it("completes and navigates cleanly when intake returns dispatching and auto-derives initial title when blank", async () => {
+    const createSession = mockCreateSession("sess-dispatching");
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockImplementationOnce(async (_n, _s, key) =>
+        inputAck(key, {
+          deliveryAttemptId: "att-1",
+          deliveryState: "dispatching",
+        }),
+      );
+
+    const { store } = createStore({
+      api: { createSession, submitInput },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Проверь выбор проекта\n\nСделай его быстрее");
+
+    const res = await store.submit();
+    expect(res).toEqual({
+      kind: "completed",
+      target: { nodeId: "work-mac", sessionId: "sess-dispatching" },
+      shouldNavigate: true,
+      deliveryState: "dispatching",
+    });
+    expect(store.attempt).toBeNull();
+    expect(store.draft.text).toBe("");
+    expect(createSession).toHaveBeenCalledWith(
+      "work-mac",
+      expect.any(String),
+      expect.objectContaining({ title: "Проверь выбор проекта" }),
+    );
+  });
 });

@@ -460,6 +460,25 @@ func (e *Engine) GetUpload(ctx context.Context, sessionID, attachmentID string) 
 	return e.workspace.GetUpload(ctx, sessionDir, attachmentID)
 }
 
+// ReadUploadContent returns authoritative upload metadata and verified raw bytes for previewing
+// a previously uploaded session attachment.
+func (e *Engine) ReadUploadContent(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, []byte, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	if sessionDir == "" {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
+	}
+	if _, err := e.workspace.GetUpload(ctx, sessionDir, attachmentID); err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	return e.workspace.ResolveUpload(ctx, sessionDir, attachmentID, nil)
+}
+
 func (e *Engine) sessionUploadDir(ctx context.Context, sessionID string) (string, error) {
 	if e.workspace == nil {
 		return "", fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)

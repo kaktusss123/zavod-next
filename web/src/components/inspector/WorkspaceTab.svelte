@@ -929,10 +929,9 @@
         ></div>
       </div>
     {:else}
-      <span data-testid="work-context-unknown" class="shrink-0 text-[12px] leading-[18px] text-[#aaa9a2]">
-        —
+      <span data-testid="work-context-unknown" class="min-w-0 flex-1 truncate text-[12px] leading-[18px] text-[#8e8e88]">
+        Использование
       </span>
-      <div class="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-[rgba(240,236,224,0.08)]"></div>
     {/if}
 
     {#if footerCostLabel}

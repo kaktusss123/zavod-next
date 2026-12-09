@@ -40,9 +40,37 @@ const KNOWN_BINARY_EXT_RE =
 export interface AttachmentPreviewTarget {
   readonly name: string;
   readonly file: File | null;
+  readonly loadFile?: () => Promise<File | null>;
   readonly mimeType?: string;
   readonly sizeBytes?: number;
   readonly unavailableReason?: string;
+}
+
+export function buildSentAttachmentPreviewTarget(
+  att: {
+    readonly id: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+  },
+  loadBlob?: () => Promise<Blob>,
+): AttachmentPreviewTarget {
+  return {
+    name: att.name,
+    file: null,
+    mimeType: att.mimeType,
+    sizeBytes: att.sizeBytes,
+    ...(loadBlob
+      ? {
+          loadFile: async () => {
+            const blob = await loadBlob();
+            const type = att.mimeType || blob.type || "application/octet-stream";
+            return new File([blob], att.name, { type });
+          },
+        }
+      : {}),
+    unavailableReason: "Не удалось загрузить файл вложения с узла.",
+  };
 }
 
 export function buildDraftFilePreviewTarget(
@@ -179,7 +207,19 @@ export function revokePreviewContent(
 export async function loadAttachmentPreview(
   target: AttachmentPreviewTarget,
 ): Promise<AttachmentPreviewContent> {
-  const file = target.file;
+  let file = target.file;
+  if (!file && target.loadFile) {
+    try {
+      file = await target.loadFile();
+    } catch {
+      return {
+        kind: "unavailable",
+        reason:
+          target.unavailableReason ??
+          "Не удалось загрузить файл вложения с узла.",
+      };
+    }
+  }
   if (!file) {
     return {
       kind: "unavailable",

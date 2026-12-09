@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
+  import type { AttachmentRef } from "./gen/client.js";
+  import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
@@ -24,6 +26,10 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
+  import {
+    buildSentAttachmentPreviewTarget,
+    type AttachmentPreviewTarget,
+  } from "./lib/attachmentPreview.js";
   import {
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
@@ -99,6 +105,8 @@
 
   let peersModalOpen = $state(false);
   let settingsModalOpen = $state(false);
+  let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
+  let feedPreviewTriggerEl: HTMLElement | null = null;
   let settingsInitialSection = $state<SettingsSectionId>("delivery");
   let settingsInitialField = $state<string | null>(null);
   let inspectorTab = $state<InspectorTab>("workspace");
@@ -153,8 +161,25 @@
     peersModalOpen ||
     settingsModalOpen ||
     paletteOpen ||
+    feedPreviewTarget !== null ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
+
+  function handlePreviewFeedAttachment(
+    att: AttachmentRef,
+    triggerEl: HTMLElement | null,
+  ): void {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const fetchContent = app.api.getSessionUploadContent;
+    feedPreviewTriggerEl = triggerEl;
+    feedPreviewTarget = buildSentAttachmentPreviewTarget(
+      att,
+      nodeId && sessionId && fetchContent
+        ? () => fetchContent(nodeId, sessionId, att.id)
+        : undefined,
+    );
+  }
 
   const shellFocus = new ShellFocusController({
     layout,
@@ -1577,6 +1602,7 @@
                 searchJumpSeq={localSearchJumpSeq}
                 onInspectSubagent={handleInspectSubagent}
                 onOpenFileLink={handleOpenMarkdownFileLink}
+                onPreviewAttachment={handlePreviewFeedAttachment}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
             </div>
@@ -1921,6 +1947,22 @@
   onScrollTopChange={(top) => app.inspector.setViewerScrollTop(top)}
   onClose={() => app.inspector.closeFile()}
   onAfterClose={() => shellFocus.handleFileViewerAfterClose()}
+/>
+
+<AttachmentPreviewModal
+  open={feedPreviewTarget !== null}
+  target={feedPreviewTarget}
+  isPhone={layout.isPhone}
+  onClose={() => {
+    feedPreviewTarget = null;
+  }}
+  onAfterClose={() => {
+    const targetEl = feedPreviewTriggerEl;
+    feedPreviewTriggerEl = null;
+    if (targetEl?.isConnected) {
+      restoreFocusWithoutTooltip(targetEl);
+    }
+  }}
 />
 
 <CommandPalette

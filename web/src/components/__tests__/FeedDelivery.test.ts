@@ -1180,4 +1180,67 @@ describe("Feed delivery rendering and steer placement", () => {
       unmount(component);
     }
   });
+
+  it("clears dispatching notice on primary send when both written evidence and delivered receipt exist", () => {
+    const mk = (seq: number, payload: StreamEvent["payload"], streamId = "stream-root"): StreamEvent => ({
+      seq,
+      sessionId: "sess-1",
+      streamId,
+      turnId: "t-agy",
+      createdAt: "2026-06-01T10:15:00Z",
+      payload,
+    });
+    const events: StreamEvent[] = [
+      mk(1, {
+        kind: "message",
+        role: "user",
+        text: "Run diagnostics",
+        inputMode: "send",
+        deliveryAttemptId: "att-agy-1",
+        deliveryState: "dispatching",
+      }),
+      mk(2, {
+        kind: "turn",
+        status: "started",
+        deliveryAttemptId: "att-agy-1",
+        deliveryEvidence: "written",
+      }),
+      mk(3, {
+        kind: "turn",
+        status: "started",
+        deliveryAttemptId: "att-agy-1",
+        deliveryState: "delivered",
+      }),
+      mk(4, {
+        kind: "tool_call",
+        toolCallId: "tc-1",
+        name: "read",
+        category: "read",
+        status: "completed",
+        summary: "README.md",
+      }),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+
+    try {
+      flushSync();
+      const msgEl = host.querySelector<HTMLElement>('[data-message-id="attempt-att-agy-1"]')!;
+      expect(msgEl.querySelector('[data-delivery-notice="true"]')).toBeNull();
+      expect(msgEl.textContent).not.toContain("Отправляется...");
+    } finally {
+      unmount(component);
+    }
+  });
 });
