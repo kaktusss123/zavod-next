@@ -669,7 +669,11 @@
       : undefined,
   );
 
-  let activeNodeName = $derived(activeNode?.name ?? app.session.activeNodeId);
+  let activeNodeName = $derived(
+    activeNode
+      ? app.preferences.getNodeDisplayName(activeNode)
+      : app.session.activeNodeId,
+  );
   let activeSessionCursor = $derived(
     app.session.activeNodeId &&
       app.session.activeSessionId &&

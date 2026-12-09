@@ -169,6 +169,7 @@
     } catch (err) {
       if (requestId !== renameRequestId) return;
       renameError = err instanceof Error ? err.message : "Не удалось переименовать задачу";
+      menuOpen = true;
     } finally {
       if (requestId === renameRequestId) {
         busy = false;
@@ -397,6 +398,14 @@
             </div>
           {:else}
             <div class="zavod-session-menu-actions">
+              {#if renameError}
+                <div
+                  role="alert"
+                  class="px-2.5 py-1.5 text-[12px] leading-snug text-status-danger"
+                >
+                  {renameError}
+                </div>
+              {/if}
               {#if onOpenLocalSearch}
                 <button
                   type="button"

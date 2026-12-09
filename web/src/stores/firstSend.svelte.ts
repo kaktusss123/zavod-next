@@ -431,7 +431,13 @@ export class FirstSendStore {
         preservedNodeId !== undefined ? preservedNodeId : this.draft.nodeId;
       const base: FirstSendDraft = { ...createEmptyFirstSendDraft(), nodeId: nextNodeId };
       const node = nextNodeId ? this.getNode(nextNodeId) : undefined;
-      this.draft = node ? reconcileDraftWithCapabilities(base, node.capabilities) : base;
+      this.draft = node
+        ? reconcileDraftWithCapabilities(
+            base,
+            node.capabilities,
+            this.getPreferredPermissionModes(),
+          )
+        : base;
       this.files = [];
     } else {
       this.files = this.files.flatMap((item) =>

@@ -1125,7 +1125,7 @@
                           </div>
                           <div class="ctlM">
                             <span class="valM monoM">
-                              {activeNode.name} ({activeNode.nodeId})
+                              {getSavedNodeName(activeNode)} ({activeNode.nodeId})
                             </span>
                           </div>
                         </div>

@@ -45,6 +45,8 @@ describe("SnoozeStore bounds and auto-expiry", () => {
 
     vi.advanceTimersByTime(61_000);
     expect(store.get("n1", "ok")).toBeNull();
+    expect(store.entries).toEqual({});
+    expect(window.localStorage.getItem("zavod:snoozed:v1")).toBe("{}");
     store.destroy();
   });
 });

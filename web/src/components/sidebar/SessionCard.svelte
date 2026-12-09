@@ -82,11 +82,11 @@
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
   const snoozeEntry = $derived(
-    snooze ? snooze.get(item.nodeId, item.id, nowMs) : null,
+    snooze ? snooze.get(item.nodeId, item.id) : null,
   );
   const snoozeUntilLabel = $derived(
     snoozeEntry?.kind === "timed"
-      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
+      ? formatSnoozeUntil(snoozeEntry.untilMs)
       : null,
   );
   const snoozePresets = $derived(

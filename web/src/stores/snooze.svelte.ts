@@ -282,6 +282,25 @@ export class SnoozeStore {
     }
   }
 
+  private pruneExpired(now: number): void {
+    let changed = false;
+    const next: Record<string, SnoozeEntry> = Object.create(null);
+    for (const [key, entry] of Object.entries(this.entries)) {
+      if (
+        entry.kind === "timed" &&
+        (!isValidSnoozeTimestamp(entry.untilMs) || entry.untilMs <= now)
+      ) {
+        changed = true;
+        continue;
+      }
+      next[key] = entry;
+    }
+    if (changed) {
+      this.entries = next;
+      saveEntries(next);
+    }
+  }
+
   private scheduleNextExpiry(): void {
     if (this.expiryTimer !== null) {
       clearTimeout(this.expiryTimer);
@@ -304,6 +323,7 @@ export class SnoozeStore {
     const delay = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliest - now + 50));
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = null;
+      this.pruneExpired(Date.now());
       this.expiryTick += 1;
       this.scheduleNextExpiry();
     }, delay);
