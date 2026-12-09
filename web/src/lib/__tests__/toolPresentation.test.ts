@@ -135,7 +135,16 @@ describe("toolPresentation", () => {
         summary: "   ",
       }),
     );
-    expect(whitespaceSummary.subjectParts[0]?.text).toBe("bash");
+    expect(whitespaceSummary.subjectParts[0]?.text).toBe("bash script");
+
+    const whitespaceRead = formatToolStation(
+      makeTool({
+        category: "read",
+        name: "read_file",
+        summary: "   ",
+      }),
+    );
+    expect(whitespaceRead.subjectParts[0]?.text).toBe("read_file");
   });
 
   it("formats first-person Russian active captions", () => {
