@@ -213,6 +213,7 @@ func serve(
 	}
 
 	eng, err := engine.New(engine.Config{
+		DataDir:       opts.dataDir,
 		NodeName:      opts.name,
 		NodeRole:      opts.role,
 		Store:         st,

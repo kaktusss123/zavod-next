@@ -119,6 +119,11 @@ type Engine struct {
 	inputIntakeMu sync.Mutex
 	inputIntakes  map[inputIntakeKey]chan struct{}
 
+	// harnessConfigMu serializes harness launch config reads, atomic disk writes,
+	// and live driver updates. It is independent of commitPublishMu and sessionsMu.
+	harnessConfigMu  sync.Mutex
+	harnessLaunchCfg domain.NodeHarnessLaunchConfig
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -185,6 +190,10 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.meta = meta
 	e.metaLoaded = true
 	e.metaMu.Unlock()
+
+	if err := e.loadHarnessLaunchConfigOnStart(); err != nil {
+		return err
+	}
 
 	leases, err := e.store.ListStaleLeases(ctx)
 	if err != nil {

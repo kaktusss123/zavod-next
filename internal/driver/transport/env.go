@@ -1,36 +1,45 @@
 package transport
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 // defaultAllowedEnvExact lists baseline OS/runtime environment variables
 // required for CLI tools to function without leaking unrelated host secrets.
 var defaultAllowedEnvExact = map[string]struct{}{
-	"PATH":          {},
-	"HOME":          {},
-	"USER":          {},
-	"LOGNAME":       {},
-	"SHELL":         {},
-	"TERM":          {},
-	"COLORTERM":     {},
-	"NO_COLOR":      {},
-	"LANG":          {},
-	"TZ":            {},
-	"TMPDIR":        {},
-	"TMP":           {},
-	"TEMP":          {},
-	"SSL_CERT_FILE": {},
-	"SSL_CERT_DIR":  {},
-	"HTTP_PROXY":    {},
-	"HTTPS_PROXY":   {},
-	"NO_PROXY":      {},
-	"http_proxy":    {},
-	"https_proxy":   {},
-	"no_proxy":      {},
-	"EDITOR":        {},
-	"VISUAL":        {},
+	"PATH":                {},
+	"HOME":                {},
+	"USER":                {},
+	"LOGNAME":             {},
+	"SHELL":               {},
+	"TERM":                {},
+	"COLORTERM":           {},
+	"NO_COLOR":            {},
+	"LANG":                {},
+	"TZ":                  {},
+	"TMPDIR":              {},
+	"TMP":                 {},
+	"TEMP":                {},
+	"SSL_CERT_FILE":       {},
+	"SSL_CERT_DIR":        {},
+	"NODE_EXTRA_CA_CERTS": {},
+	"REQUESTS_CA_BUNDLE":  {},
+	"CURL_CA_BUNDLE":      {},
+	"HTTP_PROXY":          {},
+	"HTTPS_PROXY":         {},
+	"ALL_PROXY":           {},
+	"NO_PROXY":            {},
+	"http_proxy":          {},
+	"https_proxy":         {},
+	"all_proxy":           {},
+	"no_proxy":            {},
+	"EDITOR":              {},
+	"VISUAL":              {},
 }
 
 // defaultAllowedEnvPrefixes lists safe OS environment prefixes.
@@ -144,4 +153,29 @@ func isAllowedEnvKey(key string, extraPrefixes []string) bool {
 		}
 	}
 	return false
+}
+
+// ResolveLaunch applies an optional HarnessLaunchSpec on top of a driver's
+// default binary, protocol arguments, and base extra environment.
+func ResolveLaunch(
+	defaultBinary string,
+	baseArgs []string,
+	baseExtraEnv map[string]string,
+	spec domain.HarnessLaunchSpec,
+) (binary string, args []string, extraEnv map[string]string) {
+	if len(spec.Command) > 0 {
+		binary = spec.Command[0]
+		args = make([]string, 0, len(spec.Command)-1+len(baseArgs))
+		args = append(args, spec.Command[1:]...)
+		args = append(args, baseArgs...)
+	} else {
+		binary = defaultBinary
+		args = slices.Clone(baseArgs)
+	}
+	if len(baseExtraEnv) > 0 || len(spec.Env) > 0 {
+		extraEnv = make(map[string]string, len(baseExtraEnv)+len(spec.Env))
+		maps.Copy(extraEnv, baseExtraEnv)
+		maps.Copy(extraEnv, spec.Env)
+	}
+	return binary, args, extraEnv
 }

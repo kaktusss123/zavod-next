@@ -4,29 +4,53 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-var _ domain.HarnessDriver = (*Driver)(nil)
+var (
+	_ domain.HarnessDriver             = (*Driver)(nil)
+	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+)
 
 type Driver struct {
-	cfg     Config
-	catalog catalogCache
+	cfg        Config
+	launchMu   sync.RWMutex
+	launchSpec domain.HarnessLaunchSpec
+	catalog    catalogCache
 }
 
 func New(cfg Config) *Driver {
 	cfg = cfg.withDefaults()
+	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
 	cfg.Models = cloneModels(cfg.Models)
 	return &Driver{cfg: cfg}
 }
 
 func (*Driver) Name() string { return HarnessName }
+
+func (d *Driver) DefaultBinary() string { return d.cfg.BinaryPath }
+
+func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
+	d.launchMu.Lock()
+	d.launchSpec = spec.Clone()
+	d.launchMu.Unlock()
+	d.invalidateCatalogCache()
+}
+
+func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
+	d.launchMu.RLock()
+	spec := d.launchSpec.Clone()
+	d.launchMu.RUnlock()
+	return spec
+}
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	return domain.Capabilities{
@@ -40,10 +64,13 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 }
 
 func (d *Driver) transportConfig(cwd string, args ...string) transport.Config {
+	baseArgs := append([]string{"--mode", "rpc"}, args...)
+	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, baseArgs, d.cfg.ExtraEnv, d.currentLaunchSpec())
 	return transport.Config{
-		Binary:             d.cfg.BinaryPath,
-		Args:               append([]string{"--mode", "rpc"}, args...),
+		Binary:             binary,
+		Args:               launchArgs,
 		Dir:                cwd,
+		ExtraEnv:           extraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
 		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,

@@ -45,10 +45,20 @@ type modelFetch struct {
 }
 
 type modelCache struct {
-	mu       sync.Mutex
-	models   []domain.ModelInfo
-	expires  time.Time
-	inflight *modelFetch
+	mu         sync.Mutex
+	generation uint64
+	models     []domain.ModelInfo
+	expires    time.Time
+	inflight   *modelFetch
+}
+
+func (d *Driver) invalidateModelCache() {
+	d.modelCache.mu.Lock()
+	d.modelCache.generation++
+	d.modelCache.models = nil
+	d.modelCache.expires = time.Time{}
+	d.modelCache.inflight = nil
+	d.modelCache.mu.Unlock()
 }
 
 func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
@@ -92,6 +102,7 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 	}
 
 	call := &modelFetch{done: make(chan struct{})}
+	fetchGen := d.modelCache.generation
 	d.modelCache.inflight = call
 	d.modelCache.mu.Unlock()
 
@@ -107,7 +118,7 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 	}
 
 	d.modelCache.mu.Lock()
-	if shouldCache {
+	if shouldCache && d.modelCache.generation == fetchGen {
 		d.modelCache.models = cloneModels(models)
 		d.modelCache.expires = time.Now().Add(cacheTTL)
 	}
@@ -125,15 +136,7 @@ func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, d.cfg.ModelListTimeout)
 	defer cancel()
 
-	tr, err := transport.Start(fetchCtx, transport.Config{
-		Binary:             d.cfg.BinaryPath,
-		Args:               d.cfg.commandArgs(),
-		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
-		ExtraEnv:           d.cfg.ExtraEnv,
-		MaxFrameBytes:      d.cfg.MaxFrameBytes,
-		CloseOnFrameError:  true,
-		CloseGrace:         d.cfg.CloseGrace,
-	})
+	tr, err := transport.Start(fetchCtx, d.baseTransportConfig())
 	if err != nil {
 		if tr != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)

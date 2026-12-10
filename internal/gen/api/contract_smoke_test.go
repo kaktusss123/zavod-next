@@ -58,6 +58,14 @@ func (s *stubTransportServer) ListKnownProjects(context.Context, api.ListKnownPr
 	return api.ListKnownProjects200JSONResponse{Paths: []string{}}, nil
 }
 
+func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
+	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
+}
+
+func (s *stubTransportServer) UpdateHarnessLaunchConfig(context.Context, api.UpdateHarnessLaunchConfigRequestObject) (api.UpdateHarnessLaunchConfigResponseObject, error) {
+	return api.UpdateHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
+}
+
 func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
 	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }

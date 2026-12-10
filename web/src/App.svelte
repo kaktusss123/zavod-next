@@ -2037,6 +2037,12 @@
   }}
   onOpenPeers={() => openPeersModal("canvas", null)}
   onRefreshNodes={() => app.shell.loadNodes()}
+  onLoadHarnessLaunchConfig={app.api.getHarnessLaunchConfig
+    ? (nodeId) => app.api.getHarnessLaunchConfig!(nodeId)
+    : undefined}
+  onSaveHarnessLaunchConfig={app.api.updateHarnessLaunchConfig
+    ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
+    : undefined}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
 />

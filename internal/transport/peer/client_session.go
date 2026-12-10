@@ -446,6 +446,24 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.ListSecretFiles(ctx, req.SessionID)
 
+	case MethodGetHarnessLaunchConfig:
+		svc, ok := eng.(domain.HarnessLaunchConfigService)
+		if !ok {
+			return nil, fmt.Errorf("%w: harness launch config is not supported", domain.ErrBadRequest)
+		}
+		return svc.GetHarnessLaunchConfig(ctx)
+
+	case MethodSetHarnessLaunchConfig:
+		svc, ok := eng.(domain.HarnessLaunchConfigService)
+		if !ok {
+			return nil, fmt.Errorf("%w: harness launch config is not supported", domain.ErrBadRequest)
+		}
+		var cfg domain.NodeHarnessLaunchConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SetHarnessLaunchConfig(ctx, cfg)
+
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)
 	}

@@ -14,7 +14,9 @@ const (
 
 // Config configures a Pi RPC driver.
 type Config struct {
-	BinaryPath               string
+	BinaryPath string
+	// ExtraEnv injects additional environment variables into the scrubbed child env.
+	ExtraEnv                 map[string]string
 	InitTimeout              time.Duration
 	ModelListTimeout         time.Duration
 	ModelListCacheTTL        time.Duration

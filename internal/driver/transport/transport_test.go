@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -274,6 +276,112 @@ func TestScrubEnvRemovesSecretsAndKeepsAllowed(t *testing.T) {
 			t.Fatalf("expected secret/unlisted env %q to be scrubbed", forbidden)
 		}
 	}
+}
+
+func TestScrubEnvPreservesProxyAndCABundleVars(t *testing.T) {
+	want := map[string]string{
+		"HTTP_PROXY":          "http://proxy.corp:8080",
+		"HTTPS_PROXY":         "http://proxy.corp:8443",
+		"ALL_PROXY":           "socks5://proxy.corp:1080",
+		"NO_PROXY":            "localhost,127.0.0.1,.corp.internal",
+		"http_proxy":          "http://lower.corp:8080",
+		"https_proxy":         "http://lower.corp:8443",
+		"all_proxy":           "socks5://lower.corp:1080",
+		"no_proxy":            "localhost,.lower.internal",
+		"SSL_CERT_FILE":       "/etc/ssl/corp-root.pem",
+		"SSL_CERT_DIR":        "/etc/ssl/corp-certs",
+		"NODE_EXTRA_CA_CERTS": "/etc/ssl/node-corp.pem",
+		"REQUESTS_CA_BUNDLE":  "/etc/ssl/requests-corp.pem",
+		"CURL_CA_BUNDLE":      "/etc/ssl/curl-corp.pem",
+	}
+	base := make([]string, 0, len(want)+1)
+	for k, v := range want {
+		base = append(base, k+"="+v)
+	}
+	base = append(base, "UNLISTED_PROXY_SECRET=drop")
+
+	got := transport.ScrubEnv(base, nil, nil)
+	envMap := make(map[string]string, len(got))
+	for _, entry := range got {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", entry)
+		}
+		envMap[k] = v
+	}
+	for k, v := range want {
+		if envMap[k] != v {
+			t.Fatalf("expected %s=%q preserved, got %q", k, v, envMap[k])
+		}
+	}
+	if _, exists := envMap["UNLISTED_PROXY_SECRET"]; exists {
+		t.Fatalf("expected UNLISTED_PROXY_SECRET to be scrubbed")
+	}
+}
+
+func TestResolveLaunch(t *testing.T) {
+	t.Run("empty spec falls back to defaults", func(t *testing.T) {
+		baseArgs := []string{"acp", "--add-dir", "/work"}
+		bin, args, env := transport.ResolveLaunch("agy", baseArgs, nil, domain.HarnessLaunchSpec{})
+		if bin != "agy" {
+			t.Fatalf("binary = %q, want %q", bin, "agy")
+		}
+		if !slices.Equal(args, baseArgs) {
+			t.Fatalf("args = %v, want %v", args, baseArgs)
+		}
+		if env != nil {
+			t.Fatalf("env = %v, want nil", env)
+		}
+		args[0] = "mutated"
+		if baseArgs[0] != "acp" {
+			t.Fatalf("ResolveLaunch aliased baseArgs")
+		}
+	})
+
+	t.Run("wrapper command prefixes args and spec env overrides base and inherited env", func(t *testing.T) {
+		baseArgs := []string{"acp", "--add-dir", "/work"}
+		baseEnv := map[string]string{
+			"HTTPS_PROXY": "http://base.proxy:8080",
+			"BASE_ONLY":   "1",
+		}
+		spec := domain.HarnessLaunchSpec{
+			Command: []string{"proxychains4", "-q", "/usr/local/bin/agy"},
+			Env: map[string]string{
+				"HTTPS_PROXY":     "http://override.proxy:9090",
+				"CUSTOM_CORP_VAR": "enabled",
+			},
+		}
+
+		bin, args, env := transport.ResolveLaunch("agy", baseArgs, baseEnv, spec)
+		if bin != "proxychains4" {
+			t.Fatalf("binary = %q, want %q", bin, "proxychains4")
+		}
+		wantArgs := []string{"-q", "/usr/local/bin/agy", "acp", "--add-dir", "/work"}
+		if !slices.Equal(args, wantArgs) {
+			t.Fatalf("args = %v, want %v", args, wantArgs)
+		}
+		wantEnv := map[string]string{
+			"HTTPS_PROXY":     "http://override.proxy:9090",
+			"BASE_ONLY":       "1",
+			"CUSTOM_CORP_VAR": "enabled",
+		}
+		if !reflect.DeepEqual(env, wantEnv) {
+			t.Fatalf("env = %v, want %v", env, wantEnv)
+		}
+
+		scrubbed := transport.ScrubEnv([]string{"HTTPS_PROXY=http://inherited.proxy:3128"}, nil, env)
+		if !slices.Contains(scrubbed, "HTTPS_PROXY=http://override.proxy:9090") {
+			t.Fatalf("expected spec.Env to override inherited HTTPS_PROXY, got %v", scrubbed)
+		}
+		if !slices.Contains(scrubbed, "CUSTOM_CORP_VAR=enabled") {
+			t.Fatalf("expected CUSTOM_CORP_VAR in scrubbed env, got %v", scrubbed)
+		}
+
+		env["BASE_ONLY"] = "mutated"
+		if baseEnv["BASE_ONLY"] != "1" {
+			t.Fatalf("ResolveLaunch aliased baseExtraEnv")
+		}
+	})
 }
 
 func TestBeforeWriteErrorWritesZeroBytes(t *testing.T) {

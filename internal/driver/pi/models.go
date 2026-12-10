@@ -52,10 +52,20 @@ type stateWire struct {
 }
 
 type catalogCache struct {
-	mu       sync.Mutex
-	models   []domain.ModelInfo
-	expires  time.Time
-	inflight chan struct{}
+	mu         sync.Mutex
+	generation uint64
+	models     []domain.ModelInfo
+	expires    time.Time
+	inflight   chan struct{}
+}
+
+func (d *Driver) invalidateCatalogCache() {
+	d.catalog.mu.Lock()
+	d.catalog.generation++
+	d.catalog.models = nil
+	d.catalog.expires = time.Time{}
+	d.catalog.inflight = nil
+	d.catalog.mu.Unlock()
 }
 
 func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
@@ -84,8 +94,9 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 		inflight := d.catalog.inflight
 		if inflight == nil {
 			inflight = make(chan struct{})
+			fetchGen := d.catalog.generation
 			d.catalog.inflight = inflight
-			go d.refreshModels(inflight)
+			go d.refreshModels(inflight, fetchGen)
 		}
 		d.catalog.mu.Unlock()
 
@@ -97,31 +108,38 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 	}
 }
 
-func (d *Driver) refreshModels(inflight chan struct{}) {
+func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ModelListTimeout)
 	defer cancel()
-	models, err := d.fetchModels(ctx)
+	models, binary, err := d.fetchModels(ctx)
 	ttl := d.cfg.ModelListCacheTTL
 	if err != nil {
-		slog.Warn("Pi model discovery failed", "binary", d.cfg.BinaryPath, "error", err)
+		slog.Warn("Pi model discovery failed", "binary", binary, "error", err)
 		ttl = d.cfg.ModelListFailureCooldown
 	}
 	d.catalog.mu.Lock()
 	defer d.catalog.mu.Unlock()
-	d.catalog.models = models
-	d.catalog.expires = time.Now().Add(ttl)
-	d.catalog.inflight = nil
+	if d.catalog.generation == fetchGen {
+		d.catalog.models = models
+		d.catalog.expires = time.Now().Add(ttl)
+	}
+	if d.catalog.inflight == inflight {
+		d.catalog.inflight = nil
+	}
 	close(inflight)
 }
 
-func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, err error) {
+func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, binary string, err error) {
+	cfg := d.transportConfig("", "--no-session")
+	binary = cfg.Binary
 	cwd, err := os.MkdirTemp("", "zavod-pi-probe-*")
 	if err != nil {
-		return nil, err
+		return nil, binary, err
 	}
 	defer func() { _ = os.RemoveAll(cwd) }()
+	cfg.Dir = cwd
 
-	rpc, err := startRPC(ctx, d.transportConfig(cwd, "--no-session"), nil)
+	rpc, err := startRPC(ctx, cfg, nil)
 	if rpc != nil {
 		defer func() {
 			if closeErr := d.closeTransport(rpc); closeErr != nil {
@@ -134,22 +152,22 @@ func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, er
 		}()
 	}
 	if err != nil {
-		return nil, err
+		return nil, binary, err
 	}
 	var state stateWire
 	if err := rpc.request(ctx, "get_state", nil, &state); err != nil {
-		return nil, err
+		return nil, binary, err
 	}
 	var catalog struct {
 		Models []modelWire `json:"models"`
 	}
 	if err := rpc.request(ctx, "get_available_models", nil, &catalog); err != nil {
-		return nil, err
+		return nil, binary, err
 	}
 	if catalog.Models == nil {
-		return nil, fmt.Errorf("pi model discovery response has no models array")
+		return nil, binary, fmt.Errorf("pi model discovery response has no models array")
 	}
-	return modelCatalog(catalog.Models, state.Model.modelID()), nil
+	return modelCatalog(catalog.Models, state.Model.modelID()), binary, nil
 }
 
 func modelCatalog(items []modelWire, defaultID string) []domain.ModelInfo {

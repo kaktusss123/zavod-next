@@ -516,6 +516,24 @@ func (pc *peerConn) updateEpoch(epoch string) domain.NodeInfo {
 	return pc.info
 }
 
+func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	now := time.Now().UTC()
+	if fresh.Capabilities != nil {
+		pc.info.Capabilities = fresh.Capabilities
+	}
+	if fresh.NodeEpoch != "" {
+		pc.info.NodeEpoch = fresh.NodeEpoch
+	}
+	if fresh.Name != "" && pc.info.Name == "" {
+		pc.info.Name = fresh.Name
+	}
+	pc.info.State = domain.NodeStateOnline
+	pc.info.LastSeenAt = &now
+	return pc.info
+}
+
 func (pc *peerConn) stop() bool {
 	pc.mu.Lock()
 	if pc.closed {

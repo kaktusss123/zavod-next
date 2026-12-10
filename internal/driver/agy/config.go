@@ -15,6 +15,8 @@ const HarnessName = "agy"
 // Config configures the Antigravity CLI ACP driver.
 type Config struct {
 	BinaryPath string
+	// ExtraEnv injects additional environment variables into the scrubbed child env.
+	ExtraEnv map[string]string
 	// AppDataDir selects the passive journal observer's root directory.
 	// When empty, the observer uses ANTIGRAVITY_APP_DATA_DIR or the CLI's default location.
 	AppDataDir               string
