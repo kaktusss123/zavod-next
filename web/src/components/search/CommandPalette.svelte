@@ -1,14 +1,20 @@
 <script lang="ts">
-  import { Dialog } from "bits-ui";
+  import { Dialog, Tooltip as BitsTooltip } from "bits-ui";
   import { Delete, Search, WifiOff, X } from "lucide-svelte";
   import { tick } from "svelte";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     splitHighlightSegments,
     type PaletteItem,
+    type PaletteSnoozeInfo,
     type SearchPaletteResult,
   } from "../../lib/searchPalette.js";
   import type { SessionSearchArea } from "../../lib/sessionSearch.js";
+  import {
+    formatSnoozeRemaining,
+    formatSnoozeUntil,
+    type SnoozeStore,
+  } from "../../stores/snooze.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
 
@@ -17,6 +23,7 @@
     query: string;
     selectedIndex: number;
     result: SearchPaletteResult;
+    snooze?: SnoozeStore;
     isPhone?: boolean;
     selectQueryOnOpen?: boolean;
     onQueryChange: (next: string) => void;
@@ -37,6 +44,7 @@
     query,
     selectedIndex,
     result,
+    snooze,
     isPhone = false,
     selectQueryOnOpen = false,
     onQueryChange,
@@ -58,6 +66,16 @@
 
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
+  let nowMs = $state(Date.now());
+
+  $effect(() => {
+    if (!open) return;
+    nowMs = Date.now();
+    const timer = setInterval(() => {
+      nowMs = Date.now();
+    }, 30_000);
+    return () => clearInterval(timer);
+  });
 
   const clampedIndex = $derived(
     result.items.length === 0
@@ -100,10 +118,48 @@
     return `${uid}-palette-opt-${index}`;
   }
 
+  function ariaDescription(node: HTMLElement, value: string | undefined) {
+    const apply = (next: string | undefined) => {
+      if (next) {
+        node.setAttribute("aria-description", next);
+      } else {
+        node.removeAttribute("aria-description");
+      }
+    };
+    apply(value);
+    return {
+      update: apply,
+      destroy: () => {
+        node.removeAttribute("aria-description");
+      },
+    };
+  }
+
+  function resolveSessionSnooze(
+    item: Extract<PaletteItem, { kind: "session" }>,
+  ): PaletteSnoozeInfo | null {
+    if (item.archived) return null;
+    if (snooze) {
+      const entry = snooze.get(item.nodeId, item.sessionId, nowMs);
+      if (!entry) return null;
+      return entry.kind === "forever"
+        ? { mode: "forever" }
+        : { mode: "until", untilMs: entry.untilMs };
+    }
+    if (item.snooze) {
+      if (item.snooze.mode === "until" && item.snooze.untilMs <= nowMs) {
+        return null;
+      }
+      return item.snooze;
+    }
+    return null;
+  }
+
   function sessionSignalColor(
     item: Extract<PaletteItem, { kind: "session" }>,
+    itemSnooze: PaletteSnoozeInfo | null,
   ): string | null {
-    if (item.offline || item.archived) {
+    if (item.offline || item.archived || itemSnooze !== null) {
       return null;
     }
     switch (item.tone) {
@@ -122,8 +178,9 @@
 
   function sessionIconToneClass(
     item: Extract<PaletteItem, { kind: "session" }>,
+    itemSnooze: PaletteSnoozeInfo | null,
   ): string {
-    if (item.offline || item.archived || item.tone === "calm") {
+    if (item.offline || item.archived || itemSnooze !== null || item.tone === "calm") {
       return "palIconMutedL";
     }
     return "";
@@ -323,6 +380,7 @@
         </div>
       {/if}
 
+      <BitsTooltip.Provider delayDuration={300}>
       <div
         bind:this={listEl}
         id={listboxId}
@@ -360,10 +418,12 @@
                 {@const item = entry.item}
                 {@const idx = entry.index}
                 {@const active = idx === clampedIndex}
-                {@const signal = sessionSignalColor(item)}
+                {@const itemSnooze = resolveSessionSnooze(item)}
+                {@const signal = sessionSignalColor(item, itemSnooze)}
                 {@const hasRightMeta =
                   item.activityBars.kind === "active" ||
                   item.activityBars.kind === "error" ||
+                  itemSnooze?.mode === "until" ||
                   item.archived ||
                   item.offline}
                 <div
@@ -372,6 +432,7 @@
                   data-palette-kind="session"
                   data-testid="command-palette-item"
                   data-old={item.offline || item.archived ? "true" : "false"}
+                  data-snooze={itemSnooze?.mode ?? undefined}
                   data-st={signal ? item.tone : "idle"}
                   style:--signal={signal ?? undefined}
                   class="rowL sessionZ {active ? 'activeL' : ''} {item.archived
@@ -383,13 +444,16 @@
                     role="option"
                     id={optionId(idx)}
                     aria-selected={active}
+                    use:ariaDescription={itemSnooze?.mode === "forever"
+                      ? "Отложено без срока"
+                      : undefined}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
                     onmouseenter={() => onSelectedIndexChange(idx)}
                     class="pickL"
                   >
                     <div class="palMainL">
-                      <span class="palIconBoxL {sessionIconToneClass(item)}">
+                      <span class="palIconBoxL {sessionIconToneClass(item, itemSnooze)}">
                         <ExecutorIcon
                           harness={item.harness}
                           size={15}
@@ -422,6 +486,37 @@
                                 >
                                   <i class="barFaultZ"></i>
                                 </span>
+                              {/if}
+                              {#if itemSnooze?.mode === "until"}
+                                {@const snoozeRemaining = formatSnoozeRemaining(itemSnooze.untilMs, nowMs)}
+                                {@const snoozeUntilText = formatSnoozeUntil(itemSnooze.untilMs, nowMs)}
+                                <BitsTooltip.Root>
+                                  <BitsTooltip.Trigger>
+                                    {#snippet child({ props })}
+                                      <span
+                                        {...props}
+                                        data-testid="palette-snooze-badge"
+                                        data-snooze-until={snoozeUntilText}
+                                        aria-label={snoozeUntilText}
+                                        class="palSnoozeL"
+                                      >
+                                        <Icon name="alarm-clock" size={16} />
+                                        <span>{snoozeRemaining}</span>
+                                      </span>
+                                    {/snippet}
+                                  </BitsTooltip.Trigger>
+                                  <BitsTooltip.Portal>
+                                    <BitsTooltip.Content
+                                      side="top"
+                                      sideOffset={6}
+                                      role="tooltip"
+                                      style="z-index: calc(var(--zavod-z-modal) + 20);"
+                                      class="zavod-palette-snooze-tip"
+                                    >
+                                      {snoozeUntilText}
+                                    </BitsTooltip.Content>
+                                  </BitsTooltip.Portal>
+                                </BitsTooltip.Root>
                               {/if}
                               {#if item.archived}
                                 <span class="palTagL">
@@ -584,6 +679,7 @@
           {/if}
         {/if}
       </div>
+      </BitsTooltip.Provider>
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
@@ -996,6 +1092,33 @@
   .palTagL.palTagWarnL {
     color: var(--pal-warn);
     background: rgba(217, 190, 148, 0.11);
+  }
+
+  .palSnoozeL {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #aeb3ac;
+    font: 400 12px/17px system-ui;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .palSnoozeL :global(svg) {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+
+  :global(.zavod-palette-snooze-tip) {
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid #3c3e3b;
+    background: #232524;
+    color: #eceee9;
+    font: 400 12px/16px system-ui;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+    pointer-events: none;
   }
 
   .palMetaL {

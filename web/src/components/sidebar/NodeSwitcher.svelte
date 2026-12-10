@@ -225,7 +225,7 @@
           {#if selectedCounts.running > 0}
             <Tooltip text="В работе: {selectedCounts.running}" placement="bottom">
               <span data-signal="running" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#4fd69c]"></span>
+                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
                 <span aria-hidden="true">{selectedCounts.running}</span>
               </span>
             </Tooltip>
@@ -262,8 +262,55 @@
               </span>
               <span class="truncate">Все узлы</span>
             </span>
-            <span class="shrink-0 text-[11px] tabular-nums text-text-muted">
-              {signals.active}
+            <span
+              data-testid="node-option-all-counters"
+              class="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums"
+            >
+              {#if signals.waiting > 0}
+                <span
+                  data-signal="waiting"
+                  class="inline-flex items-center gap-[3px] text-text-muted"
+                >
+                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
+                  <span class="sr-only">Ждут ответа: {signals.waiting}</span>
+                  <span aria-hidden="true">{signals.waiting}</span>
+                </span>
+              {/if}
+              {#if signals.error > 0}
+                <span
+                  data-signal="error"
+                  class="inline-flex items-center gap-[3px] text-text-muted"
+                >
+                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
+                  <span class="sr-only">Ошибки: {signals.error}</span>
+                  <span aria-hidden="true">{signals.error}</span>
+                </span>
+              {/if}
+              {#if signals.result > 0}
+                <span
+                  data-signal="result"
+                  class="inline-flex items-center gap-[3px] text-text-muted"
+                >
+                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
+                  <span class="sr-only">Есть результат: {signals.result}</span>
+                  <span aria-hidden="true">{signals.result}</span>
+                </span>
+              {/if}
+              {#if signals.running > 0}
+                <span
+                  data-signal="running"
+                  class="inline-flex items-center gap-[3px] text-text-muted"
+                >
+                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
+                  <span class="sr-only">В работе: {signals.running}</span>
+                  <span aria-hidden="true">{signals.running}</span>
+                </span>
+              {/if}
+              {#if signals.waiting === 0 && signals.error === 0 && signals.result === 0 && signals.running === 0}
+                <span class="text-text-muted">{signals.active}</span>
+              {:else}
+                <span class="sr-only">Всего активных: {signals.active}</span>
+              {/if}
             </span>
           </button>
 
@@ -356,7 +403,7 @@
                         data-signal="running"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#4fd69c]"></span>
+                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
                         <span class="sr-only">В работе: {counts.running}</span>
                         <span aria-hidden="true">{counts.running}</span>
                       </span>

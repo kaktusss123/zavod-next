@@ -92,10 +92,22 @@
   let mainScrollEl = $state<HTMLDivElement | null>(null);
   let searchButtonEl = $state<HTMLButtonElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let snoozeToastEl = $state<HTMLDivElement | null>(null);
+  let snoozeToastPointerType: string | null = null;
+  const snoozeToastPauseOwner = Symbol("snooze-undo-toast");
   let restoringMainScroll = false;
   let mainScrollRestoreSeq = 0;
   let capturedFocusRecovery: SidebarFocusRecovery | null = null;
   let focusRecoveryNonce = $state(0);
+
+  type BottomDrawer = "" | "timed" | "keep" | "archive";
+  let activeDrawer = $state<BottomDrawer>("");
+  let drawerInitialized = false;
+  let searchCollapsedDrawers = $state<Record<"timed" | "keep" | "archive", boolean>>({
+    timed: false,
+    keep: false,
+    archive: false,
+  });
 
   const wsConnected = $derived(ws.status === "connected");
   const signals = $derived(
@@ -187,6 +199,212 @@
   const filteredArchivedSessions = $derived(
     filteredLists ? filteredLists.filteredArchivedSessions : archivedSessions,
   );
+  const filteredVisibleActiveSessions = $derived.by(() => {
+    if (!snooze) return filteredActiveSessions;
+    return filteredActiveSessions.filter(
+      (item) => !snooze.get(item.nodeId, item.id),
+    );
+  });
+  const filteredSnoozedTimedSessions = $derived.by(() => {
+    if (!snooze) return [];
+    return filteredActiveSessions
+      .filter((item) => snooze.get(item.nodeId, item.id)?.kind === "timed")
+      .sort((a, b) => {
+        const ea = snooze.get(a.nodeId, a.id);
+        const eb = snooze.get(b.nodeId, b.id);
+        return (
+          (ea?.kind === "timed" ? ea.untilMs : Number.MAX_SAFE_INTEGER) -
+          (eb?.kind === "timed" ? eb.untilMs : Number.MAX_SAFE_INTEGER)
+        );
+      });
+  });
+  const filteredSnoozedForeverSessions = $derived.by(() => {
+    if (!snooze) return [];
+    return filteredActiveSessions.filter(
+      (item) => snooze.get(item.nodeId, item.id)?.kind === "forever",
+    );
+  });
+
+  const displayedTimedSessions = $derived(
+    isGlobalFiltering ? filteredSnoozedTimedSessions : snoozedTimedSessions,
+  );
+  const displayedForeverSessions = $derived(
+    isGlobalFiltering ? filteredSnoozedForeverSessions : snoozedForeverSessions,
+  );
+  const timedDrawerOpen = $derived(
+    isGlobalFiltering
+      ? displayedTimedSessions.length > 0 && !searchCollapsedDrawers.timed
+      : activeDrawer === "timed",
+  );
+  const keepDrawerOpen = $derived(
+    isGlobalFiltering
+      ? displayedForeverSessions.length > 0 && !searchCollapsedDrawers.keep
+      : activeDrawer === "keep",
+  );
+  const searchArchiveOpen = $derived(
+    filteredArchivedSessions.length > 0 && !searchCollapsedDrawers.archive,
+  );
+
+  const snoozeToast = $derived(snooze?.undoToast ?? null);
+  const snoozeToastId = $derived(snoozeToast?.id ?? 0);
+  const snoozeToastRemaining = $derived.by(() => {
+    if (!snoozeToast || snoozeToast.durationMs <= 0) return 1;
+    const raw = Math.max(
+      0,
+      Math.min(1, snoozeToast.remainingMs / snoozeToast.durationMs),
+    );
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return Math.ceil(raw * 13) / 13;
+    }
+    return raw;
+  });
+
+  function setActiveDrawer(next: BottomDrawer): void {
+    activeDrawer = next;
+    if (snooze) {
+      snooze.timedOpen = next === "timed";
+      snooze.foreverOpen = next === "keep";
+    }
+    if (archive.archiveOpen !== (next === "archive")) {
+      archive.archiveOpen = next === "archive";
+    }
+    if (next !== "archive" && archive.archiveExpanded) {
+      archive.archiveExpanded = false;
+    }
+  }
+
+  function toggleDrawer(key: "timed" | "keep" | "archive"): void {
+    if (isGlobalFiltering) {
+      searchCollapsedDrawers = {
+        ...searchCollapsedDrawers,
+        [key]: !searchCollapsedDrawers[key],
+      };
+      return;
+    }
+    setActiveDrawer(activeDrawer === key ? "" : key);
+  }
+
+  // Initialize activeDrawer from persisted stores and stay aligned if archive.archiveOpen changes externally.
+  $effect.pre(() => {
+    const archOpen = archive.archiveOpen;
+    const timedOpen = snooze?.timedOpen ?? false;
+    const keepOpen = snooze?.foreverOpen ?? false;
+    untrack(() => {
+      if (!drawerInitialized) {
+        drawerInitialized = true;
+        activeDrawer = archOpen
+          ? "archive"
+          : timedOpen
+            ? "timed"
+            : keepOpen
+              ? "keep"
+              : "";
+        return;
+      }
+      if (archOpen && activeDrawer !== "archive") {
+        setActiveDrawer("archive");
+      } else if (!archOpen && activeDrawer === "archive") {
+        activeDrawer = "";
+      }
+    });
+  });
+
+  // Reset search-only manual drawer collapses when search clears so activeDrawer restores cleanly.
+  let wasGlobalFiltering = false;
+  $effect(() => {
+    const filtering = isGlobalFiltering;
+    if (wasGlobalFiltering && !filtering) {
+      searchCollapsedDrawers = { timed: false, keep: false, archive: false };
+    }
+    wasGlobalFiltering = filtering;
+  });
+
+  // Automatically wake snoozed (non-archived) sessions transitioning into waiting_input or error.
+  $effect(() => {
+    if (!snooze) return;
+    const allSessions: SessionSummary[] = [];
+    for (const list of Object.values(shell.sessionsByNode)) {
+      for (const item of list) {
+        allSessions.push(item);
+      }
+    }
+    untrack(() => {
+      snooze.syncAutoWake(allSessions);
+    });
+  });
+
+  function isSnoozeToastHoveredNow(el: HTMLElement): boolean {
+    if (snoozeToastPointerType === "touch") return false;
+    if (
+      snoozeToastPointerType === null &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(any-hover: none)").matches
+    ) {
+      return false;
+    }
+    return el.matches(":hover");
+  }
+
+  function handleSnoozeToastPointerEnter(event: PointerEvent): void {
+    snoozeToastPointerType = event.pointerType;
+    snooze?.setUndoHover(event.pointerType !== "touch", snoozeToastPauseOwner);
+  }
+
+  function handleSnoozeToastPointerMove(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      snoozeToastPointerType = "touch";
+      snooze?.setUndoHover(false, snoozeToastPauseOwner);
+      return;
+    }
+    if (snoozeToastPointerType === "touch") {
+      snoozeToastPointerType = event.pointerType;
+      snooze?.setUndoHover(true, snoozeToastPauseOwner);
+    }
+  }
+
+  function handleSnoozeToastPointerDown(event: PointerEvent): void {
+    snoozeToastPointerType = event.pointerType;
+    if (event.pointerType === "touch") {
+      snooze?.setUndoHover(false, snoozeToastPauseOwner);
+    }
+  }
+
+  function handleSnoozeToastPointerLeave(): void {
+    snooze?.setUndoHover(false, snoozeToastPauseOwner);
+  }
+
+  function handleSnoozeToastFocusOut(event: FocusEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) return;
+    snooze?.setUndoFocus(false, snoozeToastPauseOwner);
+  }
+
+  $effect(() => {
+    if (!snoozeToastEl || !snooze) return;
+    return () => {
+      snoozeToastPointerType = null;
+      untrack(() => {
+        snooze.setUndoHover(false, snoozeToastPauseOwner);
+        snooze.setUndoFocus(false, snoozeToastPauseOwner);
+      });
+    };
+  });
+
+  $effect(() => {
+    const el = snoozeToastEl;
+    const id = snoozeToastId;
+    if (!el || id <= 0 || !snooze) return;
+    untrack(() => {
+      snooze.setUndoHover(isSnoozeToastHoveredNow(el), snoozeToastPauseOwner);
+      const active = document.activeElement;
+      snooze.setUndoFocus(active !== null && el.contains(active), snoozeToastPauseOwner);
+    });
+  });
   const detachedArchiveErrors = $derived.by(() => {
     const errors = archive.errorList;
     if (errors.length === 0) return [];
@@ -343,6 +561,7 @@
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
+    snooze?.dismissUndo();
     if (!isGlobalFiltering && archivedSessions.length === 0 && archive.archiveExpanded) {
       archive.archiveExpanded = false;
     }
@@ -354,6 +573,7 @@
     item: SessionSummary,
     triggerEl: HTMLElement | null,
   ): void {
+    snooze?.dismissUndo();
     captureActionFocus(triggerEl, archivedSessions.length <= 1);
     void archive.requestRestore(item);
   }
@@ -528,7 +748,7 @@
 
   <div
     data-testid="sidebar-body"
-    class="zavod-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden"
+    class="zavod-sidebar-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
   >
     <!-- In-place expandable node switcher + offline node banners -->
     <NodeSwitcher
@@ -593,14 +813,31 @@
             Ничего не найдено
           </div>
         {:else}
-          {@render cardList(filteredActiveSessions)}
+          {#if filteredVisibleActiveSessions.length > 0}
+            {@render cardList(filteredVisibleActiveSessions)}
+          {/if}
 
           {#if filteredArchivedSessions.length > 0}
             <div class="zavod-sidebar-archived-group">
-              <div class="zavod-sidebar-archived-label">
-                В архиве ({filteredArchivedSessions.length})
-              </div>
-              {@render cardList(filteredArchivedSessions)}
+              <button
+                type="button"
+                data-testid="sidebar-search-archive-toggle"
+                aria-expanded={searchArchiveOpen}
+                onclick={() => toggleDrawer("archive")}
+                class="zavod-sidebar-archived-label flex w-full items-center justify-between gap-2 rounded-[5px] text-left cursor-pointer hover:text-text-primary"
+              >
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <Icon
+                    name={searchArchiveOpen ? "chevron-down" : "chevron-right"}
+                    size={12}
+                    class="text-text-muted"
+                  />
+                  <span>В архиве ({filteredArchivedSessions.length})</span>
+                </span>
+              </button>
+              {#if searchArchiveOpen}
+                {@render cardList(filteredArchivedSessions)}
+              {/if}
             </div>
           {/if}
         {/if}
@@ -644,11 +881,11 @@
     class="shrink-0 max-h-[30dvh] overflow-y-auto overscroll-contain px-2 pb-1.5"
   />
 
-  <!-- Collapsible Snooze & Archive groups at bottom (hidden during unified global search) -->
-  {#if !isGlobalFiltering && (archivedSessions.length > 0 || (snooze && !isArchiveFullscreen && (snoozedTimedSessions.length > 0 || snoozedForeverSessions.length > 0)))}
+  <!-- Collapsible Snooze & Archive drawers at bottom (mutually exclusive outside search; matching drawers auto-open during search) -->
+  {#if (!isGlobalFiltering && (archivedSessions.length > 0 || (snooze && !isArchiveFullscreen && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0)))) || (isGlobalFiltering && snooze && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0))}
     <div class="flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel py-[4px] {isArchiveFullscreen ? 'min-h-0 flex-1 border-t-0 py-0' : ''}">
       {#if !isArchiveFullscreen && snooze}
-        {#if snoozedTimedSessions.length > 0}
+        {#if displayedTimedSessions.length > 0}
           <section
             data-testid="snoozed-timed-section"
             aria-label="Отложено"
@@ -658,28 +895,28 @@
               <button
                 type="button"
                 data-testid="snoozed-timed-toggle"
-                aria-expanded={snooze.timedOpen}
-                onclick={() => (snooze.timedOpen = !snooze.timedOpen)}
+                aria-expanded={timedDrawerOpen}
+                onclick={() => toggleDrawer("timed")}
                 class="flex w-full items-center justify-between gap-2 rounded-[5px] text-left text-[13px] leading-[18px] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                   ? 'min-h-[44px] px-2'
                   : 'h-[34px] pl-[6px] pr-[8px]'}"
               >
                 <span class="flex min-w-0 items-center gap-[8px]">
-                  <Icon name={snooze.timedOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
+                  <Icon name={timedDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
                   <span class="truncate">Отложено</span>
                 </span>
-                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{snoozedTimedSessions.length}</span>
+                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{displayedTimedSessions.length}</span>
               </button>
             </div>
-            {#if snooze.timedOpen}
+            {#if timedDrawerOpen}
               <div class="max-h-[30dvh] overflow-y-auto px-2 pb-2">
-                {@render cardList(snoozedTimedSessions)}
+                {@render cardList(displayedTimedSessions)}
               </div>
             {/if}
           </section>
         {/if}
 
-        {#if snoozedForeverSessions.length > 0}
+        {#if displayedForeverSessions.length > 0}
           <section
             data-testid="snoozed-forever-section"
             aria-label="Без срока"
@@ -689,47 +926,89 @@
               <button
                 type="button"
                 data-testid="snoozed-forever-toggle"
-                aria-expanded={snooze.foreverOpen}
-                onclick={() => (snooze.foreverOpen = !snooze.foreverOpen)}
+                aria-expanded={keepDrawerOpen}
+                onclick={() => toggleDrawer("keep")}
                 class="flex w-full items-center justify-between gap-2 rounded-[5px] text-left text-[13px] leading-[18px] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                   ? 'min-h-[44px] px-2'
                   : 'h-[34px] pl-[6px] pr-[8px]'}"
               >
                 <span class="flex min-w-0 items-center gap-[8px]">
-                  <Icon name={snooze.foreverOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
+                  <Icon name={keepDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
                   <span class="truncate">Без срока</span>
                 </span>
-                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{snoozedForeverSessions.length}</span>
+                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{displayedForeverSessions.length}</span>
               </button>
             </div>
-            {#if snooze.foreverOpen}
+            {#if keepDrawerOpen}
               <div class="max-h-[30dvh] overflow-y-auto px-2 pb-2">
-                {@render cardList(snoozedForeverSessions)}
+                {@render cardList(displayedForeverSessions)}
               </div>
             {/if}
           </section>
         {/if}
       {/if}
 
-      <ArchiveSection
-        items={archivedSessions}
-        nodesById={displayNodesById}
-        localNodeId={shell.localNodeId}
-        activeNodeId={session.activeNodeId}
-        activeSessionId={session.activeSessionId}
-        {openSessionStreams}
-        {openSessionProjects}
-        nodeLastSyncedAt={shell.nodeLastSyncedAt}
-        nodeSummarySynced={shell.nodeSummarySynced}
-        nowMs={staleNowMs}
-        {wsConnected}
-        {isPhone}
-        {archive}
-        onSelect={onSelectSession}
-        onArchive={handleArchiveItem}
-        onRestore={handleRestoreItem}
-        onCollapseFocusRecover={handleArchiveCollapseFocusRecover}
-      />
+      {#if !isGlobalFiltering}
+        <ArchiveSection
+          items={archivedSessions}
+          nodesById={displayNodesById}
+          localNodeId={shell.localNodeId}
+          activeNodeId={session.activeNodeId}
+          activeSessionId={session.activeSessionId}
+          {openSessionStreams}
+          {openSessionProjects}
+          nodeLastSyncedAt={shell.nodeLastSyncedAt}
+          nodeSummarySynced={shell.nodeSummarySynced}
+          nowMs={staleNowMs}
+          {wsConnected}
+          {isPhone}
+          {archive}
+          onSelect={onSelectSession}
+          onArchive={handleArchiveItem}
+          onRestore={handleRestoreItem}
+          onToggleOpen={(nextOpen) => setActiveDrawer(nextOpen ? "archive" : "")}
+          onCollapseFocusRecover={handleArchiveCollapseFocusRecover}
+        />
+      {/if}
+    </div>
+  {/if}
+
+  {#if snooze && snoozeToast}
+    <div
+      bind:this={snoozeToastEl}
+      role="status"
+      aria-live="polite"
+      data-testid="snooze-undo-toast"
+      data-paused={snoozeToast.paused ? "true" : "false"}
+      onpointerenter={handleSnoozeToastPointerEnter}
+      onpointermove={handleSnoozeToastPointerMove}
+      onpointerdown={handleSnoozeToastPointerDown}
+      onpointerleave={handleSnoozeToastPointerLeave}
+      onfocusin={() => snooze.setUndoFocus(true, snoozeToastPauseOwner)}
+      onfocusout={handleSnoozeToastFocusOut}
+      class="zavod-snooze-toast"
+    >
+      <div class="flex items-center justify-between gap-2 {isPhone ? 'min-h-[44px]' : 'min-h-[34px]'}">
+        <span data-testid="snooze-undo-message" class="min-w-0 truncate">
+          {snoozeToast.message}
+        </span>
+        <button
+          type="button"
+          data-testid="snooze-undo-btn"
+          onclick={() => snooze.undoLast()}
+          class="zavod-snooze-toast-undo shrink-0 rounded-[4px] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
+            ? 'min-h-[44px]'
+            : 'h-[26px]'}"
+        >
+          Отменить
+        </button>
+      </div>
+      <div
+        data-testid="snooze-undo-progress"
+        aria-hidden="true"
+        style="--remaining: {snoozeToastRemaining};"
+        class="zavod-snooze-toast-progress"
+      ></div>
     </div>
   {/if}
   </div>
@@ -786,6 +1065,34 @@
     letter-spacing: 0.03em;
     color: var(--chalk-3, #999992);
     text-transform: uppercase;
+  }
+
+  .zavod-snooze-toast {
+    position: absolute;
+    z-index: 20;
+    left: 9px;
+    right: 9px;
+    bottom: 8px;
+    padding: 0 4px 1px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgba(36, 37, 36, 0.95);
+    backdrop-filter: blur(14px);
+    color: #e3e3e1;
+    font: 13px/18px system-ui;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.33);
+  }
+
+  .zavod-snooze-toast-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: #9bc6b2;
+    transform-origin: left;
+    transform: scaleX(var(--remaining, 1));
   }
 
   .zavod-sidebar-footer {

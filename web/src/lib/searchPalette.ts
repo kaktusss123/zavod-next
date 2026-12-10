@@ -1,4 +1,5 @@
 import type { NodeInfo, ProjectRef, SessionSummary } from "../gen/client.js";
+import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
 import type { IconName } from "./icons.js";
@@ -64,6 +65,10 @@ export interface PaletteActiveSessionContext {
   readonly diffFiles: readonly DiffFile[];
 }
 
+export type PaletteSnoozeInfo =
+  | { readonly mode: "forever" }
+  | { readonly mode: "until"; readonly untilMs: number };
+
 export interface SearchPaletteInput {
   readonly query: string;
   readonly nodeFilter: string;
@@ -73,6 +78,7 @@ export interface SearchPaletteInput {
   readonly nodeSummarySynced: Readonly<Record<string, boolean>>;
   readonly recentSessionKeys: readonly string[];
   readonly activeSession?: PaletteActiveSessionContext | null;
+  readonly getSnooze?: (nodeId: string, sessionId: string) => SnoozeEntry | null;
 }
 
 export interface PalettePhraseJump {
@@ -98,6 +104,7 @@ export type PaletteItem =
       readonly matchReason: string | null;
       readonly archived: boolean;
       readonly offline: boolean;
+      readonly snooze?: PaletteSnoozeInfo | null;
       readonly disambiguator: string | null;
       readonly activityBars: ActivityBarsView;
       readonly phraseJump: PalettePhraseJump | null;
@@ -288,6 +295,15 @@ export function buildSearchPaletteResults(
         : projectName
       : null;
     const archived = isArchivedGroupItem(summary);
+    const rawSnooze =
+      !archived && input.getSnooze
+        ? input.getSnooze(summary.nodeId, summary.id)
+        : null;
+    const snoozeInfo: PaletteSnoozeInfo | null = rawSnooze
+      ? rawSnooze.kind === "forever"
+        ? { mode: "forever" }
+        : { mode: "until", untilMs: rawSnooze.untilMs }
+      : null;
     const offline = !input.wsConnected || node?.state === "offline";
     const summarySynced = Boolean(input.nodeSummarySynced[summary.nodeId]);
     const stale = offline || !summarySynced;
@@ -322,6 +338,7 @@ export function buildSearchPaletteResults(
           matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
           archived,
           offline,
+          snooze: snoozeInfo,
           disambiguator,
           activityBars,
           phraseJump: null,
@@ -406,6 +423,7 @@ export function buildSearchPaletteResults(
           matchReason,
           archived,
           offline,
+          snooze: snoozeInfo,
           disambiguator,
           activityBars,
           phraseJump,

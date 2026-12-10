@@ -18,6 +18,8 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import {
     buildSnoozePresets,
+    formatSnoozeUntil,
+    parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
   import ArchiveErrorAlert from "../sidebar/ArchiveErrorAlert.svelte";
@@ -56,12 +58,16 @@
   let menuOpen = $state(false);
   let editingTitle = $state(false);
   let choosingSnooze = $state(false);
+  let customSnoozeOpen = $state(false);
+  let customSnoozeDraft = $state("2ч");
   let titleDraft = $state("");
   let busy = $state(false);
   let renameError = $state<string | null>(null);
   let titleFormEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
   let titleTriggerEl = $state<HTMLButtonElement | null>(null);
+  let snoozeMenuEl = $state<HTMLDivElement | null>(null);
+  let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   let renameRequestId = 0;
 
   const uid = $props.id();
@@ -78,6 +84,123 @@
     snooze && activeNodeId ? snooze.get(activeNodeId, session.id) : null,
   );
   const snoozePresets = $derived(buildSnoozePresets(snoozeNowMs));
+  const parsedCustomSnooze = $derived(
+    parseCustomSnoozeDuration(customSnoozeDraft, snoozeNowMs),
+  );
+  const customSnoozePreview = $derived(
+    parsedCustomSnooze !== null
+      ? formatSnoozeUntil(parsedCustomSnooze, snoozeNowMs)
+      : null,
+  );
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target.isContentEditable
+    );
+  }
+
+  function focusSnoozeMenuButton(index: number): void {
+    if (!snoozeMenuEl) return;
+    const buttons = Array.from(
+      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const clamped = ((index % buttons.length) + buttons.length) % buttons.length;
+    buttons[clamped]?.focus();
+  }
+
+  function handleSnoozeMenuKeydown(event: KeyboardEvent): void {
+    if (!choosingSnooze || customSnoozeOpen || !snoozeMenuEl) return;
+    if (isEditableTarget(event.target)) return;
+    const buttons = Array.from(
+      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const currentIdx = buttons.findIndex(
+      (btn) => btn === document.activeElement || btn === event.target,
+    );
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        focusSnoozeMenuButton(currentIdx < 0 ? 0 : currentIdx + 1);
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        focusSnoozeMenuButton(currentIdx < 0 ? buttons.length - 1 : currentIdx - 1);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusSnoozeMenuButton(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusSnoozeMenuButton(buttons.length - 1);
+        break;
+    }
+  }
+
+  $effect(() => {
+    if (!menuOpen || !choosingSnooze || customSnoozeOpen || !snooze || !activeNodeId) {
+      return;
+    }
+    const handleDigitShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        isEditableTarget(event.target)
+      ) {
+        return;
+      }
+      if (event.key >= "1" && event.key <= "9") {
+        const idx = Number.parseInt(event.key, 10) - 1;
+        const preset = snoozePresets[idx];
+        if (!preset) return;
+        event.preventDefault();
+        event.stopPropagation();
+        snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
+        choosingSnooze = false;
+        customSnoozeOpen = false;
+        menuOpen = false;
+      }
+    };
+    window.addEventListener("keydown", handleDigitShortcut);
+    return () => window.removeEventListener("keydown", handleDigitShortcut);
+  });
+
+  async function openSnoozeSubmenu(): Promise<void> {
+    snoozeNowMs = Date.now();
+    customSnoozeOpen = false;
+    choosingSnooze = true;
+    await tick();
+    if (choosingSnooze && !customSnoozeOpen) {
+      focusSnoozeMenuButton(0);
+    }
+  }
+
+  async function openCustomSnooze(): Promise<void> {
+    snoozeNowMs = Date.now();
+    customSnoozeOpen = true;
+    await tick();
+    if (customSnoozeOpen) {
+      customSnoozeInputEl?.focus();
+      customSnoozeInputEl?.select();
+    }
+  }
+
+  function submitCustomSnooze(): void {
+    if (!snooze || !activeNodeId) return;
+    const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now());
+    if (until === null) return;
+    snooze.snoozeTimed(activeNodeId, session.id, until);
+    customSnoozeOpen = false;
+    choosingSnooze = false;
+    menuOpen = false;
+  }
   const isArchived = $derived(Boolean(summary?.archivedAt ?? session.archivedAt));
   const archiveInFlight = $derived(
     activeNodeId ? archive.isInFlight(activeNodeId, session.id) : false,
@@ -133,6 +256,7 @@
   async function startEditTitle(): Promise<void> {
     renameRequestId += 1;
     choosingSnooze = false;
+    customSnoozeOpen = false;
     busy = false;
     renameError = null;
     titleDraft = session.title;
@@ -243,6 +367,7 @@
       editingTitle = false;
       busy = false;
       choosingSnooze = false;
+      customSnoozeOpen = false;
       renameError = null;
     }
   }
@@ -350,54 +475,160 @@
               </Button>
             </form>
           {:else if choosingSnooze && snooze && activeNodeId}
-            <div class="zavod-session-menu-actions">
-              <button
-                type="button"
-                onclick={() => (choosingSnooze = false)}
-                class="zavod-session-menu-item text-[#aaa9a2]!"
+            {#if customSnoozeOpen}
+              <form
+                data-testid="session-header-snooze-custom-form"
+                class="flex flex-col gap-2 p-1.5"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  submitCustomSnooze();
+                }}
               >
-                <span>← Назад</span>
-              </button>
-              <div class="my-1 border-t border-[#3b3c39]"></div>
-              {#if activeSnooze}
+                <label class="text-[12px] text-[#aaa9a2]">
+                  Когда вернуть
+                  <input
+                    bind:this={customSnoozeInputEl}
+                    type="text"
+                    data-testid="session-header-snooze-custom-input"
+                    bind:value={customSnoozeDraft}
+                    placeholder="45м, 2ч, 18:00, завтра, пн 10:00, 15.05"
+                    aria-invalid={customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                      ? "true"
+                      : undefined}
+                    oninput={() => {
+                      snoozeNowMs = Date.now();
+                    }}
+                    onkeydown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        customSnoozeOpen = false;
+                        void tick().then(() => focusSnoozeMenuButton(0));
+                      }
+                    }}
+                    class="mt-1 w-full rounded-[6px] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                      ? 'border-status-danger'
+                      : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                  />
+                </label>
+                {#if customSnoozePreview}
+                  <div
+                    data-testid="session-header-snooze-custom-preview"
+                    class="text-[12px] text-[#9bc6b2]"
+                  >
+                    {customSnoozePreview}
+                  </div>
+                {:else if customSnoozeDraft.trim().length > 0}
+                  <div
+                    data-testid="session-header-snooze-custom-error"
+                    class="text-[12px] text-[#aaa9a2]"
+                  >
+                    Например: 45м, 2ч, 18:00, завтра, пн 10:00, 15.05
+                  </div>
+                {/if}
+                <div class="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      customSnoozeOpen = false;
+                      void tick().then(() => focusSnoozeMenuButton(0));
+                    }}
+                    class="rounded-[6px] px-2 py-1 text-[12px] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                  >
+                    Назад
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="session-header-snooze-custom-submit"
+                    disabled={parsedCustomSnooze === null}
+                    class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                  >
+                    Отложить
+                  </button>
+                </div>
+              </form>
+            {:else}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                bind:this={snoozeMenuEl}
+                data-testid="session-header-snooze-menu"
+                onkeydown={handleSnoozeMenuKeydown}
+                class="zavod-session-menu-actions"
+              >
                 <button
                   type="button"
+                  onclick={() => (choosingSnooze = false)}
+                  class="zavod-session-menu-item text-[#aaa9a2]!"
+                >
+                  <span>← Назад</span>
+                </button>
+                <div class="my-1 border-t border-[#3b3c39]"></div>
+                {#if activeSnooze}
+                  <button
+                    type="button"
+                    data-testid="session-header-unsnooze-btn"
+                    onclick={() => {
+                      snooze.unsnooze(activeNodeId, session.id);
+                      choosingSnooze = false;
+                      customSnoozeOpen = false;
+                      menuOpen = false;
+                    }}
+                    class="zavod-session-menu-item"
+                  >
+                    <span>Вернуть в список</span>
+                  </button>
+                {/if}
+                {#each snoozePresets as preset, idx (preset.id)}
+                  <button
+                    type="button"
+                    data-snooze-preset={preset.id}
+                    aria-keyshortcuts={String(idx + 1)}
+                    onclick={() => {
+                      snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
+                      choosingSnooze = false;
+                      customSnoozeOpen = false;
+                      menuOpen = false;
+                    }}
+                    class="zavod-session-menu-item justify-between"
+                  >
+                    <span>{preset.label}</span>
+                    <span class="text-[12px] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
+                  </button>
+                {/each}
+                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <button
+                  type="button"
+                  data-testid="session-header-snooze-forever-btn"
                   onclick={() => {
-                    snooze.unsnooze(activeNodeId, session.id);
+                    snooze.snoozeForever(activeNodeId, session.id);
+                    choosingSnooze = false;
+                    customSnoozeOpen = false;
                     menuOpen = false;
                   }}
                   class="zavod-session-menu-item"
                 >
-                  <span>Вернуть в список</span>
+                  <span>Без срока</span>
                 </button>
-              {/if}
-              {#each snoozePresets as preset (preset.id)}
                 <button
                   type="button"
-                  onclick={() => {
-                    snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
-                    menuOpen = false;
-                  }}
-                  class="zavod-session-menu-item justify-between"
+                  data-testid="session-header-snooze-custom-btn"
+                  onclick={() => void openCustomSnooze()}
+                  class="zavod-session-menu-item"
                 >
-                  <span>{preset.label}</span>
-                  <span class="text-[12px] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
+                  <span>Другой срок…</span>
                 </button>
-              {/each}
-              <div class="my-1 border-t border-[#3b3c39]"></div>
-              <button
-                type="button"
-                onclick={() => {
-                  snooze.snoozeForever(activeNodeId, session.id);
-                  menuOpen = false;
-                }}
-                class="zavod-session-menu-item"
-              >
-                <span>Без срока</span>
-              </button>
-            </div>
+              </div>
+            {/if}
           {:else}
             <div class="zavod-session-menu-actions">
+              <div
+                data-testid="session-header-full-title"
+                class="zavod-session-menu-full-title"
+              >
+                {session.title || session.id}
+              </div>
               {#if renameError}
                 <div
                   role="alert"
@@ -448,10 +679,7 @@
                 <button
                   type="button"
                   data-testid="session-header-snooze-btn"
-                  onclick={() => {
-                    snoozeNowMs = Date.now();
-                    choosingSnooze = true;
-                  }}
+                  onclick={() => void openSnoozeSubmenu()}
                   class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
                   <span>{activeSnooze ? "Отложено…" : "Отложить…"}</span>
@@ -564,6 +792,17 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .zavod-session-menu-full-title {
+    padding: 6px 10px 8px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid #3b3c39;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--chalk, #ecebe6);
+    overflow-wrap: anywhere;
   }
 
   .zavod-session-menu-item {
