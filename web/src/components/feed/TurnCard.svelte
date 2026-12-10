@@ -19,6 +19,7 @@
   import {
     extractToolDisplayPath,
     formatActiveActionCaption,
+    formatActiveThinkingCaption,
     formatRussianFileCount,
     groupExpandedActions,
     resolveToolDisplayCategory,
@@ -126,9 +127,10 @@
       (s): s is XRayActionGroup =>
         s.kind === "action_group" && s.id === activeSeriesSegmentId,
     );
-    if (!seg) return null;
-    // Prefer a currently running tool; if between rapid calls, retain the latest tool
-    // in the ongoing series so the caption stays steady instead of flickering blank.
+    if (!seg || seg.actions.length === 0) return null;
+    // Prefer a currently running tool (shows confirmed elapsed clock); otherwise
+    // show active/latest thinking or retain the latest tool so the caption stays
+    // aligned with current work instead of flickering blank or sticking on a completed bash call.
     for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
       const act = seg.actions[i];
       if (act.kind === "tool_call" && act.status === "running") {
@@ -139,6 +141,15 @@
           startedAt: act.startedAt,
         };
       }
+    }
+    const lastAct = seg.actions[seg.actions.length - 1];
+    if (lastAct.kind === "thinking") {
+      const cap = formatActiveThinkingCaption(lastAct);
+      return {
+        id: lastAct.id,
+        label: `${cap.verb}|${cap.detail}`,
+        startedAt: undefined,
+      };
     }
     for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
       const act = seg.actions[i];
@@ -229,8 +240,51 @@
     };
   }
 
+  const MAX_STRIP_TICKS = 60;
+
+  interface StripTick {
+    readonly id: string;
+    readonly kind: "think" | "act" | "agent" | "fault";
+    readonly heightPx: number;
+    readonly status: string;
+  }
+
   function segmentTools(seg: XRayActionGroup): readonly XRayToolCall[] {
     return seg.actions.filter((a): a is XRayToolCall => a.kind === "tool_call");
+  }
+
+  function buildStripTicks(seg: XRayActionGroup): {
+    readonly ticks: readonly StripTick[];
+    readonly moreCount: number;
+  } {
+    const all: StripTick[] = [];
+    for (const act of seg.actions) {
+      if (act.kind === "thinking") {
+        all.push({
+          id: act.id,
+          kind: "think",
+          heightPx: 8,
+          status: act.finished ? "completed" : "running",
+        });
+      } else {
+        const isFailed = act.status === "failed";
+        const isAgent =
+          !isFailed && (act.category === "subagent" || Boolean(act.childStreamId));
+        all.push({
+          id: act.id,
+          kind: isFailed ? "fault" : isAgent ? "agent" : "act",
+          heightPx:
+            seg.actions.length === 1
+              ? 12
+              : Math.min(16, toolBarHeightPx(act.id) + 1),
+          status: act.status,
+        });
+      }
+    }
+    return {
+      ticks: all.slice(0, MAX_STRIP_TICKS),
+      moreCount: Math.max(0, all.length - MAX_STRIP_TICKS),
+    };
   }
 
   function formatGroupActionSummary(seg: XRayActionGroup): string {
@@ -302,9 +356,10 @@
     {:else if segment.kind === "action_group"}
       {@const expanded = isGroupExpanded(segment.id)}
       {@const isSeriesActive = activeSeriesSegmentId === segment.id}
-      {@const toolsInGroup = segmentTools(segment)}
+      {@const stripTickData = buildStripTicks(segment)}
+      {@const stripTicks = stripTickData.ticks}
       {@const isGroupRunningOnline = (segment.hasRunningAction || isSeriesActive) && isActiveTurn && !isOffline}
-      {@const firstFailedToolId = toolsInGroup.find((t) => t.status === "failed")?.id ?? null}
+      {@const firstFailedTickId = stripTicks.find((t) => t.kind === "fault")?.id ?? null}
       {@const expandedEntries = expanded ? groupExpandedActions(segment.actions) : []}
       <!-- Inline X-Ray Action Strip (borderless ticks + summary directly on canvas) -->
       <div
@@ -323,34 +378,39 @@
         >
           <span
             data-testid={isGroupRunningOnline ? "action-group-running-indicator" : undefined}
+            data-active-wave={isGroupRunningOnline ? "true" : "false"}
             class="zavod-strip-ticks {isOffline ? 'is-offline' : ''}"
             aria-hidden="true"
           >
-            {#if toolsInGroup.length > 0}
-              {#each toolsInGroup as tool, tickIndex (tool.id)}
-                {@const isFailedTick = tool.status === "failed"}
-                {@const tickHeight = toolsInGroup.length === 1 ? 12 : Math.min(16, toolBarHeightPx(tool.id) + 1)}
+            {#if stripTicks.length > 0}
+              {#each stripTicks as tick, tickIndex (tick.id)}
+                {@const isFailedTick = tick.kind === "fault"}
                 <span
-                  data-series-bar-id={tool.id}
-                  data-series-bar-status={tool.status}
-                  data-testid={isFailedTick && tool.id === firstFailedToolId
+                  data-series-bar-id={tick.id}
+                  data-series-bar-status={tick.status}
+                  data-tick-kind={tick.kind}
+                  data-testid={isFailedTick && tick.id === firstFailedTickId
                     ? "action-group-error-indicator"
                     : undefined}
-                  aria-label={isFailedTick && tool.id === firstFailedToolId
+                  aria-label={isFailedTick && tick.id === firstFailedTickId
                     ? "Ошибка в действии"
                     : undefined}
-                  style="height: {tickHeight}px; --tick-index: {tickIndex};"
-                  class="zavod-tick {isFailedTick
+                  style="height: {tick.heightPx}px; --tick-index: {tickIndex};"
+                  class="zavod-tick {tick.kind === 'fault'
                     ? 'is-failed'
-                    : isGroupRunningOnline
-                      ? 'zavod-tick-active'
-                      : ''}"
+                    : tick.kind === 'think'
+                      ? 'is-think'
+                      : tick.kind === 'agent'
+                        ? 'is-agent'
+                        : ''} {!isFailedTick && isGroupRunningOnline
+                    ? 'zavod-tick-active'
+                    : ''}"
                 ></span>
               {/each}
             {:else}
               <span
                 style="height: 8px; --tick-index: 0;"
-                class="zavod-tick {segment.hasFailedAction
+                class="zavod-tick is-think {segment.hasFailedAction
                   ? 'is-failed'
                   : isGroupRunningOnline
                     ? 'zavod-tick-active'
@@ -359,11 +419,22 @@
               ></span>
             {/if}
           </span>
+          {#if stripTickData.moreCount > 0}
+            <span
+              class="zavod-ticks-more {segment.hasFailedAction && firstFailedTickId === null
+                ? 'is-failed'
+                : ''}"
+              data-testid={segment.hasFailedAction && firstFailedTickId === null
+                ? "action-group-error-indicator"
+                : undefined}
+              aria-hidden="true"
+            >+{stripTickData.moreCount}</span>
+          {/if}
 
           <span class="zavod-strip-label min-w-0">{formatGroupActionSummary(segment)}</span>
         </button>
 
-        {#if isSeriesActive && toolsInGroup.length > 0 && displayedSeriesTool}
+        {#if isSeriesActive && segment.actions.length > 0 && displayedSeriesTool}
           {@const caption = splitActiveSeriesCaption(displayedSeriesTool.label)}
           <div
             data-testid="active-tool-series"
@@ -585,6 +656,7 @@
     gap: 2px;
     height: 18px;
     max-width: 55%;
+    overflow: hidden;
     flex-shrink: 0;
   }
 
@@ -592,14 +664,23 @@
     width: 3px;
     border-radius: 1px;
     flex-shrink: 0;
+    --tick-base: 1;
+    background-color: #5a5852;
+    opacity: calc(var(--tick-base) * var(--wave, 1));
   }
 
-  .zavod-tick:not(:global(.zavod-tick-active)):not(.is-failed) {
-    background-color: #999992;
-    opacity: 0.5;
+  .zavod-tick.is-think {
+    --tick-base: 0.5;
+    background-color: #85837b;
+  }
+
+  .zavod-tick.is-agent {
+    --tick-base: 0.6;
+    background-color: var(--lamp-run, #4fd69c);
   }
 
   .zavod-tick.is-failed {
+    --tick-base: 1;
     background-color: var(--lamp-fault, #ef6b60);
     opacity: 1;
     animation: none;
@@ -607,8 +688,19 @@
 
   .zavod-strip-ticks.is-offline .zavod-tick:not(.is-failed) {
     animation: none;
-    background-color: #999992;
     opacity: 0.48;
+  }
+
+  .zavod-ticks-more {
+    font-family: var(--font-mono);
+    color: #85837b;
+    font-size: 10.5px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .zavod-ticks-more.is-failed {
+    color: var(--lamp-fault, #ef6b60);
   }
 
   .zavod-strip-label {
@@ -664,6 +756,11 @@
     .zavod-strip-label,
     .zavod-strip-label::after {
       transition: none;
+    }
+    .zavod-tick:global(.zavod-tick-active):not(.is-failed) {
+      animation: none;
+      opacity: 1;
+      background-color: var(--lamp-run, #4fd69c);
     }
   }
 </style>

@@ -166,6 +166,89 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
+  it("renders thinking, tool, and subagent ticks in chronological order, shows thinking in active series caption, and stops wave when inactive", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "thinking", text: "Evaluating multi-project UX", finished: true }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-bash-1",
+        name: "bash",
+        category: "bash",
+        status: "completed",
+        summary: "git status",
+      }),
+      makeEvent(4, {
+        kind: "tool_call",
+        toolCallId: "tc-sub-1",
+        name: "invoke_subagent",
+        category: "subagent",
+        childStreamId: "sess-1:sub-1",
+        status: "completed",
+        summary: "reviewer",
+      }),
+      makeEvent(5, {
+        kind: "thinking",
+        text: "**Inspecting** API_TOKEN=secret999 layout flow\nSecond line",
+        finished: false,
+      }),
+    ];
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+
+    const activeComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [makeStream()],
+        allEvents: events,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+
+    const strip = target.querySelector('[data-testid="action-group-running-indicator"]');
+    expect(strip?.getAttribute("data-active-wave")).toBe("true");
+    const bars = Array.from(target.querySelectorAll<HTMLElement>("[data-tick-kind]"));
+    expect(bars.map((el) => el.getAttribute("data-tick-kind"))).toEqual([
+      "think",
+      "act",
+      "agent",
+      "think",
+    ]);
+    expect(bars[0]?.style.height).toBe("8px");
+    expect(bars[0]?.classList.contains("is-think")).toBe(true);
+    expect(bars[2]?.classList.contains("is-agent")).toBe(true);
+    expect(bars.every((el) => el.classList.contains("zavod-tick-active"))).toBe(true);
+
+    // Active series caption displays the latest thinking step (redacting secrets) instead of sticking on completed bash.
+    const seriesLabel = target.querySelector('[data-testid="active-series-label"]');
+    expect(seriesLabel?.textContent).toContain("Думаю");
+    expect(seriesLabel?.textContent).toContain("API_TOKEN=[REDACTED]");
+    expect(seriesLabel?.textContent).not.toContain("secret999");
+
+    unmount(activeComp);
+
+    // When the turn stops being active, wave animation and active caption clear.
+    const doneComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [makeStream()],
+        allEvents: events,
+        isActiveTurn: false,
+      },
+    });
+    flushSync();
+
+    expect(target.querySelector('[data-testid="action-group-running-indicator"]')).toBeNull();
+    expect(target.querySelector('[data-testid="active-tool-series"]')).toBeNull();
+    const doneBars = Array.from(target.querySelectorAll<HTMLElement>("[data-tick-kind]"));
+    expect(doneBars).toHaveLength(4);
+    expect(doneBars.some((el) => el.classList.contains("zavod-tick-active"))).toBe(false);
+
+    unmount(doneComp);
+  });
+
   it("renders unified plan in StreamFeed strip and RightInspector Work tab, enforces missing-target no-fallback in Agents, and renders Usage tab honestly", () => {
     const { store, api } = createMockSessionStore();
     const inspector = new InspectorStore(store, api);

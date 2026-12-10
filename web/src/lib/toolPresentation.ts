@@ -3,6 +3,7 @@ import {
   redactSecretsInSummary,
   type ToolCallCategory,
   type XRayActionItem,
+  type XRayThinking,
   type XRayToolCall,
 } from "./xray.js";
 
@@ -1409,6 +1410,23 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
     default:
       return { verb: "Выполняю", detail: truncateText(safeSummary, 48) };
   }
+}
+
+export function formatActiveThinkingCaption(thinking: XRayThinking): ActiveActionCaption {
+  const firstLine = thinking.text
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+|>\s+)+/, "")
+        .replace(/^\*\*|\*\*$/g, "")
+        .trim(),
+    )
+    .find((line) => line.length > 0);
+  const safe = firstLine ? collapseWs(redactSecretsInSummary(firstLine)) : "";
+  return {
+    verb: "Думаю",
+    detail: safe ? truncateText(safe, 72) : "",
+  };
 }
 
 function isGroupableRead(action: XRayActionItem): action is XRayToolCall {
