@@ -356,7 +356,7 @@
       (row) => row.kind === "turn" && row.turn.id === mark.turnId,
     );
     if (rowIndex < 0) return;
-    controller.cancel();
+    controller.cancel({ captureAnchor: false });
     scrollEl?.focus({ preventScroll: true });
     const escapedId =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -364,9 +364,18 @@
         : mark.turnId.replace(/["\\]/g, "\\$&");
     const selector = `[data-turn-id="${escapedId}"]`;
     if (typeof vl.smoothScrollToIndex === "function") {
-      vl.smoothScrollToIndex(rowIndex, { align: "start", targetSelector: selector });
+      vl.smoothScrollToIndex(rowIndex, {
+        align: "start",
+        targetSelector: selector,
+        onDone: () => {
+          syncInViewTurns();
+          controller.onUserScroll();
+        },
+      });
     } else {
       vl.scrollToIndex(rowIndex, { align: "start" });
+      syncInViewTurns();
+      controller.onUserScroll();
     }
   }
 
@@ -383,8 +392,10 @@
     const wrap = wrapperEl;
     const scroller = scrollEl;
     if (nested || !wrap || !scroller) return;
-    syncMinimapGeometry();
-    syncInViewTurns();
+    untrack(() => {
+      syncMinimapGeometry();
+      syncInViewTurns();
+    });
     const onScroll = (): void => {
       syncInViewTurns();
     };
@@ -410,7 +421,9 @@
     void turns.length;
     void visibleRowsVersion;
     if (nested || !scrollEl) return;
-    syncInViewTurns();
+    untrack(() => {
+      syncInViewTurns();
+    });
   });
 
   // Track live selection, focus, user scroll cancellation, and viewport resizes.

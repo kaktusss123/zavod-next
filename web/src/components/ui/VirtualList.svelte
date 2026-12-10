@@ -69,7 +69,6 @@
   let lastScrollTop = 0;
   let lastClientWidth = 0;
   let lastClientHeight = 0;
-  let jumpTimer: ReturnType<typeof setTimeout> | null = null;
   let followRafId: number | null = null;
   let smoothRafId: number | null = null;
   let removeSmoothCancelListeners: (() => void) | null = null;
@@ -124,7 +123,6 @@
     const el = scrollElement;
     if (!el) return;
     cancelSmoothScroll();
-    clearJumpTimer();
     const start = el.scrollTop;
     const initialTarget = Math.max(0, getDestination());
     const distance = Math.abs(initialTarget - start);
@@ -160,11 +158,14 @@
       }
     };
 
-    const began = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let began: number | null = null;
     const step = (now: number): void => {
       if (!scrollElement || scrollElement !== el || !el.isConnected) {
         cancelSmoothScroll();
         return;
+      }
+      if (began === null) {
+        began = now;
       }
       const t = Math.min(1, Math.max(0, (now - began) / duration));
       const eased = t * t * (3 - 2 * t);
@@ -184,13 +185,6 @@
     if (pinnedToBottom === next) return;
     pinnedToBottom = next;
     onPinnedChange?.(next);
-  }
-
-  function clearJumpTimer(): void {
-    if (jumpTimer !== null) {
-      clearTimeout(jumpTimer);
-      jumpTimer = null;
-    }
   }
 
   function clearFollowRaf(): void {
@@ -214,7 +208,6 @@
       });
     } else {
       cancelSmoothScroll();
-      clearJumpTimer();
       programmaticScroll = true;
       try {
         el.scrollTop = Math.max(el.scrollHeight, totalSize);
@@ -254,11 +247,9 @@
     if (jumpingToBottom) {
       if (distanceFromBottom <= 64) {
         jumpingToBottom = false;
-        clearJumpTimer();
         updatePinned(true);
       } else if (currentTop < lastScrollTop - 1) {
         jumpingToBottom = false;
-        clearJumpTimer();
         updatePinned(false);
       }
       lastScrollTop = currentTop;
@@ -310,7 +301,6 @@
     restoring = active;
     if (active) {
       cancelSmoothScroll();
-      clearJumpTimer();
       clearFollowRaf();
     }
   }
@@ -342,34 +332,64 @@
 
   export function smoothScrollToIndex(
     index: number,
-    options?: { align?: "auto" | "start" | "center" | "end"; targetSelector?: string },
+    options?: {
+      align?: "auto" | "start" | "center" | "end";
+      targetSelector?: string;
+      onDone?: () => void;
+    },
   ): void {
     const inst = virtualizer;
     const el = scrollElement;
     if (!inst || !el) return;
     const align = options?.align ?? "start";
     const selector = options?.targetSelector;
+    const getMaxScroll = (): number =>
+      Math.max(0, Math.max(el.scrollHeight, totalSize) - el.clientHeight);
     const getTargetTop = (): number => {
+      const maxScroll = getMaxScroll();
       if (selector) {
         const node = el.querySelector<HTMLElement>(selector);
         if (node) {
           const elRect = el.getBoundingClientRect();
           const nodeRect = node.getBoundingClientRect();
-          return Math.max(0, el.scrollTop + (nodeRect.top - elRect.top) - 12);
+          return Math.max(
+            0,
+            Math.min(maxScroll, el.scrollTop + (nodeRect.top - elRect.top) - 12),
+          );
         }
       }
-      const offsetInfo = inst.getOffsetForIndex(index, align);
-      return offsetInfo ? Math.max(0, offsetInfo[0]) : 0;
+      const item = inst.getMeasurements()[index];
+      let raw = 0;
+      if (item) {
+        if (align === "center") {
+          raw = item.start + (item.size - el.clientHeight) / 2;
+        } else if (align === "end") {
+          raw = item.end - el.clientHeight;
+        } else if (align === "auto") {
+          const offsetInfo = inst.getOffsetForIndex(index, align);
+          raw = offsetInfo ? offsetInfo[0] : item.start;
+        } else {
+          raw = item.start;
+        }
+      } else {
+        const offsetInfo = inst.getOffsetForIndex(index, align);
+        raw = offsetInfo ? offsetInfo[0] : 0;
+      }
+      return Math.max(0, Math.min(maxScroll, raw));
     };
-    const syncPinnedAfterJump = (): void => {
+    const syncPinnedForTop = (top: number): void => {
       if (!followBottom) return;
       const contentHeight = Math.max(el.scrollHeight, totalSize);
-      const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
+      const distanceFromBottom = contentHeight - top - el.clientHeight;
       updatePinned(distanceFromBottom <= 64);
     };
-    syncPinnedAfterJump();
+    const initialTarget = getTargetTop();
+    syncPinnedForTop(initialTarget);
     runSmoothScroll(getTargetTop, {
-      onDone: syncPinnedAfterJump,
+      onDone: () => {
+        syncPinnedForTop(el.scrollTop);
+        options?.onDone?.();
+      },
     });
   }
 
@@ -487,7 +507,6 @@
 
       return () => {
         cancelSmoothScroll();
-        clearJumpTimer();
         clearFollowRaf();
         sizeObserver?.disconnect();
         cleanup();
