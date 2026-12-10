@@ -87,6 +87,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/harness-launch-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read per-harness launch wrapper commands and environment overrides configured on a node */
+        get: operations["getHarnessLaunchConfig"];
+        /**
+         * Update per-harness launch wrapper commands and environment overrides on a node
+         * @description Persists per-harness launch overrides on the owning node, applies them to future session launches, and invalidates cached model catalogs without restarting the node.
+         */
+        put: operations["updateHarnessLaunchConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/creation-receipts/{commandId}": {
         parameters: {
             query?: never;
@@ -1705,6 +1726,31 @@ export interface components {
             sessionId: string;
             reason: components["schemas"]["ResyncReason"];
         };
+        /** @description Optional launch wrapper argv prefix and environment variable overrides for one harness. */
+        HarnessLaunchSpec: {
+            /** @description Optional argv prefix replacing the default binary; drivers append their own protocol arguments. */
+            command?: string[];
+            /** @description Explicit environment variable overrides injected on top of the scrubbed child environment. */
+            env?: {
+                [key: string]: string;
+            };
+        };
+        HarnessLaunchEntry: {
+            harness: string;
+            defaultBinary: string;
+            command: string[];
+            env: {
+                [key: string]: string;
+            };
+        };
+        UpdateHarnessLaunchConfigRequest: {
+            harnesses: {
+                [key: string]: components["schemas"]["HarnessLaunchSpec"];
+            };
+        };
+        NodeHarnessLaunchConfigResponse: {
+            harnesses: components["schemas"]["HarnessLaunchEntry"][];
+        };
     };
     responses: {
         /** @description Durable command receipt. A pending external outcome is reported as accepted. */
@@ -1941,6 +1987,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KnownProjectsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getHarnessLaunchConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current per-harness launch configuration and default binaries on the node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeHarnessLaunchConfigResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateHarnessLaunchConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateHarnessLaunchConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated per-harness launch configuration on the node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeHarnessLaunchConfigResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

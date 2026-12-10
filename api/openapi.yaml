@@ -132,6 +132,60 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/harness-launch-config:
+    get:
+      operationId: getHarnessLaunchConfig
+      summary: Read per-harness launch wrapper commands and environment overrides configured on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Current per-harness launch configuration and default binaries on the node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeHarnessLaunchConfigResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    put:
+      operationId: updateHarnessLaunchConfig
+      summary: Update per-harness launch wrapper commands and environment overrides on a node
+      description: |
+        Persists per-harness launch overrides on the owning node, applies them to future session launches, and invalidates cached model catalogs without restarting the node.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHarnessLaunchConfigRequest'
+      responses:
+        '200':
+          description: Updated per-harness launch configuration on the node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeHarnessLaunchConfigResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/creation-receipts/{commandId}:
     get:
       operationId: getCreationReceipt
@@ -3466,3 +3520,53 @@ components:
           type: string
         reason:
           $ref: '#/components/schemas/ResyncReason'
+
+    HarnessLaunchSpec:
+      type: object
+      description: Optional launch wrapper argv prefix and environment variable overrides for one harness.
+      properties:
+        command:
+          type: array
+          items:
+            type: string
+          description: Optional argv prefix replacing the default binary; drivers append their own protocol arguments.
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: Explicit environment variable overrides injected on top of the scrubbed child environment.
+
+    HarnessLaunchEntry:
+      type: object
+      required: [harness, defaultBinary, command, env]
+      properties:
+        harness:
+          type: string
+        defaultBinary:
+          type: string
+        command:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    UpdateHarnessLaunchConfigRequest:
+      type: object
+      required: [harnesses]
+      properties:
+        harnesses:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/HarnessLaunchSpec'
+
+    NodeHarnessLaunchConfigResponse:
+      type: object
+      required: [harnesses]
+      properties:
+        harnesses:
+          type: array
+          items:
+            $ref: '#/components/schemas/HarnessLaunchEntry'

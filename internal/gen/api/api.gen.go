@@ -1882,6 +1882,23 @@ type GuardedArchive struct {
 // GuardedArchiveAction Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
 type GuardedArchiveAction string
 
+// HarnessLaunchEntry defines model for HarnessLaunchEntry.
+type HarnessLaunchEntry struct {
+	Command       []string          `json:"command"`
+	DefaultBinary string            `json:"defaultBinary"`
+	Env           map[string]string `json:"env"`
+	Harness       string            `json:"harness"`
+}
+
+// HarnessLaunchSpec Optional launch wrapper argv prefix and environment variable overrides for one harness.
+type HarnessLaunchSpec struct {
+	// Command Optional argv prefix replacing the default binary; drivers append their own protocol arguments.
+	Command []string `json:"command,omitempty"`
+
+	// Env Explicit environment variable overrides injected on top of the scrubbed child environment.
+	Env map[string]string `json:"env,omitempty"`
+}
+
 // InputMode defines model for InputMode.
 type InputMode string
 
@@ -1959,6 +1976,11 @@ type ModelInfo struct {
 type NodeCursor struct {
 	NodeEpoch string `json:"nodeEpoch"`
 	Seq       int64  `json:"seq"`
+}
+
+// NodeHarnessLaunchConfigResponse defines model for NodeHarnessLaunchConfigResponse.
+type NodeHarnessLaunchConfigResponse struct {
+	Harnesses []HarnessLaunchEntry `json:"harnesses"`
 }
 
 // NodeInfo defines model for NodeInfo.
@@ -2778,6 +2800,11 @@ type UnsubscribeSessionFrame struct {
 // UnsubscribeSessionFrameType defines model for UnsubscribeSessionFrame.Type.
 type UnsubscribeSessionFrameType string
 
+// UpdateHarnessLaunchConfigRequest defines model for UpdateHarnessLaunchConfigRequest.
+type UpdateHarnessLaunchConfigRequest struct {
+	Harnesses map[string]HarnessLaunchSpec `json:"harnesses"`
+}
+
 // UpdateQueuedMessageRequest defines model for UpdateQueuedMessageRequest.
 type UpdateQueuedMessageRequest struct {
 	Text string `json:"text"`
@@ -2964,6 +2991,9 @@ type AcceptCommandJSONRequestBody = CommandRequest
 
 // AcceptCommandUploadMultipartRequestBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
 type AcceptCommandUploadMultipartRequestBody AcceptCommandUploadMultipartBody
+
+// UpdateHarnessLaunchConfigJSONRequestBody defines body for UpdateHarnessLaunchConfig for application/json ContentType.
+type UpdateHarnessLaunchConfigJSONRequestBody = UpdateHarnessLaunchConfigRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSessionRequest
@@ -4607,6 +4637,12 @@ type ServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId)
+	// GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
+	// (GET /api/nodes/{nodeId}/harness-launch-config)
+	GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// UpdateHarnessLaunchConfig Update per-harness launch wrapper commands and environment overrides on a node
+	// (PUT /api/nodes/{nodeId}/harness-launch-config)
+	UpdateHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
 	// (GET /api/nodes/{nodeId}/known-projects)
 	ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId)
@@ -4714,6 +4750,18 @@ func (_ Unimplemented) AcceptCommandUpload(w http.ResponseWriter, r *http.Reques
 // GetCreationReceipt Look up an accepted session creation receipt by commandId
 // (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 func (_ Unimplemented) GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
+// (GET /api/nodes/{nodeId}/harness-launch-config)
+func (_ Unimplemented) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateHarnessLaunchConfig Update per-harness launch wrapper commands and environment overrides on a node
+// (PUT /api/nodes/{nodeId}/harness-launch-config)
+func (_ Unimplemented) UpdateHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5066,6 +5114,58 @@ func (siw *ServerInterfaceWrapper) GetCreationReceipt(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetCreationReceipt(w, r, nodeId, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetHarnessLaunchConfig operation middleware
+func (siw *ServerInterfaceWrapper) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetHarnessLaunchConfig(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateHarnessLaunchConfig operation middleware
+func (siw *ServerInterfaceWrapper) UpdateHarnessLaunchConfig(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateHarnessLaunchConfig(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6338,6 +6438,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/known-projects", wrapper.ListKnownProjects)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.GetHarnessLaunchConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.UpdateHarnessLaunchConfig)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/creation-receipts/{commandId}", wrapper.GetCreationReceipt)
 	})
 	r.Group(func(r chi.Router) {
@@ -6794,6 +6900,195 @@ func (response GetCreationReceipt502JSONResponse) VisitGetCreationReceiptRespons
 type GetCreationReceipt503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetCreationReceipt503JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfigRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type GetHarnessLaunchConfigResponseObject interface {
+	VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error
+}
+
+type GetHarnessLaunchConfig200JSONResponse NodeHarnessLaunchConfigResponse
+
+func (response GetHarnessLaunchConfig200JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfig400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetHarnessLaunchConfig400JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfig401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetHarnessLaunchConfig401JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfig404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetHarnessLaunchConfig404JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfig502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetHarnessLaunchConfig502JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetHarnessLaunchConfig503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetHarnessLaunchConfig503JSONResponse) VisitGetHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfigRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *UpdateHarnessLaunchConfigJSONRequestBody
+}
+
+type UpdateHarnessLaunchConfigResponseObject interface {
+	VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error
+}
+
+type UpdateHarnessLaunchConfig200JSONResponse NodeHarnessLaunchConfigResponse
+
+func (response UpdateHarnessLaunchConfig200JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfig400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateHarnessLaunchConfig400JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfig401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateHarnessLaunchConfig401JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfig404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateHarnessLaunchConfig404JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfig502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response UpdateHarnessLaunchConfig502JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateHarnessLaunchConfig503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response UpdateHarnessLaunchConfig503JSONResponse) VisitUpdateHarnessLaunchConfigResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -9503,6 +9798,12 @@ type StrictServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(ctx context.Context, request GetCreationReceiptRequestObject) (GetCreationReceiptResponseObject, error)
+	// GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
+	// (GET /api/nodes/{nodeId}/harness-launch-config)
+	GetHarnessLaunchConfig(ctx context.Context, request GetHarnessLaunchConfigRequestObject) (GetHarnessLaunchConfigResponseObject, error)
+	// UpdateHarnessLaunchConfig Update per-harness launch wrapper commands and environment overrides on a node
+	// (PUT /api/nodes/{nodeId}/harness-launch-config)
+	UpdateHarnessLaunchConfig(ctx context.Context, request UpdateHarnessLaunchConfigRequestObject) (UpdateHarnessLaunchConfigResponseObject, error)
 	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
 	// (GET /api/nodes/{nodeId}/known-projects)
 	ListKnownProjects(ctx context.Context, request ListKnownProjectsRequestObject) (ListKnownProjectsResponseObject, error)
@@ -9766,6 +10067,65 @@ func (sh *strictHandler) GetCreationReceipt(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetCreationReceiptResponseObject); ok {
 		if err := validResponse.VisitGetCreationReceiptResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetHarnessLaunchConfig operation middleware
+func (sh *strictHandler) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request GetHarnessLaunchConfigRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetHarnessLaunchConfig(ctx, request.(GetHarnessLaunchConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetHarnessLaunchConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetHarnessLaunchConfigResponseObject); ok {
+		if err := validResponse.VisitGetHarnessLaunchConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateHarnessLaunchConfig operation middleware
+func (sh *strictHandler) UpdateHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request UpdateHarnessLaunchConfigRequestObject
+
+	request.NodeId = nodeId
+
+	var body UpdateHarnessLaunchConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateHarnessLaunchConfig(ctx, request.(UpdateHarnessLaunchConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateHarnessLaunchConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateHarnessLaunchConfigResponseObject); ok {
+		if err := validResponse.VisitUpdateHarnessLaunchConfigResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
