@@ -337,11 +337,33 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       flushSync();
       expect(el.scrollTop).toBe(100);
 
-      // Clicking Jump to bottom scrolls back down and re-pins
-      jumpBtn!.click();
-      flushSync();
-      expect(el.scrollTop).toBeGreaterThanOrEqual(2000);
-      expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
+      // Clicking Jump to bottom animates smoothly back down and re-pins
+      let rafNow = 0;
+      const queuedFrames: FrameRequestCallback[] = [];
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb: FrameRequestCallback) => {
+          queuedFrames.push(cb);
+          return queuedFrames.length;
+        });
+      const cafSpy = vi
+        .spyOn(window, "cancelAnimationFrame")
+        .mockImplementation(() => {});
+      try {
+        jumpBtn!.click();
+        flushSync();
+        for (let step = 0; step < 10 && queuedFrames.length > 0; step += 1) {
+          const cb = queuedFrames.shift()!;
+          cb(rafNow);
+          rafNow += 120;
+        }
+        flushSync();
+        expect(el.scrollTop).toBeGreaterThanOrEqual(1400);
+        expect(host.querySelector('button[aria-label="К свежему тексту"]')).toBeNull();
+      } finally {
+        rafSpy.mockRestore();
+        cafSpy.mockRestore();
+      }
     } finally {
       unmount(component);
     }
@@ -520,6 +542,177 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       expect(el.hasAttribute("tabindex")).toBe(false);
     } finally {
       unmount(component);
+    }
+  });
+
+  it("eases smoothScrollToIndex within 520ms, unpins upward jumps, clamps destination, and cancels on user input or unmount", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 12 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+    const onUserScroll = vi.fn();
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        frames.set(id, cb);
+        return id;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id: number) => {
+        frames.delete(id);
+      });
+
+    const flushFrame = (ts: number): void => {
+      const next = frames.entries().next();
+      if (next.done) return;
+      const [id, cb] = next.value;
+      frames.delete(id);
+      cb(ts);
+    };
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        onUserScroll,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      expect(component.isPinnedToBottom()).toBe(true);
+      const startTop = el.scrollTop;
+      expect(startTop).toBeGreaterThanOrEqual(1400);
+      // Clear any mount-time follow rAF so we track only the smooth-scroll animation frames.
+      frames.clear();
+
+      // Jump upward to index 1 -> unpins immediately so growth doesn't yank back to bottom.
+      const onDone = vi.fn();
+      component.smoothScrollToIndex(1, { align: "start", onDone });
+      expect(component.isPinnedToBottom()).toBe(false);
+      expect(frames.size).toBe(1);
+
+      // Simulate new item arriving mid-animation (must NOT abort upward jump back to bottom).
+      heightsByTurnId.set("turn-13", 200);
+      state.items = [...state.items, { id: "turn-13", label: "Turn 13" }];
+      flushSync();
+      expect(component.isPinnedToBottom()).toBe(false);
+
+      // First frame anchors t=0, midpoint moves smoothly, final frame at +520ms finishes.
+      flushFrame(1000);
+      expect(el.scrollTop).toBe(startTop);
+      flushFrame(1220);
+      expect(el.scrollTop).toBeLessThan(startTop);
+      expect(el.scrollTop).toBeGreaterThan(200);
+      flushFrame(1520);
+      expect(el.scrollTop).toBe(200);
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(frames.size).toBe(0);
+
+      // Clicking a mark near the bottom clamps destination to maxScroll.
+      component.smoothScrollToIndex(12, { align: "start" });
+      flushFrame(2000);
+      flushFrame(2600);
+      const maxScroll = Math.max(0, Math.max(el.scrollHeight, state.items.length * 200) - el.clientHeight);
+      expect(el.scrollTop).toBe(maxScroll);
+      expect(component.isPinnedToBottom()).toBe(true);
+
+      // Wheel input cancels an active smooth scroll immediately.
+      component.smoothScrollToIndex(0, { align: "start" });
+      flushFrame(3000);
+      flushFrame(3150);
+      const midTop = el.scrollTop;
+      expect(frames.size).toBe(1);
+      document.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
+      expect(frames.size).toBe(0);
+      expect(onUserScroll).toHaveBeenCalled();
+      expect(el.scrollTop).toBe(midTop);
+
+      // Start another animation to a distant turn and verify unmount cancels pending rAF cleanly.
+      component.smoothScrollToIndex(0, { align: "start" });
+      expect(frames.size).toBe(1);
+    } finally {
+      unmount(component);
+      expect(frames.size).toBe(0);
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    }
+  });
+
+  it("jumps instantaneously under prefers-reduced-motion: reduce without scheduling rAF", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 10 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame");
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      rafSpy.mockClear();
+      const onDone = vi.fn();
+      component.smoothScrollToIndex(1, { align: "start", onDone });
+      expect(el.scrollTop).toBe(200);
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(rafSpy).not.toHaveBeenCalled();
+    } finally {
+      unmount(component);
+      rafSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
     }
   });
 });

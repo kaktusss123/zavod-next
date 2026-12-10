@@ -45,6 +45,14 @@ export interface VirtualListHandle {
     index: number,
     options?: { align?: "auto" | "start" | "center" | "end" },
   ): void;
+  smoothScrollToIndex?(
+    index: number,
+    options?: {
+      align?: "auto" | "start" | "center" | "end";
+      targetSelector?: string;
+      onDone?: () => void;
+    },
+  ): void;
   setProgrammaticScrollTop(top: number): void;
 }
 
@@ -174,7 +182,7 @@ export class FeedReadingController {
     this.pendingSnapshot = null;
   }
 
-  cancel(): void {
+  cancel(options?: { readonly captureAnchor?: boolean }): void {
     this.restoreToken += 1;
     this.clearScheduledTick();
     this.clearLiveAnchorRaf();
@@ -182,8 +190,15 @@ export class FeedReadingController {
     this.pendingSnapshot = null;
     this.tracker.markCancelled();
     this.context.virtualList?.setRestoring(false);
+    const shouldCapture = options?.captureAnchor ?? true;
     const { scrollEl: container, virtualList: list } = this.context;
-    if (container && list && container.isConnected && !list.isPinnedToBottom()) {
+    if (
+      shouldCapture &&
+      container &&
+      list &&
+      container.isConnected &&
+      !list.isPinnedToBottom()
+    ) {
       this.liveAnchor = captureReadingAnchor(container, this.tracker.lastSelection);
     } else {
       this.liveAnchor = null;

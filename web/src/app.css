@@ -123,18 +123,23 @@ body { font-size: 14px; }
   animation: zavod-runline-clock 3s linear infinite alternate;
 }
 
-/* Action tick wave animation */
+/* Action tick wave animation (keeps neutral grey/agent tick colors and waves opacity) */
+@property --wave {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
 @keyframes zavod-tick-wave {
   0%, 12%, 100% {
-    opacity: 0.42;
+    --wave: 0.4;
   }
   5.5% {
-    opacity: 1;
+    --wave: 1;
   }
 }
 
 .zavod-tick-active {
-  background-color: var(--lamp-run);
   animation: zavod-tick-wave 6400ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
   animation-delay: calc(var(--tick-index, 0) * 80ms - 25600ms);
 }
@@ -146,6 +151,5 @@ body { font-size: 14px; }
   }
   .zavod-tick-active {
     animation: none;
-    opacity: 1;
   }
 }
