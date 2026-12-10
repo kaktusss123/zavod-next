@@ -1,0 +1,491 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AttachmentRef,
+  Capabilities,
+  NodeInfo,
+  QueuedMessage,
+} from "../../gen/client.js";
+import type { FirstSendFile } from "../../lib/firstSendState.js";
+import type { SessionUploadItem } from "../../lib/sessionUploads.js";
+import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
+import DraftFilesList from "../feed/DraftFilesList.svelte";
+import DraftLaunchBar from "../feed/DraftLaunchBar.svelte";
+import FeedQueueRow from "../feed/FeedQueueRow.svelte";
+import SessionAttachmentsList from "../feed/SessionAttachmentsList.svelte";
+import { createTestStores, flushAll } from "./shellFixtures.js";
+
+function stubObjectUrls() {
+  const urlObj = URL as unknown as Record<string, unknown>;
+  const saved = (["createObjectURL", "revokeObjectURL"] as const).map((key) => ({
+    key,
+    hadOwn: Object.prototype.hasOwnProperty.call(URL, key),
+    orig: urlObj[key],
+  }));
+  let seq = 0;
+  const createObjectURL = vi.fn(() => `blob:thumb-${++seq}`);
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    writable: true,
+    value: createObjectURL,
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURL,
+  });
+  return {
+    createObjectURL,
+    revokeObjectURL,
+    restore: () => {
+      for (const { key, hadOwn, orig } of saved) {
+        if (hadOwn) {
+          Object.defineProperty(URL, key, {
+            configurable: true,
+            writable: true,
+            value: orig,
+          });
+        } else {
+          delete urlObj[key];
+        }
+      }
+    },
+  };
+}
+
+function makeQueuedMessage(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
+  return {
+    id: "q-1",
+    sessionId: "sess-1",
+    position: 1,
+    intakeCommandId: "cmd-q-1",
+    version: 1,
+    text: "Run follow-up verification after this turn",
+    state: "queued",
+    createdAt: "2026-12-10T00:00:01Z",
+    updatedAt: "2026-12-10T00:00:01Z",
+    ...overrides,
+  };
+}
+
+function makeNode(nodeId: string, name: string, state: NodeInfo["state"] = "online"): NodeInfo {
+  return {
+    nodeId,
+    name,
+    role: "node",
+    state,
+    nodeEpoch: "epoch-1",
+    supportsCommandIntake: true,
+    capabilities: [],
+  };
+}
+
+function pressKey(target: EventTarget, key: string): KeyboardEvent {
+  const ev = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(ev);
+  return ev;
+}
+
+describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav, and locked model picker", () => {
+  let host: HTMLDivElement;
+  let mounted: Array<ReturnType<typeof mount>>;
+  let cleanups: Array<() => void>;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    mounted = [];
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    while (mounted.length > 0) unmount(mounted.pop()!);
+    while (cleanups.length > 0) cleanups.pop()!();
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders FeedQueueRow as a right-aligned dashed user bubble with right-aligned actions and status notes below", () => {
+    const onStartEdit = vi.fn();
+    const onDelete = vi.fn();
+    const onPromote = vi.fn();
+
+    const queuedComp = mount(FeedQueueRow, {
+      target: host,
+      props: {
+        addressKey: "node-local::sess-1",
+        activeRootTurnId: "turn-1",
+        message: makeQueuedMessage({ id: "q-queued", state: "queued" }),
+        canWrite: true,
+        writeDisabledReason: null,
+        canPromote: true,
+        isPhone: false,
+        onStartEdit,
+        onChangeEditText: vi.fn(),
+        onSaveEdit: vi.fn(),
+        onCancelEdit: vi.fn(),
+        onRebaseEdit: vi.fn(),
+        onDelete,
+        onPromote,
+      },
+    });
+    mounted.push(queuedComp);
+    flushSync();
+
+    const row = host.querySelector<HTMLElement>('[data-testid="feed-queue-row"]')!;
+    expect(row.className).toContain("ml-auto");
+    expect(row.className).toContain("max-w-[78%]");
+
+    const bubble = row.querySelector<HTMLElement>('[data-queue-bubble="true"]')!;
+    expect(bubble.className).toContain("rounded-[22px]");
+    expect(bubble.className).toContain("bg-[#293f37]");
+    expect(bubble.className).toContain("border-dashed");
+    expect(bubble.className).toContain("border-[rgba(240,236,224,0.46)]");
+
+    const textEl = bubble.querySelector<HTMLElement>('[data-testid="queue-item-text"]')!;
+    expect(textEl.className).toContain("text-[15px]");
+    expect(textEl.className).toContain("leading-[1.55]");
+
+    const actions = row.querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
+    expect(bubble.contains(actions)).toBe(false);
+    expect(actions.className).toContain("justify-end");
+    expect(actions.hasAttribute("data-always-visible")).toBe(false);
+
+    const promoteBtn = actions.querySelector<HTMLButtonElement>('[data-testid="queue-promote-btn"]')!;
+    const editBtn = actions.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!;
+    const deleteBtn = actions.querySelector<HTMLButtonElement>('[data-testid="queue-delete-btn"]')!;
+    expect(promoteBtn.textContent?.trim()).toBe("Уточнить сейчас");
+    expect(editBtn.textContent?.trim()).toBe("Изменить");
+    expect(deleteBtn.textContent?.trim()).toBe("Убрать");
+
+    promoteBtn.click();
+    editBtn.click();
+    deleteBtn.click();
+    expect(onPromote).toHaveBeenCalledTimes(1);
+    expect(onStartEdit).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+
+    // Paused item shows right-aligned status note below the dashed bubble, and phone touch targets stay >=44px
+    const pausedHost = document.createElement("div");
+    host.appendChild(pausedHost);
+    const pausedComp = mount(FeedQueueRow, {
+      target: pausedHost,
+      props: {
+        addressKey: "node-local::sess-1",
+        activeRootTurnId: null,
+        message: makeQueuedMessage({ id: "q-paused", state: "paused" }),
+        canWrite: true,
+        writeDisabledReason: null,
+        canPromote: false,
+        isPhone: true,
+        onStartEdit: vi.fn(),
+        onChangeEditText: vi.fn(),
+        onSaveEdit: vi.fn(),
+        onCancelEdit: vi.fn(),
+        onRebaseEdit: vi.fn(),
+        onDelete: vi.fn(),
+        onPromote: vi.fn(),
+      },
+    });
+    mounted.push(pausedComp);
+    flushSync();
+
+    const pausedStatus = pausedHost.querySelector<HTMLElement>('[data-testid="queue-item-status-note"]')!;
+    expect(pausedStatus.textContent?.trim()).toBe("На паузе");
+    expect(pausedStatus.className).toContain("text-right");
+    expect(pausedStatus.className).toContain("text-[13px]");
+    const phoneActions = pausedHost.querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
+    expect(phoneActions.getAttribute("data-always-visible")).toBe("true");
+    expect(
+      pausedHost.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.className,
+    ).toContain("min-h-[44px]");
+  });
+
+  it("renders raster image thumbnails with object URL cleanup, local preview dialog, and no native title= in DraftFilesList", () => {
+    const urls = stubObjectUrls();
+    cleanups.push(urls.restore);
+
+    const stores = createTestStores();
+    const firstSend = stores.firstSend;
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "preview.png", {
+      type: "image/png",
+    });
+    const svgFile = new File(["<svg></svg>"], "vector.svg", {
+      type: "image/svg+xml",
+    });
+    const txtFile = new File(["hello"], "notes.txt", {
+      type: "text/plain",
+    });
+
+    firstSend.addFiles([pngFile, svgFile, txtFile]);
+    const files: FirstSendFile[] = [...firstSend.files];
+
+    const comp = mount(DraftFilesList, {
+      target: host,
+      props: {
+        firstSend,
+        files,
+      },
+    });
+    mounted.push(comp);
+    flushSync();
+
+    // No native title attributes anywhere in DraftFilesList
+    expect(host.querySelector("[title]")).toBeNull();
+
+    // Only the raster image creates an object URL and renders an <img> thumbnail
+    expect(urls.createObjectURL).toHaveBeenCalledTimes(1);
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="draft-file-row"]'));
+    expect(rows).toHaveLength(3);
+
+    const thumb = rows[0].querySelector<HTMLImageElement>('[data-testid="draft-file-thumb"]')!;
+    expect(thumb).not.toBeNull();
+    expect(thumb.getAttribute("src")).toBe("blob:thumb-1");
+    expect(thumb.className).toContain("w-10");
+    expect(thumb.className).toContain("h-8");
+    expect(thumb.className).toContain("object-cover");
+    expect(rows[1].querySelector("img")).toBeNull();
+    expect(rows[2].querySelector("img")).toBeNull();
+
+    // Remove button has localized aria-label
+    expect(
+      rows[0].querySelector('button[aria-label="Убрать preview.png"]'),
+    ).not.toBeNull();
+
+    // Clicking the chip opens the local <dialog> preview with full image and close button
+    rows[0]
+      .querySelector<HTMLButtonElement>('[data-testid="draft-file-preview-btn"]')!
+      .click();
+    flushSync();
+
+    const dialog = host.querySelector<HTMLDialogElement>('[data-testid="draft-file-local-preview"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("preview.png");
+    expect(
+      dialog.querySelector<HTMLImageElement>('[data-testid="draft-file-local-preview-image"]')?.getAttribute("src"),
+    ).toBe("blob:thumb-1");
+    dialog
+      .querySelector<HTMLButtonElement>('[data-testid="draft-file-local-preview-close"]')!
+      .click();
+    flushSync();
+    expect(host.querySelector('[data-testid="draft-file-local-preview"]')).toBeNull();
+
+    // Unmounting revokes all created object URLs
+    unmount(mounted.pop()!);
+    expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:thumb-1");
+  });
+
+  it("renders SessionAttachmentsList raster thumbnails via resolveAttachmentUrl, falls back on error, and omits title=", () => {
+    const onPreview = vi.fn();
+    const imgRef: AttachmentRef = {
+      id: "att-img-1",
+      name: "screen.webp",
+      relativePath: "uploads/screen.webp",
+      mimeType: "image/webp",
+      sizeBytes: 4096,
+      createdAt: "2026-12-10T00:00:00Z",
+    };
+    const logRef: AttachmentRef = {
+      id: "att-log-2",
+      name: "trace.log",
+      relativePath: "uploads/trace.log",
+      mimeType: "text/plain",
+      sizeBytes: 512,
+      createdAt: "2026-12-10T00:00:00Z",
+    };
+
+    const uploads: SessionUploadItem[] = [
+      {
+        localId: "up-1",
+        file: null,
+        name: imgRef.name,
+        sizeBytes: imgRef.sizeBytes,
+        mimeType: imgRef.mimeType,
+        status: "accepted",
+        ref: imgRef,
+        error: null,
+        reconciling: false,
+      },
+      {
+        localId: "up-2",
+        file: null,
+        name: logRef.name,
+        sizeBytes: logRef.sizeBytes,
+        mimeType: logRef.mimeType,
+        status: "accepted",
+        ref: logRef,
+        error: null,
+        reconciling: false,
+      },
+    ];
+
+    const comp = mount(SessionAttachmentsList, {
+      target: host,
+      props: {
+        uploads,
+        canWrite: true,
+        resolveAttachmentUrl: (att) => `/api/nodes/n1/sessions/s1/uploads/${att.id}/content`,
+        onPreview,
+        onReconcile: vi.fn(),
+        onRetry: vi.fn(),
+        onReuploadAsNew: vi.fn(),
+        onRemove: vi.fn(),
+      },
+    });
+    mounted.push(comp);
+    flushSync();
+
+    // No native title attributes
+    expect(host.querySelector("[title]")).toBeNull();
+
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="session-attachment-row"]'));
+    expect(rows).toHaveLength(2);
+
+    const imgThumb = rows[0].querySelector<HTMLImageElement>('[data-testid="session-attachment-thumb"]')!;
+    expect(imgThumb).not.toBeNull();
+    expect(imgThumb.getAttribute("src")).toBe("/api/nodes/n1/sessions/s1/uploads/att-img-1/content");
+    expect(imgThumb.className).toContain("w-10");
+    expect(imgThumb.className).toContain("h-8");
+    expect(imgThumb.className).toContain("object-cover");
+
+    // Non-image chip has no <img>
+    expect(rows[1].querySelector("img")).toBeNull();
+
+    // Clicking image chip invokes onPreview
+    const previewBtn = rows[0].querySelector<HTMLButtonElement>('[data-testid="session-attachment-preview-btn"]')!;
+    previewBtn.click();
+    expect(onPreview).toHaveBeenCalledWith(uploads[0], previewBtn);
+
+    // Broken image falls back cleanly without <img>
+    imgThumb.dispatchEvent(new Event("error"));
+    flushSync();
+    expect(rows[0].querySelector('[data-testid="session-attachment-thumb"]')).toBeNull();
+  });
+
+  it("supports keyboard open, wrap-around navigation, Home/End, and Escape focus restore in DraftLaunchBar node menu", async () => {
+    const stores = createTestStores();
+    const nodes: NodeInfo[] = [
+      makeNode("node-a", "Alpha"),
+      makeNode("node-b", "Beta"),
+      makeNode("node-c", "Gamma"),
+    ];
+    const firstSend = stores.firstSend;
+    firstSend.setNodeId("node-b");
+
+    const comp = mount(DraftLaunchBar, {
+      target: host,
+      props: {
+        firstSend,
+        nodes,
+        onOpenPeers: vi.fn(),
+      },
+    });
+    mounted.push(comp);
+    await flushAll();
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-node"]')!;
+    expect(trigger).not.toBeNull();
+    trigger.focus();
+
+    // ArrowDown on trigger opens the node selector menu and focuses the current (aria-current="true") option
+    pressKey(trigger, "ArrowDown");
+    await flushAll();
+
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="draft-node-menu"]')!;
+    expect(menu).not.toBeNull();
+    const options = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('button[data-node-option="true"]'),
+    );
+    expect(options).toHaveLength(3);
+    expect(options[1].getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(options[1]);
+
+    // ArrowDown moves to Gamma, then wraps to Alpha
+    pressKey(options[1], "ArrowDown");
+    expect(document.activeElement).toBe(options[2]);
+
+    pressKey(options[2], "ArrowDown");
+    expect(document.activeElement).toBe(options[0]);
+
+    // ArrowUp wraps back to Gamma
+    pressKey(options[0], "ArrowUp");
+    expect(document.activeElement).toBe(options[2]);
+
+    // Home focuses Alpha, End focuses Gamma
+    pressKey(options[2], "Home");
+    expect(document.activeElement).toBe(options[0]);
+
+    pressKey(options[0], "End");
+    expect(document.activeElement).toBe(options[2]);
+
+    // Escape closes the menu and restores focus to trigger
+    pressKey(options[2], "Escape");
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="draft-node-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // ArrowUp on trigger also opens the node selector menu
+    pressKey(trigger, "ArrowUp");
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="draft-node-menu"]')).not.toBeNull();
+  });
+
+  it("renders inline locked executor brand icon next to model search with accessible hint in open sessions", () => {
+    const cap: Capabilities = {
+      harness: "codex",
+      models: [
+        { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "high"] },
+      ],
+      permissionModes: ["workspace-write"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [cap],
+          activeCapability: cap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-5.4",
+          thinkingLevel: "high",
+          permissionMode: "workspace-write",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    mounted.push(comp);
+    flushSync();
+
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    expect(menu.querySelector('aside[aria-label="Среда"]')).toBeNull();
+
+    const searchRow = menu.querySelector<HTMLElement>('[data-testid="composer-model-search-row"]')!;
+    expect(searchRow).not.toBeNull();
+    expect(searchRow.className).toContain("flex");
+    expect(searchRow.className).toContain("items-center");
+    expect(searchRow.className).toContain("gap-[7px]");
+
+    const lockedBadge = searchRow.querySelector<HTMLElement>(
+      '[data-testid="composer-model-locked-executor"]',
+    )!;
+    expect(lockedBadge).not.toBeNull();
+    expect(lockedBadge.getAttribute("aria-label")).toContain("Среда закреплена за сессией");
+    expect(lockedBadge.querySelector('[data-executor-variant="color"]')).not.toBeNull();
+    expect(searchRow.querySelector('[data-testid="composer-model-search"]')).not.toBeNull();
+  });
+});

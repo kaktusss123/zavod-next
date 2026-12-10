@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
+  import { tick } from "svelte";
   import type { NodeInfo } from "../../gen/client.js";
   import {
     formatNodeDisplayName,
@@ -36,6 +37,7 @@
 
   let nodeMenuOpen = $state(false);
   let nodeTriggerEl = $state<HTMLButtonElement | null>(null);
+  let nodeMenuEl = $state<HTMLElement | null>(null);
 
   const effectiveNodeId = $derived(
     firstSend.attempt?.nodeId ?? firstSend.draft.nodeId,
@@ -98,6 +100,82 @@
     return undefined;
   });
 
+  function getEnabledNodeOptions(): HTMLButtonElement[] {
+    if (!nodeMenuEl) return [];
+    return Array.from(
+      nodeMenuEl.querySelectorAll<HTMLButtonElement>(
+        'button[data-node-option="true"]:not([disabled])',
+      ),
+    );
+  }
+
+  function focusInitialNodeOption(): void {
+    const options = getEnabledNodeOptions();
+    if (options.length === 0) {
+      nodeMenuEl?.focus();
+      return;
+    }
+    const current = options.find((el) => el.getAttribute("aria-current") === "true");
+    (current ?? options[0]).focus();
+  }
+
+  $effect(() => {
+    if (!nodeMenuOpen) return;
+    void tick().then(() => {
+      if (!nodeMenuOpen || !nodeMenuEl) return;
+      if (!nodeMenuEl.contains(document.activeElement)) {
+        focusInitialNodeOption();
+      }
+    });
+  });
+
+  function handleNodeTriggerKeydown(event: KeyboardEvent, upstream?: unknown): void {
+    if (typeof upstream === "function") {
+      (upstream as (e: KeyboardEvent) => void)(event);
+    }
+    if (event.defaultPrevented || firstSend.isLaunchLocked) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      nodeMenuOpen = true;
+    }
+  }
+
+  function handleNodeMenuKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      nodeMenuOpen = false;
+      restoreFocusWithoutTooltip(nodeTriggerEl);
+      return;
+    }
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const options = getEnabledNodeOptions();
+    if (options.length === 0) return;
+    event.preventDefault();
+    const activeIndex = options.findIndex((el) => el === document.activeElement);
+    let nextIndex: number;
+    if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    } else if (event.key === "ArrowDown") {
+      nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % options.length;
+    } else {
+      nextIndex =
+        activeIndex < 0
+          ? options.length - 1
+          : (activeIndex - 1 + options.length) % options.length;
+    }
+    options[nextIndex].focus();
+  }
+
   function handleSelectNode(nextNodeId: string): void {
     nodeMenuOpen = false;
     projectsMenuOpen = false;
@@ -123,13 +201,15 @@
       <Popover.Root bind:open={nodeMenuOpen}>
         <Popover.Trigger disabled={firstSend.isLaunchLocked}>
           {#snippet child({ props })}
+            {@const { onkeydown: triggerOnKeydown, ...triggerProps } = props}
             <button
-              {...props}
+              {...triggerProps}
               bind:this={nodeTriggerEl}
               type="button"
               disabled={firstSend.isLaunchLocked}
               data-testid="draft-node"
               aria-label={nodeAriaLabel}
+              onkeydown={(e) => handleNodeTriggerKeydown(e, triggerOnKeydown)}
               class="inline-flex max-w-full items-center gap-[7px] rounded-[7px] px-[9px] py-[6px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
                 ? 'min-h-[44px]'
                 : 'min-h-[30px]'} {nodeIsOffline
@@ -147,16 +227,22 @@
 
         <Popover.Portal>
           <Popover.Content
+            bind:ref={nodeMenuEl}
             side="bottom"
             align="start"
             sideOffset={6}
             collisionPadding={8}
             avoidCollisions={true}
             sticky="always"
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              focusInitialNodeOption();
+            }}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
               restoreFocusWithoutTooltip(nodeTriggerEl);
             }}
+            onkeydown={handleNodeMenuKeydown}
             data-testid="draft-node-menu"
             style="z-index: var(--zavod-z-menu);"
             class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
@@ -193,6 +279,9 @@
                   {@const duplicate = hasDuplicateNodeName(node, nodes)}
                   <button
                     type="button"
+                    data-node-option="true"
+                    data-node-id={node.nodeId}
+                    aria-current={active ? "true" : undefined}
                     aria-pressed={active}
                     onclick={() => handleSelectNode(node.nodeId)}
                     aria-label={duplicate
