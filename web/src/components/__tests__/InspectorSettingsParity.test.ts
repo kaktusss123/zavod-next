@@ -22,6 +22,7 @@ import SubagentTab from "../inspector/SubagentTab.svelte";
 import WorkspaceTab from "../inspector/WorkspaceTab.svelte";
 import SessionSearchBar from "../search/SessionSearchBar.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
+import { installReadingGeometryMock } from "./readingGeometryMock.js";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -150,6 +151,30 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
   });
 
   it("jumps from plan step into collapsed turn, preserves original scrollTop across chained jumps, and clears pill on return or stream switch", async () => {
+    const geo = installReadingGeometryMock();
+    const frames: FrameRequestCallback[] = [];
+    let rafId = 0;
+    let rafNow = 1000;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        frames.push(cb);
+        return ++rafId;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {
+        frames.length = 0;
+      });
+    const flushAllFrames = async () => {
+      for (let i = 0; i < 12 && frames.length > 0; i += 1) {
+        const cb = frames.shift()!;
+        cb(rafNow);
+        rafNow += 120;
+      }
+      await flushMicrotasks();
+    };
+
     const readingState = new ReadingStateStore();
     const root = makeStream({ id: "sess-1:root", role: "root", status: "running" });
     const events: StreamEvent[] = [
@@ -178,10 +203,11 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
         },
         { turnId: "turn-2" },
       ),
-      makeEvent(5, { kind: "turn", status: "completed" }, { turnId: "turn-1" }),
-      makeEvent(6, { kind: "turn", status: "started" }, { turnId: "turn-2" }),
-      makeEvent(7, { kind: "message", role: "assistant", text: "Working on step two" }, { turnId: "turn-2" }),
-      makeEvent(8, { kind: "turn", status: "completed" }, { turnId: "turn-2" }),
+      makeEvent(5, { kind: "message", role: "assistant", text: "Finished step one" }, { turnId: "turn-1" }),
+      makeEvent(6, { kind: "turn", status: "completed" }, { turnId: "turn-1" }),
+      makeEvent(7, { kind: "turn", status: "started" }, { turnId: "turn-2" }),
+      makeEvent(8, { kind: "message", role: "assistant", text: "Working on step two" }, { turnId: "turn-2" }),
+      makeEvent(9, { kind: "turn", status: "completed" }, { turnId: "turn-2" }),
     ];
 
     const feedHost = document.createElement("div");
@@ -200,49 +226,63 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
         defaultActionGroupExpanded: false,
       },
     });
-    await flushMicrotasks();
+    try {
+      await flushMicrotasks();
 
-    const scrollRegion = feedHost.querySelector<HTMLDivElement>(".virtual-scroll-region")!;
-    expect(scrollRegion).not.toBeNull();
-    Object.defineProperty(scrollRegion, "scrollHeight", { value: 2000, configurable: true });
-    Object.defineProperty(scrollRegion, "clientHeight", { value: 400, configurable: true });
-    scrollRegion.scrollTop = 320;
+      const scrollRegion = feedHost.querySelector<HTMLDivElement>(".virtual-scroll-region")!;
+      expect(scrollRegion).not.toBeNull();
+      Object.defineProperty(scrollRegion, "scrollHeight", { value: 2000, configurable: true });
+      Object.defineProperty(scrollRegion, "clientHeight", { value: 400, configurable: true });
+      scrollRegion.scrollTop = 320;
 
-    // First jump saves original reading scrollTop (320) and expands turn-1's collapsed action group.
-    (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
-      "tc-step-1",
-      "Step one",
-    );
-    await flushMicrotasks();
+      // Turn-1 is Mode B folded initially; its tool call is not mounted yet.
+      expect(feedHost.querySelector('[data-tool-call-id="tc-step-1"]')).toBeNull();
 
-    const returnPill = feedHost.querySelector<HTMLButtonElement>('[data-testid="plan-return-pill"]');
-    expect(returnPill).not.toBeNull();
-    expect(returnPill?.textContent?.trim()).toBe("↩ К месту чтения");
+      // First jump saves original reading scrollTop (320), unfolds turn-1, and expands its action group.
+      (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
+        "tc-step-1",
+        "Step one",
+      );
+      await flushMicrotasks();
+      await flushAllFrames();
 
-    const disclosures = readingState.getDisclosures({
-      nodeId: "node-1",
-      sessionId: "sess-1",
-      streamId: root.id,
-    });
-    expect(
-      Object.values(disclosures.expandedGroups).some((expanded) => expanded === true),
-    ).toBe(true);
+      expect(feedHost.querySelector('[data-tool-call-id="tc-step-1"]')).not.toBeNull();
 
-    // Chained jump from a different scrollTop must preserve the original reading position (320).
-    scrollRegion.scrollTop = 90;
-    (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
-      "s2",
-      "Step two",
-    );
-    await flushMicrotasks();
+      const returnPill = feedHost.querySelector<HTMLButtonElement>('[data-testid="plan-return-pill"]');
+      expect(returnPill).not.toBeNull();
+      expect(returnPill?.textContent?.trim()).toBe("↩ К месту чтения");
 
-    // Clicking the return pill restores 320 and hides the pill.
-    feedHost.querySelector<HTMLButtonElement>('[data-testid="plan-return-pill"]')!.click();
-    await flushMicrotasks();
-    expect(scrollRegion.scrollTop).toBe(320);
-    expect(feedHost.querySelector('[data-testid="plan-return-pill"]')).toBeNull();
+      const disclosures = readingState.getDisclosures({
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        streamId: root.id,
+      });
+      expect(
+        Object.values(disclosures.expandedGroups).some((expanded) => expanded === true),
+      ).toBe(true);
 
-    unmount(feed);
+      // Chained jump from a different scrollTop must preserve the original reading position (320).
+      scrollRegion.scrollTop = 90;
+      (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
+        "s2",
+        "Step two",
+      );
+      await flushMicrotasks();
+      await flushAllFrames();
+
+      // Clicking the return pill animates smoothly back to 320 via VirtualList.smoothScrollToTop and hides the pill.
+      scrollRegion.scrollTop = 90;
+      feedHost.querySelector<HTMLButtonElement>('[data-testid="plan-return-pill"]')!.click();
+      await flushMicrotasks();
+      expect(feedHost.querySelector('[data-testid="plan-return-pill"]')).toBeNull();
+      await flushAllFrames();
+      expect(scrollRegion.scrollTop).toBe(320);
+    } finally {
+      unmount(feed);
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+      geo.restore();
+    }
   });
 
   it("wires WorkspaceTab plan step click through RightInspector with unified header height and clean cost without ~ prefix", async () => {

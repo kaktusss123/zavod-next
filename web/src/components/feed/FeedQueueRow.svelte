@@ -477,7 +477,7 @@
               onpointerdown={() => captureGesture("promote")}
               onkeydown={(e) => handleActionKeydown(e, "promote")}
               onclick={handlePromoteClick}
-              class="zavod-queue-action-btn {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+              class="zavod-queue-action-btn {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
             >
               {#if promoteBusy}
                 <Icon name="loader-circle" size={12} class="motion-safe:animate-spin" />
@@ -497,7 +497,7 @@
                 ? "Ошибка копирования"
                 : "Скопировать текст"}
             onclick={() => void copyText(message.text, rowCopyKey)}
-            class="zavod-queue-action-btn {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+            class="zavod-queue-action-btn {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
           >
             <Icon name={rowCopyState === "copied" ? "check" : "copy"} size={12} />
             {rowCopyState === "copied"
@@ -514,7 +514,7 @@
             data-testid="queue-reconcile-btn"
             aria-label="Сверить состояние записи"
             onclick={onReconcile}
-            class="zavod-queue-action-btn zavod-queue-action-btn--uncertain {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+            class="zavod-queue-action-btn zavod-queue-action-btn--uncertain {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
           >
             <Icon name="refresh-cw" size={12} />
             Сверить
@@ -535,7 +535,7 @@
               onpointerdown={() => captureGesture("edit")}
               onkeydown={(e) => handleActionKeydown(e, "edit")}
               onclick={handleEditClick}
-              class="zavod-queue-action-btn {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+              class="zavod-queue-action-btn {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
             >
               Изменить
             </button>
@@ -558,7 +558,7 @@
               onpointerdown={() => captureGesture("delete")}
               onkeydown={(e) => handleActionKeydown(e, "delete")}
               onclick={handleDeleteClick}
-              class="zavod-queue-action-btn zavod-queue-action-btn--danger {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+              class="zavod-queue-action-btn zavod-queue-action-btn--danger {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
             >
               {#if deleteState?.phase === "submitting"}
                 <Icon name="loader-circle" size={12} class="motion-safe:animate-spin" />
@@ -621,19 +621,12 @@
     opacity: 0.45;
   }
 
-  @media (hover: none), (pointer: coarse) {
-    .zavod-queue-actions {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .zavod-queue-action-btn {
-      min-height: 44px;
-      min-width: 44px;
-    }
+  .zavod-queue-action-btn.is-compact {
+    min-height: 44px;
+    min-width: 44px;
   }
 
-  @media (max-width: 620px) {
+  @media (hover: none), (pointer: coarse), (max-width: 960px) {
     .zavod-queue-actions {
       opacity: 1;
       pointer-events: auto;

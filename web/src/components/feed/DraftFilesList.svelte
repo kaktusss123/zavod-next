@@ -25,21 +25,12 @@
   let replaceInputEl = $state<HTMLInputElement | null>(null);
   let replaceTargetId = $state<string | null>(null);
   let thumbUrls = $state<Record<string, string>>({});
-  let localPreviewId = $state<string | null>(null);
-  let localDialogEl = $state<HTMLDialogElement | null>(null);
 
   const thumbCache: Record<string, { file: File; url: string }> = {};
 
   const needsNodeConfirmCount = $derived(
     files.filter((f) => f.status === "needs_node_confirmation").length,
   );
-
-  const localPreviewEntry = $derived.by(() => {
-    if (!localPreviewId) return null;
-    const index = files.findIndex((f) => f.attachmentId === localPreviewId);
-    if (index < 0) return null;
-    return { item: files[index], index };
-  });
 
   function revokeUrl(url: string): void {
     if (typeof URL.revokeObjectURL === "function") {
@@ -90,22 +81,6 @@
       }
       thumbUrls = next;
     }
-
-    if (localPreviewId && !activeIds[localPreviewId]) {
-      localPreviewId = null;
-    }
-  });
-
-  $effect(() => {
-    const dialog = localDialogEl;
-    if (!dialog) return;
-    if (typeof dialog.showModal === "function" && !dialog.open) {
-      try {
-        dialog.showModal();
-      } catch {
-        dialog.setAttribute("open", "");
-      }
-    }
   });
 
   onDestroy(() => {
@@ -138,25 +113,6 @@
       case "removed":
         return "Удалён";
     }
-  }
-
-  function handlePreviewClick(
-    item: FirstSendFile,
-    index: number,
-    triggerEl: HTMLElement | null,
-  ): void {
-    if (onPreviewFile) {
-      onPreviewFile(item, index, triggerEl);
-      return;
-    }
-    localPreviewId = item.attachmentId;
-  }
-
-  function closeLocalPreview(): void {
-    if (localDialogEl && typeof localDialogEl.close === "function" && localDialogEl.open) {
-      localDialogEl.close();
-    }
-    localPreviewId = null;
   }
 
   function triggerFilePicker(attachmentId: string): void {
@@ -245,9 +201,9 @@
               type="button"
               data-testid="draft-file-preview-btn"
               aria-label="Просмотр файла {displayName}"
-              onclick={(e) => handlePreviewClick(item, index, e.currentTarget)}
+              onclick={(e) => onPreviewFile?.(item, index, e.currentTarget)}
               class="draft-file-chip-btn inline-flex min-w-0 max-w-[240px] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
-                ? 'min-h-[44px]'
+                ? 'is-compact min-h-[44px]'
                 : ''}"
             >
               {#if thumbUrl}
@@ -352,50 +308,6 @@
   {/each}
 </div>
 
-{#if localPreviewEntry}
-  {@const previewName = fileDisplayName(localPreviewEntry.item, localPreviewEntry.index)}
-  {@const previewSize = formatFileSize(
-    localPreviewEntry.item.file?.size ?? localPreviewEntry.item.ref?.sizeBytes,
-  )}
-  {@const previewThumbUrl = thumbUrls[localPreviewEntry.item.attachmentId] ?? null}
-  <dialog
-    bind:this={localDialogEl}
-    open
-    data-testid="draft-file-local-preview"
-    aria-label="Просмотр файла {previewName}"
-    onclose={() => {
-      localPreviewId = null;
-    }}
-    class="draft-file-preview-dialog m-auto max-w-[min(42rem,calc(100vw-24px))] p-4 shadow-2xl"
-  >
-    <div class="mb-3 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <div class="truncate text-[14px] font-medium text-[#ecefe6]">{previewName}</div>
-        {#if previewSize}
-          <div class="text-[12px] text-[#a5ab9c]">{previewSize}</div>
-        {/if}
-      </div>
-      <button
-        type="button"
-        data-testid="draft-file-local-preview-close"
-        onclick={closeLocalPreview}
-        class="inline-flex min-h-[32px] shrink-0 items-center rounded-[7px] border border-[#545a4c] bg-[#2a2e27] px-3 text-[13px] text-[#ecefe6] transition-colors hover:bg-[#353a31] cursor-pointer"
-      >
-        Закрыть
-      </button>
-    </div>
-    {#if previewThumbUrl}
-      <img
-        src={previewThumbUrl}
-        alt={previewName}
-        data-testid="draft-file-local-preview-image"
-        style="max-width: 100%; max-height: 60dvh;"
-        class="mx-auto block rounded-md object-contain"
-      />
-    {/if}
-  </dialog>
-{/if}
-
 <style>
   .draft-file-chip-btn {
     min-height: 38px;
@@ -405,20 +317,17 @@
     font: 13px system-ui;
   }
 
-  @media (max-width: 620px) {
+  button.draft-file-chip-btn:hover {
+    color: #ffffff;
+  }
+
+  .draft-file-chip-btn.is-compact {
+    min-height: 44px;
+  }
+
+  @media (hover: none), (pointer: coarse), (max-width: 960px) {
     .draft-file-chip-btn {
       min-height: 44px;
     }
-  }
-
-  .draft-file-preview-dialog {
-    background: #20231e;
-    color: #ecefe6;
-    border: 1px solid #545a4c;
-    border-radius: 12px;
-  }
-
-  .draft-file-preview-dialog::backdrop {
-    background: rgba(0, 0, 0, 0.7);
   }
 </style>

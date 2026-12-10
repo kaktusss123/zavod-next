@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttachmentRef,
   Capabilities,
   NodeInfo,
   QueuedMessage,
+  Session,
 } from "../../gen/client.js";
 import type { FirstSendFile } from "../../lib/firstSendState.js";
+import { sessionAddressKey } from "../../lib/sessionList.js";
 import type { SessionUploadItem } from "../../lib/sessionUploads.js";
+import { defaultSessionDraft } from "../../stores/composer.svelte.js";
+import Composer from "../feed/Composer.svelte";
 import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
 import DraftFilesList from "../feed/DraftFilesList.svelte";
 import DraftLaunchBar from "../feed/DraftLaunchBar.svelte";
@@ -202,12 +207,12 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(pausedStatus.className).toContain("text-[13px]");
     const phoneActions = pausedHost.querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
     expect(phoneActions.getAttribute("data-always-visible")).toBe("true");
-    expect(
-      pausedHost.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!.className,
-    ).toContain("min-h-[44px]");
+    const phoneEditBtn = pausedHost.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!;
+    expect(phoneEditBtn.className).toContain("min-h-[44px]");
+    expect(phoneEditBtn.className).toContain("is-compact");
   });
 
-  it("renders raster image thumbnails with object URL cleanup, local preview dialog, and no native title= in DraftFilesList", () => {
+  it("renders raster image thumbnails with object URL cleanup, delegates preview via onPreviewFile, and omits native title= in DraftFilesList", () => {
     const urls = stubObjectUrls();
     cleanups.push(urls.restore);
 
@@ -225,12 +230,15 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
 
     firstSend.addFiles([pngFile, svgFile, txtFile]);
     const files: FirstSendFile[] = [...firstSend.files];
+    const onPreviewFile = vi.fn();
 
     const comp = mount(DraftFilesList, {
       target: host,
       props: {
         firstSend,
         files,
+        isPhone: true,
+        onPreviewFile,
       },
     });
     mounted.push(comp);
@@ -258,31 +266,28 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
       rows[0].querySelector('button[aria-label="Убрать preview.png"]'),
     ).not.toBeNull();
 
-    // Clicking the chip opens the local <dialog> preview with full image and close button
-    rows[0]
-      .querySelector<HTMLButtonElement>('[data-testid="draft-file-preview-btn"]')!
-      .click();
+    // Clicking the chip delegates to onPreviewFile and does not render a local <dialog>
+    const previewBtn = rows[0].querySelector<HTMLButtonElement>('[data-testid="draft-file-preview-btn"]')!;
+    expect(previewBtn.className).toContain("is-compact");
+    previewBtn.click();
     flushSync();
 
-    const dialog = host.querySelector<HTMLDialogElement>('[data-testid="draft-file-local-preview"]')!;
-    expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain("preview.png");
-    expect(
-      dialog.querySelector<HTMLImageElement>('[data-testid="draft-file-local-preview-image"]')?.getAttribute("src"),
-    ).toBe("blob:thumb-1");
-    dialog
-      .querySelector<HTMLButtonElement>('[data-testid="draft-file-local-preview-close"]')!
-      .click();
-    flushSync();
-    expect(host.querySelector('[data-testid="draft-file-local-preview"]')).toBeNull();
+    expect(onPreviewFile).toHaveBeenCalledWith(files[0], 0, previewBtn);
+    expect(host.querySelector("dialog")).toBeNull();
 
     // Unmounting revokes all created object URLs
     unmount(mounted.pop()!);
     expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:thumb-1");
   });
 
-  it("renders SessionAttachmentsList raster thumbnails via resolveAttachmentUrl, falls back on error, and omits title=", () => {
+  it("renders SessionAttachmentsList raster thumbnails via resolveAttachmentUrl, retries on URL change or reconnect, and falls back to blob offline", () => {
+    const urls = stubObjectUrls();
+    cleanups.push(urls.restore);
+
     const onPreview = vi.fn();
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "screen.webp", {
+      type: "image/webp",
+    });
     const imgRef: AttachmentRef = {
       id: "att-img-1",
       name: "screen.webp",
@@ -300,37 +305,49 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
       createdAt: "2026-12-10T00:00:00Z",
     };
 
-    const uploads: SessionUploadItem[] = [
-      {
-        localId: "up-1",
-        file: null,
-        name: imgRef.name,
-        sizeBytes: imgRef.sizeBytes,
-        mimeType: imgRef.mimeType,
-        status: "accepted",
-        ref: imgRef,
-        error: null,
-        reconciling: false,
-      },
-      {
-        localId: "up-2",
-        file: null,
-        name: logRef.name,
-        sizeBytes: logRef.sizeBytes,
-        mimeType: logRef.mimeType,
-        status: "accepted",
-        ref: logRef,
-        error: null,
-        reconciling: false,
-      },
-    ];
+    const reactiveState = new SvelteMap<string, unknown>([
+      ["online", true],
+      [
+        "uploads",
+        [
+          {
+            localId: "up-1",
+            file: pngFile,
+            name: imgRef.name,
+            sizeBytes: imgRef.sizeBytes,
+            mimeType: imgRef.mimeType,
+            status: "accepted",
+            ref: imgRef,
+            error: null,
+            reconciling: false,
+          },
+          {
+            localId: "up-2",
+            file: null,
+            name: logRef.name,
+            sizeBytes: logRef.sizeBytes,
+            mimeType: logRef.mimeType,
+            status: "accepted",
+            ref: logRef,
+            error: null,
+            reconciling: false,
+          },
+        ] as SessionUploadItem[],
+      ],
+    ]);
 
     const comp = mount(SessionAttachmentsList, {
       target: host,
       props: {
-        uploads,
+        get uploads() {
+          return reactiveState.get("uploads") as SessionUploadItem[];
+        },
         canWrite: true,
-        resolveAttachmentUrl: (att) => `/api/nodes/n1/sessions/s1/uploads/${att.id}/content`,
+        isPhone: true,
+        resolveAttachmentUrl: (att) =>
+          reactiveState.get("online")
+            ? `/api/nodes/n1/sessions/s1/uploads/${att.id}/content`
+            : null,
         onPreview,
         onReconcile: vi.fn(),
         onRetry: vi.fn(),
@@ -357,15 +374,100 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     // Non-image chip has no <img>
     expect(rows[1].querySelector("img")).toBeNull();
 
-    // Clicking image chip invokes onPreview
+    // Clicking image chip invokes onPreview and includes is-compact on phone
     const previewBtn = rows[0].querySelector<HTMLButtonElement>('[data-testid="session-attachment-preview-btn"]')!;
+    expect(previewBtn.className).toContain("is-compact");
     previewBtn.click();
-    expect(onPreview).toHaveBeenCalledWith(uploads[0], previewBtn);
+    expect(onPreview).toHaveBeenCalledWith(
+      (reactiveState.get("uploads") as SessionUploadItem[])[0],
+      previewBtn,
+    );
 
-    // Broken image falls back cleanly without <img>
+    // Broken remote image falls back cleanly without <img>
     imgThumb.dispatchEvent(new Event("error"));
     flushSync();
     expect(rows[0].querySelector('[data-testid="session-attachment-thumb"]')).toBeNull();
+
+    // Going offline (resolveAttachmentUrl -> null) falls back to local blob thumbnail
+    reactiveState.set("online", false);
+    flushSync();
+    const offlineThumb = rows[0].querySelector<HTMLImageElement>('[data-testid="session-attachment-thumb"]');
+    expect(offlineThumb).not.toBeNull();
+    expect(offlineThumb?.getAttribute("src")).toBe("blob:thumb-1");
+
+    // Reconnecting retries loading the remote URL automatically instead of keeping it broken
+    reactiveState.set("online", true);
+    flushSync();
+    const reconnectedThumb = rows[0].querySelector<HTMLImageElement>('[data-testid="session-attachment-thumb"]');
+    expect(reconnectedThumb).not.toBeNull();
+    expect(reconnectedThumb?.getAttribute("src")).toBe("/api/nodes/n1/sessions/s1/uploads/att-img-1/content");
+  });
+
+  it("gates Composer session attachment thumbnail URLs on wsConnected so local blob thumbnails render offline", () => {
+    const urls = stubObjectUrls();
+    cleanups.push(urls.restore);
+
+    const stores = createTestStores();
+    const session: Session = {
+      id: "sess-offline",
+      title: "Offline session",
+      harness: "codex",
+      workspaceDir: "/tmp/sess-offline",
+      status: "idle",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+      createdAt: "2026-12-10T00:00:00Z",
+      updatedAt: "2026-12-10T00:00:00Z",
+    };
+    const imgFile = new File([new Uint8Array([137, 80, 78, 71])], "offline.png", {
+      type: "image/png",
+    });
+    stores.composer.sessionDrafts[sessionAddressKey("node-1", session.id)] = {
+      ...defaultSessionDraft(),
+      uploads: [
+        {
+          localId: "up-offline",
+          file: imgFile,
+          name: "offline.png",
+          sizeBytes: imgFile.size,
+          mimeType: "image/png",
+          status: "accepted",
+          ref: {
+            id: "att-offline-1",
+            name: "offline.png",
+            relativePath: "uploads/offline.png",
+            mimeType: "image/png",
+            sizeBytes: imgFile.size,
+            createdAt: "2026-12-10T00:00:00Z",
+          },
+          error: null,
+          reconciling: false,
+        },
+      ],
+    };
+
+    const comp = mount(Composer, {
+      target: host,
+      props: {
+        mode: "session",
+        nodeId: "node-1",
+        session,
+        sessionStore: stores.session,
+        composer: stores.composer,
+        firstSend: stores.firstSend,
+        preferences: stores.preferences,
+        nodes: [makeNode("node-1", "Node 1", "offline")],
+        wsConnected: false,
+        onOpenPeers: vi.fn(),
+      },
+    });
+    mounted.push(comp);
+    flushSync();
+
+    const thumb = host.querySelector<HTMLImageElement>('[data-testid="session-attachment-thumb"]');
+    expect(thumb).not.toBeNull();
+    expect(thumb?.getAttribute("src")).toBe("blob:thumb-1");
   });
 
   it("supports keyboard open, wrap-around navigation, Home/End, and Escape focus restore in DraftLaunchBar node menu", async () => {
@@ -484,6 +586,7 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
       '[data-testid="composer-model-locked-executor"]',
     )!;
     expect(lockedBadge).not.toBeNull();
+    expect(lockedBadge.getAttribute("role")).toBe("img");
     expect(lockedBadge.getAttribute("aria-label")).toContain("Среда закреплена за сессией");
     expect(lockedBadge.querySelector('[data-executor-variant="color"]')).not.toBeNull();
     expect(searchRow.querySelector('[data-testid="composer-model-search"]')).not.toBeNull();

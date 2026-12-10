@@ -7,7 +7,6 @@
     readonly label: string;
     readonly tone: PlanStripTone;
     readonly text: string;
-    readonly cancelled: boolean;
   }
 
   interface Props {
@@ -41,7 +40,6 @@
         label: "До обрыва связи",
         tone: "wait",
         text: target ? target.text : "План закрыт",
-        cancelled: false,
       };
     }
 
@@ -50,7 +48,6 @@
         label: "Сейчас",
         tone: "run",
         text: inProgress.text,
-        cancelled: false,
       };
     }
 
@@ -59,7 +56,6 @@
         label: "Далее",
         tone: "idle",
         text: firstPending.text,
-        cancelled: false,
       };
     }
 
@@ -68,7 +64,6 @@
         label: "Заблокировано",
         tone: "wait",
         text: firstBlocked.text,
-        cancelled: false,
       };
     }
 
@@ -76,7 +71,6 @@
       label: "",
       tone: "idle",
       text: "План закрыт",
-      cancelled: false,
     };
   });
 </script>
@@ -123,9 +117,7 @@
         {/if}
         <span
           data-testid="feed-plan-current"
-          class="min-w-0 truncate text-[#d6d5d0] {stripState.cancelled
-            ? 'line-through text-text-muted'
-            : ''}"
+          class="min-w-0 truncate text-[#d6d5d0]"
         >
           {stripState.text}
         </span>

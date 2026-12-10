@@ -246,6 +246,8 @@
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
+    forceUnfold?: boolean;
+    onFoldToggle?: (expanded: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
@@ -265,6 +267,8 @@
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
+    forceUnfold = false,
+    onFoldToggle,
     onInspectSubagent,
     onOpenFileLink,
     resolveAttachmentUrl,
@@ -285,6 +289,7 @@
   let autoCollapseBlocked = $state(false);
   let lastFoldTurnId: string | null = null;
   let prevCanFoldWork = false;
+  let prevHasExplicitlyExpandedPriorGroup = false;
 
   let incomingCaptionEl = $state<HTMLSpanElement | null>(null);
   let outgoingCaptionEl = $state<HTMLSpanElement | null>(null);
@@ -404,18 +409,28 @@
     const currentTurnId = turn.id;
     const partition = foldPartition;
     const canFold = partition !== null;
+    const expandedPrior = hasExplicitlyExpandedPriorGroup;
 
     if (lastFoldTurnId !== currentTurnId) {
       lastFoldTurnId = currentTurnId;
       foldUserOverride = null;
       autoCollapseBlocked = false;
       prevCanFoldWork = canFold;
+      prevHasExplicitlyExpandedPriorGroup = expandedPrior;
       return;
+    }
+
+    if (
+      expandedPrior &&
+      !prevHasExplicitlyExpandedPriorGroup &&
+      foldUserOverride === false
+    ) {
+      foldUserOverride = null;
     }
 
     if (canFold && !prevCanFoldWork) {
       const blocked = untrack(() => {
-        if (hasExplicitlyExpandedPriorGroup) return true;
+        if (expandedPrior) return true;
         if (!articleEl) return false;
         const priorIds = new Set(partition.priorWorkSegments.map((s) => s.id));
         return hasFocusOrSelectionInSegments(articleEl, priorIds);
@@ -428,10 +443,12 @@
     }
 
     prevCanFoldWork = canFold;
+    prevHasExplicitlyExpandedPriorGroup = expandedPrior;
   });
 
   const isFoldExpanded = $derived.by(() => {
     if (!foldPartition) return true;
+    if (forceUnfold) return true;
     if (foldUserOverride !== null) return foldUserOverride;
     if (defaultActionGroupExpanded) return true;
     if (hasExplicitlyExpandedPriorGroup) return true;
@@ -451,7 +468,9 @@
   });
 
   function toggleWorkFold(): void {
-    foldUserOverride = !isFoldExpanded;
+    const next = !isFoldExpanded;
+    foldUserOverride = next;
+    onFoldToggle?.(next);
   }
 
   const activeSeriesSegmentId = $derived.by<string | null>(() => {

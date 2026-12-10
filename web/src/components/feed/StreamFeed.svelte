@@ -135,8 +135,10 @@
   let minimapGutterWidth = $state(0);
   let minimapAvailableHeight = $state(0);
   let planReturnScrollTop = $state<number | null>(null);
+  let planJumpTurnId = $state<string | null>(null);
   const inViewTurnIds = new SvelteSet<string>();
   let minimapJumpToken = 0;
+  let planJumpToken = 0;
 
   const controller = new FeedReadingController((notice) => {
     restoreNotice = notice;
@@ -290,6 +292,7 @@
 
     return () => {
       minimapJumpToken += 1;
+      planJumpToken += 1;
       unregister();
       controller.teardownStream();
     };
@@ -360,6 +363,7 @@
     );
     if (rowIndex < 0) return;
     const jumpToken = ++minimapJumpToken;
+    planJumpToken += 1;
     controller.cancel({ captureAnchor: false });
     scrollEl?.focus({ preventScroll: true });
     const escapedId =
@@ -413,11 +417,17 @@
   $effect(() => {
     void streamKey;
     void streamId;
+    planJumpToken += 1;
     planReturnScrollTop = null;
+    planJumpTurnId = null;
+    return () => {
+      planJumpToken += 1;
+    };
   });
 
   export function jumpToPlanEntry(entryId: string, stepTitle: string): void {
-    if (nested || !virtualList || feedRows.length === 0) return;
+    const vl = virtualList;
+    if (nested || !vl || feedRows.length === 0) return;
 
     let targetTurn: XRayTurn | null = null;
     let targetGroupId: string | null = null;
@@ -507,10 +517,15 @@
     );
     if (rowIndex < 0) return;
 
+    const jumpToken = ++planJumpToken;
+
     // Preserve the original reading position across chained plan jumps.
     if (planReturnScrollTop === null && scrollEl) {
       planReturnScrollTop = scrollEl.scrollTop;
     }
+
+    // Force-unfold the target turn if Mode B folded its prior work.
+    planJumpTurnId = targetTurn.id;
 
     // Expand collapsed action group if relevant so the target step/tool is visible.
     if (readingState && streamAddress) {
@@ -536,7 +551,7 @@
     }
 
     controller.cancel({ captureAnchor: false });
-    virtualList.setPinnedToBottom(false);
+    vl.setPinnedToBottom(false);
 
     const turnSelector = `[data-turn-id="${escapeCssValue(targetTurn.id)}"]`;
     const targetSelector = targetToolId
@@ -544,13 +559,16 @@
       : turnSelector;
 
     const finishJump = (): void => {
-      syncInViewTurns();
-      controller.onUserScroll();
-      if (prefersReducedMotion()) return;
       void tick().then(() => {
+        if (jumpToken !== planJumpToken || !scrollEl || !scrollEl.isConnected) {
+          return;
+        }
+        syncInViewTurns();
+        controller.onUserScroll();
+        if (prefersReducedMotion()) return;
         const el =
-          scrollEl?.querySelector<HTMLElement>(targetSelector) ??
-          scrollEl?.querySelector<HTMLElement>(turnSelector);
+          scrollEl.querySelector<HTMLElement>(targetSelector) ??
+          scrollEl.querySelector<HTMLElement>(turnSelector);
         if (el && typeof el.animate === "function") {
           el.animate(
             [{ backgroundColor: "#587c674d" }, { backgroundColor: "transparent" }],
@@ -560,34 +578,54 @@
       });
     };
 
-    if (typeof virtualList.smoothScrollToIndex === "function") {
-      virtualList.smoothScrollToIndex(rowIndex, {
-        align: "start",
-        targetSelector,
-        onDone: finishJump,
-      });
-    } else {
-      virtualList.scrollToIndex(rowIndex, { align: "start" });
-      finishJump();
-    }
+    void tick().then(() => {
+      if (
+        jumpToken !== planJumpToken ||
+        !scrollEl ||
+        !scrollEl.isConnected ||
+        virtualList !== vl
+      ) {
+        return;
+      }
+      if (typeof vl.smoothScrollToIndex === "function") {
+        vl.smoothScrollToIndex(rowIndex, {
+          align: "start",
+          targetSelector,
+          onDone: finishJump,
+        });
+      } else {
+        vl.scrollToIndex(rowIndex, { align: "start" });
+        finishJump();
+      }
+    });
   }
 
   function handlePlanReturn(): void {
     const savedTop = planReturnScrollTop;
     planReturnScrollTop = null;
+    planJumpTurnId = null;
     if (savedTop === null || !scrollEl) return;
+    const jumpToken = ++planJumpToken;
     controller.cancel({ captureAnchor: false });
-    if (prefersReducedMotion() || typeof scrollEl.scrollTo !== "function") {
-      if (virtualList && typeof virtualList.setProgrammaticScrollTop === "function") {
-        virtualList.setProgrammaticScrollTop(savedTop);
-      } else {
-        scrollEl.scrollTop = savedTop;
-      }
+    const finalizeReturn = (): void => {
+      void tick().then(() => {
+        if (jumpToken !== planJumpToken || !scrollEl || !scrollEl.isConnected) {
+          return;
+        }
+        syncInViewTurns();
+        controller.onUserScroll();
+      });
+    };
+    const vl = virtualList;
+    if (vl && typeof vl.smoothScrollToTop === "function") {
+      vl.smoothScrollToTop(savedTop, { onDone: finalizeReturn });
+    } else if (vl && typeof vl.setProgrammaticScrollTop === "function") {
+      vl.setProgrammaticScrollTop(savedTop);
+      finalizeReturn();
     } else {
-      scrollEl.scrollTo({ top: savedTop, behavior: "smooth" });
+      scrollEl.scrollTop = savedTop;
+      finalizeReturn();
     }
-    syncInViewTurns();
-    controller.onUserScroll();
   }
 
   // Track minimap gutter geometry and in-view turns across scroll and layout resizes.
@@ -885,6 +923,7 @@
         onLayoutChange={() => controller.onLayoutChange()}
         onUserScroll={() => {
           minimapJumpToken += 1;
+          planJumpToken += 1;
           controller.onUserScroll();
         }}
         class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
@@ -911,6 +950,13 @@
                 {readingState}
                 {streamAddress}
                 {defaultActionGroupExpanded}
+                forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
+                  planJumpTurnId === entry.turn.id}
+                onFoldToggle={() => {
+                  if (planJumpTurnId === entry.turn.id) {
+                    planJumpTurnId = null;
+                  }
+                }}
                 {onInspectSubagent}
                 {onOpenFileLink}
                 {resolveAttachmentUrl}

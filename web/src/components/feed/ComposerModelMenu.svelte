@@ -441,6 +441,7 @@
                         placement="top"
                       >
                         <span
+                          role="img"
                           data-testid="composer-model-locked-executor"
                           aria-label="{harness}: Среда закреплена за сессией"
                           class="inline-flex shrink-0 items-center justify-center"
@@ -463,6 +464,7 @@
                         placement="top"
                       >
                         <span
+                          role="img"
                           data-testid="composer-model-locked-executor"
                           aria-label="{harness}: Среда закреплена за сессией"
                           class="inline-flex h-[31px] w-[31px] shrink-0 items-center justify-center rounded-[7px] bg-[#1d1d1d]"

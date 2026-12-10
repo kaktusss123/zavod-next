@@ -715,4 +715,94 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("eases smoothScrollToTop, eagerly unpins distant targets, clamps bounds, and syncs pinned state in onDone", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 12 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 200);
+    }
+    const state = createVirtualListTestState(initialItems);
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        frames.set(id, cb);
+        return id;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id: number) => {
+        frames.delete(id);
+      });
+    const flushFrame = (ts: number): void => {
+      const next = frames.entries().next();
+      if (next.done) return;
+      const [id, cb] = next.value;
+      frames.delete(id);
+      cb(ts);
+    };
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      expect(component.isPinnedToBottom()).toBe(true);
+      frames.clear();
+
+      // Scroll smoothly up to top=320: eagerly unpins and fires onDone only after finishing.
+      const onDoneUp = vi.fn();
+      component.smoothScrollToTop(320, { onDone: onDoneUp });
+      expect(component.isPinnedToBottom()).toBe(false);
+      expect(onDoneUp).not.toHaveBeenCalled();
+
+      flushFrame(1000);
+      flushFrame(1200);
+      expect(el.scrollTop).toBeGreaterThan(320);
+      expect(onDoneUp).not.toHaveBeenCalled();
+
+      flushFrame(1600);
+      expect(el.scrollTop).toBe(320);
+      expect(component.isPinnedToBottom()).toBe(false);
+      expect(onDoneUp).toHaveBeenCalledTimes(1);
+
+      // Scroll smoothly down past maxScroll: clamps to maxScroll and re-pins in onDone.
+      const onDoneDown = vi.fn();
+      component.smoothScrollToTop(99999, { onDone: onDoneDown });
+      flushFrame(2000);
+      flushFrame(2600);
+      const maxScroll = Math.max(
+        0,
+        Math.max(el.scrollHeight, state.items.length * 200) - el.clientHeight,
+      );
+      expect(el.scrollTop).toBe(maxScroll);
+      expect(component.isPinnedToBottom()).toBe(true);
+      expect(onDoneDown).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(component);
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    }
+  });
 });

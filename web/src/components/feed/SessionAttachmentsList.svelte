@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { AttachmentRef } from "../../gen/client.js";
   import {
     formatFileSize,
@@ -39,7 +39,7 @@
     onRemove,
   }: Props = $props();
 
-  let brokenThumbs = $state<Record<string, true>>({});
+  let brokenThumbUrls = $state<Record<string, true>>({});
   let localThumbUrls = $state<Record<string, string>>({});
   const thumbCache: Record<string, { file: File; url: string }> = {};
 
@@ -63,11 +63,15 @@
 
   $effect(() => {
     const activeIds: Record<string, true> = {};
+    const activeUrls: Record<string, true> = {};
     let changed = false;
 
     for (const item of uploads) {
       activeIds[item.localId] = true;
       const remoteUrl = resolveRemoteThumbUrl(item);
+      if (remoteUrl) {
+        activeUrls[remoteUrl] = true;
+      }
       const file = item.file;
       const needsLocalUrl =
         !remoteUrl &&
@@ -77,12 +81,14 @@
       const existing = thumbCache[item.localId];
 
       if (needsLocalUrl && file) {
-        if (existing && existing.file === file) continue;
+        if (existing && existing.file === file) {
+          activeUrls[existing.url] = true;
+          continue;
+        }
         if (existing) revokeUrl(existing.url);
-        thumbCache[item.localId] = {
-          file,
-          url: URL.createObjectURL(file),
-        };
+        const url = URL.createObjectURL(file);
+        thumbCache[item.localId] = { file, url };
+        activeUrls[url] = true;
         changed = true;
       } else if (existing) {
         revokeUrl(existing.url);
@@ -106,6 +112,17 @@
       }
       localThumbUrls = next;
     }
+
+    untrack(() => {
+      const brokenKeys = Object.keys(brokenThumbUrls);
+      if (brokenKeys.some((url) => !activeUrls[url])) {
+        const nextBroken: Record<string, true> = {};
+        for (const url of brokenKeys) {
+          if (activeUrls[url]) nextBroken[url] = true;
+        }
+        brokenThumbUrls = nextBroken;
+      }
+    });
   });
 
   onDestroy(() => {
@@ -124,9 +141,12 @@
       {@const sizeText = item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ""}
       {@const statusText = sessionUploadStatusLabel(item)}
       {@const effectiveError = resolveSessionUploadError(item)}
-      {@const thumbUrl = brokenThumbs[item.localId]
-        ? null
-        : (resolveRemoteThumbUrl(item) ?? localThumbUrls[item.localId] ?? null)}
+      {@const candidateThumbUrl =
+        resolveRemoteThumbUrl(item) ?? localThumbUrls[item.localId] ?? null}
+      {@const thumbUrl =
+        candidateThumbUrl && !brokenThumbUrls[candidateThumbUrl]
+          ? candidateThumbUrl
+          : null}
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
@@ -161,7 +181,7 @@
               aria-label="Просмотр файла {item.name}"
               onclick={(e) => onPreview(item, e.currentTarget)}
               class="session-attachment-chip-btn inline-flex min-w-0 max-w-[240px] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
-                ? 'min-h-[44px]'
+                ? 'is-compact min-h-[44px]'
                 : ''}"
             >
               {#if thumbUrl}
@@ -170,7 +190,7 @@
                   alt=""
                   data-testid="session-attachment-thumb"
                   onerror={() => {
-                    brokenThumbs = { ...brokenThumbs, [item.localId]: true };
+                    brokenThumbUrls = { ...brokenThumbUrls, [thumbUrl]: true };
                   }}
                   class="h-8 w-10 shrink-0 rounded-[4px] object-cover"
                 />
@@ -268,7 +288,15 @@
     font: 13px system-ui;
   }
 
-  @media (max-width: 620px) {
+  .session-attachment-chip-btn:hover {
+    color: #ffffff;
+  }
+
+  .session-attachment-chip-btn.is-compact {
+    min-height: 44px;
+  }
+
+  @media (hover: none), (pointer: coarse), (max-width: 960px) {
     .session-attachment-chip-btn {
       min-height: 44px;
     }

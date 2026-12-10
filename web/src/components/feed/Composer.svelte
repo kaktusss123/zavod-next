@@ -1092,7 +1092,7 @@
           canWrite={canWriteSession}
           {isPhone}
           resolveAttachmentUrl={(att: AttachmentRef) =>
-            att.id
+            wsConnected && att.id
               ? `/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(activeSessionId)}/uploads/${encodeURIComponent(att.id)}/content`
               : null}
           onPreview={(item: SessionUploadItem, triggerEl: HTMLElement | null) => {

@@ -11,9 +11,12 @@ import {
   type XRayTurn,
 } from "../../lib/xray.js";
 import { ReadingStateStore } from "../../stores/readingState.svelte.js";
+import { searchSessionTurns } from "../../lib/sessionSearch.js";
 import FeedPlanStrip from "../feed/FeedPlanStrip.svelte";
+import StreamFeed from "../feed/StreamFeed.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import TurnSettingsDivider from "../feed/TurnSettingsDivider.svelte";
+import { installReadingGeometryMock } from "./readingGeometryMock.js";
 
 function makeStream(overrides: Partial<Stream> = {}): Stream {
   return {
@@ -810,5 +813,153 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#ffc658]");
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Active step");
     unmount(offlineComp);
+  });
+
+  it("unfolds Mode B folded turns on active search match and on plan jump even after manual fold", async () => {
+    const geo = installReadingGeometryMock();
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Investigate issue" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(
+        3,
+        {
+          kind: "tool_call",
+          toolCallId: "tc-hidden-step",
+          name: "read",
+          category: "read",
+          status: "completed",
+          summary: "inspect core.ts",
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:05.000Z" },
+      ),
+      makeEvent(
+        4,
+        {
+          kind: "message",
+          role: "assistant",
+          text: "Intermediate FINDME_SECRET finding inside folded work",
+          messageId: "m-mid",
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:10.000Z" },
+      ),
+      makeEvent(
+        5,
+        {
+          kind: "plan",
+          entries: [
+            { text: "Inspect core", status: "completed", stepId: "step-core", toolCallId: "tc-hidden-step" },
+          ],
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:12.000Z" },
+      ),
+      makeEvent(
+        6,
+        { kind: "message", role: "assistant", text: "Final summary answer", messageId: "m-final" },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:15.000Z" },
+      ),
+      makeEvent(7, { kind: "turn", status: "completed" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:15.000Z" }),
+    ];
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const matches = searchSessionTurns(turns, "FINDME_SECRET", { includeTools: false });
+    expect(matches).toHaveLength(1);
+
+    const readingState = new ReadingStateStore();
+    const feedState = new SvelteMap<string, unknown>([
+      ["query", ""],
+      ["match", null],
+      ["seq", 0],
+    ]);
+
+    const feed = mount(StreamFeed, {
+      target,
+      props: {
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        streamId: "sess-1:root",
+        events,
+        streams: [makeStream({ status: "completed" })],
+        sessionStatus: "idle",
+        readingState,
+        defaultActionGroupExpanded: false,
+        get searchQuery() {
+          return feedState.get("query") as string;
+        },
+        get activeSearchMatch() {
+          return feedState.get("match") as (typeof matches)[number] | null;
+        },
+        get searchJumpSeq() {
+          return feedState.get("seq") as number;
+        },
+      },
+    });
+    try {
+      flushSync();
+
+      // Initially folded: intermediate assistant text & tool call are hidden.
+      const foldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+      expect(foldBtn).not.toBeNull();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.textContent).not.toContain("FINDME_SECRET");
+
+      // 1. Active search match inside folded intermediate assistant message unfolds and highlights it.
+      feedState.set("query", "FINDME_SECRET");
+      feedState.set("match", matches[0]);
+      feedState.set("seq", 1);
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      const activeMark = target.querySelector<HTMLElement>(
+        'mark[data-zavod-search-active="true"]',
+      );
+      expect(activeMark).not.toBeNull();
+      expect(activeMark?.textContent).toBe("FINDME_SECRET");
+
+      // Clear search -> returns to folded state; expand and manually fold to set foldUserOverride = false.
+      feedState.set("query", "");
+      feedState.set("match", null);
+      flushSync();
+      await tick();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).toBeNull();
+
+      // 2. Plan jump to tool call inside manually folded turn unfolds it and reveals the tool call.
+      (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
+        "tc-hidden-step",
+        "Inspect core",
+      );
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).not.toBeNull();
+
+      // Manual fold click after plan jump clears planJumpTurnId and folds cleanly again.
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).toBeNull();
+
+      // External readingState expansion of a prior action group clears foldUserOverride = false.
+      const addr = { nodeId: "node-1", sessionId: "sess-1", streamId: "sess-1:root" };
+      const firstGroupId = turns[0]!.segments.find((s) => s.kind === "action_group")!.id;
+      readingState.setGroupExpanded(addr, firstGroupId, false);
+      flushSync();
+      readingState.setGroupExpanded(addr, firstGroupId, true);
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      unmount(feed);
+      geo.restore();
+    }
   });
 });
