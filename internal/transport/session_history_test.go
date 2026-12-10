@@ -2,6 +2,7 @@ package transport_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -295,18 +296,34 @@ func TestLargeSessionHistoryAndPeerReconnect(t *testing.T) {
 	readPage := func(subID string) api.SessionHistoryFrame {
 		t.Helper()
 		for {
-			kind, frame := read()
-			if kind == "node.status" {
+			frameCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, raw, err := ws.Read(frameCtx)
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct {
+				api.SessionHistoryFrame
+				FrameType string `json:"type"`
+				Code      string `json:"code"`
+			}
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("decode history %s: %v", subID, err)
+			}
+			if decoded.FrameType == "session.subscription_error" {
+				t.Fatalf("unexpected subscription error %s for %s", decoded.Code, decoded.SubId)
+			}
+			if decoded.FrameType == "node.status" {
 				continue
 			}
-			if kind != "session.history" {
-				t.Fatalf("wait for history %s: got %s", subID, kind)
+			if decoded.FrameType != "session.history" {
+				t.Fatalf("wait for history %s: got %s", subID, decoded.FrameType)
 			}
-			page, err := frame.AsSessionHistoryFrame()
-			if err != nil || page.SubId != subID {
-				t.Fatalf("decode history %s: subId=%q, error=%v", subID, page.SubId, err)
+			decoded.Type = api.SessionHistoryFrameTypeSessionHistory
+			if decoded.SubId != subID {
+				t.Fatalf("decode history %s: subId=%q", subID, decoded.SubId)
 			}
-			return page
+			return decoded.SessionHistoryFrame
 		}
 	}
 
