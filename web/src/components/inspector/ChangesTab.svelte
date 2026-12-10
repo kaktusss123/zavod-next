@@ -1,24 +1,22 @@
 <script lang="ts">
-  import {
-    ArrowLeft,
-    ChevronDown,
-    ChevronRight,
-    ChevronsDownUp,
-    ChevronsUpDown,
-    CornerUpRight,
-    File,
-    FileCode,
-    FileText,
-    Folder,
-    List,
-    ListTree,
-    Minus,
-    PanelLeft,
-    PanelLeftClose,
-    Plus,
-    RefreshCw,
-    X,
-  } from "lucide-svelte";
+  import ArrowLeft from "lucide-svelte/icons/arrow-left";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronRight from "lucide-svelte/icons/chevron-right";
+  import ChevronsDownUp from "lucide-svelte/icons/chevrons-down-up";
+  import ChevronsUpDown from "lucide-svelte/icons/chevrons-up-down";
+  import CornerUpRight from "lucide-svelte/icons/corner-up-right";
+  import File from "lucide-svelte/icons/file";
+  import FileCode from "lucide-svelte/icons/file-code";
+  import FileText from "lucide-svelte/icons/file-text";
+  import Folder from "lucide-svelte/icons/folder";
+  import List from "lucide-svelte/icons/list";
+  import ListTree from "lucide-svelte/icons/list-tree";
+  import Minus from "lucide-svelte/icons/minus";
+  import PanelLeft from "lucide-svelte/icons/panel-left";
+  import PanelLeftClose from "lucide-svelte/icons/panel-left-close";
+  import Plus from "lucide-svelte/icons/plus";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import {

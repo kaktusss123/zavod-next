@@ -37,7 +37,7 @@ func TestCreateReplayAndProjectChangesKeepLatestManifest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	dataDir := t.TempDir()
-	st, err := store.Open(ctx, filepath.Join(dataDir, "sqlite"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

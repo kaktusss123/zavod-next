@@ -1,12 +1,10 @@
 <script lang="ts">
-  import {
-    ChevronDown,
-    ChevronRight,
-    Code2,
-    LockKeyhole,
-    Network,
-    PanelRightOpen,
-  } from "lucide-svelte";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronRight from "lucide-svelte/icons/chevron-right";
+  import Code2 from "lucide-svelte/icons/code-xml";
+  import LockKeyhole from "lucide-svelte/icons/lock-keyhole";
+  import Network from "lucide-svelte/icons/network";
+  import PanelRightOpen from "lucide-svelte/icons/panel-right-open";
   import type { Snippet } from "svelte";
   import type { Stream } from "../../gen/client.js";
   import { hasAncestorCycle } from "../../lib/childVerdict.js";

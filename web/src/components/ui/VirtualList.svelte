@@ -6,7 +6,7 @@
     Virtualizer,
     type VirtualItem,
   } from "@tanstack/virtual-core";
-  import { ArrowDown } from "lucide-svelte";
+  import ArrowDown from "lucide-svelte/icons/arrow-down";
   import { untrack, type Snippet } from "svelte";
   import { computeSmoothScrollDurationMs } from "../../lib/minimap.js";
 

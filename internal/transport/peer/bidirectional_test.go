@@ -143,7 +143,7 @@ type bidirTestNode struct {
 func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *bidirTestNode {
 	t.Helper()
 	dataDir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID(nodeID))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatalf("open store %s: %v", nodeID, err)
 	}

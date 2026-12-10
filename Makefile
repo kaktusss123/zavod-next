@@ -22,8 +22,15 @@ build-web:
 
 build-cross: build-web
 	mkdir -p bin
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-linux-amd64 ./cmd/zavod
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-darwin-arm64 ./cmd/zavod
+	@set -e; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-linux-amd64 ./cmd/zavod & \
+	pid_linux=$$!; \
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o bin/zavod-darwin-arm64 ./cmd/zavod & \
+	pid_darwin=$$!; \
+	status=0; \
+	wait $$pid_linux || status=1; \
+	wait $$pid_darwin || status=1; \
+	exit $$status
 
 gen: gen-go gen-web
 

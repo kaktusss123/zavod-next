@@ -24,7 +24,7 @@ func openProjectIntegrationEnv(t *testing.T) (string, *store.Store, *engine.Engi
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(baseDir, "zavod.sqlite"), store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(baseDir, "zavod.sqlite"), store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

@@ -143,7 +143,7 @@ func newTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *testN
 
 func newTestNodeWithShellBuffer(t *testing.T, nodeID, name string, role domain.NodeRole, shellBuffer int) *testNode {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatalf("open store %s: %v", nodeID, err)
 	}

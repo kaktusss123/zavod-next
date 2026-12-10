@@ -28,7 +28,7 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 
-	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.db"), store.WithNodeID("node-local"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.db"), store.WithNodeID("node-local"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

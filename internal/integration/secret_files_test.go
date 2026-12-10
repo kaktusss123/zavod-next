@@ -109,7 +109,7 @@ func newSecretTestEnv(t *testing.T, clock *time.Time) (*engine.Engine, *store.St
 	t.Helper()
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "zavod.db")
-	st, err := store.Open(context.Background(), dbPath, store.WithClock(func() time.Time { return *clock }))
+	st, err := store.OpenSeeded(context.Background(), dbPath, store.WithClock(func() time.Time { return *clock }))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

@@ -77,7 +77,7 @@ func TestAcceptCommandDirectInputReplacesMissingEmptyNativeSessionOnce(t *testin
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"), store.WithNodeID("node-f5"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"), store.WithNodeID("node-f5"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestAcceptCommandDirectInputBlockedAfterWriteBoundaryOnMissingNative(t *tes
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"), store.WithNodeID("node-f5-neg"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"), store.WithNodeID("node-f5-neg"))
 	if err != nil {
 		t.Fatal(err)
 	}

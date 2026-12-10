@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { AlertCircle, X } from "lucide-svelte";
+  import AlertCircle from "lucide-svelte/icons/circle-alert";
+  import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";

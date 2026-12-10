@@ -225,7 +225,7 @@ func TestStopSessionWithStalled1MiBStdinAndKnownTurnID(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "cli.pid")
 	stdinMarker := filepath.Join(t.TempDir(), "partial-stdin")
 
-	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestFailedCLIExecReportsCauseAndClearsConfirmedLease(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+			st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { AlertTriangle, RefreshCw, ShieldAlert, WifiOff } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import ShieldAlert from "lucide-svelte/icons/shield-alert";
+  import WifiOff from "lucide-svelte/icons/wifi-off";
   import type { ResyncReason } from "../../gen/client.js";
   import Button from "../ui/Button.svelte";
 

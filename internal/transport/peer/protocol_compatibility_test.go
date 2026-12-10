@@ -56,7 +56,7 @@ type rawPeerOpts struct {
 
 func dialRawPeerWithOpts(t *testing.T, ctx context.Context, nodeID string, opts rawPeerOpts) (*Hub, *websocket.Conn) {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func dialRawPeerWithOpts(t *testing.T, ctx context.Context, nodeID string, opts 
 func TestLegacyNodeKeepsJSONRPCAndOversizeUploadStaysLocal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

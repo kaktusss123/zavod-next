@@ -1,12 +1,10 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    ArrowLeft,
-    ChevronDown,
-    ChevronUp,
-    Search,
-    X,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import ArrowLeft from "lucide-svelte/icons/arrow-left";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronUp from "lucide-svelte/icons/chevron-up";
+  import Search from "lucide-svelte/icons/search";
+  import X from "lucide-svelte/icons/x";
   import { onDestroy, tick, untrack } from "svelte";
   import {
     SubagentSeriesThrottleMap,

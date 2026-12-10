@@ -14,9 +14,9 @@ import (
 func openTestStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "zavod.sqlite")
-	s, err := Open(context.Background(), dbPath, opts...)
+	s, err := OpenSeeded(context.Background(), dbPath, opts...)
 	if err != nil {
-		t.Fatalf("Open(%q): %v", dbPath, err)
+		t.Fatalf("OpenSeeded(%q): %v", dbPath, err)
 	}
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
@@ -130,7 +130,16 @@ func TestRecoveryInterruptsOrphanedChildOfIdleSession(t *testing.T) {
 func TestOpenPragmasAndNodeMeta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := openTestStore(t, WithNodeID("node-local-1"), WithNodeEpoch("epoch-1"))
+	dbPath := filepath.Join(t.TempDir(), "zavod.sqlite")
+	s, err := Open(ctx, dbPath, WithNodeID("node-local-1"), WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close(): %v", err)
+		}
+	})
 
 	meta, err := s.NodeMeta(ctx)
 	if err != nil {

@@ -1,11 +1,9 @@
 <script lang="ts">
-  import {
-    ChevronDown,
-    ChevronUp,
-    Search,
-    Terminal,
-    X,
-  } from "lucide-svelte";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronUp from "lucide-svelte/icons/chevron-up";
+  import Search from "lucide-svelte/icons/search";
+  import Terminal from "lucide-svelte/icons/terminal";
+  import X from "lucide-svelte/icons/x";
   import { tick } from "svelte";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
 

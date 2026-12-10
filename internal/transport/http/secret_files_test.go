@@ -25,7 +25,7 @@ func TestHTTPSecretFiles_CreateListUpdateDeleteAndNoValueLeak(t *testing.T) {
 
 	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dataDir, "zavod.db"), store.WithClock(func() time.Time { return now }))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"), store.WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
