@@ -130,6 +130,13 @@ export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "ar
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
+  getHarnessLaunchConfig?(
+    nodeId: string,
+  ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+  updateHarnessLaunchConfig?(
+    nodeId: string,
+    body: Schemas["UpdateHarnessLaunchConfigRequest"],
+  ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
   getSessionUpload(
     nodeId: string,
     sessionId: string,
@@ -461,6 +468,27 @@ export function createZavodApi(
             params: { path: { nodeId } },
           }),
           validateKnownProjectsResponse,
+        ),
+      );
+    },
+
+    getHarnessLaunchConfig(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/harness-launch-config", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    updateHarnessLaunchConfig(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/harness-launch-config", {
+            params: { path: { nodeId } },
+            body,
+          }),
         ),
       );
     },

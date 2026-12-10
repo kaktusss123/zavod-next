@@ -1,9 +1,15 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, tick, untrack } from "svelte";
-  import type { NodeInfo, Session } from "../../gen/client.js";
+  import type { NodeInfo, Schemas, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    formatLaunchCommand,
+    formatLaunchEnv,
+    parseLaunchCommand,
+    parseLaunchEnv,
+  } from "../../lib/harnessLaunch.js";
   import {
     getPermissionModeMeta,
     pickDefaultPermissionMode,
@@ -43,6 +49,13 @@
     onReturnToSearch?: () => void;
     onOpenPeers?: () => void;
     onRefreshNodes?: () => Promise<void> | void;
+    onLoadHarnessLaunchConfig?: (
+      nodeId: string,
+    ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+    onSaveHarnessLaunchConfig?: (
+      nodeId: string,
+      body: Schemas["UpdateHarnessLaunchConfigRequest"],
+    ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
     onClose: () => void;
     onAfterClose?: () => void;
   }
@@ -60,6 +73,8 @@
     onReturnToSearch,
     onOpenPeers,
     onRefreshNodes,
+    onLoadHarnessLaunchConfig,
+    onSaveHarnessLaunchConfig,
     onClose,
     onAfterClose,
   }: Props = $props();
@@ -71,6 +86,8 @@
   const groupDefaultDescId = `${uid}-group-default-desc`;
   const railSearchInputId = `${uid}-rail-search`;
   const undoPauseOwner = Symbol("settings-reset-undo");
+  const LAUNCH_ENV_PLACEHOLDER =
+    "HTTPS_PROXY=http://proxy:8080\nNO_PROXY=localhost,127.0.0.1";
 
   type SettingsResetTarget = "delivery" | "feed" | "readingFont" | "session";
 
@@ -84,8 +101,19 @@
         readonly spec: SinglePreferenceUndoSpec;
       }
     | {
+        readonly kind: "harness_launch_save";
+        readonly nodeId: string;
+        readonly previous: Schemas["UpdateHarnessLaunchConfigRequest"];
+      }
+    | {
         readonly kind: "reverted";
       };
+
+  type HarnessLaunchEntry = Schemas["HarnessLaunchEntry"];
+  interface HarnessLaunchDraft {
+    commandText: string;
+    envText: string;
+  }
 
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
@@ -130,6 +158,7 @@
         resetUndoTimer.setHover(false, undoPauseOwner);
         resetUndoTimer.setFocus(false, undoPauseOwner);
         resetUndoTimer.dismiss();
+        resetLaunchConfigState();
       });
       return;
     }
@@ -166,6 +195,105 @@
   const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
   let nodeRefreshing = $state(false);
   let nodeNameDrafts = $state<Record<string, string>>({});
+
+  let launchConfigNodeId = $state<string | null>(null);
+  let launchEntries = $state<HarnessLaunchEntry[]>([]);
+  let launchDrafts = $state<Record<string, HarnessLaunchDraft>>({});
+  let launchLoading = $state(false);
+  let launchLoaded = $state(false);
+  let launchLoadError = $state<string | null>(null);
+  let launchSaving = $state(false);
+  let launchSaveError = $state<string | null>(null);
+  let launchRequestSeq = 0;
+
+  function resetLaunchConfigState(): void {
+    launchRequestSeq += 1;
+    launchConfigNodeId = null;
+    launchEntries = [];
+    launchDrafts = {};
+    launchLoading = false;
+    launchLoaded = false;
+    launchLoadError = null;
+    launchSaving = false;
+    launchSaveError = null;
+  }
+
+  function buildDraftsFromEntries(
+    entries: readonly HarnessLaunchEntry[],
+  ): Record<string, HarnessLaunchDraft> {
+    const drafts: Record<string, HarnessLaunchDraft> = {};
+    for (const entry of entries) {
+      drafts[entry.harness] = {
+        commandText: formatLaunchCommand(entry.command),
+        envText: formatLaunchEnv(entry.env),
+      };
+    }
+    return drafts;
+  }
+
+  function buildRequestFromEntries(
+    entries: readonly HarnessLaunchEntry[],
+  ): Schemas["UpdateHarnessLaunchConfigRequest"] {
+    const harnesses: Schemas["UpdateHarnessLaunchConfigRequest"]["harnesses"] = {};
+    for (const entry of entries) {
+      harnesses[entry.harness] = {
+        command: [...entry.command],
+        env: { ...entry.env },
+      };
+    }
+    return { harnesses };
+  }
+
+  function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function stringRecordsEqual(
+    a: Record<string, string>,
+    b: Record<string, string>,
+  ): boolean {
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.hasOwn(b, key) || a[key] !== b[key]) return false;
+    }
+    return true;
+  }
+
+  async function loadHarnessLaunchConfig(nodeId: string): Promise<void> {
+    if (!onLoadHarnessLaunchConfig) return;
+    const seq = ++launchRequestSeq;
+    launchConfigNodeId = nodeId;
+    launchEntries = [];
+    launchDrafts = {};
+    launchLoading = true;
+    launchLoaded = false;
+    launchLoadError = null;
+    launchSaveError = null;
+    try {
+      const res = await onLoadHarnessLaunchConfig(nodeId);
+      if (seq !== launchRequestSeq || !open) return;
+      const entries = res.harnesses ?? [];
+      launchEntries = entries;
+      launchDrafts = buildDraftsFromEntries(entries);
+      launchLoaded = true;
+    } catch (err) {
+      if (seq !== launchRequestSeq || !open) return;
+      launchLoadError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось загрузить настройки запуска сред.";
+    } finally {
+      if (seq === launchRequestSeq) {
+        launchLoading = false;
+      }
+    }
+  }
 
   function getSavedNodeName(node: NodeInfo): string {
     return preferences.getNodeDisplayName(node);
@@ -327,7 +455,219 @@
       nodes[0] ??
       null,
   );
+  const isSelectedNodeOnline = $derived(selectedNode?.state === "online");
   const accessNode = $derived(activeNode ?? selectedNode);
+
+  $effect(() => {
+    if (!open || activeSection !== "nodes" || !onLoadHarnessLaunchConfig) return;
+    const node = selectedNode;
+    if (!node) return;
+    if (node.state !== "online") {
+      untrack(() => {
+        if (launchConfigNodeId !== node.nodeId) {
+          launchRequestSeq += 1;
+          launchConfigNodeId = node.nodeId;
+          launchEntries = [];
+          launchDrafts = {};
+          launchLoading = false;
+          launchLoaded = false;
+          launchLoadError = null;
+          launchSaveError = null;
+        } else if (launchLoading) {
+          launchRequestSeq += 1;
+          launchLoading = false;
+        }
+      });
+      return;
+    }
+    untrack(() => {
+      if (
+        launchConfigNodeId === node.nodeId &&
+        (launchLoading || launchLoaded || launchLoadError !== null)
+      ) {
+        return;
+      }
+      void loadHarnessLaunchConfig(node.nodeId);
+    });
+  });
+
+  const launchParsedByHarness = $derived.by(() => {
+    const byHarness: Record<
+      string,
+      {
+        command: string[];
+        env: Record<string, string>;
+        commandError: string | null;
+        envError: string | null;
+        dirty: boolean;
+        hasSavedCustom: boolean;
+      }
+    > = {};
+    for (const entry of launchEntries) {
+      const draft = launchDrafts[entry.harness] ?? {
+        commandText: formatLaunchCommand(entry.command),
+        envText: formatLaunchEnv(entry.env),
+      };
+      const cmd = parseLaunchCommand(draft.commandText);
+      const env = parseLaunchEnv(draft.envText);
+      const dirty =
+        !cmd.ok ||
+        !env.ok ||
+        !stringArraysEqual(cmd.argv, entry.command) ||
+        !stringRecordsEqual(env.env, entry.env);
+      byHarness[entry.harness] = {
+        command: cmd.ok ? cmd.argv : [],
+        env: env.ok ? env.env : {},
+        commandError: cmd.ok ? null : cmd.error,
+        envError: env.ok ? null : env.error,
+        dirty,
+        hasSavedCustom:
+          entry.command.length > 0 || Object.keys(entry.env).length > 0,
+      };
+    }
+    return byHarness;
+  });
+
+  const launchHasErrors = $derived(
+    launchEntries.some((entry) => {
+      const parsed = launchParsedByHarness[entry.harness];
+      return Boolean(parsed && (parsed.commandError || parsed.envError));
+    }),
+  );
+
+  const launchDirty = $derived(
+    launchEntries.some((entry) => Boolean(launchParsedByHarness[entry.harness]?.dirty)),
+  );
+
+  const launchHasSavedConfig = $derived(
+    launchEntries.some((entry) =>
+      Boolean(launchParsedByHarness[entry.harness]?.hasSavedCustom),
+    ),
+  );
+
+  function updateLaunchDraft(
+    harness: string,
+    field: "commandText" | "envText",
+    value: string,
+  ): void {
+    const current = launchDrafts[harness] ?? { commandText: "", envText: "" };
+    launchDrafts = {
+      ...launchDrafts,
+      [harness]: {
+        ...current,
+        [field]: value,
+      },
+    };
+    launchSaveError = null;
+  }
+
+  function handleResetOrClearLaunchDraft(): void {
+    launchSaveError = null;
+    if (launchDirty) {
+      launchDrafts = buildDraftsFromEntries(launchEntries);
+      return;
+    }
+    if (launchHasSavedConfig) {
+      const cleared: Record<string, HarnessLaunchDraft> = {};
+      for (const entry of launchEntries) {
+        cleared[entry.harness] = { commandText: "", envText: "" };
+      }
+      launchDrafts = cleared;
+    }
+  }
+
+  async function saveHarnessLaunchConfig(): Promise<void> {
+    if (
+      !selectedNode ||
+      selectedNode.state !== "online" ||
+      !onSaveHarnessLaunchConfig ||
+      launchSaving ||
+      !launchLoaded ||
+      !launchDirty ||
+      launchHasErrors
+    ) {
+      return;
+    }
+    const nodeId = selectedNode.nodeId;
+    const previous = buildRequestFromEntries(launchEntries);
+    const harnesses: Schemas["UpdateHarnessLaunchConfigRequest"]["harnesses"] = {};
+    for (const entry of launchEntries) {
+      const parsed = launchParsedByHarness[entry.harness];
+      harnesses[entry.harness] = {
+        command: parsed ? [...parsed.command] : [...entry.command],
+        env: parsed ? { ...parsed.env } : { ...entry.env },
+      };
+    }
+    launchSaving = true;
+    launchSaveError = null;
+    try {
+      const updated = await onSaveHarnessLaunchConfig(nodeId, { harnesses });
+      if (open && launchConfigNodeId === nodeId) {
+        const entries = updated.harnesses ?? [];
+        launchEntries = entries;
+        launchDrafts = buildDraftsFromEntries(entries);
+        launchLoaded = true;
+      }
+      try {
+        await onRefreshNodes?.();
+      } catch {
+        // Save succeeded; node catalog will catch up on the next refresh.
+      }
+      if (open) {
+        undoConflictNotice = null;
+        resetUndoTimer.open({
+          kind: "harness_launch_save",
+          nodeId,
+          previous,
+        });
+      }
+    } catch (err) {
+      if (open) {
+        launchSaveError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось сохранить настройки запуска сред.";
+      }
+    } finally {
+      launchSaving = false;
+    }
+  }
+
+  async function revertHarnessLaunchSave(
+    nodeId: string,
+    previous: Schemas["UpdateHarnessLaunchConfigRequest"],
+  ): Promise<void> {
+    if (!onSaveHarnessLaunchConfig) return;
+    launchSaving = true;
+    launchSaveError = null;
+    try {
+      const reverted = await onSaveHarnessLaunchConfig(nodeId, previous);
+      if (open && launchConfigNodeId === nodeId) {
+        const entries = reverted.harnesses ?? [];
+        launchEntries = entries;
+        launchDrafts = buildDraftsFromEntries(entries);
+        launchLoaded = true;
+      }
+      try {
+        await onRefreshNodes?.();
+      } catch {
+        // Revert succeeded; node catalog will catch up on the next refresh.
+      }
+      if (open) {
+        undoConflictNotice = null;
+        resetUndoTimer.open({ kind: "reverted" }, 2500);
+      }
+    } catch (err) {
+      if (open) {
+        launchSaveError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось вернуть прежние настройки запуска сред.";
+      }
+    } finally {
+      launchSaving = false;
+    }
+  }
 
   const railNeedle = $derived(railQuery.trim().toLowerCase());
 
@@ -365,7 +705,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения peers",
+        "узлы узел машины подключения peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi",
       ]
         .join(" ")
         .toLowerCase();
@@ -519,6 +859,12 @@
         undoConflictNotice = null;
         resetUndoTimer.open({ kind: "reverted" }, 2500);
       }
+      return;
+    }
+    if (current.payload.kind === "harness_launch_save") {
+      const { nodeId, previous } = current.payload;
+      resetUndoTimer.dismiss(current.id);
+      void revertHarnessLaunchSave(nodeId, previous);
     }
   }
 
@@ -575,7 +921,7 @@
     if (!open || !dialogEl?.isConnected) return;
     if (highlightedFieldId) {
       const control = dialogEl.querySelector<HTMLElement>(
-        `[data-setting-field="${highlightedFieldId}"] select, [data-setting-field="${highlightedFieldId}"] button`,
+        `[data-setting-field="${highlightedFieldId}"] select:not(:disabled), [data-setting-field="${highlightedFieldId}"] input:not(:disabled), [data-setting-field="${highlightedFieldId}"] button:not(:disabled)`,
       );
       if (control) {
         restoreFocusWithoutTooltip(control);
@@ -1578,6 +1924,216 @@
                         </div>
                       </div>
                     </div>
+
+                    {#if onLoadHarnessLaunchConfig || onSaveHarnessLaunchConfig}
+                      {@const launchHighlighted =
+                        highlightedFieldId === "nodes.harnessLaunch"}
+                      <h3 class="mt-5 mb-2 text-[13px] font-medium text-[#aaa9a2]">
+                        Запуск сред
+                      </h3>
+                      <div
+                        data-setting-field="nodes.harnessLaunch"
+                        data-testid="harness-launch-section"
+                        class="boxM {launchHighlighted ? 'launchHitM' : ''}"
+                      >
+                        <div class="launchIntroM">
+                          <p class="hintM launchSubM">
+                            Необязательная обёртка запуска и переменные окружения на этом узле. Действует для новых сессий и обновления моделей.
+                          </p>
+                        </div>
+
+                        {#if !isSelectedNodeOnline}
+                          <div
+                            data-testid="harness-launch-offline-notice"
+                            class="launchOfflineM"
+                          >
+                            Узел сейчас недоступен. Редактирование настроек запуска станет доступно после восстановления связи.
+                          </div>
+                        {/if}
+
+                        {#if launchLoading}
+                          <div
+                            data-testid="harness-launch-loading"
+                            class="launchStatusM"
+                          >
+                            Загрузка настроек запуска…
+                          </div>
+                        {:else if launchLoadError}
+                          <div
+                            role="alert"
+                            data-testid="harness-launch-load-error"
+                            class="launchErrBarM"
+                          >
+                            <span>{launchLoadError}</span>
+                            {#if isSelectedNodeOnline && onLoadHarnessLaunchConfig}
+                              <button
+                                type="button"
+                                data-testid="harness-launch-retry-btn"
+                                onclick={() =>
+                                  void loadHarnessLaunchConfig(selectedNode.nodeId)}
+                                class="noM"
+                              >
+                                Повторить
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
+
+                        {#if launchEntries.length > 0}
+                          {#each launchEntries as entry (entry.harness)}
+                            {@const draft = launchDrafts[entry.harness] ?? {
+                              commandText: formatLaunchCommand(entry.command),
+                              envText: formatLaunchEnv(entry.env),
+                            }}
+                            {@const parsed = launchParsedByHarness[entry.harness]}
+                            {@const cmdInputId = `${uid}-launch-cmd-${entry.harness}`}
+                            {@const envInputId = `${uid}-launch-env-${entry.harness}`}
+                            <div
+                              data-testid="harness-launch-entry-{entry.harness}"
+                              class="launchEntryM"
+                            >
+                              <div class="launchEntryHeadM">
+                                <div class="launchEntryTitleM">
+                                  <span class="ttlM">
+                                    <ExecutorIcon harness={entry.harness} size={16} />
+                                    <span>{entry.harness}</span>
+                                  </span>
+                                  <span class="launchDefaultBinM">
+                                    по умолчанию:
+                                    <code class="monoM">{entry.defaultBinary}</code>
+                                  </span>
+                                </div>
+                                {#if parsed?.hasSavedCustom}
+                                  <span
+                                    data-testid="harness-launch-configured-badge-{entry.harness}"
+                                    class="launchBadgeM"
+                                  >
+                                    Настроено
+                                  </span>
+                                {/if}
+                              </div>
+
+                              <div class="launchFieldsM">
+                                <div class="launchFieldM">
+                                  <label for={cmdInputId} class="launchLabelM">
+                                    Команда запуска
+                                  </label>
+                                  <input
+                                    id={cmdInputId}
+                                    type="text"
+                                    data-testid="harness-launch-command-{entry.harness}"
+                                    value={draft.commandText}
+                                    disabled={!isSelectedNodeOnline || launchSaving}
+                                    placeholder="proxychains4 -q {entry.defaultBinary}"
+                                    aria-invalid={parsed?.commandError ? "true" : undefined}
+                                    oninput={(e) =>
+                                      updateLaunchDraft(
+                                        entry.harness,
+                                        "commandText",
+                                        e.currentTarget.value,
+                                      )}
+                                    class="inM launchInputM monoM"
+                                  />
+                                  <div class="hintM launchFieldHintM">
+                                    Аргументы протокола добавляются автоматически
+                                  </div>
+                                  {#if parsed?.commandError}
+                                    <div
+                                      role="alert"
+                                      data-testid="harness-launch-command-error-{entry.harness}"
+                                      class="launchFieldErrM"
+                                    >
+                                      {parsed.commandError}
+                                    </div>
+                                  {/if}
+                                </div>
+
+                                <div class="launchFieldM">
+                                  <label for={envInputId} class="launchLabelM">
+                                    Переменные окружения
+                                  </label>
+                                  <textarea
+                                    id={envInputId}
+                                    rows={3}
+                                    data-testid="harness-launch-env-{entry.harness}"
+                                    value={draft.envText}
+                                    disabled={!isSelectedNodeOnline || launchSaving}
+                                    placeholder={LAUNCH_ENV_PLACEHOLDER}
+                                    aria-invalid={parsed?.envError ? "true" : undefined}
+                                    oninput={(e) =>
+                                      updateLaunchDraft(
+                                        entry.harness,
+                                        "envText",
+                                        e.currentTarget.value,
+                                      )}
+                                    class="launchTextareaM monoM"
+                                  ></textarea>
+                                  <div class="hintM launchFieldHintM">
+                                    По одной на строку в формате KEY=VALUE
+                                  </div>
+                                  {#if parsed?.envError}
+                                    <div
+                                      role="alert"
+                                      data-testid="harness-launch-env-error-{entry.harness}"
+                                      class="launchFieldErrM"
+                                    >
+                                      {parsed.envError}
+                                    </div>
+                                  {/if}
+                                </div>
+                              </div>
+                            </div>
+                          {/each}
+                        {:else if isSelectedNodeOnline && launchLoaded && !launchLoading && !launchLoadError}
+                          <div class="launchStatusM">
+                            На этом узле нет сред с настраиваемым запуском.
+                          </div>
+                        {/if}
+
+                        {#if launchSaveError}
+                          <div
+                            role="alert"
+                            data-testid="harness-launch-save-error"
+                            class="launchErrBarM"
+                          >
+                            <span>{launchSaveError}</span>
+                          </div>
+                        {/if}
+
+                        {#if !isSelectedNodeOnline || (launchLoaded && launchEntries.length > 0)}
+                          <div class="launchFooterM">
+                            {#if launchDirty || launchHasSavedConfig}
+                              <button
+                                type="button"
+                                data-testid="harness-launch-reset-draft-btn"
+                                disabled={!isSelectedNodeOnline || launchSaving}
+                                onclick={handleResetOrClearLaunchDraft}
+                                class="noM"
+                              >
+                                {launchDirty ? "Отменить правки" : "Очистить настройки"}
+                              </button>
+                            {/if}
+                            <button
+                              type="button"
+                              data-testid="harness-launch-save-btn"
+                              disabled={!isSelectedNodeOnline ||
+                                launchLoading ||
+                                launchSaving ||
+                                !launchLoaded ||
+                                !launchDirty ||
+                                launchHasErrors ||
+                                !onSaveHarnessLaunchConfig}
+                              onclick={() => void saveHarnessLaunchConfig()}
+                              class="goM"
+                            >
+                              {launchSaving
+                                ? "Сохранение…"
+                                : "Сохранить и обновить модели"}
+                            </button>
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
                   {:else}
                     <div
                       data-setting-field="nodes.connections"
@@ -2270,6 +2826,180 @@
     background: #151515;
   }
 
+  .goM:disabled,
+  .noM:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .goM:disabled:hover {
+    background: #ececec;
+  }
+
+  .noM:disabled:hover {
+    background: none;
+  }
+
+  .launchHitM {
+    box-shadow: inset 2px 0 0 var(--ring);
+  }
+
+  .launchIntroM {
+    padding: 14px 20px;
+    background: var(--well);
+    border-bottom: 1px solid var(--seam2);
+  }
+
+  .launchSubM {
+    margin: 0;
+  }
+
+  .launchOfflineM,
+  .launchStatusM {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--seam2);
+    color: var(--ash);
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+
+  .launchErrBarM {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 20px;
+    border-top: 1px solid var(--seam2);
+    background: rgba(255, 157, 143, 0.06);
+    color: var(--rust);
+    font-size: 13.5px;
+  }
+
+  .launchEntryM {
+    padding: 16px 20px;
+  }
+
+  .launchEntryM + .launchEntryM {
+    border-top: 1px solid var(--seam2);
+  }
+
+  .launchEntryHeadM {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
+  .launchEntryTitleM {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+
+  .launchDefaultBinM {
+    font-size: 12.5px;
+    color: var(--ash);
+    overflow-wrap: anywhere;
+  }
+
+  .launchDefaultBinM code {
+    color: #bdbdbd;
+    font-size: 12px;
+  }
+
+  .launchBadgeM {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(118, 183, 146, 0.35);
+    background: rgba(118, 183, 146, 0.12);
+    color: #9ed4b4;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .launchFieldsM {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .launchFieldM {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .launchLabelM {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #cfcfcf;
+  }
+
+  .launchInputM {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .launchTextareaM {
+    width: 100%;
+    min-height: 76px;
+    padding: 8px 12px;
+    border: 1px solid rgba(240, 236, 224, 0.12);
+    border-radius: 8px;
+    background: #151514;
+    color: var(--chalk);
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  .launchTextareaM:hover {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .launchTextareaM:focus {
+    outline: none;
+    border-color: var(--line-focus, rgba(240, 236, 224, 0.35));
+  }
+
+  .launchInputM:disabled,
+  .launchTextareaM:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .launchFieldHintM {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ash);
+  }
+
+  .launchFieldErrM {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--rust);
+    overflow-wrap: anywhere;
+  }
+
+  .launchFooterM {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--seam2);
+    background: var(--well);
+  }
+
   .exM {
     padding: 14px 20px 16px;
     border-top: 1px solid var(--seam2);
@@ -2658,6 +3388,16 @@
     .rowM {
       padding: 12px 16px;
       min-height: 44px;
+    }
+
+    .launchIntroM,
+    .launchOfflineM,
+    .launchStatusM,
+    .launchErrBarM,
+    .launchEntryM,
+    .launchFooterM {
+      padding-left: 16px;
+      padding-right: 16px;
     }
 
     .ttlM {

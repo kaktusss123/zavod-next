@@ -207,6 +207,35 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     description: "Список известных узлов с ID, возможностями, актуальностью и переходом к подключениям.",
     keywords: ["nodes", "peers", "машины", "узлы", "подключение", "подключения", "capabilities"],
   },
+  {
+    id: "nodes.harnessLaunch",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "terminal",
+    label: "Запуск сред и прокси",
+    description:
+      "Необязательная обёртка запуска и переменные окружения (прокси, путь к бинарю) для сред на узле.",
+    keywords: [
+      "прокси",
+      "proxy",
+      "http_proxy",
+      "https_proxy",
+      "all_proxy",
+      "env",
+      "переменные",
+      "окружения",
+      "лаунчер",
+      "обёртка",
+      "wrapper",
+      "бинарь",
+      "команда",
+      "запуска",
+      "agy",
+      "codex",
+      "pi",
+    ],
+  },
 ]);
 
 export function getSettingsSection(id: string): SettingCatalogSection | undefined {
