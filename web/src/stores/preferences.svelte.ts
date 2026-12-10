@@ -42,6 +42,41 @@ export interface SectionResetUndoResult {
   readonly skippedConcurrent: readonly LocalPreferenceFieldId[];
 }
 
+export type SinglePreferenceUndoSpec =
+  | {
+      readonly field: "busySubmitMode";
+      readonly previousValue: BusySubmitPreference;
+      readonly expectedValue: BusySubmitPreference;
+    }
+  | {
+      readonly field: "actionGroupDefault";
+      readonly previousValue: ActionGroupDefaultPreference;
+      readonly expectedValue: ActionGroupDefaultPreference;
+    }
+  | {
+      readonly field: "readingFont";
+      readonly previousValue: ReadingFontPreference;
+      readonly expectedValue: ReadingFontPreference;
+    }
+  | {
+      readonly field: "harnessDefaultMode";
+      readonly harness: string;
+      readonly previousValue: string;
+      readonly expectedValue: string;
+    }
+  | {
+      readonly field: "nodeAlias";
+      readonly nodeId: string;
+      readonly defaultName: string;
+      readonly previousValue: string;
+      readonly expectedValue: string;
+    };
+
+export interface SingleFieldUndoResult {
+  readonly restored: boolean;
+  readonly conflict: boolean;
+}
+
 function getDefaultStorage(): PreferencesStorage | null {
   try {
     if (typeof window !== "undefined" && window.localStorage) {
@@ -328,52 +363,62 @@ export class PreferencesStore {
 
   getModifiedFieldsForSection(
     sectionId: ResettableSettingsSectionId,
+    fields?: readonly LocalPreferenceFieldId[],
   ): readonly LocalFieldChange[] {
+    let changes: LocalFieldChange[];
     if (sectionId === "delivery") {
-      if (this.busySubmitMode === DEFAULT_BUSY_SUBMIT_PREFERENCE) return [];
-      return [
-        {
-          field: "busySubmitMode",
-          label: "Отправка во время работы",
-          previousValue: this.busySubmitMode,
-          nextValue: DEFAULT_BUSY_SUBMIT_PREFERENCE,
-        },
-      ];
-    }
-    if (sectionId === "session") {
+      changes =
+        this.busySubmitMode === DEFAULT_BUSY_SUBMIT_PREFERENCE
+          ? []
+          : [
+              {
+                field: "busySubmitMode",
+                label: "Отправка во время работы",
+                previousValue: this.busySubmitMode,
+                nextValue: DEFAULT_BUSY_SUBMIT_PREFERENCE,
+              },
+            ];
+    } else if (sectionId === "session") {
       const currentSerialized = serializeStringRecord(this.harnessDefaultModes);
-      if (currentSerialized === "{}") return [];
-      return [
-        {
-          field: "harnessDefaultModes",
-          label: "Режимы доступа для новых сессий",
-          previousValue: currentSerialized,
-          nextValue: "{}",
-        },
-      ];
+      changes =
+        currentSerialized === "{}"
+          ? []
+          : [
+              {
+                field: "harnessDefaultModes",
+                label: "Режимы доступа для новых сессий",
+                previousValue: currentSerialized,
+                nextValue: "{}",
+              },
+            ];
+    } else {
+      changes = [];
+      if (this.readingFont !== DEFAULT_READING_FONT_PREFERENCE) {
+        changes.push({
+          field: "readingFont",
+          label: "Шрифт ответов",
+          previousValue: this.readingFont,
+          nextValue: DEFAULT_READING_FONT_PREFERENCE,
+        });
+      }
+      if (this.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE) {
+        changes.push({
+          field: "actionGroupDefault",
+          label: "Раскрытие групп действий по умолчанию",
+          previousValue: this.actionGroupDefault,
+          nextValue: DEFAULT_ACTION_GROUP_PREFERENCE,
+        });
+      }
     }
-    const changes: LocalFieldChange[] = [];
-    if (this.readingFont !== DEFAULT_READING_FONT_PREFERENCE) {
-      changes.push({
-        field: "readingFont",
-        label: "Шрифт ответов",
-        previousValue: this.readingFont,
-        nextValue: DEFAULT_READING_FONT_PREFERENCE,
-      });
-    }
-    if (this.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE) {
-      changes.push({
-        field: "actionGroupDefault",
-        label: "Раскрытие групп действий по умолчанию",
-        previousValue: this.actionGroupDefault,
-        nextValue: DEFAULT_ACTION_GROUP_PREFERENCE,
-      });
-    }
-    return changes;
+    if (!fields) return changes;
+    return changes.filter((change) => fields.includes(change.field));
   }
 
-  resetSection(sectionId: ResettableSettingsSectionId): SectionResetBatch | null {
-    const changes = this.getModifiedFieldsForSection(sectionId);
+  resetSection(
+    sectionId: ResettableSettingsSectionId,
+    fields?: readonly LocalPreferenceFieldId[],
+  ): SectionResetBatch | null {
+    const changes = this.getModifiedFieldsForSection(sectionId, fields);
     if (changes.length === 0) return null;
     for (const change of changes) {
       if (change.field === "busySubmitMode") {
@@ -390,6 +435,91 @@ export class PreferencesStore {
   }
 
   /**
+   * Reverts a single local preference save only when live memory AND
+   * localStorage (when readable) still match the value written by that save.
+   * Map-backed preferences (`harnessDefaultMode`, `nodeAlias`) check and revert
+   * only their single key while preserving concurrent edits to other keys.
+   */
+  undoFieldChange(spec: SinglePreferenceUndoSpec): SingleFieldUndoResult {
+    if (spec.field === "busySubmitMode") {
+      const ok = this.tryRestoreBusySubmitMode(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "actionGroupDefault") {
+      const ok = this.tryRestoreActionGroupDefault(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "readingFont") {
+      const ok = this.tryRestoreReadingFont(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "harnessDefaultMode") {
+      const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
+      const livePersisted = persisted.ok
+        ? parseStringRecord(persisted.raw)
+        : this.harnessDefaultModes;
+      const liveMemoryVal = this.harnessDefaultModes[spec.harness] ?? "";
+      const livePersistedVal = livePersisted[spec.harness] ?? "";
+      const expected = spec.expectedValue.trim();
+      if (liveMemoryVal !== expected || livePersistedVal !== expected) {
+        if (
+          persisted.ok &&
+          serializeStringRecord(livePersisted) !==
+            serializeStringRecord(this.harnessDefaultModes)
+        ) {
+          this.harnessDefaultModes = livePersisted;
+        }
+        return { restored: false, conflict: true };
+      }
+      const next = { ...livePersisted };
+      const prevTrimmed = spec.previousValue.trim();
+      if (prevTrimmed) {
+        next[spec.harness] = prevTrimmed;
+      } else {
+        delete next[spec.harness];
+      }
+      this.setHarnessDefaultModes(next);
+      return { restored: true, conflict: false };
+    }
+    const persisted = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseStringRecord(persisted.raw)
+      : this.nodeAliases;
+    const liveMemoryVal = this.nodeAliases[spec.nodeId] ?? "";
+    const livePersistedVal = livePersisted[spec.nodeId] ?? "";
+    const expected = spec.expectedValue.trim();
+    if (liveMemoryVal !== expected || livePersistedVal !== expected) {
+      if (
+        persisted.ok &&
+        serializeStringRecord(livePersisted) !==
+          serializeStringRecord(this.nodeAliases)
+      ) {
+        this.nodeAliases = livePersisted;
+      }
+      return { restored: false, conflict: true };
+    }
+    const next = { ...livePersisted };
+    const prevTrimmed = spec.previousValue.trim();
+    if (prevTrimmed && prevTrimmed !== spec.defaultName) {
+      next[spec.nodeId] = prevTrimmed;
+    } else {
+      delete next[spec.nodeId];
+    }
+    this.nodeAliases = next;
+    this.persistValue(NODE_ALIASES_STORAGE_KEY, JSON.stringify(next));
+    return { restored: true, conflict: false };
+  }
+
+  /**
    * Reverts a section reset only for fields whose live value (in both memory
    * and localStorage, when readable) still equals the reset default. Concurrent
    * edits in this tab or another tab are preserved and reported explicitly.
@@ -400,57 +530,38 @@ export class PreferencesStore {
 
     for (const change of batch.changes) {
       if (change.field === "busySubmitMode") {
-        const persisted = safeReadKey(this.storage, BUSY_SUBMIT_PREFERENCE_STORAGE_KEY);
-        const livePersisted = persisted.ok
-          ? parseBusySubmitPreference(persisted.raw)
-          : this.busySubmitMode;
         if (
-          this.busySubmitMode !== change.nextValue ||
-          livePersisted !== change.nextValue
+          this.tryRestoreBusySubmitMode(
+            parseBusySubmitPreference(change.nextValue),
+            parseBusySubmitPreference(change.previousValue),
+          )
         ) {
-          if (persisted.ok && livePersisted !== this.busySubmitMode) {
-            this.busySubmitMode = livePersisted;
-          }
+          restored.push(change.field);
+        } else {
           skippedConcurrent.push(change.field);
-          continue;
         }
-        this.setBusySubmitMode(parseBusySubmitPreference(change.previousValue));
-        restored.push(change.field);
       } else if (change.field === "actionGroupDefault") {
-        const persisted = safeReadKey(this.storage, ACTION_GROUP_DEFAULT_STORAGE_KEY);
-        const livePersisted = persisted.ok
-          ? parseActionGroupDefault(persisted.raw)
-          : this.actionGroupDefault;
         if (
-          this.actionGroupDefault !== change.nextValue ||
-          livePersisted !== change.nextValue
+          this.tryRestoreActionGroupDefault(
+            parseActionGroupDefault(change.nextValue),
+            parseActionGroupDefault(change.previousValue),
+          )
         ) {
-          if (persisted.ok && livePersisted !== this.actionGroupDefault) {
-            this.actionGroupDefault = livePersisted;
-          }
+          restored.push(change.field);
+        } else {
           skippedConcurrent.push(change.field);
-          continue;
         }
-        this.setActionGroupDefault(parseActionGroupDefault(change.previousValue));
-        restored.push(change.field);
       } else if (change.field === "readingFont") {
-        const persisted = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
-        const livePersisted = persisted.ok
-          ? parseReadingFont(persisted.raw)
-          : this.readingFont;
         if (
-          this.readingFont !== change.nextValue ||
-          livePersisted !== change.nextValue
+          this.tryRestoreReadingFont(
+            parseReadingFont(change.nextValue),
+            parseReadingFont(change.previousValue),
+          )
         ) {
-          if (persisted.ok && livePersisted !== this.readingFont) {
-            this.readingFont = livePersisted;
-            applyReadingFontToDocument(livePersisted);
-          }
+          restored.push(change.field);
+        } else {
           skippedConcurrent.push(change.field);
-          continue;
         }
-        this.setReadingFont(parseReadingFont(change.previousValue));
-        restored.push(change.field);
       } else if (change.field === "harnessDefaultModes") {
         const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
         const livePersisted = persisted.ok
@@ -477,6 +588,64 @@ export class PreferencesStore {
     }
 
     return { restored, skippedConcurrent };
+  }
+
+  private tryRestoreBusySubmitMode(
+    expectedValue: BusySubmitPreference,
+    previousValue: BusySubmitPreference,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, BUSY_SUBMIT_PREFERENCE_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseBusySubmitPreference(persisted.raw)
+      : this.busySubmitMode;
+    if (this.busySubmitMode !== expectedValue || livePersisted !== expectedValue) {
+      if (persisted.ok && livePersisted !== this.busySubmitMode) {
+        this.busySubmitMode = livePersisted;
+      }
+      return false;
+    }
+    this.setBusySubmitMode(previousValue);
+    return true;
+  }
+
+  private tryRestoreActionGroupDefault(
+    expectedValue: ActionGroupDefaultPreference,
+    previousValue: ActionGroupDefaultPreference,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, ACTION_GROUP_DEFAULT_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseActionGroupDefault(persisted.raw)
+      : this.actionGroupDefault;
+    if (
+      this.actionGroupDefault !== expectedValue ||
+      livePersisted !== expectedValue
+    ) {
+      if (persisted.ok && livePersisted !== this.actionGroupDefault) {
+        this.actionGroupDefault = livePersisted;
+      }
+      return false;
+    }
+    this.setActionGroupDefault(previousValue);
+    return true;
+  }
+
+  private tryRestoreReadingFont(
+    expectedValue: ReadingFontPreference,
+    previousValue: ReadingFontPreference,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseReadingFont(persisted.raw)
+      : this.readingFont;
+    if (this.readingFont !== expectedValue || livePersisted !== expectedValue) {
+      if (persisted.ok && livePersisted !== this.readingFont) {
+        this.readingFont = livePersisted;
+        applyReadingFontToDocument(livePersisted);
+      }
+      return false;
+    }
+    this.setReadingFont(previousValue);
+    return true;
   }
 
   destroy(): void {

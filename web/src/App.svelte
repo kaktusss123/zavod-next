@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import type { AttachmentRef } from "./gen/client.js";
+  import type { AttachmentRef, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
@@ -209,6 +209,20 @@
 
   $effect.pre(() => {
     shellFocus.syncArchiveConfirmOpen();
+  });
+
+  // Automatically wake snoozed (non-archived) sessions transitioning into waiting_input or error
+  // even while the sidebar is collapsed or unmounted.
+  $effect(() => {
+    const allSessions: SessionSummary[] = [];
+    for (const list of Object.values(app.shell.sessionsByNode)) {
+      for (const item of list) {
+        allSessions.push(item);
+      }
+    }
+    untrack(() => {
+      app.snooze.syncAutoWake(allSessions);
+    });
   });
 
   function openPeersModal(

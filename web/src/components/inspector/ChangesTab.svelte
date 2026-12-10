@@ -438,27 +438,66 @@
     return () => ro.disconnect();
   });
 
+  const EXTERNAL_MODAL_SELECTOR =
+    '[role="dialog"], [role="alertdialog"], dialog[open], [data-testid="command-palette"]';
+
+  function hasHigherExternalModal(
+    root: HTMLElement | null,
+    target: EventTarget | null,
+  ): boolean {
+    const targetEl = target instanceof Element ? target : document.activeElement;
+    if (targetEl && (!root || !root.contains(targetEl))) {
+      const targetDialog = targetEl.closest(EXTERNAL_MODAL_SELECTOR);
+      if (targetDialog && (!root || !targetDialog.contains(root))) {
+        return true;
+      }
+    }
+    const openDialogs = document.querySelectorAll(EXTERNAL_MODAL_SELECTOR);
+    for (const dialog of openDialogs) {
+      if (root && (dialog.contains(root) || root.contains(dialog))) {
+        continue;
+      }
+      if (
+        dialog instanceof HTMLElement &&
+        (dialog.hidden || dialog.getAttribute("aria-hidden") === "true")
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   $effect(() => {
-    if (!isNarrow) {
+    if (!isNarrow || files.length === 0) {
       narrowTreeOpen = false;
     }
   });
 
-  // Intercept Escape in capture phase while narrow overlay tree is open so only the tree closes.
+  // Intercept Escape in capture phase while narrow overlay tree is visible so only the tree closes,
+  // while never hijacking Escape from higher modals/dialogs outside this panel.
   $effect(() => {
-    if (!isNarrow || !narrowTreeOpen || typeof window === "undefined") return;
-    const el = rootEl;
+    if (
+      !active ||
+      !isNarrow ||
+      !narrowTreeOpen ||
+      !treeVisible ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
     const onEscape = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
+      if (!active || !isNarrow || !narrowTreeOpen || files.length === 0) return;
+      if (hasHigherExternalModal(rootEl, event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       closeNarrowTree(true);
     };
     window.addEventListener("keydown", onEscape, true);
-    el?.addEventListener("keydown", onEscape);
     return () => {
       window.removeEventListener("keydown", onEscape, true);
-      el?.removeEventListener("keydown", onEscape);
     };
   });
 

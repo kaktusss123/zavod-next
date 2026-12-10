@@ -23,8 +23,8 @@
     type LocalFieldChange,
     type PreferencesStore,
     type ReadingFontPreference,
-    type ResettableSettingsSectionId,
     type SectionResetBatch,
+    type SinglePreferenceUndoSpec,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -72,6 +72,8 @@
   const railSearchInputId = `${uid}-rail-search`;
   const undoPauseOwner = Symbol("settings-reset-undo");
 
+  type SettingsResetTarget = "delivery" | "feed" | "readingFont" | "session";
+
   type SettingsToastPayload =
     | {
         readonly kind: "section_reset";
@@ -79,7 +81,7 @@
       }
     | {
         readonly kind: "single_change";
-        readonly revert: () => void;
+        readonly spec: SinglePreferenceUndoSpec;
       }
     | {
         readonly kind: "reverted";
@@ -88,12 +90,13 @@
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
   let railSearchEl = $state<HTMLInputElement | null>(null);
+  let undoToastEl = $state<HTMLDivElement | null>(null);
   let activeSection = $state<SettingsSectionId>("delivery");
   let selectedNodeId = $state<string | null>(null);
   let railQuery = $state("");
   let mobileShowingNav = $state(false);
   let highlightedFieldId = $state<string | null>(null);
-  let confirmingResetSection = $state<ResettableSettingsSectionId | null>(null);
+  let confirmingResetSection = $state<SettingsResetTarget | null>(null);
   let pendingLeaveAction = $state<(() => void) | null>(null);
   let undoConflictNotice = $state<string | null>(null);
 
@@ -105,6 +108,16 @@
   });
 
   $effect(() => {
+    if (!undoToastEl) return;
+    return () => {
+      untrack(() => {
+        resetUndoTimer.setHover(false, undoPauseOwner);
+        resetUndoTimer.setFocus(false, undoPauseOwner);
+      });
+    };
+  });
+
+  $effect(() => {
     if (!open) {
       wasOpen = false;
       confirmingResetSection = null;
@@ -112,6 +125,12 @@
       highlightedFieldId = null;
       railQuery = "";
       mobileShowingNav = false;
+      undoConflictNotice = null;
+      untrack(() => {
+        resetUndoTimer.setHover(false, undoPauseOwner);
+        resetUndoTimer.setFocus(false, undoPauseOwner);
+        resetUndoTimer.dismiss();
+      });
       return;
     }
     if (wasOpen) return;
@@ -162,9 +181,9 @@
     nodeNameDrafts = { ...nodeNameDrafts, [nodeId]: value };
   }
 
-  function openSingleUndoToast(revert: () => void): void {
+  function openSingleUndoToast(spec: SinglePreferenceUndoSpec): void {
     undoConflictNotice = null;
-    resetUndoTimer.open({ kind: "single_change", revert });
+    resetUndoTimer.open({ kind: "single_change", spec });
   }
 
   function saveNodeName(node: NodeInfo): void {
@@ -176,8 +195,12 @@
     delete nextDrafts[node.nodeId];
     nodeNameDrafts = nextDrafts;
     if (nextAlias !== prevAlias) {
-      openSingleUndoToast(() => {
-        preferences.setNodeAlias(node.nodeId, prevAlias, node.name);
+      openSingleUndoToast({
+        field: "nodeAlias",
+        nodeId: node.nodeId,
+        defaultName: node.name,
+        previousValue: prevAlias,
+        expectedValue: nextAlias,
       });
     }
   }
@@ -188,21 +211,25 @@
     preferences.setReadingFont(validated);
     confirmingResetSection = null;
     if (validated !== prev) {
-      openSingleUndoToast(() => {
-        preferences.setReadingFont(prev);
+      openSingleUndoToast({
+        field: "readingFont",
+        previousValue: prev,
+        expectedValue: validated,
       });
     }
   }
 
   function setHarnessDefaultMode(harness: string, mode: string): void {
-    const prevModes = { ...preferences.harnessDefaultModes };
-    const prevValue = prevModes[harness] ?? "";
+    const prevValue = preferences.harnessDefaultModes[harness] ?? "";
     preferences.setHarnessDefaultMode(harness, mode);
     confirmingResetSection = null;
     const nextValue = preferences.harnessDefaultModes[harness] ?? "";
     if (nextValue !== prevValue) {
-      openSingleUndoToast(() => {
-        preferences.setHarnessDefaultModes(prevModes);
+      openSingleUndoToast({
+        field: "harnessDefaultMode",
+        harness,
+        previousValue: prevValue,
+        expectedValue: nextValue,
       });
     }
   }
@@ -271,8 +298,11 @@
   const deliveryModifiedFields = $derived(
     preferences.getModifiedFieldsForSection("delivery"),
   );
-  const displayModifiedFields = $derived(
-    preferences.getModifiedFieldsForSection("display"),
+  const feedModifiedFields = $derived(
+    preferences.getModifiedFieldsForSection("display", ["actionGroupDefault"]),
+  );
+  const readingFontModifiedFields = $derived(
+    preferences.getModifiedFieldsForSection("display", ["readingFont"]),
   );
   const sessionModifiedFields = $derived(
     preferences.getModifiedFieldsForSection("session"),
@@ -383,8 +413,10 @@
     preferences.setBusySubmitMode(next);
     confirmingResetSection = null;
     if (next !== prev) {
-      openSingleUndoToast(() => {
-        preferences.setBusySubmitMode(prev);
+      openSingleUndoToast({
+        field: "busySubmitMode",
+        previousValue: prev,
+        expectedValue: next,
       });
     }
   }
@@ -396,8 +428,10 @@
     preferences.setActionGroupDefault(next);
     confirmingResetSection = null;
     if (next !== prev) {
-      openSingleUndoToast(() => {
-        preferences.setActionGroupDefault(prev);
+      openSingleUndoToast({
+        field: "actionGroupDefault",
+        previousValue: prev,
+        expectedValue: next,
       });
     }
   }
@@ -431,13 +465,15 @@
     });
   }
 
-  function startResetPreview(targetSection: ResettableSettingsSectionId): void {
+  function startResetPreview(targetSection: SettingsResetTarget): void {
     const modified =
       targetSection === "delivery"
         ? deliveryModifiedFields
         : targetSection === "session"
           ? sessionModifiedFields
-          : displayModifiedFields;
+          : targetSection === "feed"
+            ? feedModifiedFields
+            : readingFontModifiedFields;
     if (modified.length === 0) return;
     undoConflictNotice = null;
     confirmingResetSection = targetSection;
@@ -445,7 +481,12 @@
 
   function confirmSectionReset(): void {
     if (!confirmingResetSection) return;
-    const batch = preferences.resetSection(confirmingResetSection);
+    const batch =
+      confirmingResetSection === "feed"
+        ? preferences.resetSection("display", ["actionGroupDefault"])
+        : confirmingResetSection === "readingFont"
+          ? preferences.resetSection("display", ["readingFont"])
+          : preferences.resetSection(confirmingResetSection);
     confirmingResetSection = null;
     pendingLeaveAction = null;
     if (batch) {
@@ -469,9 +510,15 @@
       return;
     }
     if (current.payload.kind === "single_change") {
-      current.payload.revert();
-      undoConflictNotice = null;
-      resetUndoTimer.open({ kind: "reverted" }, 2500);
+      const outcome = preferences.undoFieldChange(current.payload.spec);
+      if (outcome.conflict) {
+        resetUndoTimer.dismiss(current.id);
+        undoConflictNotice =
+          "Параметр был изменён параллельно (в этой или другой вкладке) и не был перезаписан при отмене.";
+      } else {
+        undoConflictNotice = null;
+        resetUndoTimer.open({ kind: "reverted" }, 2500);
+      }
     }
   }
 
@@ -589,12 +636,12 @@
   <section class="secM" aria-labelledby="settings-feed-heading">
     <div class="secHeadM">
       <h3 id="settings-feed-heading">Лента</h3>
-      {#if showResetControls && displayModifiedFields.length > 0 && confirmingResetSection !== "display"}
+      {#if showResetControls && feedModifiedFields.length > 0 && confirmingResetSection !== "feed"}
         <button
           type="button"
           data-testid={resetTestId}
           class="txbM resetM"
-          onclick={() => startResetPreview("display")}
+          onclick={() => startResetPreview("feed")}
         >
           <span>Сбросить раздел</span>
         </button>
@@ -718,8 +765,8 @@
       </div>
     </div>
 
-    {#if showResetControls && confirmingResetSection === "display" && displayModifiedFields.length > 0}
-      {@render resetPreviewBox("Лента", displayModifiedFields)}
+    {#if showResetControls && confirmingResetSection === "feed" && feedModifiedFields.length > 0}
+      {@render resetPreviewBox("Лента", feedModifiedFields)}
     {/if}
   </section>
 {/snippet}
@@ -1067,12 +1114,12 @@
                 >
                   <div class="secHeadM">
                     <h3 id="settings-appearance-heading">Ответы</h3>
-                    {#if displayModifiedFields.length > 0 && confirmingResetSection !== "display"}
+                    {#if readingFontModifiedFields.length > 0 && confirmingResetSection !== "readingFont"}
                       <button
                         type="button"
                         data-testid="settings-reset-section-btn"
                         class="txbM resetM"
-                        onclick={() => startResetPreview("display")}
+                        onclick={() => startResetPreview("readingFont")}
                       >
                         <span>Сбросить раздел</span>
                       </button>
@@ -1129,12 +1176,12 @@
                     </div>
                   </div>
 
-                  {#if confirmingResetSection === "display" && displayModifiedFields.length > 0}
-                    {@render resetPreviewBox("Оформление", displayModifiedFields)}
+                  {#if confirmingResetSection === "readingFont" && readingFontModifiedFields.length > 0}
+                    {@render resetPreviewBox("Ответы", readingFontModifiedFields)}
                   {/if}
                 </section>
 
-                {@render feedActionsCard("settings-reset-section-btn", false)}
+                {@render feedActionsCard("settings-reset-display-btn")}
 
                 {#if session}
                   <section
@@ -1549,6 +1596,7 @@
             {@const isSectionReset = undoEntry.payload.kind === "section_reset"}
             {@const isReverted = undoEntry.payload.kind === "reverted"}
             <div
+              bind:this={undoToastEl}
               role="status"
               aria-live="polite"
               data-testid={isSectionReset

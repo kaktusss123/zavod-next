@@ -12,14 +12,12 @@
   import { onDestroy, tick, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
   import {
-    ACTIVE_SERIES_HOLD_MS,
-    ActiveSeriesLabelTracker,
-    type ActiveSeriesToolRef,
+    SubagentSeriesThrottleMap,
+    extractLatestRunningToolRef,
   } from "../../lib/activeToolSeries.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
-    type ChildRunSummary,
   } from "../../lib/childVerdict.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
   import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
@@ -160,122 +158,28 @@
   }
 
   let nowMs = $state(Date.now());
-  const agentActionTrackers: Record<string, ActiveSeriesLabelTracker> =
-    Object.create(null);
-  const agentActionTimers: Record<string, ReturnType<typeof setTimeout>> =
-    Object.create(null);
   let displayedAgentActionLabels = $state<Record<string, string>>({});
-
-  function extractLatestRunningToolRef(
-    run: ChildRunSummary,
-  ): ActiveSeriesToolRef | null {
-    if (!run.isConfirmedActive || !run.activeActionLabel) return null;
-    const lastTurn = run.turns[run.turns.length - 1];
-    if (lastTurn) {
-      for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
-        const act = lastTurn.actions[i]!;
-        if (act.kind === "tool_call" && act.status === "running") {
-          return {
-            id: act.id,
-            label: run.activeActionLabel,
-            ...(act.startedAt ? { startedAt: act.startedAt } : {}),
-          };
-        }
-      }
-    }
-    return { id: run.activeActionLabel, label: run.activeActionLabel };
-  }
-
-  function clearAgentActionTimer(streamId: string): void {
-    const existing = agentActionTimers[streamId];
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      delete agentActionTimers[streamId];
-    }
-  }
-
-  function clearAllAgentActionTrackers(): void {
-    for (const id of Object.keys(agentActionTimers)) {
-      clearTimeout(agentActionTimers[id]);
-      delete agentActionTimers[id];
-    }
-    for (const id of Object.keys(agentActionTrackers)) {
-      agentActionTrackers[id]?.reset();
-      delete agentActionTrackers[id];
-    }
-  }
+  const agentActionThrottle = new SubagentSeriesThrottleMap({
+    onChange: (labels) => {
+      displayedAgentActionLabels = labels;
+    },
+  });
 
   onDestroy(() => {
-    clearAllAgentActionTrackers();
+    agentActionThrottle.destroy();
   });
 
   // Throttle running subagent active action captions to swap at most once every 5s.
   $effect(() => {
-    const runs = runningAgentSummaries;
-    const stale = isStale;
-    if (stale || runs.length === 0) {
-      untrack(() => {
-        clearAllAgentActionTrackers();
-        displayedAgentActionLabels = {};
-      });
-      return;
-    }
-
+    const enabled = active && !isStale;
+    const items = enabled
+      ? runningAgentSummaries.map((run) => ({
+          id: run.stream.id,
+          tool: extractLatestRunningToolRef(run),
+        }))
+      : [];
     untrack(() => {
-      const now = Date.now();
-      const activeIds: Record<string, true> = Object.create(null);
-      const nextLabels: Record<string, string> = {};
-
-      for (const run of runs) {
-        const id = run.stream.id;
-        activeIds[id] = true;
-        const latest = extractLatestRunningToolRef(run);
-        if (!latest) {
-          clearAgentActionTimer(id);
-          agentActionTrackers[id]?.reset();
-          delete agentActionTrackers[id];
-          continue;
-        }
-        let tracker = agentActionTrackers[id];
-        if (!tracker) {
-          tracker = new ActiveSeriesLabelTracker(ACTIVE_SERIES_HOLD_MS);
-          agentActionTrackers[id] = tracker;
-        }
-        const res = tracker.sync(latest, now);
-        if (res.tool) {
-          nextLabels[id] = res.tool.label;
-        }
-        clearAgentActionTimer(id);
-        if (res.pendingNext && res.nextSwitchAtMs !== null) {
-          const delay = Math.max(0, res.nextSwitchAtMs - now);
-          agentActionTimers[id] = setTimeout(() => {
-            delete agentActionTimers[id];
-            if (isStale) return;
-            const currentRun = runningAgentSummaries.find((r) => r.stream.id === id);
-            const currentTracker = agentActionTrackers[id];
-            if (!currentRun || !currentTracker) return;
-            const currentRef = extractLatestRunningToolRef(currentRun);
-            const switched = currentTracker.sync(currentRef, Date.now());
-            const updated = { ...displayedAgentActionLabels };
-            if (switched.tool) {
-              updated[id] = switched.tool.label;
-            } else {
-              delete updated[id];
-            }
-            displayedAgentActionLabels = updated;
-          }, delay);
-        }
-      }
-
-      for (const existingId of Object.keys(agentActionTrackers)) {
-        if (!activeIds[existingId]) {
-          clearAgentActionTimer(existingId);
-          agentActionTrackers[existingId]?.reset();
-          delete agentActionTrackers[existingId];
-        }
-      }
-
-      displayedAgentActionLabels = nextLabels;
+      agentActionThrottle.sync(items, enabled);
     });
   });
 

@@ -118,7 +118,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     icon: "type",
     label: "Шрифт ответов",
     description:
-      "Гарнитура текста сообщений и ответов агента в ленте: Системный или Avenir Next.",
+      "Гарнитура текста сообщений и ответов агента в ленте: Системный, Avenir Next или Моноширинный.",
     keywords: [
       "текст",
       "оформление",
@@ -126,6 +126,10 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "чтение",
       "avenir",
       "avenir next",
+      "mono",
+      "monospace",
+      "моно",
+      "моноширинный",
       "шрифт",
       "шрифта",
       "системный",

@@ -201,4 +201,83 @@ describe("PreferencesStore browser preferences, section reset, and concurrent un
     });
     expect(prefs.harnessDefaultModes).toEqual({ agy: "auto" });
   });
+
+  it("supports field-scoped section resets and concurrent-safe single-field undo preserving unrelated map keys", () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    prefs.setReadingFont("mono");
+    prefs.setActionGroupDefault("expanded");
+
+    // Field-scoped reset of actionGroupDefault leaves readingFont untouched.
+    expect(
+      prefs.getModifiedFieldsForSection("display", ["actionGroupDefault"]).map((f) => f.field),
+    ).toEqual(["actionGroupDefault"]);
+    const feedBatch = prefs.resetSection("display", ["actionGroupDefault"])!;
+    expect(feedBatch.changes.map((c) => c.field)).toEqual(["actionGroupDefault"]);
+    expect(prefs.actionGroupDefault).toBe("collapsed");
+    expect(prefs.readingFont).toBe("mono");
+
+    // Single-harness undo preserves concurrent edits to a different harness in localStorage.
+    prefs.setHarnessDefaultModes({ codex: "default", claude: "plan" });
+    prefs.setHarnessDefaultMode("codex", "full-auto");
+    storage.setItem(
+      DEFAULT_ACCESS_MODES_STORAGE_KEY,
+      JSON.stringify({ codex: "full-auto", claude: "auto" }),
+    );
+    expect(
+      prefs.undoFieldChange({
+        field: "harnessDefaultMode",
+        harness: "codex",
+        previousValue: "default",
+        expectedValue: "full-auto",
+      }),
+    ).toEqual({ restored: true, conflict: false });
+    expect(prefs.harnessDefaultModes).toEqual({ codex: "default", claude: "auto" });
+
+    // Concurrent edit to the SAME harness refuses to overwrite and syncs external value.
+    prefs.setHarnessDefaultMode("codex", "full-auto");
+    storage.setItem(
+      DEFAULT_ACCESS_MODES_STORAGE_KEY,
+      JSON.stringify({ codex: "on-request", claude: "auto" }),
+    );
+    expect(
+      prefs.undoFieldChange({
+        field: "harnessDefaultMode",
+        harness: "codex",
+        previousValue: "default",
+        expectedValue: "full-auto",
+      }),
+    ).toEqual({ restored: false, conflict: true });
+    expect(prefs.harnessDefaultModes).toEqual({ codex: "on-request", claude: "auto" });
+
+    // Single-field scalar undo detects external concurrent edit in localStorage.
+    prefs.setReadingFont("sans");
+    storage.setItem(READING_FONT_STORAGE_KEY, "mono");
+    expect(
+      prefs.undoFieldChange({
+        field: "readingFont",
+        previousValue: "mono",
+        expectedValue: "sans",
+      }),
+    ).toEqual({ restored: false, conflict: true });
+    expect(prefs.readingFont).toBe("mono");
+
+    // Node alias single-key undo preserves concurrent alias edits for other nodes.
+    prefs.setNodeAlias("n1", "Studio", "local");
+    storage.setItem(
+      NODE_ALIASES_STORAGE_KEY,
+      JSON.stringify({ n1: "Studio", n2: "Cloud VM" }),
+    );
+    expect(
+      prefs.undoFieldChange({
+        field: "nodeAlias",
+        nodeId: "n1",
+        defaultName: "local",
+        previousValue: "",
+        expectedValue: "Studio",
+      }),
+    ).toEqual({ restored: true, conflict: false });
+    expect(prefs.nodeAliases).toEqual({ n2: "Cloud VM" });
+  });
 });

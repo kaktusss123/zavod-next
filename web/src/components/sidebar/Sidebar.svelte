@@ -323,7 +323,8 @@
     wasGlobalFiltering = filtering;
   });
 
-  // Automatically wake snoozed (non-archived) sessions transitioning into waiting_input or error.
+  // Idempotent sync for standalone Sidebar mounts; App.svelte also runs this
+  // globally so auto-wake works when the sidebar is collapsed.
   $effect(() => {
     if (!snooze) return;
     const allSessions: SessionSummary[] = [];
@@ -460,8 +461,13 @@
   function trackSidebarFocusDeps(): void {
     void activeSessions;
     void archivedSessions;
+    void visibleActiveSessions;
     void filteredActiveSessions;
+    void filteredVisibleActiveSessions;
     void filteredArchivedSessions;
+    void snoozedTimedSessions;
+    void snoozedForeverSessions;
+    void snooze?.entries;
     void isGlobalFiltering;
     void isArchiveFullscreen;
     void archive.archiveOpen;
