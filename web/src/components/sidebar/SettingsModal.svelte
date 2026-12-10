@@ -205,6 +205,7 @@
   let launchSaving = $state(false);
   let launchSaveError = $state<string | null>(null);
   let launchRequestSeq = 0;
+  let launchSaveSeq = 0;
 
   function resetLaunchConfigState(): void {
     launchRequestSeq += 1;
@@ -598,6 +599,7 @@
         env: parsed ? { ...parsed.env } : { ...entry.env },
       };
     }
+    const saveSeq = ++launchSaveSeq;
     launchSaving = true;
     launchSaveError = null;
     try {
@@ -613,7 +615,7 @@
       } catch {
         // Save succeeded; node catalog will catch up on the next refresh.
       }
-      if (open) {
+      if (open && saveSeq === launchSaveSeq) {
         undoConflictNotice = null;
         resetUndoTimer.open({
           kind: "harness_launch_save",
@@ -622,14 +624,16 @@
         });
       }
     } catch (err) {
-      if (open) {
+      if (open && launchConfigNodeId === nodeId && saveSeq === launchSaveSeq) {
         launchSaveError =
           err instanceof Error && err.message
             ? err.message
             : "Не удалось сохранить настройки запуска сред.";
       }
     } finally {
-      launchSaving = false;
+      if (saveSeq === launchSaveSeq) {
+        launchSaving = false;
+      }
     }
   }
 
@@ -637,7 +641,8 @@
     nodeId: string,
     previous: Schemas["UpdateHarnessLaunchConfigRequest"],
   ): Promise<void> {
-    if (!onSaveHarnessLaunchConfig) return;
+    if (!onSaveHarnessLaunchConfig || launchSaving) return;
+    const saveSeq = ++launchSaveSeq;
     launchSaving = true;
     launchSaveError = null;
     try {
@@ -653,19 +658,21 @@
       } catch {
         // Revert succeeded; node catalog will catch up on the next refresh.
       }
-      if (open) {
+      if (open && saveSeq === launchSaveSeq) {
         undoConflictNotice = null;
         resetUndoTimer.open({ kind: "reverted" }, 2500);
       }
     } catch (err) {
-      if (open) {
+      if (open && launchConfigNodeId === nodeId && saveSeq === launchSaveSeq) {
         launchSaveError =
           err instanceof Error && err.message
             ? err.message
             : "Не удалось вернуть прежние настройки запуска сред.";
       }
     } finally {
-      launchSaving = false;
+      if (saveSeq === launchSaveSeq) {
+        launchSaving = false;
+      }
     }
   }
 
@@ -862,6 +869,7 @@
       return;
     }
     if (current.payload.kind === "harness_launch_save") {
+      if (launchSaving) return;
       const { nodeId, previous } = current.payload;
       resetUndoTimer.dismiss(current.id);
       void revertHarnessLaunchSave(nodeId, previous);
@@ -1928,7 +1936,7 @@
                     {#if onLoadHarnessLaunchConfig || onSaveHarnessLaunchConfig}
                       {@const launchHighlighted =
                         highlightedFieldId === "nodes.harnessLaunch"}
-                      <h3 class="mt-5 mb-2 text-[13px] font-medium text-[#aaa9a2]">
+                      <h3 class="launchHeadingM">
                         Запуск сред
                       </h3>
                       <div
@@ -2842,6 +2850,13 @@
 
   .launchHitM {
     box-shadow: inset 2px 0 0 var(--ring);
+  }
+
+  .secM h3.launchHeadingM {
+    margin: 20px 0 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #aaa9a2;
   }
 
   .launchIntroM {

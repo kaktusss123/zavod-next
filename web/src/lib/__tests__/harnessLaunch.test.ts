@@ -87,7 +87,7 @@ describe("parseLaunchCommand and formatLaunchCommand", () => {
       ["/path/with spaces/agy", "--profile=work"],
       ["wrapper", "it's a 'test'", 'quote "here"', 'both \' and " and \\slash'],
       ["C:\\Program Files\\Tool\\run.exe", "plain\\backslash"],
-      ["", "after-empty"],
+      ["wrapper", "", "after-empty"],
       ["env", "MSG=line1\nline2", "TAB=a\tb"],
       ["/путь/с пробелом/среда", "--name=тест"],
     ];
@@ -97,6 +97,11 @@ describe("parseLaunchCommand and formatLaunchCommand", () => {
       const reparsed = parseLaunchCommand(formatted);
       expect(reparsed).toEqual({ ok: true, argv });
     }
+
+    const emptyExec = parseLaunchCommand('"" agy');
+    expect(emptyExec.ok).toBe(false);
+    const wsExec = parseLaunchCommand('"   " agy');
+    expect(wsExec.ok).toBe(false);
   });
 });
 
@@ -157,6 +162,22 @@ describe("parseLaunchEnv and formatLaunchEnv", () => {
       expect(reserved1.error).toContain("Строка 2");
       expect(reserved1.error).toContain("ZAVOD_WATCHDOG_MODE");
     }
+
+    const reservedLower = parseLaunchEnv("zavod_watchdog_mode=1");
+    expect(reservedLower.ok).toBe(false);
+    const reservedMixed = parseLaunchEnv("Zavod_Parent_Watchdog_FD=3");
+    expect(reservedMixed.ok).toBe(false);
+
+    // Values literally wrapped in matching quotes round-trip losslessly.
+    const quotedVals = {
+      DOUBLE_QUOTED: '"hello"',
+      SINGLE_QUOTED: "'world'",
+      BOTH_QUOTES: `'"mixed"'`,
+      PLAIN: "http://127.0.0.1:8080",
+    };
+    const formatted = formatLaunchEnv(quotedVals);
+    expect(formatted).toContain("PLAIN=http://127.0.0.1:8080");
+    expect(parseLaunchEnv(formatted)).toEqual({ ok: true, env: quotedVals });
 
     const reserved2 = parseLaunchEnv("export ZAVOD_PARENT_WATCHDOG_FD=9");
     expect(reserved2.ok).toBe(false);

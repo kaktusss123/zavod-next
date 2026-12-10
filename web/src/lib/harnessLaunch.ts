@@ -102,6 +102,13 @@ export function parseLaunchCommand(raw: string): ParseLaunchCommandResult {
     argv.push(token);
   }
 
+  if (argv.length > 0 && argv[0]!.trim().length === 0) {
+    return {
+      ok: false,
+      error: "Исполняемый файл команды запуска не может быть пустым.",
+    };
+  }
+
   if (argv.length > MAX_LAUNCH_COMMAND_ARGS) {
     return {
       ok: false,
@@ -208,7 +215,7 @@ export function parseLaunchEnv(raw: string): ParseLaunchEnvResult {
       };
     }
 
-    if (RESERVED_LAUNCH_ENV_KEYS.has(key)) {
+    if (RESERVED_LAUNCH_ENV_KEYS.has(key.toUpperCase())) {
       return {
         ok: false,
         error: `Строка ${lineNumber}: переменная ${key} зарезервирована и не может быть переопределена.`,
@@ -237,9 +244,20 @@ export function parseLaunchEnv(raw: string): ParseLaunchEnvResult {
   return { ok: true, env };
 }
 
+function formatLaunchEnvValue(value: string): string {
+  if (unquoteEnvValue(value) === value) {
+    return value;
+  }
+  if (!value.includes("'")) {
+    return `'${value}'`;
+  }
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
 export function formatLaunchEnv(env: Record<string, string>): string {
   return Object.keys(env)
     .sort()
-    .map((key) => `${key}=${env[key]}`)
+    .map((key) => `${key}=${formatLaunchEnvValue(env[key]!)}`)
     .join("\n");
 }

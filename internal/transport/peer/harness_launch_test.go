@@ -25,6 +25,17 @@ type peerConfigurableDriver struct {
 }
 
 func (d *peerConfigurableDriver) DefaultBinary() string { return d.defaultBinary }
+func (d *peerConfigurableDriver) Capabilities(context.Context) (domain.Capabilities, error) {
+	spec, _ := d.latestSpec()
+	models := []domain.ModelInfo{{ID: "default-model", DisplayName: "Default"}}
+	if spec.Env["HTTPS_PROXY"] != "" {
+		models = []domain.ModelInfo{{ID: "proxy-model-v2", DisplayName: "Proxy Model V2"}}
+	}
+	return domain.Capabilities{
+		Harness: d.Name(),
+		Models:  models,
+	}, nil
+}
 func (d *peerConfigurableDriver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.mu.Lock()
 	d.applied = append(d.applied, spec.Clone())
@@ -148,6 +159,27 @@ func TestPeerHarnessLaunchConfig_LiveTunnelRoundtrip(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(remoteDataDir, "harnesses.json"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("remote harnesses.json stat = (%v, %v), want 0600", fi, err)
+	}
+
+	// Verify Hub refreshed remote peer Capabilities via MethodNodeInfo so ListPeerNodes
+	// immediately reflects models discovered through the newly configured proxy.
+	peerNodes, err := hubNode.hub.ListPeerNodes(ctx)
+	if err != nil {
+		t.Fatalf("ListPeerNodes after PUT: %v", err)
+	}
+	var foundProxyModel bool
+	for _, n := range peerNodes {
+		if n.NodeID != "remote-node" {
+			continue
+		}
+		for _, cap := range n.Capabilities {
+			if cap.Harness == "agy" && len(cap.Models) == 1 && cap.Models[0].ID == "proxy-model-v2" {
+				foundProxyModel = true
+			}
+		}
+	}
+	if !foundProxyModel {
+		t.Fatalf("ListPeerNodes did not refresh remote capabilities after SetHarnessLaunchConfig: %+v", peerNodes)
 	}
 
 	// Subsequent GET reflects the persisted remote config.

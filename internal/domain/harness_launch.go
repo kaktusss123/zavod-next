@@ -94,11 +94,16 @@ func ValidateAndNormalizeHarnessLaunchConfig(
 	}
 
 	out := make(map[string]HarnessLaunchSpec, len(cfg.Harnesses))
+	seen := make(map[string]struct{}, len(cfg.Harnesses))
 	for rawName, rawSpec := range cfg.Harnesses {
 		name := strings.TrimSpace(rawName)
 		if name == "" {
 			return NodeHarnessLaunchConfig{}, fmt.Errorf("%w: harness name must not be empty", ErrBadRequest)
 		}
+		if _, dup := seen[name]; dup {
+			return NodeHarnessLaunchConfig{}, fmt.Errorf("%w: duplicate harness %q", ErrBadRequest, name)
+		}
+		seen[name] = struct{}{}
 		if allowedHarnesses != nil {
 			if _, ok := allowedHarnesses[name]; !ok {
 				return NodeHarnessLaunchConfig{}, fmt.Errorf("%w: unknown harness %q", ErrBadRequest, name)
@@ -175,6 +180,14 @@ func validateAndNormalizeHarnessLaunchSpec(harness string, spec HarnessLaunchSpe
 					ErrBadRequest,
 					harness,
 					rawKey,
+				)
+			}
+			if _, dup := env[key]; dup {
+				return HarnessLaunchSpec{}, fmt.Errorf(
+					"%w: harness %q has duplicate env key %q",
+					ErrBadRequest,
+					harness,
+					key,
 				)
 			}
 			if _, reserved := reservedHarnessEnvKeys[strings.ToUpper(key)]; reserved {

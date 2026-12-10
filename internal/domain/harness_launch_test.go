@@ -139,6 +139,23 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "duplicate harness after trim",
+			cfg: NodeHarnessLaunchConfig{
+				Harnesses: map[string]HarnessLaunchSpec{
+					"agy":   {Command: []string{"agy"}},
+					" agy ": {Command: []string{"other"}},
+				},
+			},
+		},
+		{
+			name: "duplicate env key after trim",
+			cfg: NodeHarnessLaunchConfig{
+				Harnesses: map[string]HarnessLaunchSpec{
+					"codex": {Env: map[string]string{"HTTP_PROXY": "a", " HTTP_PROXY ": "b"}},
+				},
+			},
+		},
+		{
 			name: "unknown harness",
 			cfg: NodeHarnessLaunchConfig{
 				Harnesses: map[string]HarnessLaunchSpec{"unknown": {Command: []string{"unknown"}}},

@@ -36,7 +36,27 @@ func (h *Hub) SetHarnessLaunchConfig(
 	if err := h.callStrictRPCOnPeer(ctx, pc, MethodSetHarnessLaunchConfig, cfg, nil, &resp); err != nil {
 		return domain.NodeHarnessLaunchState{}, err
 	}
-	return normalizePeerHarnessLaunchState(resp)
+	state, err := normalizePeerHarnessLaunchState(resp)
+	if err != nil {
+		return domain.NodeHarnessLaunchState{}, err
+	}
+	h.refreshPeerNodeInfoBestEffort(ctx, pc)
+	return state, nil
+}
+
+func (h *Hub) refreshPeerNodeInfoBestEffort(ctx context.Context, pc *peerConn) {
+	if pc == nil || ctx.Err() != nil {
+		return
+	}
+	var fresh domain.NodeInfo
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodNodeInfo, nil, nil, &fresh); err != nil {
+		return
+	}
+	h.mu.Lock()
+	if h.peers[pc.peerID] == pc {
+		h.lastInfo[pc.peerID] = pc.updateNodeInfo(fresh)
+	}
+	h.mu.Unlock()
 }
 
 func normalizePeerHarnessLaunchState(resp domain.NodeHarnessLaunchState) (domain.NodeHarnessLaunchState, error) {
