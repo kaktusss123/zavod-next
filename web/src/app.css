@@ -151,7 +151,5 @@ body { font-size: 14px; }
   }
   .zavod-tick-active {
     animation: none;
-    opacity: 1;
-    background-color: var(--lamp-run);
   }
 }

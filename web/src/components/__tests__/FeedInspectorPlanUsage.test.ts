@@ -223,8 +223,9 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     // Active series caption displays the latest thinking step (redacting secrets) instead of sticking on completed bash.
     const seriesLabel = target.querySelector('[data-testid="active-series-label"]');
     expect(seriesLabel?.textContent).toContain("Думаю");
-    expect(seriesLabel?.textContent).toContain("API_TOKEN=[REDACTED]");
+    expect(seriesLabel?.textContent).toContain("Inspecting API_TOKEN=[REDACTED] layout flow");
     expect(seriesLabel?.textContent).not.toContain("secret999");
+    expect(seriesLabel?.textContent).not.toContain("**");
 
     unmount(activeComp);
 
@@ -247,6 +248,57 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     expect(doneBars.some((el) => el.classList.contains("zavod-tick-active"))).toBe(false);
 
     unmount(doneComp);
+
+    // Thinking-only group with empty text still shows clean "Думаю" caption while active.
+    const thinkOnlyEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "thinking", text: "   ", finished: false }),
+    ];
+    const thinkOnlyTurns = projectStreamTurns(thinkOnlyEvents, "sess-1:root", { sessionId: "sess-1" });
+    const thinkOnlyComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: thinkOnlyTurns[0],
+        streams: [makeStream()],
+        allEvents: thinkOnlyEvents,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="active-series-label"]')?.textContent?.trim()).toBe("Думаю");
+    unmount(thinkOnlyComp);
+
+    // Overflow past 60 ticks caps rendered ticks at 60 and marks +N badge as failed if failure occurred after 60.
+    const manyEvents: StreamEvent[] = [makeEvent(1, { kind: "turn", status: "started" })];
+    for (let i = 0; i < 61; i += 1) {
+      manyEvents.push(
+        makeEvent(i + 2, {
+          kind: "tool_call",
+          toolCallId: `tc-many-${i}`,
+          name: "bash",
+          category: "bash",
+          status: i === 60 ? "failed" : "completed",
+          summary: `cmd ${i}`,
+          ...(i === 60 ? { error: "exit 1" } : {}),
+        }),
+      );
+    }
+    const manyTurns = projectStreamTurns(manyEvents, "sess-1:root", { sessionId: "sess-1" });
+    const manyComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: manyTurns[0],
+        streams: [makeStream()],
+        allEvents: manyEvents,
+        isActiveTurn: false,
+      },
+    });
+    flushSync();
+    expect(target.querySelectorAll("[data-tick-kind]")).toHaveLength(60);
+    const moreBadge = target.querySelector('[data-testid="action-group-error-indicator"]');
+    expect(moreBadge?.textContent?.trim()).toBe("+1");
+    expect(moreBadge?.classList.contains("is-failed")).toBe(true);
+    unmount(manyComp);
   });
 
   it("renders unified plan in StreamFeed strip and RightInspector Work tab, enforces missing-target no-fallback in Agents, and renders Usage tab honestly", () => {

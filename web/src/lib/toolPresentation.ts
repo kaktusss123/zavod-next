@@ -1417,7 +1417,9 @@ export function formatActiveThinkingCaption(thinking: XRayThinking): ActiveActio
     .split(/\r?\n/)
     .map((line) =>
       line
-        .replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+|>\s+)+/, "")
+        .trim()
+        .replace(/^(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+|>\s+)+/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
         .replace(/^\*\*|\*\*$/g, "")
         .trim(),
     )

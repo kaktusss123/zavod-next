@@ -151,18 +151,12 @@
         startedAt: undefined,
       };
     }
-    for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
-      const act = seg.actions[i];
-      if (act.kind === "tool_call") {
-        const cap = formatActiveActionCaption(act);
-        return {
-          id: act.id,
-          label: `${cap.verb}|${cap.detail}`,
-          startedAt: undefined,
-        };
-      }
-    }
-    return null;
+    const cap = formatActiveActionCaption(lastAct);
+    return {
+      id: lastAct.id,
+      label: `${cap.verb}|${cap.detail}`,
+      startedAt: undefined,
+    };
   });
 
   // Track 5s hold window for active series label without clearing between fast calls,
