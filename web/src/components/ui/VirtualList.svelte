@@ -8,6 +8,7 @@
   } from "@tanstack/virtual-core";
   import { ArrowDown } from "lucide-svelte";
   import { untrack, type Snippet } from "svelte";
+  import { computeSmoothScrollDurationMs } from "../../lib/minimap.js";
 
   interface Props {
     items: readonly T[];
@@ -70,7 +71,114 @@
   let lastClientHeight = 0;
   let jumpTimer: ReturnType<typeof setTimeout> | null = null;
   let followRafId: number | null = null;
+  let smoothRafId: number | null = null;
+  let removeSmoothCancelListeners: (() => void) | null = null;
   let lastVisibleKeysSig = "";
+
+  function prefersReducedMotion(): boolean {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function cancelSmoothScroll(): void {
+    if (smoothRafId !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(smoothRafId);
+      }
+      smoothRafId = null;
+    }
+    if (removeSmoothCancelListeners) {
+      removeSmoothCancelListeners();
+      removeSmoothCancelListeners = null;
+    }
+    jumpingToBottom = false;
+  }
+
+  function applyProgrammaticScrollTop(top: number): void {
+    const el = scrollElement;
+    if (!el) return;
+    const clamped = Math.max(0, top);
+    programmaticScroll = true;
+    try {
+      el.scrollTop = clamped;
+      lastClientWidth = el.clientWidth;
+      lastClientHeight = el.clientHeight;
+      lastScrollTop = el.scrollTop;
+      el.dispatchEvent(new Event("scroll"));
+    } finally {
+      programmaticScroll = false;
+    }
+    const inst = virtualizer;
+    if (inst) {
+      inst._willUpdate();
+      syncSnapshot(inst);
+    }
+  }
+
+  function runSmoothScroll(
+    getDestination: () => number,
+    options?: { readonly isJumpToBottom?: boolean; readonly onDone?: () => void },
+  ): void {
+    const el = scrollElement;
+    if (!el) return;
+    cancelSmoothScroll();
+    clearJumpTimer();
+    const start = el.scrollTop;
+    const initialTarget = Math.max(0, getDestination());
+    const distance = Math.abs(initialTarget - start);
+    const duration = computeSmoothScrollDurationMs(distance, prefersReducedMotion());
+
+    if (duration === 0 || typeof requestAnimationFrame !== "function") {
+      applyProgrammaticScrollTop(initialTarget);
+      options?.onDone?.();
+      return;
+    }
+
+    if (options?.isJumpToBottom) {
+      jumpingToBottom = true;
+    }
+
+    const cancelOnInput = (): void => {
+      cancelSmoothScroll();
+      if (followBottom && el) {
+        const contentHeight = Math.max(el.scrollHeight, totalSize);
+        const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
+        updatePinned(distanceFromBottom <= 64);
+      }
+      onUserScroll?.();
+    };
+
+    const events = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const type of events) {
+      document.addEventListener(type, cancelOnInput, { capture: true, passive: true });
+    }
+    removeSmoothCancelListeners = () => {
+      for (const type of events) {
+        document.removeEventListener(type, cancelOnInput, { capture: true });
+      }
+    };
+
+    const began = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const step = (now: number): void => {
+      if (!scrollElement || scrollElement !== el || !el.isConnected) {
+        cancelSmoothScroll();
+        return;
+      }
+      const t = Math.min(1, Math.max(0, (now - began) / duration));
+      const eased = t * t * (3 - 2 * t);
+      const target = Math.max(0, getDestination());
+      applyProgrammaticScrollTop(start + (target - start) * eased);
+      if (t < 1) {
+        smoothRafId = requestAnimationFrame(step);
+      } else {
+        cancelSmoothScroll();
+        options?.onDone?.();
+      }
+    };
+    smoothRafId = requestAnimationFrame(step);
+  }
 
   function updatePinned(next: boolean): void {
     if (pinnedToBottom === next) return;
@@ -97,22 +205,19 @@
   function scrollToBottom(smooth = false): void {
     const el = scrollElement;
     if (!el) return;
-    const targetTop = Math.max(el.scrollHeight, totalSize);
-    if (smooth && typeof el.scrollTo === "function") {
-      jumpingToBottom = true;
-      lastScrollTop = el.scrollTop;
-      clearJumpTimer();
-      jumpTimer = setTimeout(() => {
-        jumpingToBottom = false;
-        jumpTimer = null;
-      }, 700);
-      el.scrollTo({ top: targetTop, behavior: "smooth" });
+    const getTargetTop = () =>
+      Math.max(0, Math.max(el.scrollHeight, totalSize) - el.clientHeight);
+    if (smooth) {
+      runSmoothScroll(getTargetTop, {
+        isJumpToBottom: true,
+        onDone: () => updatePinned(true),
+      });
     } else {
-      jumpingToBottom = false;
+      cancelSmoothScroll();
       clearJumpTimer();
       programmaticScroll = true;
       try {
-        el.scrollTop = targetTop;
+        el.scrollTop = Math.max(el.scrollHeight, totalSize);
         lastScrollTop = el.scrollTop;
       } finally {
         programmaticScroll = false;
@@ -204,7 +309,7 @@
   export function setRestoring(active: boolean): void {
     restoring = active;
     if (active) {
-      jumpingToBottom = false;
+      cancelSmoothScroll();
       clearJumpTimer();
       clearFollowRaf();
     }
@@ -217,6 +322,7 @@
     const inst = virtualizer;
     const el = scrollElement;
     if (!inst || !el) return;
+    cancelSmoothScroll();
     programmaticScroll = true;
     try {
       inst.scrollToIndex(index, {
@@ -232,6 +338,39 @@
     }
     inst._willUpdate();
     syncSnapshot(inst);
+  }
+
+  export function smoothScrollToIndex(
+    index: number,
+    options?: { align?: "auto" | "start" | "center" | "end"; targetSelector?: string },
+  ): void {
+    const inst = virtualizer;
+    const el = scrollElement;
+    if (!inst || !el) return;
+    const align = options?.align ?? "start";
+    const selector = options?.targetSelector;
+    const getTargetTop = (): number => {
+      if (selector) {
+        const node = el.querySelector<HTMLElement>(selector);
+        if (node) {
+          const elRect = el.getBoundingClientRect();
+          const nodeRect = node.getBoundingClientRect();
+          return Math.max(0, el.scrollTop + (nodeRect.top - elRect.top) - 12);
+        }
+      }
+      const offsetInfo = inst.getOffsetForIndex(index, align);
+      return offsetInfo ? Math.max(0, offsetInfo[0]) : 0;
+    };
+    const syncPinnedAfterJump = (): void => {
+      if (!followBottom) return;
+      const contentHeight = Math.max(el.scrollHeight, totalSize);
+      const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
+      updatePinned(distanceFromBottom <= 64);
+    };
+    syncPinnedAfterJump();
+    runSmoothScroll(getTargetTop, {
+      onDone: syncPinnedAfterJump,
+    });
   }
 
   export function setProgrammaticScrollTop(top: number): void {
@@ -347,6 +486,7 @@
       syncSnapshot(instance);
 
       return () => {
+        cancelSmoothScroll();
         clearJumpTimer();
         clearFollowRaf();
         sizeObserver?.disconnect();

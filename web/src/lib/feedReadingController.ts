@@ -45,6 +45,10 @@ export interface VirtualListHandle {
     index: number,
     options?: { align?: "auto" | "start" | "center" | "end" },
   ): void;
+  smoothScrollToIndex?(
+    index: number,
+    options?: { align?: "auto" | "start" | "center" | "end"; targetSelector?: string },
+  ): void;
   setProgrammaticScrollTop(top: number): void;
 }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { AlertCircle, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
@@ -12,6 +13,10 @@
     FeedReadingController,
     type VirtualListHandle,
   } from "../../lib/feedReadingController.js";
+  import {
+    buildMinimapMarks,
+    type MinimapMark,
+  } from "../../lib/minimap.js";
   import { formatSyncAge } from "../../lib/sessionList.js";
   import {
     clearSearchHighlights,
@@ -31,6 +36,7 @@
     type ReadingStreamAddress,
   } from "../../stores/readingState.svelte.js";
   import VirtualList from "../ui/VirtualList.svelte";
+  import FeedMinimap from "./FeedMinimap.svelte";
   import FeedPlanStrip from "./FeedPlanStrip.svelte";
   import FeedQueueSection, {
     type FeedQueueRowEntry,
@@ -126,6 +132,9 @@
   let restoreNotice = $state<string | null>(null);
   let visibleRowsVersion = $state(0);
   let pendingCenterJumpSeq: number | null = null;
+  let minimapGutterWidth = $state(0);
+  let minimapAvailableHeight = $state(0);
+  const inViewTurnIds = new SvelteSet<string>();
 
   const controller = new FeedReadingController((notice) => {
     restoreNotice = notice;
@@ -281,6 +290,127 @@
       unregister();
       controller.teardownStream();
     };
+  });
+
+  const minimapMarks = $derived<readonly MinimapMark[]>(
+    !nested ? buildMinimapMarks(turns) : [],
+  );
+
+  function syncMinimapGeometry(): void {
+    const wrap = wrapperEl;
+    const scroller = scrollEl;
+    if (!wrap || !scroller) {
+      minimapGutterWidth = 0;
+      minimapAvailableHeight = 0;
+      return;
+    }
+    const wrapRect = wrap.getBoundingClientRect();
+    minimapAvailableHeight = scroller.clientHeight || wrapRect.height;
+    const colEl = scroller.querySelector<HTMLElement>(".zavod-column-shell");
+    if (colEl) {
+      const colRect = colEl.getBoundingClientRect();
+      if (colRect.width > 0 && wrapRect.width > 0) {
+        minimapGutterWidth = Math.max(0, colRect.left - wrapRect.left);
+        return;
+      }
+    }
+    const scrollerWidth = scroller.clientWidth || wrapRect.width;
+    if (scrollerWidth > 0) {
+      const colWidth = Math.min(740, Math.max(0, scrollerWidth - 48));
+      minimapGutterWidth = Math.max(0, (scrollerWidth - colWidth) / 2);
+    } else {
+      minimapGutterWidth = 0;
+    }
+  }
+
+  function syncInViewTurns(): void {
+    const scroller = scrollEl;
+    if (!scroller || nested) return;
+    const viewRect = scroller.getBoundingClientRect();
+    const next: string[] = [];
+    const nodes = scroller.querySelectorAll<HTMLElement>("[data-turn-id]");
+    for (const node of nodes) {
+      const id = node.dataset.turnId;
+      if (!id) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.bottom > viewRect.top + 4 && rect.top < viewRect.bottom - 4) {
+        next.push(id);
+      }
+    }
+    if (
+      next.length !== inViewTurnIds.size ||
+      next.some((id) => !inViewTurnIds.has(id))
+    ) {
+      inViewTurnIds.clear();
+      for (const id of next) {
+        inViewTurnIds.add(id);
+      }
+    }
+  }
+
+  function handleMinimapJump(mark: MinimapMark): void {
+    const vl = virtualList;
+    if (!vl) return;
+    const rowIndex = feedRows.findIndex(
+      (row) => row.kind === "turn" && row.turn.id === mark.turnId,
+    );
+    if (rowIndex < 0) return;
+    controller.cancel();
+    scrollEl?.focus({ preventScroll: true });
+    const escapedId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(mark.turnId)
+        : mark.turnId.replace(/["\\]/g, "\\$&");
+    const selector = `[data-turn-id="${escapedId}"]`;
+    if (typeof vl.smoothScrollToIndex === "function") {
+      vl.smoothScrollToIndex(rowIndex, { align: "start", targetSelector: selector });
+    } else {
+      vl.scrollToIndex(rowIndex, { align: "start" });
+    }
+  }
+
+  function handleMinimapWheel(event: WheelEvent): void {
+    const scroller = scrollEl;
+    if (!scroller) return;
+    if (event.deltaY !== 0) {
+      scroller.scrollTop += event.deltaY;
+    }
+  }
+
+  // Track minimap gutter geometry and in-view turns across scroll and layout resizes.
+  $effect(() => {
+    const wrap = wrapperEl;
+    const scroller = scrollEl;
+    if (nested || !wrap || !scroller) return;
+    syncMinimapGeometry();
+    syncInViewTurns();
+    const onScroll = (): void => {
+      syncInViewTurns();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        syncMinimapGeometry();
+        syncInViewTurns();
+      });
+      ro.observe(wrap);
+      ro.observe(scroller);
+      const colEl = scroller.querySelector<HTMLElement>(".zavod-column-shell");
+      if (colEl) ro.observe(colEl);
+    }
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
+  });
+
+  $effect(() => {
+    void turns.length;
+    void visibleRowsVersion;
+    if (nested || !scrollEl) return;
+    syncInViewTurns();
   });
 
   // Track live selection, focus, user scroll cancellation, and viewport resizes.
@@ -512,7 +642,17 @@
       </div>
     {/if}
 
-    <div class="min-h-0 flex-1">
+    <div class="relative min-h-0 flex-1">
+      {#if minimapMarks.length > 0}
+        <FeedMinimap
+          marks={minimapMarks}
+          {inViewTurnIds}
+          gutterWidth={minimapGutterWidth}
+          availableHeight={minimapAvailableHeight}
+          onJump={handleMinimapJump}
+          onWheelForward={handleMinimapWheel}
+        />
+      {/if}
       <VirtualList
         bind:this={virtualList}
         items={feedRows}
@@ -524,9 +664,7 @@
         onPinnedChange={(pinned) => controller.onPinnedChange(pinned)}
         onScrollElementChange={(el) => (scrollEl = el)}
         onVisibleItemsChange={() => {
-          if (searchQuery) {
-            visibleRowsVersion += 1;
-          }
+          visibleRowsVersion += 1;
         }}
         onLayoutChange={() => controller.onLayoutChange()}
         onUserScroll={() => controller.onUserScroll()}
