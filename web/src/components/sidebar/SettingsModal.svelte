@@ -209,6 +209,7 @@
 
   function resetLaunchConfigState(): void {
     launchRequestSeq += 1;
+    launchSaveSeq += 1;
     launchConfigNodeId = null;
     launchEntries = [];
     launchDrafts = {};
@@ -604,7 +605,7 @@
     launchSaveError = null;
     try {
       const updated = await onSaveHarnessLaunchConfig(nodeId, { harnesses });
-      if (open && launchConfigNodeId === nodeId) {
+      if (open && launchConfigNodeId === nodeId && saveSeq === launchSaveSeq) {
         const entries = updated.harnesses ?? [];
         launchEntries = entries;
         launchDrafts = buildDraftsFromEntries(entries);
@@ -647,7 +648,7 @@
     launchSaveError = null;
     try {
       const reverted = await onSaveHarnessLaunchConfig(nodeId, previous);
-      if (open && launchConfigNodeId === nodeId) {
+      if (open && launchConfigNodeId === nodeId && saveSeq === launchSaveSeq) {
         const entries = reverted.harnesses ?? [];
         launchEntries = entries;
         launchDrafts = buildDraftsFromEntries(entries);
@@ -2852,7 +2853,8 @@
     box-shadow: inset 2px 0 0 var(--ring);
   }
 
-  .secM h3.launchHeadingM {
+  .secM h3.launchHeadingM,
+  :global(.zavod-settings-dialog.is-phone) .secM h3.launchHeadingM {
     margin: 20px 0 8px;
     font-size: 13px;
     font-weight: 500;
