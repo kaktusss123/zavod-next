@@ -358,7 +358,7 @@
           );
         }
       }
-      const item = inst.getMeasurements()[index];
+      const item = inst.measurementsCache[index];
       let raw = 0;
       if (item) {
         if (align === "center") {
