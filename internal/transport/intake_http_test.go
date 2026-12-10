@@ -188,7 +188,7 @@ func readIntakeResponse(t *testing.T, address string, body any) api.CommandIntak
 func TestCommandIntakeReceiptLookupSurvivesEpochChangeOnOwnerAndHub(t *testing.T) {
 	ctx := context.Background()
 	openNode := func(dir, nodeID, name string, role domain.NodeRole) (*store.Store, *engine.Engine) {
-		st, err := store.Open(ctx, filepath.Join(dir, nodeID+".db"), store.WithNodeID(nodeID))
+		st, err := store.OpenSeeded(ctx, filepath.Join(dir, nodeID+".db"), store.WithNodeID(nodeID))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +367,7 @@ func TestStopAndReceiptLookupDoNotProbeDriverCapabilities(t *testing.T) {
 	defer cancel()
 
 	dir := t.TempDir()
-	st, err := store.Open(ctx, filepath.Join(dir, "node.db"), store.WithNodeID("fast-node"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dir, "node.db"), store.WithNodeID("fast-node"))
 	if err != nil {
 		t.Fatal(err)
 	}

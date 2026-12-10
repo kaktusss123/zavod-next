@@ -22,7 +22,7 @@ func TestOneTimeAuthLinkExchangeLifecycleAndNoOracle(t *testing.T) {
 	var cur atomic.Int64
 	cur.Store(now.UnixNano())
 
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "auth-exchange.db"), store.WithClock(func() time.Time {
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(t.TempDir(), "auth-exchange.db"), store.WithClock(func() time.Time {
 		return time.Unix(0, cur.Load()).UTC()
 	}))
 	if err != nil {

@@ -30,7 +30,7 @@ import (
 func newWorkspaceTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *testNode {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dir, nodeID+".db"), store.WithNodeID(nodeID))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dir, nodeID+".db"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatal(err)
 	}

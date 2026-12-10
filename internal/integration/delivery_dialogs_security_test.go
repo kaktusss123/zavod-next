@@ -973,7 +973,7 @@ func startCodexHTTPNodeWithDir(t *testing.T, dataDir, scenario string, extraEnv 
 	t.Helper()
 	ctx := context.Background()
 
-	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -1490,7 +1490,7 @@ func TestWSOriginRejectedOnLoopbackAndTrustedLAN(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			dataDir := t.TempDir()
-			st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+			st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 			if err != nil {
 				t.Fatalf("store.Open: %v", err)
 			}

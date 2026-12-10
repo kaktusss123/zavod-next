@@ -298,7 +298,9 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			m := QueuedMessageToAPI(*p.Message)
 			msg = &m
 		}
-		err := out.FromQueueEventPayload(api.QueueEventPayload{
+		// The payload already has its discriminator. Avoid parsing large
+		// queued message text again just to merge the same "kind" field into it.
+		encoded, err := json.Marshal(api.QueueEventPayload{
 			Kind:                api.QueueEventPayloadKindQueue,
 			Action:              api.QueueAction(p.Action),
 			QueuePaused:         p.QueuePaused,
@@ -306,6 +308,10 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			MessageId:           strPtr(p.MessageID),
 			RestoredFromArchive: boolPtr(p.RestoredFromArchive),
 		})
+		if err != nil {
+			return out, err
+		}
+		err = out.UnmarshalJSON(encoded)
 		return out, err
 
 	case domain.StreamEventKindSession:

@@ -41,7 +41,7 @@ func TestHelperCrashOwnerProcess(t *testing.T) {
 	stdinLog := os.Getenv("ZAVOD_INTEGRATION_STDIN_LOG")
 	sessionIDFile := os.Getenv("ZAVOD_INTEGRATION_SESSION_ID_FILE")
 
-	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owner store.Open: %v\n", err)
 		os.Exit(2)
@@ -273,7 +273,7 @@ func TestRealSIGKILLBeforeStdinWriteRecoversAsUncertain(t *testing.T) {
 
 	// Restart a fresh store + engine on the same SQLite database.
 	dbPath := filepath.Join(dataDir, "zavod.sqlite")
-	st2, err := store.Open(ctx, dbPath)
+	st2, err := store.OpenSeeded(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("restart store.Open: %v", err)
 	}
@@ -425,7 +425,7 @@ func TestRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T) {
 
 	// Before restart engine.Start runs, runtime_leases MUST still retain the crashed owner's lease
 	// and delivery_attempts MUST still be in dispatching (not prematurely cleared).
-	stPre, err := store.Open(ctx, dbPath)
+	stPre, err := store.OpenSeeded(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("pre-restart store.Open: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestRealSIGKILLAfterStdinWriteRecoversAsUncertain(t *testing.T) {
 	}
 
 	// Start fresh store + engine on the same SQLite database.
-	st2, err := store.Open(ctx, dbPath)
+	st2, err := store.OpenSeeded(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("restart store.Open: %v", err)
 	}
@@ -593,7 +593,7 @@ func TestRealSIGKILLAfterDeliveredACKTerminatesRecoveredTurn(t *testing.T) {
 	}
 	_ = owner.Wait()
 
-	st, err := store.Open(ctx, dbPath)
+	st, err := store.OpenSeeded(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

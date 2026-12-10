@@ -1,6 +1,9 @@
 <script lang="ts">
   import { Dialog, Tooltip as BitsTooltip } from "bits-ui";
-  import { Delete, Search, WifiOff, X } from "lucide-svelte";
+  import Delete from "lucide-svelte/icons/delete";
+  import Search from "lucide-svelte/icons/search";
+  import WifiOff from "lucide-svelte/icons/wifi-off";
+  import X from "lucide-svelte/icons/x";
   import { tick } from "svelte";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {

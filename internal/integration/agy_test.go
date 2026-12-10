@@ -23,7 +23,7 @@ import (
 
 func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(t.Context(), filepath.Join(dir, "test.sqlite"))
+	st, err := store.OpenSeeded(t.Context(), filepath.Join(dir, "test.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 	ctx := t.Context()
 	const sentinel = "SYNTHETIC_ENGINE_LATE_SECRET_5566"
 
-	realStore, err := store.Open(ctx, filepath.Join(t.TempDir(), "late-secret.sqlite"),
+	realStore, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "late-secret.sqlite"),
 		store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
 	if err != nil {
 		t.Fatal(err)

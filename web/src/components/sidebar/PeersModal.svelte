@@ -1,19 +1,17 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import {
-    AlertTriangle,
-    ArrowDownLeft,
-    ArrowUpRight,
-    Check,
-    ChevronDown,
-    ChevronRight,
-    Copy,
-    KeyRound,
-    Link2,
-    RefreshCw,
-    Server,
-    X,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import ArrowDownLeft from "lucide-svelte/icons/arrow-down-left";
+  import ArrowUpRight from "lucide-svelte/icons/arrow-up-right";
+  import Check from "lucide-svelte/icons/check";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronRight from "lucide-svelte/icons/chevron-right";
+  import Copy from "lucide-svelte/icons/copy";
+  import KeyRound from "lucide-svelte/icons/key-round";
+  import Link2 from "lucide-svelte/icons/link-2";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import Server from "lucide-svelte/icons/server";
+  import X from "lucide-svelte/icons/x";
   import { onDestroy, tick } from "svelte";
   import type {
     CreatePeerInviteResponse,

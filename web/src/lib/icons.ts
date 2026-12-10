@@ -1,87 +1,85 @@
 import type { Icon as LucideIcon } from "lucide-svelte";
-import {
-  AlarmClock,
-  Archive,
-  ArchiveRestore,
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  ArrowUpRight,
-  Ban,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  ChevronUp,
-  Circle,
-  CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CircleHelp,
-  CircleX,
-  Clock,
-  Copy,
-  CopyCheck,
-  CornerDownLeft,
-  CornerDownRight,
-  Delete,
-  Diff,
-  Ellipsis,
-  ExternalLink,
-  File,
-  FileCode,
-  FileText,
-  Folder,
-  FolderPlus,
-  GitBranch,
-  GitCommitHorizontal,
-  GitPullRequest,
-  Laptop,
-  List,
-  ListChecks,
-  ListTree,
-  LoaderCircle,
-  LockKeyhole,
-  Maximize2,
-  Menu,
-  Minimize2,
-  Minus,
-  Monitor,
-  Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  Paperclip,
-  Pause,
-  Pencil,
-  PencilLine,
-  Play,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Server,
-  Settings,
-  Shield,
-  ShieldCheck,
-  ShieldOff,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Terminal,
-  Trash2,
-  TriangleAlert,
-  Type,
-  Undo2,
-  Wifi,
-  WifiOff,
-  X,
-  Zap,
-} from "lucide-svelte";
+import AlarmClock from "lucide-svelte/icons/alarm-clock";
+import Archive from "lucide-svelte/icons/archive";
+import ArchiveRestore from "lucide-svelte/icons/archive-restore";
+import ArrowDown from "lucide-svelte/icons/arrow-down";
+import ArrowLeft from "lucide-svelte/icons/arrow-left";
+import ArrowRight from "lucide-svelte/icons/arrow-right";
+import ArrowUp from "lucide-svelte/icons/arrow-up";
+import ArrowUpRight from "lucide-svelte/icons/arrow-up-right";
+import Ban from "lucide-svelte/icons/ban";
+import Check from "lucide-svelte/icons/check";
+import ChevronDown from "lucide-svelte/icons/chevron-down";
+import ChevronLeft from "lucide-svelte/icons/chevron-left";
+import ChevronRight from "lucide-svelte/icons/chevron-right";
+import ChevronsDownUp from "lucide-svelte/icons/chevrons-down-up";
+import ChevronsUpDown from "lucide-svelte/icons/chevrons-up-down";
+import ChevronUp from "lucide-svelte/icons/chevron-up";
+import Circle from "lucide-svelte/icons/circle";
+import CircleAlert from "lucide-svelte/icons/circle-alert";
+import CircleCheck from "lucide-svelte/icons/circle-check";
+import CircleDot from "lucide-svelte/icons/circle-dot";
+import CircleHelp from "lucide-svelte/icons/circle-help";
+import CircleX from "lucide-svelte/icons/circle-x";
+import Clock from "lucide-svelte/icons/clock";
+import Copy from "lucide-svelte/icons/copy";
+import CopyCheck from "lucide-svelte/icons/copy-check";
+import CornerDownLeft from "lucide-svelte/icons/corner-down-left";
+import CornerDownRight from "lucide-svelte/icons/corner-down-right";
+import Delete from "lucide-svelte/icons/delete";
+import Diff from "lucide-svelte/icons/diff";
+import Ellipsis from "lucide-svelte/icons/ellipsis";
+import ExternalLink from "lucide-svelte/icons/external-link";
+import File from "lucide-svelte/icons/file";
+import FileCode from "lucide-svelte/icons/file-code";
+import FileText from "lucide-svelte/icons/file-text";
+import Folder from "lucide-svelte/icons/folder";
+import FolderPlus from "lucide-svelte/icons/folder-plus";
+import GitBranch from "lucide-svelte/icons/git-branch";
+import GitCommitHorizontal from "lucide-svelte/icons/git-commit-horizontal";
+import GitPullRequest from "lucide-svelte/icons/git-pull-request";
+import Laptop from "lucide-svelte/icons/laptop";
+import List from "lucide-svelte/icons/list";
+import ListChecks from "lucide-svelte/icons/list-checks";
+import ListTree from "lucide-svelte/icons/list-tree";
+import LoaderCircle from "lucide-svelte/icons/loader-circle";
+import LockKeyhole from "lucide-svelte/icons/lock-keyhole";
+import Maximize2 from "lucide-svelte/icons/maximize-2";
+import Menu from "lucide-svelte/icons/menu";
+import Minimize2 from "lucide-svelte/icons/minimize-2";
+import Minus from "lucide-svelte/icons/minus";
+import Monitor from "lucide-svelte/icons/monitor";
+import Network from "lucide-svelte/icons/network";
+import PanelLeftClose from "lucide-svelte/icons/panel-left-close";
+import PanelLeftOpen from "lucide-svelte/icons/panel-left-open";
+import PanelRightClose from "lucide-svelte/icons/panel-right-close";
+import PanelRightOpen from "lucide-svelte/icons/panel-right-open";
+import Paperclip from "lucide-svelte/icons/paperclip";
+import Pause from "lucide-svelte/icons/pause";
+import Pencil from "lucide-svelte/icons/pencil";
+import PencilLine from "lucide-svelte/icons/pencil-line";
+import Play from "lucide-svelte/icons/play";
+import Plus from "lucide-svelte/icons/plus";
+import RefreshCw from "lucide-svelte/icons/refresh-cw";
+import RotateCcw from "lucide-svelte/icons/rotate-ccw";
+import Search from "lucide-svelte/icons/search";
+import Server from "lucide-svelte/icons/server";
+import Settings from "lucide-svelte/icons/settings";
+import Shield from "lucide-svelte/icons/shield";
+import ShieldCheck from "lucide-svelte/icons/shield-check";
+import ShieldOff from "lucide-svelte/icons/shield-off";
+import SlidersHorizontal from "lucide-svelte/icons/sliders-horizontal";
+import Sparkles from "lucide-svelte/icons/sparkles";
+import Square from "lucide-svelte/icons/square";
+import Terminal from "lucide-svelte/icons/terminal";
+import Trash2 from "lucide-svelte/icons/trash-2";
+import TriangleAlert from "lucide-svelte/icons/triangle-alert";
+import Type from "lucide-svelte/icons/type";
+import Undo2 from "lucide-svelte/icons/undo-2";
+import Wifi from "lucide-svelte/icons/wifi";
+import WifiOff from "lucide-svelte/icons/wifi-off";
+import X from "lucide-svelte/icons/x";
+import Zap from "lucide-svelte/icons/zap";
 
 /**
  * Canonical icon registry backed by Lucide 0.487.0 (matching docs/design/symbols.md).

@@ -181,7 +181,7 @@ func (*controllableSteerSession) RespondDialog(_ context.Context, _ string, _ []
 
 func newSteerTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) (*testNode, *controllableSteerDriver) {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(t.TempDir(), nodeID+".db"), store.WithNodeID(nodeID))
 	if err != nil {
 		t.Fatal(err)
 	}

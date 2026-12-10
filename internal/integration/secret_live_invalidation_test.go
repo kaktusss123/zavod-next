@@ -39,7 +39,7 @@ func TestStoreStructuralSecretMarkInvalidatesLiveSubscriberWithoutInfiniteResync
 	dbPath := filepath.Join(t.TempDir(), "engine-live-secret.sqlite")
 	const sentinel = "SYNTH_LIVE_STRUCT_SECRET_04"
 
-	st, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	st, err := store.OpenSeeded(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
 	if err != nil {
 		t.Fatal(err)
 	}

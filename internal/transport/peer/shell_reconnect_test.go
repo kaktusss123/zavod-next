@@ -234,11 +234,17 @@ func TestPeerConnClosesOnInvalidShellFrame(t *testing.T) {
 	pc := newPeerConn(hub, "mac", "", serverConn, domain.NodeInfo{NodeEpoch: "e1"})
 	hub.peers["mac"] = pc
 
+	readErr := make(chan error, 1)
+	go func() {
+		_, _, err := clientConn.Read(ctx)
+		readErr <- err
+	}()
+
 	pc.handleIncoming(Envelope{Type: FrameShellDelta, Payload: json.RawMessage(`{invalid`)})
 	if !pc.isClosed() {
 		t.Fatal("expected peerConn to close on invalid shell delta frame")
 	}
-	if _, _, err := clientConn.Read(ctx); err == nil {
+	if err := <-readErr; err == nil {
 		t.Fatal("expected peer client connection to observe close after invalid shell delta")
 	}
 }

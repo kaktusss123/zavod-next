@@ -75,7 +75,7 @@ func (s *noopArchiveDriverSession) Close(context.Context) error    { return nil 
 func openSQLiteArchiveEngine(t *testing.T, drv domain.HarnessDriver) (*store.Store, *engine.Engine) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "archive.db"), store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "archive.db"), store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

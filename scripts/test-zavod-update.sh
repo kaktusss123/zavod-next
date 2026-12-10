@@ -19,7 +19,7 @@ export PATH="$test_root/commands:$PATH"
 old_commit="$(printf '1%.0s' {1..40})"
 new_commit="$(printf '2%.0s' {1..40})"
 export ZAVOD_BIN="$test_root/install/zavod-next"
-unset ZAVOD_REPO ZAVOD_RELEASE_TAG ZAVOD_HEALTH_URL ZAVOD_SERVICE
+unset ZAVOD_REPO ZAVOD_RELEASE_TAG ZAVOD_HEALTH_URL ZAVOD_SERVICE ZAVOD_HEALTH_TIMEOUT
 
 cat > "$test_root/commands/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -178,7 +178,7 @@ echo "PASS replace without restart"
 
 setup_case 0
 export FIXTURE_UNHEALTHY="$new_commit"
-if "$updater"; then
+if ZAVOD_HEALTH_TIMEOUT=1 "$updater"; then
     echo "Expected rollback after stale health response" >&2
     exit 1
 fi

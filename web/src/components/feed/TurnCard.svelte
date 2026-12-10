@@ -1,8 +1,6 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    Sparkles,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import Sparkles from "lucide-svelte/icons/sparkles";
   import { onDestroy, tick, untrack } from "svelte";
   import type { AttachmentRef, Stream, StreamEvent } from "../../gen/client.js";
   import {

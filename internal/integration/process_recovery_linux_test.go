@@ -73,7 +73,7 @@ func TestStartupClearsOnlyConfirmedPreviousBootLeaseWithLiveGroup(t *testing.T) 
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
+			st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}

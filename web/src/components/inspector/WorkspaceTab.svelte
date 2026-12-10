@@ -1,14 +1,12 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    Check,
-    Circle,
-    CircleDot,
-    FolderPlus,
-    Minus,
-    RefreshCw,
-    X,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import Check from "lucide-svelte/icons/check";
+  import Circle from "lucide-svelte/icons/circle";
+  import CircleDot from "lucide-svelte/icons/circle-dot";
+  import FolderPlus from "lucide-svelte/icons/folder-plus";
+  import Minus from "lucide-svelte/icons/minus";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import X from "lucide-svelte/icons/x";
   import { onDestroy, tick, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
   import {

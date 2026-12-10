@@ -1,15 +1,13 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import {
-    AlertTriangle,
-    ArrowLeft,
-    ChevronDown,
-    ChevronUp,
-    FolderOpen,
-    RefreshCw,
-    Search,
-    X,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import ArrowLeft from "lucide-svelte/icons/arrow-left";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronUp from "lucide-svelte/icons/chevron-up";
+  import FolderOpen from "lucide-svelte/icons/folder-open";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import Search from "lucide-svelte/icons/search";
+  import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
   import type { LineResolution } from "../../lib/diffFiles.js";

@@ -47,7 +47,7 @@ func TestRealCodexReplacesEmptyNativeThreadAfterStop(t *testing.T) {
 
 	dataDir := t.TempDir()
 	codexHome := t.TempDir()
-	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

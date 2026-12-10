@@ -1,9 +1,7 @@
 <script lang="ts">
-  import {
-    AlertTriangle,
-    MessageSquareWarning,
-    RotateCcw,
-  } from "lucide-svelte";
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import MessageSquareWarning from "lucide-svelte/icons/message-square-warning";
+  import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import type { Dialog } from "../../gen/client.js";
   import { isAddressedQuestionDialog } from "../../lib/dialogAnswers.js";
   import {

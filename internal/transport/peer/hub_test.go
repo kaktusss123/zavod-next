@@ -67,7 +67,7 @@ func (g *helloAckGate) Write(p []byte) (int, error) {
 func TestPeerVisibilityWaitsForHelloAck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestHelloAckWriteFailureRestoresPreviousTunnel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"), store.WithNodeID("home-vm"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"), store.WithNodeID("home-vm"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -550,7 +550,7 @@ func TestDisconnectPeerBindingSerializesWithHandshakeAndRevokeOrders(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+			st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -795,7 +795,7 @@ func TestReplacementWaitsForAcceptedShellRemoval(t *testing.T) {
 
 func TestListPeerNodesPreservesSupportsCommandIntakeWhenOffline(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "hub.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

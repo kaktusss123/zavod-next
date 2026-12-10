@@ -16,7 +16,7 @@ import (
 
 func openTestAuthStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "auth.db"))
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

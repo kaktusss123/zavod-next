@@ -5,6 +5,7 @@ repo="${ZAVOD_REPO:-kaktusss123/zavod-next}"
 tag="${ZAVOD_RELEASE_TAG:-edge}"
 bin="${ZAVOD_BIN:-$HOME/.local/bin/zavod-next}"
 health_url="${ZAVOD_HEALTH_URL:-http://127.0.0.1:7420/api/health}"
+health_timeout="${ZAVOD_HEALTH_TIMEOUT:-15}"
 service="${ZAVOD_SERVICE:-zavod-next.service}"
 check_only=false
 force=false
@@ -47,6 +48,7 @@ while (( $# )); do
 done
 
 [[ "$tag" != -* ]] || fail "Invalid release tag: $tag"
+[[ "$health_timeout" =~ ^[1-9][0-9]*$ ]] || fail "Invalid health timeout: $health_timeout"
 [[ "$bin" == /* ]] || bin="$PWD/$bin"
 
 linux=false
@@ -230,7 +232,7 @@ rollback_pending="$restart"
 mv -f -- "$scratch/$asset" "$bin"
 
 wait_for_health() {
-    local deadline=$((SECONDS + 15))
+    local deadline=$((SECONDS + health_timeout))
     local remaining
     while :; do
         remaining=$((deadline - SECONDS))
