@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -57,6 +58,7 @@ type FailpointFunc func(ctx context.Context, point FailpointPoint, sessionID str
 
 // Config configures a SessionEngine instance.
 type Config struct {
+	DataDir                 string
 	NodeName                string
 	NodeRole                domain.NodeRole
 	Store                   domain.Store
@@ -72,6 +74,7 @@ type Config struct {
 }
 
 func (c Config) withDefaults() Config {
+	c.DataDir = strings.TrimSpace(c.DataDir)
 	if c.NodeRole == "" {
 		c.NodeRole = domain.NodeRoleLocal
 	}

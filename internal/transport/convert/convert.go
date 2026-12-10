@@ -2,6 +2,7 @@ package convert
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -475,4 +476,39 @@ func SessionSnapshotStateToAPI(s domain.SessionSnapshot) (api.SessionSnapshotSta
 		Projects:               projects,
 		SandboxRestartRequired: s.SandboxRestartRequired || s.Session.SandboxRestartRequired,
 	}, nil
+}
+
+func NodeHarnessLaunchStateToAPI(state domain.NodeHarnessLaunchState) api.NodeHarnessLaunchConfigResponse {
+	entries := make([]api.HarnessLaunchEntry, 0, len(state.Harnesses))
+	for _, entry := range state.Harnesses {
+		cmd := slices.Clone(entry.Command)
+		if cmd == nil {
+			cmd = []string{}
+		}
+		env := maps.Clone(entry.Env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		entries = append(entries, api.HarnessLaunchEntry{
+			Harness:       entry.Harness,
+			DefaultBinary: entry.DefaultBinary,
+			Command:       cmd,
+			Env:           env,
+		})
+	}
+	return api.NodeHarnessLaunchConfigResponse{Harnesses: entries}
+}
+
+func HarnessLaunchConfigFromAPI(req api.UpdateHarnessLaunchConfigRequest) domain.NodeHarnessLaunchConfig {
+	if len(req.Harnesses) == 0 {
+		return domain.NodeHarnessLaunchConfig{}
+	}
+	out := make(map[string]domain.HarnessLaunchSpec, len(req.Harnesses))
+	for name, spec := range req.Harnesses {
+		out[name] = domain.HarnessLaunchSpec{
+			Command: slices.Clone(spec.Command),
+			Env:     maps.Clone(spec.Env),
+		}
+	}
+	return domain.NodeHarnessLaunchConfig{Harnesses: out}
 }

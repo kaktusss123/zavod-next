@@ -65,6 +65,8 @@ const (
 	MethodReadUploadContent          = "read_upload_content"
 	MethodPutUpload                  = "put_upload"
 	MethodListSecretFiles            = "list_secret_files"
+	MethodGetHarnessLaunchConfig     = "get_harness_launch_config"
+	MethodSetHarnessLaunchConfig     = "set_harness_launch_config"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
