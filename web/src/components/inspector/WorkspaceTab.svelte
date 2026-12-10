@@ -9,14 +9,18 @@
     RefreshCw,
     X,
   } from "lucide-svelte";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
+  import {
+    SubagentSeriesThrottleMap,
+    extractLatestRunningToolRef,
+  } from "../../lib/activeToolSeries.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
-  import { projectStreamPlan } from "../../lib/xray.js";
+  import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -32,6 +36,7 @@
     active?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
+    onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
   }
 
   let {
@@ -41,6 +46,7 @@
     active = true,
     onInspectSubagent,
     onOpenChanges,
+    onJumpToPlanEntry,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
@@ -152,6 +158,30 @@
   }
 
   let nowMs = $state(Date.now());
+  let displayedAgentActionLabels = $state<Record<string, string>>({});
+  const agentActionThrottle = new SubagentSeriesThrottleMap({
+    onChange: (labels) => {
+      displayedAgentActionLabels = labels;
+    },
+  });
+
+  onDestroy(() => {
+    agentActionThrottle.destroy();
+  });
+
+  // Throttle running subagent active action captions to swap at most once every 5s.
+  $effect(() => {
+    const enabled = active && !isStale;
+    const items = enabled
+      ? runningAgentSummaries.map((run) => ({
+          id: run.stream.id,
+          tool: extractLatestRunningToolRef(run),
+        }))
+      : [];
+    untrack(() => {
+      agentActionThrottle.sync(items, enabled);
+    });
+  });
 
   $effect(() => {
     if (!active || isStale || runningAgentSummaries.length === 0) return;
@@ -190,6 +220,19 @@
       `[data-tool-call-id="${CSS.escape(toolCallId)}"]`,
     );
     el?.scrollIntoView?.({ block: "center" });
+  }
+
+  function handlePlanEntryClick(entry: XRayPlanEntry): void {
+    if (onJumpToPlanEntry) {
+      const entryId =
+        entry.toolCallId ??
+        entry.stepId ??
+        rootPlan?.toolCallId ??
+        String(entry.index);
+      onJumpToPlanEntry(entryId, entry.text);
+      return;
+    }
+    jumpToToolCall(entry.toolCallId);
   }
 
   function projectChangedCount(item: WorkspaceProjectStatus): number {
@@ -486,10 +529,11 @@
 
         <ul class="space-y-1.5">
           {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+            {@const clickable = Boolean(onJumpToPlanEntry || entry.toolCallId)}
             <li
               data-work-plan-step={entry.index}
               data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {entry.toolCallId
+              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {clickable
                 ? 'hover:bg-[#ffffff09]'
                 : ''}"
             >
@@ -506,10 +550,11 @@
                   <Circle class="h-3.5 w-3.5 text-[#73716a]" />
                 {/if}
               </span>
-              {#if entry.toolCallId}
+              {#if clickable}
                 <button
                   type="button"
-                  onclick={() => jumpToToolCall(entry.toolCallId)}
+                  data-testid="work-plan-step-btn"
+                  onclick={() => handlePlanEntryClick(entry)}
                   class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
@@ -870,9 +915,12 @@
                   {taskSnippet}
                 </p>
               {/if}
-              {#if item.activeActionLabel}
-                <div class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
-                  {item.activeActionLabel}
+              {#if displayedAgentActionLabels[item.stream.id]}
+                <div
+                  data-testid="work-running-agent-action"
+                  class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]"
+                >
+                  {displayedAgentActionLabels[item.stream.id]}
                 </div>
               {/if}
             </button>

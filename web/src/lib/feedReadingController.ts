@@ -53,6 +53,12 @@ export interface VirtualListHandle {
       onDone?: () => void;
     },
   ): void;
+  smoothScrollToTop?(
+    top: number,
+    options?: {
+      onDone?: () => void;
+    },
+  ): void;
   setProgrammaticScrollTop(top: number): void;
 }
 

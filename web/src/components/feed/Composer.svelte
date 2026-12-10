@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
-  import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+  import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import {
     buildDraftFilePreviewTarget,
     buildSessionUploadPreviewTarget,
@@ -1091,6 +1091,10 @@
           uploads={sessionDraft.uploads}
           canWrite={canWriteSession}
           {isPhone}
+          resolveAttachmentUrl={(att: AttachmentRef) =>
+            wsConnected && att.id
+              ? `/api/nodes/${encodeURIComponent(nodeId)}/sessions/${encodeURIComponent(activeSessionId)}/uploads/${encodeURIComponent(att.id)}/content`
+              : null}
           onPreview={(item: SessionUploadItem, triggerEl: HTMLElement | null) => {
             previewTriggerEl = triggerEl;
             previewTarget = buildSessionUploadPreviewTarget(item);

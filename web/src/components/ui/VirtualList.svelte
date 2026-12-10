@@ -398,6 +398,37 @@
     });
   }
 
+  export function smoothScrollToTop(
+    top: number,
+    options?: {
+      onDone?: () => void;
+    },
+  ): void {
+    const el = scrollElement;
+    if (!el) return;
+    const getMaxScroll = (): number =>
+      Math.max(0, Math.max(el.scrollHeight, totalSize) - el.clientHeight);
+    const getTargetTop = (): number =>
+      Math.max(0, Math.min(getMaxScroll(), top));
+    const initialTarget = getTargetTop();
+    if (followBottom) {
+      const contentHeight = Math.max(el.scrollHeight, totalSize);
+      if (contentHeight - initialTarget - el.clientHeight > 64) {
+        updatePinned(false);
+      }
+    }
+    runSmoothScroll(getTargetTop, {
+      onDone: () => {
+        if (followBottom) {
+          const contentHeight = Math.max(el.scrollHeight, totalSize);
+          const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
+          updatePinned(distanceFromBottom <= 64);
+        }
+        options?.onDone?.();
+      },
+    });
+  }
+
   export function setProgrammaticScrollTop(top: number): void {
     const el = scrollElement;
     if (!el) return;

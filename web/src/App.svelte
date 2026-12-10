@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import type { AttachmentRef } from "./gen/client.js";
+  import type { AttachmentRef, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
@@ -140,6 +140,9 @@
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
+  let streamFeedRef = $state<{ jumpToPlanEntry(entryId: string, stepTitle: string): void } | null>(
+    null,
+  );
 
   const navigation = new SessionNavigationController(
     app.session,
@@ -206,6 +209,20 @@
 
   $effect.pre(() => {
     shellFocus.syncArchiveConfirmOpen();
+  });
+
+  // Automatically wake snoozed (non-archived) sessions transitioning into waiting_input or error
+  // even while the sidebar is collapsed or unmounted.
+  $effect(() => {
+    const allSessions: SessionSummary[] = [];
+    for (const list of Object.values(app.shell.sessionsByNode)) {
+      for (const item of list) {
+        allSessions.push(item);
+      }
+    }
+    untrack(() => {
+      app.snooze.syncAutoWake(allSessions);
+    });
   });
 
   function openPeersModal(
@@ -1230,6 +1247,7 @@
       wsConnected: app.ws.status === "connected",
       nodeSummarySynced: app.shell.nodeSummarySynced,
       recentSessionKeys,
+      getSnooze: (nodeId, sessionId) => app.snooze.get(nodeId, sessionId),
       activeSession:
         hasActiveSession && app.session.activeNodeId && app.session.activeSessionId
           ? {
@@ -1653,6 +1671,7 @@
                 : 'flex-1'}"
             >
               <StreamFeed
+                bind:this={streamFeedRef}
                 nodeId={app.session.activeNodeId!}
                 sessionId={app.session.activeSessionId!}
                 nodeEpoch={activeNodeEpoch}
@@ -1765,7 +1784,10 @@
         </div>
       {/if}
       {#if rootPlan && rootPlan.entries.length > 0}
-        <FeedPlanStrip plan={rootPlan} />
+        <FeedPlanStrip
+          plan={rootPlan}
+          isOffline={activeNodeOffline || app.ws.status !== "connected"}
+        />
       {/if}
     {/if}
 
@@ -1915,6 +1937,12 @@
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}
+        onJumpToPlanEntry={(entryId, stepTitle) => {
+          if (layout.isOverlay && layout.rightOpen) {
+            layout.closeRight();
+          }
+          streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
+        }}
         bind:closeButtonEl={rightCloseBtn}
       />
     {/key}
@@ -1975,6 +2003,7 @@
             inspector={app.inspector}
             active={true}
             overlayMode={true}
+            suppressEscape={changesDismissSuppressed}
             onOpenFile={handleOpenDiffFile}
             onClose={() => (inspectorTab = "workspace")}
           />
@@ -2107,6 +2136,7 @@
   query={paletteQuery}
   selectedIndex={paletteSelectedIndex}
   result={paletteResult}
+  snooze={app.snooze}
   isPhone={layout.isPhone}
   selectQueryOnOpen={paletteSelectQueryOnOpen}
   initialScrollTop={paletteScrollTop}

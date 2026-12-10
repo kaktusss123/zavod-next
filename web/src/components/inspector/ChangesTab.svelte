@@ -13,6 +13,8 @@
     List,
     ListTree,
     Minus,
+    PanelLeft,
+    PanelLeftClose,
     Plus,
     RefreshCw,
     X,
@@ -61,6 +63,7 @@
     inspector: InspectorStore;
     active?: boolean;
     overlayMode?: boolean;
+    suppressEscape?: boolean;
     onOpenFile?: (request: OpenDiffFileRequest) => void;
     onClose?: () => void;
   }
@@ -70,16 +73,27 @@
     inspector,
     active = true,
     overlayMode = false,
+    suppressEscape = false,
     onOpenFile,
     onClose,
   }: Props = $props();
 
+  const uid = $props.id();
+  const treeRegionId = `${uid}-changes-tree`;
+
+  let rootEl = $state<HTMLDivElement | null>(null);
+  let treeToggleBtnEl = $state<HTMLButtonElement | null>(null);
   let listScrollEl = $state<HTMLDivElement | null>(null);
   let filterSelectEl = $state<HTMLSelectElement | null>(null);
   let refreshButtonEl = $state<HTMLButtonElement | null>(null);
   let selectedFileKey = $state<string | null>(null);
   let collapsedDirs = $state<Record<string, boolean>>({});
   let explicitListInOverlay = $state(false);
+  let containerWidth = $state(0);
+  let desktopTreeOpen = $state(true);
+  let narrowTreeOpen = $state(false);
+
+  let isNarrow = $derived(containerWidth > 0 && containerWidth < 700);
 
   let changesState = $derived(
     inspector.changes.getSessionState(session.activeNodeId, session.activeSessionId),
@@ -154,6 +168,9 @@
   let diffView = $derived(inspector.changes.getView(diffScope));
   let currentDiff = $derived(diffView.data);
   let files = $derived(currentDiff?.files ?? []);
+  let treeVisible = $derived(
+    files.length > 0 && (isNarrow ? narrowTreeOpen : desktopTreeOpen),
+  );
   let visibleFiles = $derived(
     pathFilter.trim()
       ? files.filter((file) => matchesDiffPathFilter(file, pathFilter))
@@ -402,6 +419,107 @@
   let focusedFilePath: string | null = null;
 
   $effect(() => {
+    const el = rootEl;
+    if (!el) return;
+    const measure = (width?: number): void => {
+      const next =
+        typeof width === "number" && Number.isFinite(width) && width > 0
+          ? width
+          : el.clientWidth || Math.round(el.getBoundingClientRect().width);
+      if (next > 0) {
+        containerWidth = next;
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      measure(entry?.contentRect?.width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  const EXTERNAL_MODAL_SELECTOR =
+    '[role="dialog"], [role="alertdialog"], dialog[open], [data-testid="command-palette"]';
+  const LOWER_DRAWER_SELECTOR =
+    '[data-testid="details-sheet"], [data-testid="right-drawer"], [data-testid="left-drawer"]';
+
+  function isIgnoredExternalDialog(dialog: Element, root: HTMLElement | null): boolean {
+    if (root && (dialog.contains(root) || root.contains(dialog))) {
+      return true;
+    }
+    if (dialog.matches(LOWER_DRAWER_SELECTOR)) {
+      return true;
+    }
+    if (
+      dialog instanceof HTMLElement &&
+      (dialog.hidden ||
+        dialog.inert ||
+        dialog.hasAttribute("inert") ||
+        dialog.getAttribute("aria-hidden") === "true")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasHigherExternalModal(
+    root: HTMLElement | null,
+    target: EventTarget | null,
+  ): boolean {
+    if (suppressEscape) return true;
+    const targetEl = target instanceof Element ? target : document.activeElement;
+    if (targetEl && (!root || !root.contains(targetEl))) {
+      const targetDialog = targetEl.closest(EXTERNAL_MODAL_SELECTOR);
+      if (targetDialog && !isIgnoredExternalDialog(targetDialog, root)) {
+        return true;
+      }
+    }
+    const openDialogs = document.querySelectorAll(EXTERNAL_MODAL_SELECTOR);
+    for (const dialog of openDialogs) {
+      if (isIgnoredExternalDialog(dialog, root)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  $effect(() => {
+    if (!isNarrow || files.length === 0) {
+      narrowTreeOpen = false;
+    }
+  });
+
+  // Intercept Escape in capture phase while narrow overlay tree is visible so only the tree closes,
+  // while never hijacking Escape from higher modals/dialogs outside this panel.
+  $effect(() => {
+    if (
+      !active ||
+      !isNarrow ||
+      !narrowTreeOpen ||
+      !treeVisible ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape") return;
+      if (!active || !isNarrow || !narrowTreeOpen || files.length === 0) return;
+      if (hasHigherExternalModal(rootEl, event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeNarrowTree(true);
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => {
+      window.removeEventListener("keydown", onEscape, true);
+    };
+  });
+
+  $effect(() => {
     inspector.changes.reconcileProjectFilter(
       session.activeNodeId,
       session.activeSessionId,
@@ -616,9 +734,34 @@
     collapsedDirs = { ...collapsedDirs, [dirKey]: !collapsedDirs[dirKey] };
   }
 
+  function toggleTree(): void {
+    if (isNarrow) {
+      if (narrowTreeOpen) {
+        closeNarrowTree(true);
+      } else {
+        narrowTreeOpen = true;
+      }
+      return;
+    }
+    desktopTreeOpen = !desktopTreeOpen;
+  }
+
+  function closeNarrowTree(restoreFocus = false): void {
+    if (!narrowTreeOpen) return;
+    narrowTreeOpen = false;
+    if (restoreFocus) {
+      void tick().then(() => {
+        restoreFocusWithoutTooltip(treeToggleBtnEl);
+      });
+    }
+  }
+
   function selectNavFile(file: DiffFile): void {
     const key = fileKeyFor(file);
     selectedFileKey = key;
+    if (isNarrow && narrowTreeOpen) {
+      closeNarrowTree(false);
+    }
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
     if (nodeId && sessionId && !expandedPaths[key]) {
@@ -840,10 +983,32 @@
   </div>
 {/snippet}
 
-<div class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[#10100f] text-[#ecece7]">
+<div
+  bind:this={rootEl}
+  data-narrow={isNarrow ? "true" : "false"}
+  class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[#10100f] text-[#ecece7]"
+>
   <!-- Top 50px review header -->
   <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
     <div class="flex min-w-0 items-center gap-2">
+      {#if files.length > 0}
+        <button
+          bind:this={treeToggleBtnEl}
+          type="button"
+          data-testid="changes-tree-toggle-btn"
+          aria-label={treeVisible ? "Скрыть панель файлов" : "Показать панель файлов"}
+          aria-expanded={treeVisible}
+          aria-controls={treeRegionId}
+          onclick={toggleTree}
+          class="zavod-review-btn inline-flex h-7 w-7 shrink-0 items-center justify-center p-0"
+        >
+          {#if treeVisible}
+            <PanelLeftClose class="h-3.5 w-3.5" />
+          {:else}
+            <PanelLeft class="h-3.5 w-3.5" />
+          {/if}
+        </button>
+      {/if}
       {#if onClose}
         <button
           type="button"
@@ -1033,13 +1198,26 @@
     </div>
   {/if}
 
-  <!-- Two-pane body: minmax(275px, 36%) tree and diff reader on >=660px -->
-  <div class="zavod-changes-pair {files.length > 0 ? 'has-tree' : ''}">
-    {#if files.length > 0}
+  <!-- Two-pane body: inline split >=700px, overlay drawer <700px -->
+  <div class="zavod-changes-pair {!isNarrow && treeVisible ? 'has-tree' : ''}">
+    {#if isNarrow && narrowTreeOpen && files.length > 0}
+      <div
+        data-testid="changes-tree-backdrop"
+        aria-hidden="true"
+        onclick={() => closeNarrowTree(true)}
+        class="zavod-changes-backdrop"
+      ></div>
+    {/if}
+    {#if treeVisible}
       <!-- Left file tree / flat list pane -->
       <aside
+        id={treeRegionId}
+        data-testid="changes-file-tree"
+        data-overlay={isNarrow ? "true" : "false"}
         aria-label="Changed files navigation"
-        class="zavod-changes-tree flex min-h-0 flex-col bg-[#10100f]"
+        class="zavod-changes-tree flex min-h-0 flex-col {isNarrow
+          ? 'is-overlay'
+          : 'bg-[#10100f]'}"
       >
         <div class="mb-2 flex items-center gap-1.5">
           <input
@@ -1306,6 +1484,7 @@
   }
 
   .zavod-changes-pair {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -1313,14 +1492,39 @@
     overflow: hidden;
   }
 
+  .zavod-changes-pair.has-tree {
+    display: grid;
+    grid-template-columns: minmax(275px, 36%) minmax(0, 1fr);
+  }
+
+  .zavod-changes-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 2;
+  }
+
   .zavod-changes-tree {
-    max-height: 36%;
+    height: 100%;
     width: 100%;
     flex-shrink: 0;
     padding: 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.095);
+    border-right: 1px solid rgba(255, 255, 255, 0.095);
     box-sizing: border-box;
     overflow-anchor: none;
+  }
+
+  .zavod-changes-tree.is-overlay {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(350px, 100%);
+    height: 100%;
+    max-height: none;
+    background: #151514;
+    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45);
+    z-index: 3;
+    border-right: 1px solid rgba(255, 255, 255, 0.095);
+    border-bottom: 0;
   }
 
   .zavod-changes-reader {
@@ -1331,19 +1535,7 @@
     overflow-anchor: none;
   }
 
-  @container (min-width: 660px) {
-    .zavod-changes-pair.has-tree {
-      display: grid;
-      grid-template-columns: minmax(275px, 36%) minmax(0, 1fr);
-    }
-
-    .zavod-changes-tree {
-      max-height: none;
-      height: 100%;
-      border-bottom: 0;
-      border-right: 1px solid rgba(255, 255, 255, 0.095);
-    }
-
+  @container (min-width: 700px) {
     .zavod-changes-reader {
       padding: 18px;
     }

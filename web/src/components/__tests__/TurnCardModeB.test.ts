@@ -1,0 +1,965 @@
+// @vitest-environment jsdom
+import { flushSync, mount, tick, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Stream, StreamEvent } from "../../gen/client.js";
+import { formatMessageTime } from "../../lib/deliveryPresentation.js";
+import { selectActiveSeriesEntry } from "../../lib/toolPresentation.js";
+import {
+  projectStreamTurns,
+  type XRayPlan,
+  type XRayTurn,
+} from "../../lib/xray.js";
+import { ReadingStateStore } from "../../stores/readingState.svelte.js";
+import { searchSessionTurns } from "../../lib/sessionSearch.js";
+import FeedPlanStrip from "../feed/FeedPlanStrip.svelte";
+import StreamFeed from "../feed/StreamFeed.svelte";
+import TurnCard from "../feed/TurnCard.svelte";
+import TurnSettingsDivider from "../feed/TurnSettingsDivider.svelte";
+import { installReadingGeometryMock } from "./readingGeometryMock.js";
+
+function makeStream(overrides: Partial<Stream> = {}): Stream {
+  return {
+    id: "sess-1:root",
+    sessionId: "sess-1",
+    role: "root",
+    title: "root",
+    harness: "codex",
+    status: "running",
+    startedAt: "2026-12-08T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeEvent(
+  seq: number,
+  payload: StreamEvent["payload"],
+  overrides: Partial<StreamEvent> = {},
+): StreamEvent {
+  return {
+    seq,
+    sessionId: "sess-1",
+    streamId: "sess-1:root",
+    turnId: "turn-1",
+    createdAt: "2026-12-08T10:00:00.000Z",
+    payload,
+    ...overrides,
+  };
+}
+
+function makePlan(
+  entries: Array<{ text: string; status: string }>,
+  overrides: Partial<XRayPlan> = {},
+): XRayPlan {
+  const mapped = entries.map((e, index) => ({
+    index,
+    text: e.text,
+    status: e.status as XRayPlan["entries"][number]["status"],
+  }));
+  const completedCount = mapped.filter((e) => e.status === "completed").length;
+  const cancelledCount = mapped.filter((e) => e.status === "cancelled").length;
+  const inProgressEntry =
+    mapped.find((e) => e.status === "in_progress") ?? null;
+  return {
+    streamId: "sess-1:root",
+    seq: 1,
+    updatedAt: "2026-12-08T10:00:00.000Z",
+    entries: mapped,
+    totalCount: mapped.length,
+    completedCount,
+    cancelledCount,
+    closedCount: completedCount + cancelledCount,
+    inProgressEntry,
+    isFromPreviousTurn: false,
+    ...overrides,
+  };
+}
+
+describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnSettingsDivider tooltips, and FeedPlanStrip", () => {
+  let target: HTMLDivElement;
+
+  beforeEach(() => {
+    target = document.createElement("div");
+    document.body.appendChild(target);
+  });
+
+  afterEach(() => {
+    target.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("renders assistant copy button with HH:MM timestamp to its right, handles copy success/error, and omits invalid timestamps", async () => {
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("clipboard denied"));
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ts = "2026-12-08T10:15:00.000Z";
+    const expectedHm = formatMessageTime(ts)!;
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "user", text: "Hi" }, { createdAt: ts }),
+      makeEvent(
+        2,
+        { kind: "message", role: "assistant", text: "Answer body" },
+        { createdAt: ts },
+      ),
+      makeEvent(3, { kind: "turn", status: "completed" }, { createdAt: ts }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", {
+      sessionId: "sess-1",
+    });
+
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+      },
+    });
+    flushSync();
+
+    const tools = target.querySelector<HTMLElement>(".msg-tools")!;
+    expect(tools).not.toBeNull();
+    const copyBtn = tools.querySelector<HTMLButtonElement>(
+      'button[aria-label="Копировать ответ"]',
+    )!;
+    const timeEl = tools.querySelector<HTMLTimeElement>("time.stampR")!;
+    expect(copyBtn).not.toBeNull();
+    expect(copyBtn.getAttribute("title")).toBeNull();
+    expect(timeEl).not.toBeNull();
+    expect(timeEl.getAttribute("datetime")).toBe(expectedHm);
+    expect(timeEl.getAttribute("aria-label")).toBe(`Время сообщения ${expectedHm}`);
+    expect(timeEl.textContent?.trim()).toBe(expectedHm);
+
+    // Timestamp MUST be strictly to the right (after in DOM order) of the copy button.
+    const children = Array.from(tools.children);
+    expect(children.indexOf(copyBtn)).toBeLessThan(children.indexOf(timeEl));
+
+    // Success feedback
+    copyBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(writeText).toHaveBeenCalledWith("Answer body");
+    expect(copyBtn.textContent).toContain("Скопировано");
+
+    // Error feedback
+    copyBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(copyBtn.textContent).toContain("Не удалось скопировать");
+
+    unmount(comp);
+
+    // Invalid / missing createdAt omits <time> completely
+    const invalidEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "assistant", text: "No timestamp" }, { createdAt: "not-a-date" }),
+      makeEvent(2, { kind: "turn", status: "completed" }, { createdAt: "" }),
+    ];
+    const [invalidTurn] = projectStreamTurns(invalidEvents, "sess-1:root", {
+      sessionId: "sess-1",
+    });
+    const invalidComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: invalidTurn,
+        streams: [makeStream()],
+        allEvents: invalidEvents,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('button[aria-label="Копировать ответ"]')).not.toBeNull();
+    expect(target.querySelector("time.stampR")).toBeNull();
+    unmount(invalidComp);
+  });
+
+  it("dims earlier assistant messages only when a subsequent assistant_message exists", () => {
+    // 1. Consecutive assistant messages without an action_group in between: first dims, second stays bright.
+    const consecutiveEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "First note", messageId: "m1" }),
+      makeEvent(3, { kind: "message", role: "assistant", text: "Final reply", messageId: "m2" }),
+    ];
+    const [turn1] = projectStreamTurns(consecutiveEvents, "sess-1:root", {
+      sessionId: "sess-1",
+    });
+    const comp1 = mount(TurnCard, {
+      target,
+      props: {
+        turn: turn1,
+        streams: [makeStream()],
+        allEvents: consecutiveEvents,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+
+    const msgEls = Array.from(
+      target.querySelectorAll<HTMLElement>('[data-segment-kind="assistant_message"]'),
+    );
+    expect(msgEls).toHaveLength(2);
+    expect(msgEls[0].dataset.assistantEarlier).toBe("true");
+    expect(msgEls[0].querySelector(".markdown-body")?.className).toContain("text-[#b9bab4]");
+    expect(msgEls[1].dataset.assistantEarlier).toBe("false");
+    expect(msgEls[1].querySelector(".markdown-body")?.className).toContain("text-[#ecebe6]");
+    unmount(comp1);
+
+    // 2. Assistant message followed only by an action_group (no later assistant_message) must NOT dim.
+    const trailingGroupEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Checking now", messageId: "m1" }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-1",
+        name: "bash",
+        category: "bash",
+        status: "running",
+        summary: "git status",
+      }),
+    ];
+    const [turn2] = projectStreamTurns(trailingGroupEvents, "sess-1:root", {
+      sessionId: "sess-1",
+    });
+    const comp2 = mount(TurnCard, {
+      target,
+      props: {
+        turn: turn2,
+        streams: [makeStream()],
+        allEvents: trailingGroupEvents,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+
+    const singleMsg = target.querySelector<HTMLElement>(
+      '[data-segment-kind="assistant_message"]',
+    )!;
+    expect(singleMsg.dataset.assistantEarlier).toBe("false");
+    expect(singleMsg.querySelector(".markdown-body")?.className).toContain("text-[#ecebe6]");
+    unmount(comp2);
+  });
+
+  it("collapses prior work segments on cleanly completed turns with accurate duration labels and manual toggle", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Fix bug" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(
+        3,
+        { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" },
+        { createdAt: "2026-12-08T10:00:10.000Z" },
+      ),
+      makeEvent(
+        4,
+        { kind: "message", role: "assistant", text: "Intermediate commentary", messageId: "m-mid" },
+        { createdAt: "2026-12-08T10:00:45.000Z" },
+      ),
+      makeEvent(
+        5,
+        { kind: "tool_call", toolCallId: "tc-2", name: "edit", category: "edit", status: "completed", summary: "a.ts" },
+        { createdAt: "2026-12-08T10:01:10.000Z" },
+      ),
+      makeEvent(
+        6,
+        { kind: "message", role: "assistant", text: "Final summary answer", messageId: "m-final" },
+        { createdAt: "2026-12-08T10:01:35.000Z" },
+      ),
+      makeEvent(7, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:01:35.000Z" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn,
+        streams: [makeStream()],
+        allEvents: events,
+      },
+    });
+    flushSync();
+
+    const foldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    expect(foldBtn).not.toBeNull();
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(foldBtn.textContent?.trim()).toBe("Работа заняла 1 мин 35 с");
+
+    // User bubble and final answer stay visible; intermediate work is collapsed.
+    expect(target.querySelectorAll('[data-segment-kind="user_message"]')).toHaveLength(1);
+    expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(0);
+    expect(target.querySelectorAll('[data-segment-kind="assistant_message"]')).toHaveLength(1);
+    expect(target.textContent).toContain("Final summary answer");
+    expect(target.textContent).not.toContain("Intermediate commentary");
+
+    // Manual click expands prior work; clicking again collapses it.
+    foldBtn.click();
+    flushSync();
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(2);
+    expect(target.textContent).toContain("Intermediate commentary");
+
+    foldBtn.click();
+    flushSync();
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(0);
+    unmount(comp);
+
+    // Sub-second duration -> "Работа заняла меньше секунды"
+    const fastEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "tool_call", toolCallId: "tc-f", name: "read", category: "read", status: "completed" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Done" }, { createdAt: "2026-12-08T10:00:00.400Z" }),
+      makeEvent(3, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:00:00.400Z" }),
+    ];
+    const [fastTurn] = projectStreamTurns(fastEvents, "sess-1:root", { sessionId: "sess-1" });
+    const fastComp = mount(TurnCard, {
+      target,
+      props: { turn: fastTurn, streams: [makeStream()], allEvents: fastEvents },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.textContent?.trim()).toBe(
+      "Работа заняла меньше секунды",
+    );
+    unmount(fastComp);
+
+    // Unavailable timestamps -> fallback "Подробности работы"
+    const noTsEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "tool_call", toolCallId: "tc-n", name: "read", category: "read", status: "completed" }, { createdAt: "" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Done" }, { createdAt: "" }),
+      makeEvent(3, { kind: "turn", status: "completed" }, { createdAt: "" }),
+    ];
+    const [noTsTurn] = projectStreamTurns(noTsEvents, "sess-1:root", { sessionId: "sess-1" });
+    const noTsComp = mount(TurnCard, {
+      target,
+      props: { turn: noTsTurn, streams: [makeStream()], allEvents: noTsEvents },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.textContent?.trim()).toBe(
+      "Подробности работы",
+    );
+    unmount(noTsComp);
+  });
+
+  it("never collapses failed, interrupted, uncertain, running, or open-dialog turns, and respects defaultActionGroupExpanded", () => {
+    for (const status of ["failed", "interrupted", "uncertain", "started"] as const) {
+      const events: StreamEvent[] = [
+        makeEvent(1, { kind: "tool_call", toolCallId: "tc-1", name: "bash", category: "bash", status: "completed" }),
+        makeEvent(2, { kind: "message", role: "assistant", text: "Partial" }),
+        makeEvent(3, { kind: "turn", status }),
+      ];
+      const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+      const comp = mount(TurnCard, {
+        target,
+        props: {
+          turn,
+          streams: [makeStream()],
+          allEvents: events,
+          isActiveTurn: status === "started",
+        },
+      });
+      flushSync();
+      expect(target.querySelector('[data-testid="turn-summary-fold"]')).toBeNull();
+      expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(1);
+      unmount(comp);
+    }
+
+    // Completed turn with an open pending dialog must never collapse.
+    const dialogEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "tool_call", toolCallId: "tc-1", name: "bash", category: "bash", status: "completed" }),
+      makeEvent(2, {
+        kind: "dialog",
+        dialog: {
+          requestId: "dlg-1",
+          sessionId: "sess-1",
+          streamId: "sess-1:root",
+          kind: "user_input",
+          state: "pending",
+          createdAt: "2026-12-08T10:00:01.000Z",
+          schemaJson: {},
+          payloadJson: { question: "Proceed?" },
+        },
+      }),
+      makeEvent(3, { kind: "message", role: "assistant", text: "Waiting" }),
+      makeEvent(4, { kind: "turn", status: "completed" }),
+    ];
+    const [dialogTurn] = projectStreamTurns(dialogEvents, "sess-1:root", { sessionId: "sess-1" });
+    const dlgComp = mount(TurnCard, {
+      target,
+      props: { turn: dialogTurn, streams: [makeStream()], allEvents: dialogEvents },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')).toBeNull();
+    unmount(dlgComp);
+
+    // defaultActionGroupExpanded={true} keeps completed turn expanded by default.
+    const doneEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Done" }),
+      makeEvent(3, { kind: "turn", status: "completed" }),
+    ];
+    const [doneTurn] = projectStreamTurns(doneEvents, "sess-1:root", { sessionId: "sess-1" });
+    const expComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: doneTurn,
+        streams: [makeStream()],
+        allEvents: doneEvents,
+        defaultActionGroupExpanded: true,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(1);
+    unmount(expComp);
+  });
+
+  it("blocks auto-collapse when an action group is expanded or when focus/selection is inside prior work upon turn completion", () => {
+    const runningEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(
+        2,
+        { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" },
+        { createdAt: "2026-12-08T10:00:01.000Z" },
+      ),
+      makeEvent(
+        3,
+        { kind: "message", role: "assistant", text: "Intermediate reading text", messageId: "m-mid" },
+        { createdAt: "2026-12-08T10:00:02.000Z" },
+      ),
+    ];
+    const completedEvents: StreamEvent[] = [
+      ...runningEvents,
+      makeEvent(
+        4,
+        { kind: "message", role: "assistant", text: "Final answer", messageId: "m-final" },
+        { createdAt: "2026-12-08T10:00:05.000Z" },
+      ),
+      makeEvent(5, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:00:05.000Z" }),
+    ];
+
+    // Guard A: focus inside prior work segment prevents auto-collapse & keeps activeElement intact.
+    const focusProps = new SvelteMap<string, unknown>([
+      ["turn", projectStreamTurns(runningEvents, "sess-1:root", { sessionId: "sess-1" })[0]],
+      ["events", runningEvents],
+      ["active", true],
+    ]);
+    const focusComp = mount(TurnCard, {
+      target,
+      props: {
+        get turn() {
+          return focusProps.get("turn") as XRayTurn;
+        },
+        streams: [makeStream()],
+        get allEvents() {
+          return focusProps.get("events") as StreamEvent[];
+        },
+        get isActiveTurn() {
+          return focusProps.get("active") as boolean;
+        },
+      },
+    });
+    flushSync();
+
+    const groupBtn = target.querySelector<HTMLButtonElement>('[data-action-group-toggle="true"]')!;
+    groupBtn.focus();
+    expect(document.activeElement).toBe(groupBtn);
+
+    // Transition turn to completed while focus is inside the action group.
+    focusProps.set("turn", projectStreamTurns(completedEvents, "sess-1:root", { sessionId: "sess-1" })[0]);
+    focusProps.set("events", completedEvents);
+    focusProps.set("active", false);
+    flushSync();
+
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector('[data-action-group-toggle="true"]')).toBe(groupBtn);
+    expect(document.activeElement).toBe(groupBtn);
+    unmount(focusComp);
+
+    // Guard B: non-collapsed text selection inside intermediate commentary prevents auto-collapse.
+    const selProps = new SvelteMap<string, unknown>([
+      ["turn", projectStreamTurns(runningEvents, "sess-1:root", { sessionId: "sess-1" })[0]],
+      ["events", runningEvents],
+      ["active", true],
+    ]);
+    const selComp = mount(TurnCard, {
+      target,
+      props: {
+        get turn() {
+          return selProps.get("turn") as XRayTurn;
+        },
+        streams: [makeStream()],
+        get allEvents() {
+          return selProps.get("events") as StreamEvent[];
+        },
+        get isActiveTurn() {
+          return selProps.get("active") as boolean;
+        },
+      },
+    });
+    flushSync();
+
+    const pEl = target.querySelector<HTMLElement>('[data-segment-kind="assistant_message"] p')!;
+    const textNode = pEl.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 12);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    selProps.set("turn", projectStreamTurns(completedEvents, "sess-1:root", { sessionId: "sess-1" })[0]);
+    selProps.set("events", completedEvents);
+    selProps.set("active", false);
+    flushSync();
+
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(target.textContent).toContain("Intermediate reading text");
+    sel.removeAllRanges();
+    unmount(selComp);
+
+    // Guard C: explicitly expanded action group in ReadingStateStore prevents auto-collapse.
+    const readingState = new ReadingStateStore();
+    const addr = { nodeId: "node-1", sessionId: "sess-1", streamId: "sess-1:root" };
+    const completedTurn = projectStreamTurns(completedEvents, "sess-1:root", { sessionId: "sess-1" })[0];
+    const firstGroupId = completedTurn.segments.find((s) => s.kind === "action_group")!.id;
+    readingState.setGroupExpanded(addr, firstGroupId, true);
+
+    const rsComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: completedTurn,
+        streams: [makeStream()],
+        allEvents: completedEvents,
+        readingState,
+        streamAddress: addr,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="turn-summary-fold"]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(1);
+    unmount(rsComp);
+  });
+
+  it("selects earliest parallel running tool with 'ещё N' and triggers 320ms WAAPI cross-fade only on real caption changes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T10:01:00.000Z"));
+
+    const animateSpy = vi.fn().mockImplementation(() => ({
+      cancel: vi.fn(),
+      onfinish: null as (() => void) | null,
+      oncancel: null as (() => void) | null,
+    }));
+    const originalAnimate = Element.prototype.animate;
+    Object.defineProperty(Element.prototype, "animate", {
+      value: animateSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const parallelEvents: StreamEvent[] = [
+        makeEvent(1, { kind: "turn", status: "started" }),
+        makeEvent(2, {
+          kind: "tool_call",
+          toolCallId: "tc-later",
+          name: "edit",
+          category: "edit",
+          status: "running",
+          startedAt: "2026-12-08T10:00:05.000Z",
+          summary: "second.ts",
+        }),
+        makeEvent(3, {
+          kind: "tool_call",
+          toolCallId: "tc-earliest",
+          name: "read",
+          category: "read",
+          status: "running",
+          startedAt: "2026-12-08T10:00:01.000Z",
+          summary: "first.ts",
+        }),
+        makeEvent(4, {
+          kind: "tool_call",
+          toolCallId: "tc-third",
+          name: "bash",
+          category: "bash",
+          status: "running",
+          startedAt: "2026-12-08T10:00:09.000Z",
+          summary: "npm test",
+        }),
+      ];
+      const seriesProps = new SvelteMap<string, XRayTurn>([
+        ["turn", projectStreamTurns(parallelEvents, "sess-1:root", { sessionId: "sess-1" })[0]],
+      ]);
+      const grp = seriesProps.get("turn")!.segments.find((s) => s.kind === "action_group")!;
+      expect(selectActiveSeriesEntry(grp.actions)).toMatchObject({
+        id: "tc-earliest",
+        label: "Читаю|first.ts",
+        extraRunningCount: 2,
+      });
+
+      const comp = mount(TurnCard, {
+        target,
+        props: {
+          get turn() {
+            return seriesProps.get("turn")!;
+          },
+          streams: [makeStream()],
+          allEvents: parallelEvents,
+          isActiveTurn: true,
+        },
+      });
+      flushSync();
+
+      const labelEl = target.querySelector<HTMLElement>('[data-testid="active-series-label"]')!;
+      expect(labelEl.getAttribute("data-tool-id")).toBe("tc-earliest");
+      expect(labelEl.textContent).toContain("Читаю");
+      expect(labelEl.textContent).toContain("first.ts");
+      expect(target.querySelector('[data-testid="active-series-more"]')?.textContent?.trim()).toBe("ещё 2");
+
+      // Initial mount must NOT animate; 1s elapsed timer ticks must NOT animate.
+      expect(animateSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(3000);
+      flushSync();
+      expect(animateSpy).not.toHaveBeenCalled();
+
+      // Advance past 5s hold window and complete tc-earliest -> caption changes to tc-later -> 320ms cross-fade fires.
+      vi.advanceTimersByTime(3000);
+      const nextEvents: StreamEvent[] = [
+        ...parallelEvents,
+        makeEvent(5, {
+          kind: "tool_call",
+          toolCallId: "tc-earliest",
+          name: "read",
+          category: "read",
+          status: "completed",
+          summary: "first.ts",
+        }),
+      ];
+      seriesProps.set("turn", projectStreamTurns(nextEvents, "sess-1:root", { sessionId: "sess-1" })[0]);
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(target.querySelector('[data-testid="active-series-label"]')?.getAttribute("data-tool-id")).toBe("tc-later");
+      expect(target.querySelector('[data-testid="active-series-more"]')?.textContent?.trim()).toBe("ещё 1");
+      expect(animateSpy).toHaveBeenCalledTimes(2);
+      const [incomingFrames, incomingOpts] = animateSpy.mock.calls[0];
+      const [outgoingFrames, outgoingOpts] = animateSpy.mock.calls[1];
+      expect(incomingOpts).toMatchObject({ duration: 320, easing: "linear" });
+      expect(outgoingOpts).toMatchObject({ duration: 320, easing: "linear", fill: "forwards" });
+      expect(incomingFrames).toEqual([
+        { opacity: 0, offset: 0 },
+        { opacity: 0, offset: 0.26 },
+        { opacity: 1, offset: 1 },
+      ]);
+      expect(outgoingFrames).toEqual([
+        { opacity: 1, offset: 0 },
+        { opacity: 0, offset: 0.52 },
+        { opacity: 0, offset: 1 },
+      ]);
+
+      // Under prefers-reduced-motion: reduce, caption changes swap instantly without WAAPI calls.
+      animateSpy.mockClear();
+      vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+        matches: query.includes("prefers-reduced-motion: reduce"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+      vi.advanceTimersByTime(6000);
+      const thirdEvents: StreamEvent[] = [
+        ...nextEvents,
+        makeEvent(6, {
+          kind: "tool_call",
+          toolCallId: "tc-later",
+          name: "edit",
+          category: "edit",
+          status: "completed",
+          summary: "second.ts",
+        }),
+      ];
+      seriesProps.set("turn", projectStreamTurns(thirdEvents, "sess-1:root", { sessionId: "sess-1" })[0]);
+      flushSync();
+      await tick();
+      flushSync();
+      expect(target.querySelector('[data-testid="active-series-label"]')?.getAttribute("data-tool-id")).toBe("tc-third");
+      expect(target.querySelector('[data-testid="active-series-more"]')).toBeNull();
+      expect(animateSpy).not.toHaveBeenCalled();
+
+      unmount(comp);
+    } finally {
+      Object.defineProperty(Element.prototype, "animate", {
+        value: originalAnimate,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("wraps TurnSettingsDivider executor icons with Tooltip showing human-readable names and no native title attributes", () => {
+    const comp = mount(TurnSettingsDivider, {
+      target,
+      props: {
+        transition: {
+          from: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+          to: { harness: "claude", modelId: "opus-4", thinkingLevel: "xhigh" },
+        },
+      },
+    });
+    flushSync();
+
+    const divider = target.querySelector<HTMLElement>('[data-testid="turn-settings-divider"]')!;
+    expect(divider).not.toBeNull();
+    expect(divider.querySelector("[title]")).toBeNull();
+
+    const triggers = divider.querySelectorAll<HTMLElement>(".zavod-tooltip-trigger");
+    expect(triggers).toHaveLength(2);
+    const fromDescId = triggers[0].getAttribute("aria-describedby")!;
+    const toDescId = triggers[1].getAttribute("aria-describedby")!;
+    expect(document.getElementById(fromDescId)?.textContent?.trim()).toBe("Codex");
+    expect(document.getElementById(toDescId)?.textContent?.trim()).toBe("Claude");
+
+    unmount(comp);
+  });
+
+  it("renders FeedPlanStrip labels and tones accurately across in_progress, pending, blocked, closed, and offline states", () => {
+    // 1. in_progress -> "Сейчас" (green, run)
+    const runComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([
+          { text: "Done", status: "completed" },
+          { text: "Working", status: "in_progress" },
+          { text: "Next", status: "pending" },
+        ]),
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("run");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Сейчас");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#4fd69c]");
+    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Working");
+    unmount(runComp);
+
+    // 2. pending fallback -> "Далее" (neutral, idle)
+    const pendingComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([
+          { text: "Done", status: "completed" },
+          { text: "Upcoming step", status: "pending" },
+        ]),
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("idle");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Далее");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#a5a5a0]");
+    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Upcoming step");
+    unmount(pendingComp);
+
+    // 3. blocked fallback -> "Заблокировано" (amber, wait)
+    const blockedComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([
+          { text: "Done", status: "completed" },
+          { text: "Waiting on approval", status: "blocked" },
+        ]),
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("wait");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Заблокировано");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#ffc658]");
+    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Waiting on approval");
+    unmount(blockedComp);
+
+    // 4. All entries completed/cancelled -> label hidden, title "План закрыт", tone idle
+    const closedComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([
+          { text: "Step 1", status: "completed" },
+          { text: "Step 2", status: "cancelled" },
+        ]),
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("idle");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')).toBeNull();
+    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("План закрыт");
+    unmount(closedComp);
+
+    // 5. Offline -> "До обрыва связи" (amber, wait)
+    const offlineComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([{ text: "Active step", status: "in_progress" }]),
+        isOffline: true,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("wait");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("До обрыва связи");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#ffc658]");
+    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Active step");
+    unmount(offlineComp);
+  });
+
+  it("unfolds Mode B folded turns on active search match and on plan jump even after manual fold", async () => {
+    const geo = installReadingGeometryMock();
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Investigate issue" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(
+        3,
+        {
+          kind: "tool_call",
+          toolCallId: "tc-hidden-step",
+          name: "read",
+          category: "read",
+          status: "completed",
+          summary: "inspect core.ts",
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:05.000Z" },
+      ),
+      makeEvent(
+        4,
+        {
+          kind: "message",
+          role: "assistant",
+          text: "Intermediate FINDME_SECRET finding inside folded work",
+          messageId: "m-mid",
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:10.000Z" },
+      ),
+      makeEvent(
+        5,
+        {
+          kind: "plan",
+          entries: [
+            { text: "Inspect core", status: "completed", stepId: "step-core", toolCallId: "tc-hidden-step" },
+          ],
+        },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:12.000Z" },
+      ),
+      makeEvent(
+        6,
+        { kind: "message", role: "assistant", text: "Final summary answer", messageId: "m-final" },
+        { turnId: "turn-1", createdAt: "2026-12-08T10:00:15.000Z" },
+      ),
+      makeEvent(7, { kind: "turn", status: "completed" }, { turnId: "turn-1", createdAt: "2026-12-08T10:00:15.000Z" }),
+    ];
+    const turns = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const matches = searchSessionTurns(turns, "FINDME_SECRET", { includeTools: false });
+    expect(matches).toHaveLength(1);
+
+    const readingState = new ReadingStateStore();
+    const feedState = new SvelteMap<string, unknown>([
+      ["query", ""],
+      ["match", null],
+      ["seq", 0],
+    ]);
+
+    const feed = mount(StreamFeed, {
+      target,
+      props: {
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        streamId: "sess-1:root",
+        events,
+        streams: [makeStream({ status: "completed" })],
+        sessionStatus: "idle",
+        readingState,
+        defaultActionGroupExpanded: false,
+        get searchQuery() {
+          return feedState.get("query") as string;
+        },
+        get activeSearchMatch() {
+          return feedState.get("match") as (typeof matches)[number] | null;
+        },
+        get searchJumpSeq() {
+          return feedState.get("seq") as number;
+        },
+      },
+    });
+    try {
+      flushSync();
+
+      // Initially folded: intermediate assistant text & tool call are hidden.
+      const foldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+      expect(foldBtn).not.toBeNull();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.textContent).not.toContain("FINDME_SECRET");
+
+      // 1. Active search match inside folded intermediate assistant message unfolds and highlights it.
+      feedState.set("query", "FINDME_SECRET");
+      feedState.set("match", matches[0]);
+      feedState.set("seq", 1);
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      const activeMark = target.querySelector<HTMLElement>(
+        'mark[data-zavod-search-active="true"]',
+      );
+      expect(activeMark).not.toBeNull();
+      expect(activeMark?.textContent).toBe("FINDME_SECRET");
+
+      // Clear search -> returns to folded state; expand and manually fold to set foldUserOverride = false.
+      feedState.set("query", "");
+      feedState.set("match", null);
+      flushSync();
+      await tick();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).toBeNull();
+
+      // 2. Plan jump to tool call inside manually folded turn unfolds it and reveals the tool call.
+      (feed as unknown as { jumpToPlanEntry: (id: string, title: string) => void }).jumpToPlanEntry(
+        "tc-hidden-step",
+        "Inspect core",
+      );
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).not.toBeNull();
+
+      // Manual fold click after plan jump clears planJumpTurnId and folds cleanly again.
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(target.querySelector('[data-tool-call-id="tc-hidden-step"]')).toBeNull();
+
+      // External readingState expansion of a prior action group clears foldUserOverride = false.
+      const addr = { nodeId: "node-1", sessionId: "sess-1", streamId: "sess-1:root" };
+      const firstGroupId = turns[0]!.segments.find((s) => s.kind === "action_group")!.id;
+      readingState.setGroupExpanded(addr, firstGroupId, false);
+      flushSync();
+      readingState.setGroupExpanded(addr, firstGroupId, true);
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      unmount(feed);
+      geo.restore();
+    }
+  });
+});

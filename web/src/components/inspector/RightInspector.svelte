@@ -27,6 +27,7 @@
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
+    onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
 
@@ -40,6 +41,7 @@
     hasActiveSession,
     onTabChange,
     onClose,
+    onJumpToPlanEntry,
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
@@ -107,7 +109,7 @@
   aria-label="Session details"
   class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
 >
-  <div class="relative flex h-[48px] shrink-0 items-center justify-between pr-[6px] pl-[15px]">
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[6px] pl-[15px]">
     <h2 class="zavod-details-heading text-[13px] leading-[19.5px] font-semibold text-[#ecebe6]">Session details</h2>
 
     <Tooltip text="Hide session details" placement="left">
@@ -185,11 +187,12 @@
             onTabChange("subagent");
           }}
           onOpenChanges={handleOpenChanges}
+          {onJumpToPlanEntry}
         />
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
-        <SubagentTab {session} {readingState} />
+        <SubagentTab {session} {readingState} active={activeTab === "subagent"} />
       </Tabs.Content>
 
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">

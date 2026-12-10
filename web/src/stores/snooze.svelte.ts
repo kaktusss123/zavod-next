@@ -1,4 +1,8 @@
 import { sessionAddressKey } from "../lib/sessionList.js";
+import {
+  UNDO_DURATION_MS,
+  VisibleUndoTimer,
+} from "./undoTimer.svelte.js";
 
 const STORAGE_KEY = "zavod:snoozed:v1";
 const MAX_VALID_DATE_MS = 8_640_000_000_000_000;
@@ -18,6 +22,138 @@ export interface SnoozePreset {
   readonly label: string;
   readonly hint: string;
   readonly resolveUntilMs: (nowMs: number) => number;
+}
+
+export interface SnoozeUndoToastState {
+  readonly id: number;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly message: string;
+  readonly previous: SnoozeEntry | null;
+  readonly remainingMs: number;
+  readonly durationMs: number;
+  readonly paused: boolean;
+}
+
+export interface AutoWakeSessionSnapshot {
+  readonly nodeId: string;
+  readonly id: string;
+  readonly status: string;
+  readonly archivedAt?: string | null;
+  readonly pendingDialogsCount?: number;
+  readonly result?: { readonly status?: string } | null;
+}
+
+interface SnoozeUndoPayload {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly message: string;
+  readonly previous: SnoozeEntry | null;
+}
+
+const WEEKDAY_MAP: Readonly<Record<string, number>> = {
+  sun: 0,
+  sunday: 0,
+  вс: 0,
+  воскресенье: 0,
+  mon: 1,
+  monday: 1,
+  пн: 1,
+  понедельник: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  вт: 2,
+  вторник: 2,
+  wed: 3,
+  wednesday: 3,
+  ср: 3,
+  среда: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  чт: 4,
+  четверг: 4,
+  fri: 5,
+  friday: 5,
+  пт: 5,
+  пятница: 5,
+  sat: 6,
+  saturday: 6,
+  сб: 6,
+  суббота: 6,
+};
+
+function parseClockParts(raw: string): { hour: number; minute: number } | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(raw);
+  if (!m) return null;
+  const hour = Number.parseInt(m[1]!, 10);
+  const minute = Number.parseInt(m[2]!, 10);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+function finalizeCustomUntilMs(untilMs: number, nowMs: number): number | null {
+  if (!isValidSnoozeTimestamp(untilMs)) return null;
+  const delta = untilMs - nowMs;
+  if (!Number.isFinite(delta) || delta <= 0 || delta > MAX_CUSTOM_SNOOZE_MS) {
+    return null;
+  }
+  return untilMs;
+}
+
+function localDateParts(ms: number): {
+  year: number;
+  month: number;
+  day: number;
+  weekday: number;
+} {
+  const d = new Date(ms);
+  return {
+    year: d.getFullYear(),
+    month: d.getMonth(),
+    day: d.getDate(),
+    weekday: d.getDay(),
+  };
+}
+
+function localTimestampMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+): number {
+  return new Date(year, month, day, hour, minute, 0, 0).getTime();
+}
+
+function exactCalendarTimestampMs(
+  year: number,
+  monthOneBased: number,
+  day: number,
+  hour: number,
+  minute: number,
+): number | null {
+  const candidate = new Date(year, monthOneBased - 1, day, hour, minute, 0, 0);
+  if (
+    candidate.getFullYear() !== year ||
+    candidate.getMonth() !== monthOneBased - 1 ||
+    candidate.getDate() !== day
+  ) {
+    return null;
+  }
+  return candidate.getTime();
+}
+
+function isWakeStatus(session: AutoWakeSessionSnapshot): boolean {
+  return (
+    session.status === "waiting_input" ||
+    session.status === "error" ||
+    session.status === "failed" ||
+    (session.pendingDialogsCount ?? 0) > 0 ||
+    session.result?.status === "failed"
+  );
 }
 
 function formatClockMs(ms: number): string {
@@ -121,24 +257,148 @@ export function buildSnoozePresets(nowMs = Date.now()): readonly SnoozePreset[] 
 
 export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): number | null {
   if (!isValidSnoozeTimestamp(nowMs)) return null;
-  const trimmed = raw.trim().toLowerCase();
-  const m = /^(\d+)\s*(m|м|мин|h|ч|d|д|w|н)$/i.exec(trimmed);
-  if (!m) return null;
-  const amount = Number.parseInt(m[1] ?? "0", 10);
-  if (!Number.isSafeInteger(amount) || amount <= 0) return null;
-  const unit = (m[2] ?? "").toLowerCase();
-  let unitMs = 0;
-  if (unit === "m" || unit === "м" || unit === "мин") unitMs = 60 * 1000;
-  else if (unit === "h" || unit === "ч") unitMs = 60 * 60 * 1000;
-  else if (unit === "d" || unit === "д") unitMs = 24 * 60 * 60 * 1000;
-  else if (unit === "w" || unit === "н") unitMs = 7 * 24 * 60 * 60 * 1000;
-  else return null;
-  const deltaMs = amount * unitMs;
-  if (!Number.isFinite(deltaMs) || deltaMs <= 0 || deltaMs > MAX_CUSTOM_SNOOZE_MS) {
+  const trimmed = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!trimmed) return null;
+
+  // 1. Relative duration: 45м, 2ч, 3д, 1w, 30m, 1.5h, 1,5ч
+  const relMatch = /^(\d+(?:[.,]\d+)?)\s*(m|м|мин|min|h|ч|d|д|w|н)$/i.exec(trimmed);
+  if (relMatch) {
+    const amount = Number.parseFloat((relMatch[1] ?? "").replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    const unit = (relMatch[2] ?? "").toLowerCase();
+    let unitMs = 0;
+    if (unit === "m" || unit === "м" || unit === "мин" || unit === "min") {
+      unitMs = 60 * 1000;
+    } else if (unit === "h" || unit === "ч") {
+      unitMs = 60 * 60 * 1000;
+    } else if (unit === "d" || unit === "д") {
+      unitMs = 24 * 60 * 60 * 1000;
+    } else if (unit === "w" || unit === "н") {
+      unitMs = 7 * 24 * 60 * 60 * 1000;
+    } else {
+      return null;
+    }
+    const deltaMs = Math.round(amount * unitMs);
+    if (!Number.isFinite(deltaMs) || deltaMs <= 0 || deltaMs > MAX_CUSTOM_SNOOZE_MS) {
+      return null;
+    }
+    return finalizeCustomUntilMs(nowMs + deltaMs, nowMs);
+  }
+
+  const base = localDateParts(nowMs);
+
+  // 2. Bare HH:MM (today if in future, else tomorrow)
+  const bareClock = parseClockParts(trimmed);
+  if (bareClock) {
+    const todayTs = localTimestampMs(
+      base.year,
+      base.month,
+      base.day,
+      bareClock.hour,
+      bareClock.minute,
+    );
+    if (todayTs > nowMs) {
+      return finalizeCustomUntilMs(todayTs, nowMs);
+    }
+    const tomorrowTs = localTimestampMs(
+      base.year,
+      base.month,
+      base.day + 1,
+      bareClock.hour,
+      bareClock.minute,
+    );
+    return finalizeCustomUntilMs(tomorrowTs, nowMs);
+  }
+
+  // 3. tomorrow / tmr / завтра [HH:MM]
+  const tomorrowMatch = /^(?:tomorrow|tmr|завтра)(?:\s+(?:в\s+|at\s+)?(\d{1,2}:\d{2}))?$/i.exec(
+    trimmed,
+  );
+  if (tomorrowMatch) {
+    const clock = tomorrowMatch[1] ? parseClockParts(tomorrowMatch[1]) : { hour: 9, minute: 0 };
+    if (!clock) return null;
+    const untilMs = localTimestampMs(
+      base.year,
+      base.month,
+      base.day + 1,
+      clock.hour,
+      clock.minute,
+    );
+    return finalizeCustomUntilMs(untilMs, nowMs);
+  }
+
+  // 4. Weekday EN/RU [HH:MM] (always next future occurrence, at least +1 day)
+  const weekdayMatch = /^([a-zа-яё]+)(?:\s+(?:в\s+|at\s+)?(\d{1,2}:\d{2}))?$/i.exec(trimmed);
+  if (weekdayMatch) {
+    const targetDay = WEEKDAY_MAP[weekdayMatch[1]!];
+    if (targetDay !== undefined) {
+      const clock = weekdayMatch[2]
+        ? parseClockParts(weekdayMatch[2])
+        : { hour: 9, minute: 0 };
+      if (!clock) return null;
+      let deltaDays = (targetDay - base.weekday + 7) % 7;
+      if (deltaDays === 0) deltaDays = 7;
+      const untilMs = localTimestampMs(
+        base.year,
+        base.month,
+        base.day + deltaDays,
+        clock.hour,
+        clock.minute,
+      );
+      return finalizeCustomUntilMs(untilMs, nowMs);
+    }
+  }
+
+  // 5. DD.MM [HH:MM] (next future valid calendar occurrence)
+  const dateMatch = /^(\d{1,2})\.(\d{1,2})(?:\s+(?:в\s+|at\s+)?(\d{1,2}:\d{2}))?$/.exec(
+    trimmed,
+  );
+  if (dateMatch) {
+    const day = Number.parseInt(dateMatch[1]!, 10);
+    const month = Number.parseInt(dateMatch[2]!, 10);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const maxDays =
+      month === 2 ? 29 : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+    if (day > maxDays) return null;
+    const clock = dateMatch[3] ? parseClockParts(dateMatch[3]) : { hour: 9, minute: 0 };
+    if (!clock) return null;
+
+    for (let yearOffset = 0; yearOffset <= 8; yearOffset += 1) {
+      const year = base.year + yearOffset;
+      const ts = exactCalendarTimestampMs(year, month, day, clock.hour, clock.minute);
+      if (ts !== null && ts > nowMs) {
+        return finalizeCustomUntilMs(ts, nowMs);
+      }
+    }
     return null;
   }
-  const untilMs = nowMs + deltaMs;
-  return isValidSnoozeTimestamp(untilMs) ? untilMs : null;
+
+  return null;
+}
+
+export function formatSnoozeRemaining(untilMs: number, nowMs = Date.now()): string {
+  if (!isValidSnoozeTimestamp(untilMs) || !isValidSnoozeTimestamp(nowMs)) {
+    return "<1 мин";
+  }
+  const remainingMs = untilMs - nowMs;
+  if (remainingMs < 60_000) {
+    return "<1 мин";
+  }
+  const totalMinutes = Math.floor(remainingMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes} мин`;
+  }
+  if (totalMinutes < 120) {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? `${hours} ч ${minutes} мин` : `${hours} ч`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours < 24) {
+    return `${totalHours} ч`;
+  }
+  const totalDays = Math.floor(totalHours / 24);
+  return `${totalDays} дн`;
 }
 
 function localDayStartMs(ms: number): number {
@@ -211,9 +471,26 @@ export class SnoozeStore {
   foreverOpen = $state(false);
   private expiryTick = $state(0);
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly undoTimer = new VisibleUndoTimer<SnoozeUndoPayload>();
+  private lastKnownWakeState: Record<string, boolean> = Object.create(null);
 
   constructor() {
     this.scheduleNextExpiry();
+  }
+
+  get undoToast(): SnoozeUndoToastState | null {
+    const current = this.undoTimer.entry;
+    if (!current) return null;
+    return {
+      id: current.id,
+      nodeId: current.payload.nodeId,
+      sessionId: current.payload.sessionId,
+      message: current.payload.message,
+      previous: current.payload.previous,
+      remainingMs: current.remainingMs,
+      durationMs: current.durationMs,
+      paused: current.paused,
+    };
   }
 
   get(nodeId: string, sessionId: string, nowMs?: number): SnoozeEntry | null {
@@ -231,31 +508,139 @@ export class SnoozeStore {
     return entry;
   }
 
-  snoozeTimed(nodeId: string, sessionId: string, untilMs: number): void {
+  snoozeTimed(
+    nodeId: string,
+    sessionId: string,
+    untilMs: number,
+    options?: { readonly silent?: boolean },
+  ): void {
     if (!isValidSnoozeTimestamp(untilMs)) return;
     const key = sessionAddressKey(nodeId, sessionId);
+    const previous = this.get(nodeId, sessionId);
     const next: Record<string, SnoozeEntry> = { ...this.entries, [key]: { kind: "timed", untilMs } };
     this.entries = next;
     saveEntries(next);
     this.scheduleNextExpiry();
+    if (!options?.silent) {
+      this.undoTimer.open(
+        {
+          nodeId,
+          sessionId,
+          previous,
+          message: formatSnoozeUntil(untilMs),
+        },
+        UNDO_DURATION_MS,
+      );
+    }
   }
 
-  snoozeForever(nodeId: string, sessionId: string): void {
+  snoozeForever(
+    nodeId: string,
+    sessionId: string,
+    options?: { readonly silent?: boolean },
+  ): void {
     const key = sessionAddressKey(nodeId, sessionId);
+    const previous = this.get(nodeId, sessionId);
     const next: Record<string, SnoozeEntry> = { ...this.entries, [key]: { kind: "forever" } };
     this.entries = next;
     saveEntries(next);
     this.scheduleNextExpiry();
+    if (!options?.silent) {
+      this.undoTimer.open(
+        {
+          nodeId,
+          sessionId,
+          previous,
+          message: "Отложена без срока",
+        },
+        UNDO_DURATION_MS,
+      );
+    }
   }
 
-  unsnooze(nodeId: string, sessionId: string): void {
+  unsnooze(
+    nodeId: string,
+    sessionId: string,
+    options?: { readonly silent?: boolean },
+  ): void {
     const key = sessionAddressKey(nodeId, sessionId);
     if (!Object.hasOwn(this.entries, key)) return;
+    const previous = this.get(nodeId, sessionId);
     const next: Record<string, SnoozeEntry> = { ...this.entries };
     delete next[key];
     this.entries = next;
     saveEntries(next);
     this.scheduleNextExpiry();
+    if (!options?.silent && previous) {
+      this.undoTimer.open(
+        {
+          nodeId,
+          sessionId,
+          previous,
+          message: "Возвращена",
+        },
+        UNDO_DURATION_MS,
+      );
+    }
+  }
+
+  undoLast(): void {
+    const current = this.undoTimer.entry;
+    if (!current) return;
+    const { nodeId, sessionId, previous } = current.payload;
+    this.undoTimer.dismiss(current.id);
+    if (previous === null) {
+      this.unsnooze(nodeId, sessionId, { silent: true });
+    } else if (previous.kind === "forever") {
+      this.snoozeForever(nodeId, sessionId, { silent: true });
+    } else {
+      this.snoozeTimed(nodeId, sessionId, previous.untilMs, { silent: true });
+    }
+  }
+
+  dismissUndo(expectedId?: number): void {
+    this.undoTimer.dismiss(expectedId);
+  }
+
+  setUndoHover(hovered: boolean, owner?: symbol): void {
+    this.undoTimer.setHover(hovered, owner);
+  }
+
+  setUndoFocus(focused: boolean, owner?: symbol): void {
+    this.undoTimer.setFocus(focused, owner);
+  }
+
+  /**
+   * Automatically wakes snoozed (non-archived) sessions when they transition
+   * into waiting_input or error/failed. First observation records baseline
+   * without waking, so a manually snoozed already-settled session stays snoozed.
+   */
+  syncAutoWake(sessions: readonly AutoWakeSessionSnapshot[]): readonly string[] {
+    const seen: Record<string, true> = Object.create(null);
+    const woken: string[] = [];
+    for (const session of sessions) {
+      const key = sessionAddressKey(session.nodeId, session.id);
+      seen[key] = true;
+      const wakeNow = isWakeStatus(session);
+      const hadPrev = Object.hasOwn(this.lastKnownWakeState, key);
+      const prevWake = hadPrev ? this.lastKnownWakeState[key] : undefined;
+      this.lastKnownWakeState[key] = wakeNow;
+      if (
+        prevWake === false &&
+        wakeNow &&
+        !session.archivedAt &&
+        this.get(session.nodeId, session.id) !== null
+      ) {
+        this.unsnooze(session.nodeId, session.id, { silent: true });
+        woken.push(key);
+      }
+    }
+    for (const key of Object.keys(this.lastKnownWakeState)) {
+      if (!Object.hasOwn(seen, key)) {
+        delete this.lastKnownWakeState[key];
+      }
+    }
+    return woken;
   }
 
   clearForNodeSessions(nodeId: string, sessionIds: readonly string[]): void {
@@ -280,6 +665,7 @@ export class SnoozeStore {
       clearTimeout(this.expiryTimer);
       this.expiryTimer = null;
     }
+    this.undoTimer.destroy();
   }
 
   private pruneExpired(now: number): void {

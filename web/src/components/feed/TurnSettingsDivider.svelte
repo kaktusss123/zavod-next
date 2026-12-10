@@ -5,6 +5,22 @@
   } from "../../lib/executionSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
+
+  const EXECUTOR_LABELS: Readonly<Record<string, string>> = {
+    codex: "Codex",
+    agy: "agy",
+    pi: "Pi",
+    claude: "Claude",
+  };
+
+  function formatExecutorLabel(harness: string): string {
+    const trimmed = harness.trim();
+    const key = trimmed.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(EXECUTOR_LABELS, key)
+      ? EXECUTOR_LABELS[key]
+      : trimmed;
+  }
 
   interface Props {
     transition: TurnSettingsTransition;
@@ -12,6 +28,8 @@
 
   let { transition }: Props = $props();
 
+  const fromExecutorLabel = $derived(formatExecutorLabel(transition.from.harness));
+  const toExecutorLabel = $derived(formatExecutorLabel(transition.to.harness));
   const fromModel = $derived(
     formatExecutionModel(transition.from) ?? transition.from.modelId,
   );
@@ -36,13 +54,15 @@
       data-transition-side="from"
       class="inline-flex min-w-0 max-w-full items-center gap-1.5"
     >
-      <span
-        role="img"
-        aria-label={transition.from.harness}
-        class="inline-flex shrink-0 items-center"
-      >
-        <ExecutorIcon harness={transition.from.harness} size={16} />
-      </span>
+      <Tooltip text={fromExecutorLabel} placement="top">
+        <span
+          role="img"
+          aria-label={transition.from.harness}
+          class="inline-flex shrink-0 items-center"
+        >
+          <ExecutorIcon harness={transition.from.harness} size={16} />
+        </span>
+      </Tooltip>
       <span class="min-w-0 break-words [overflow-wrap:anywhere]">
         {fromModel} · {transition.from.thinkingLevel}
       </span>
@@ -56,13 +76,15 @@
       data-transition-side="to"
       class="inline-flex min-w-0 max-w-full items-center gap-1.5"
     >
-      <span
-        role="img"
-        aria-label={transition.to.harness}
-        class="inline-flex shrink-0 items-center"
-      >
-        <ExecutorIcon harness={transition.to.harness} size={16} />
-      </span>
+      <Tooltip text={toExecutorLabel} placement="top">
+        <span
+          role="img"
+          aria-label={transition.to.harness}
+          class="inline-flex shrink-0 items-center"
+        >
+          <ExecutorIcon harness={transition.to.harness} size={16} />
+        </span>
+      </Tooltip>
       <span class="min-w-0 break-words [overflow-wrap:anywhere]">
         {toModel} · {transition.to.thinkingLevel}
       </span>

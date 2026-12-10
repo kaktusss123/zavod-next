@@ -1431,6 +1431,84 @@ export function formatActiveThinkingCaption(thinking: XRayThinking): ActiveActio
   };
 }
 
+export interface ActiveSeriesSelection {
+  readonly id: string;
+  readonly label: string;
+  readonly startedAt?: string;
+  readonly extraRunningCount: number;
+}
+
+function parseOptionalTimestampMs(ts?: string): number | null {
+  if (!ts) return null;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Selects the displayed caption entry for an active action group:
+ * - When one or more tool calls are running in parallel, chooses the earliest
+ *   running tool (by `startedAt`, then `seq`, then chronological array order)
+ *   and reports `extraRunningCount = runningTools.length - 1`.
+ * - Otherwise falls back to the latest action (`thinking` -> "Думаю …" or tool).
+ */
+export function selectActiveSeriesEntry(
+  actions: readonly XRayActionItem[],
+): ActiveSeriesSelection | null {
+  if (actions.length === 0) return null;
+
+  let earliestRunning: XRayToolCall | null = null;
+  let earliestStartMs: number | null = null;
+  let runningCount = 0;
+
+  for (const act of actions) {
+    if (act.kind !== "tool_call" || act.status !== "running") continue;
+    runningCount += 1;
+    const actStartMs = parseOptionalTimestampMs(act.startedAt);
+    if (!earliestRunning) {
+      earliestRunning = act;
+      earliestStartMs = actStartMs;
+      continue;
+    }
+    const isEarlier =
+      actStartMs !== null && earliestStartMs !== null && actStartMs !== earliestStartMs
+        ? actStartMs < earliestStartMs
+        : act.seq < earliestRunning.seq;
+    if (isEarlier) {
+      earliestRunning = act;
+      earliestStartMs = actStartMs;
+    }
+  }
+
+  if (earliestRunning) {
+    const cap = formatActiveActionCaption(earliestRunning);
+    return {
+      id: earliestRunning.id,
+      label: `${cap.verb}|${cap.detail}`,
+      startedAt: earliestRunning.startedAt,
+      extraRunningCount: runningCount - 1,
+    };
+  }
+
+  const lastAct = actions[actions.length - 1];
+  if (lastAct.kind === "thinking") {
+    const cap = formatActiveThinkingCaption(lastAct);
+    return {
+      id: lastAct.id,
+      label: `${cap.verb}|${cap.detail}`,
+      startedAt: undefined,
+      extraRunningCount: 0,
+    };
+  }
+
+  const cap = formatActiveActionCaption(lastAct);
+  return {
+    id: lastAct.id,
+    label: `${cap.verb}|${cap.detail}`,
+    startedAt: undefined,
+    extraRunningCount: 0,
+  };
+}
+
 function isGroupableRead(action: XRayActionItem): action is XRayToolCall {
   return (
     action.kind === "tool_call" &&

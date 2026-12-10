@@ -3,7 +3,7 @@
     AlertTriangle,
     Sparkles,
   } from "lucide-svelte";
-  import { untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { AttachmentRef, Stream, StreamEvent } from "../../gen/client.js";
   import {
     ActiveSeriesLabelTracker,
@@ -11,6 +11,8 @@
     type ActiveSeriesToolRef,
   } from "../../lib/activeToolSeries.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
+  import { formatMessageTime } from "../../lib/deliveryPresentation.js";
   import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeConfirmedElapsedMs,
@@ -18,22 +20,24 @@
   } from "../../lib/serverClock.js";
   import {
     extractToolDisplayPath,
-    formatActiveActionCaption,
-    formatActiveThinkingCaption,
     formatRussianFileCount,
     groupExpandedActions,
     resolveToolDisplayCategory,
+    selectActiveSeriesEntry,
+    type ActiveSeriesSelection,
   } from "../../lib/toolPresentation.js";
   import {
     type XRayActionGroup,
     type XRayToolCall,
     type XRayTurn,
+    type XRayTurnSegment,
   } from "../../lib/xray.js";
   import type {
     ReadingStateStore,
     ReadingStreamAddress,
   } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
+  import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
   import PermissionHistoryCard from "./PermissionHistoryCard.svelte";
@@ -41,6 +45,193 @@
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
+
+  const CAPTION_FADE_MS = 320;
+  const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
+
+  interface FoldPartition {
+    readonly workStartIndex: number;
+    readonly finalAssistantIndex: number;
+    readonly priorWorkSegments: readonly XRayTurnSegment[];
+  }
+
+  function parseTimestampMs(ts?: string): number | null {
+    if (!ts) return null;
+    const ms = Date.parse(ts);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function hasOpenDialogInTurn(
+    turn: XRayTurn,
+    allEvents: readonly StreamEvent[],
+    streamId?: string,
+  ): boolean {
+    for (const seg of turn.segments) {
+      if (seg.kind === "dialog_series") {
+        if (seg.entries.some((entry) => OPEN_DIALOG_STATES.has(entry.state))) {
+          return true;
+        }
+      } else if (seg.kind === "permission_history") {
+        if (OPEN_DIALOG_STATES.has(seg.entry.state)) {
+          return true;
+        }
+      }
+    }
+
+    if (turn.turnId && allEvents.length > 0) {
+      const latestStateByRequest = Object.create(null) as Record<string, string>;
+      for (const ev of allEvents) {
+        if (ev.payload.kind !== "dialog") continue;
+        if (ev.turnId !== turn.turnId) continue;
+        if (streamId && ev.streamId !== streamId) continue;
+        latestStateByRequest[ev.payload.dialog.requestId] = ev.payload.dialog.state;
+      }
+      for (const state of Object.values(latestStateByRequest)) {
+        if (OPEN_DIALOG_STATES.has(state)) return true;
+      }
+    }
+
+    return false;
+  }
+
+  function computeTurnDurationSeconds(
+    turn: XRayTurn,
+    allEvents: readonly StreamEvent[],
+    workStartIndex: number,
+    streamId?: string,
+  ): number | null {
+    let startMs = parseTimestampMs(turn.startedAt);
+    let endMs: number | null = null;
+
+    const recordStart = (ts?: string) => {
+      const ms = parseTimestampMs(ts);
+      if (ms !== null && (startMs === null || ms < startMs)) {
+        startMs = ms;
+      }
+    };
+    const recordEnd = (ts?: string) => {
+      const ms = parseTimestampMs(ts);
+      if (ms !== null && (endMs === null || ms > endMs)) {
+        endMs = ms;
+      }
+    };
+
+    if (turn.turnId && allEvents.length > 0) {
+      for (const ev of allEvents) {
+        if (ev.turnId !== turn.turnId) continue;
+        if (streamId && ev.streamId !== streamId) continue;
+        recordStart(ev.createdAt);
+        if (
+          ev.payload.kind === "turn" &&
+          ev.payload.status === "completed" &&
+          !ev.payload.deliveryAttemptId
+        ) {
+          recordEnd(ev.createdAt);
+        }
+      }
+    }
+
+    for (let i = 0; i < turn.segments.length; i += 1) {
+      const seg = turn.segments[i];
+      const isWorkOrAfter = i >= workStartIndex;
+      if (seg.kind === "user_message" || seg.kind === "assistant_message") {
+        recordStart(seg.message.createdAt);
+        if (isWorkOrAfter) recordEnd(seg.message.createdAt);
+      } else if (seg.kind === "action_group") {
+        for (const act of seg.actions) {
+          recordStart(act.createdAt);
+          if (act.kind === "tool_call") {
+            recordStart(act.startedAt);
+            if (isWorkOrAfter) recordEnd(act.startedAt);
+          }
+          if (isWorkOrAfter) recordEnd(act.createdAt);
+        }
+      } else if (seg.kind === "dialog_series") {
+        for (const entry of seg.entries) {
+          recordStart(entry.createdAt);
+          if (isWorkOrAfter) {
+            recordEnd(entry.createdAt);
+            recordEnd(entry.resolvedAt);
+          }
+        }
+      }
+    }
+
+    if (startMs === null || endMs === null || endMs < startMs) return null;
+    return (endMs - startMs) / 1000;
+  }
+
+  function formatWorkDurationLabel(durationSec: number | null): string {
+    if (durationSec === null || !Number.isFinite(durationSec) || durationSec < 0) {
+      return "Подробности работы";
+    }
+    const totalSec = Math.floor(durationSec);
+    if (totalSec === 0) {
+      return "Работа заняла меньше секунды";
+    }
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const parts = [
+      h ? `${h} ч` : "",
+      m ? `${m} мин` : "",
+      s ? `${s} с` : "",
+    ].filter(Boolean);
+    return `Работа заняла ${parts.join(" ")}`;
+  }
+
+  function selectionIntersectsElement(sel: Selection, el: HTMLElement): boolean {
+    if (sel.anchorNode && el.contains(sel.anchorNode)) return true;
+    if (sel.focusNode && el.contains(sel.focusNode)) return true;
+    if (sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (el.contains(range.startContainer) || el.contains(range.endContainer)) {
+        return true;
+      }
+      if (typeof range.intersectsNode === "function") {
+        try {
+          if (range.intersectsNode(el)) return true;
+        } catch {
+          // Ignore detached or cross-document ranges.
+        }
+      }
+    }
+    return false;
+  }
+
+  function hasFocusOrSelectionInSegments(
+    root: HTMLElement,
+    segmentIds: ReadonlySet<string>,
+  ): boolean {
+    if (segmentIds.size === 0 || typeof document === "undefined") return false;
+
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && root.contains(active)) {
+      const segEl = active.closest<HTMLElement>("[data-segment-id]");
+      if (segEl && segEl.dataset.segmentId && segmentIds.has(segEl.dataset.segmentId)) {
+        return true;
+      }
+    }
+
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) {
+      for (const segEl of root.querySelectorAll<HTMLElement>("[data-segment-id]")) {
+        const segId = segEl.dataset.segmentId;
+        if (segId && segmentIds.has(segId) && selectionIntersectsElement(sel, segEl)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  function prefersReducedMotion(): boolean {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
 
   interface Props {
     turn: XRayTurn;
@@ -55,6 +246,8 @@
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
+    forceUnfold?: boolean;
+    onFoldToggle?: (expanded: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
@@ -74,6 +267,8 @@
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
+    forceUnfold = false,
+    onFoldToggle,
     onInspectSubagent,
     onOpenFileLink,
     resolveAttachmentUrl,
@@ -86,7 +281,49 @@
   let expandedReadBatches = $state<Record<string, boolean>>({});
   let nowMs = $state(Date.now());
   const seriesTracker = new ActiveSeriesLabelTracker();
+  const clipboard = new ClipboardCopyController();
   let displayedSeriesTool = $state<ActiveSeriesToolRef | null>(null);
+
+  let articleEl = $state<HTMLElement | null>(null);
+  let foldUserOverride = $state<boolean | null>(null);
+  let autoCollapseBlocked = $state(false);
+  let lastFoldTurnId: string | null = null;
+  let prevCanFoldWork = false;
+  let prevHasExplicitlyExpandedPriorGroup = false;
+
+  let incomingCaptionEl = $state<HTMLSpanElement | null>(null);
+  let outgoingCaptionEl = $state<HTMLSpanElement | null>(null);
+  let outgoingCaption = $state<{ verb: string; detail: string } | null>(null);
+  let lastAnimatedLabel: string | null = null;
+  let captionFadeGen = 0;
+  let activeIncomingAnim: Animation | null = null;
+  let activeOutgoingAnim: Animation | null = null;
+
+  function cancelCaptionFade(): void {
+    captionFadeGen += 1;
+    if (activeIncomingAnim) {
+      try {
+        activeIncomingAnim.cancel();
+      } catch {
+        // Ignore already-finished animations.
+      }
+      activeIncomingAnim = null;
+    }
+    if (activeOutgoingAnim) {
+      try {
+        activeOutgoingAnim.cancel();
+      } catch {
+        // Ignore already-finished animations.
+      }
+      activeOutgoingAnim = null;
+    }
+    outgoingCaption = null;
+  }
+
+  onDestroy(() => {
+    clipboard.destroy();
+    cancelCaptionFade();
+  });
 
   function toggleReadBatch(batchId: string): void {
     expandedReadBatches = {
@@ -105,6 +342,137 @@
     ),
   );
 
+  const foldPartition = $derived.by<FoldPartition | null>(() => {
+    if (turn.status !== "completed" || isActiveTurn) return null;
+    if (hasOpenDialogInTurn(turn, allEvents, streamAddress?.streamId)) return null;
+
+    let finalAssistantIndex = -1;
+    for (let i = turn.segments.length - 1; i >= 0; i -= 1) {
+      if (turn.segments[i].kind === "assistant_message") {
+        finalAssistantIndex = i;
+        break;
+      }
+    }
+    if (finalAssistantIndex < 0) return null;
+
+    // A turn whose last assistant message is followed by another action group
+    // has no final summary answer to anchor the fold.
+    if (
+      turn.segments
+        .slice(finalAssistantIndex + 1)
+        .some((s) => s.kind === "action_group")
+    ) {
+      return null;
+    }
+
+    let workStartIndex = -1;
+    for (let i = 0; i < finalAssistantIndex; i += 1) {
+      if (turn.segments[i].kind !== "user_message") {
+        workStartIndex = i;
+        break;
+      }
+    }
+    if (workStartIndex < 0 || workStartIndex >= finalAssistantIndex) return null;
+
+    const priorWorkSegments = turn.segments.slice(
+      workStartIndex,
+      finalAssistantIndex,
+    );
+    const hasPriorWork = priorWorkSegments.some(
+      (seg) => seg.kind === "action_group" || seg.kind === "assistant_message",
+    );
+    if (!hasPriorWork) return null;
+
+    return {
+      workStartIndex,
+      finalAssistantIndex,
+      priorWorkSegments,
+    };
+  });
+
+  const hasExplicitlyExpandedPriorGroup = $derived.by(() => {
+    if (!foldPartition) return false;
+    for (const seg of foldPartition.priorWorkSegments) {
+      if (seg.kind !== "action_group") continue;
+      const override =
+        readingState && streamAddress
+          ? readingState.getGroupOverride(streamAddress, seg.id)
+          : localGroupOverrides[seg.id];
+      if (override === true) return true;
+    }
+    return false;
+  });
+
+  // Preserve active focus/selection inside prior work segments when a live turn
+  // transitions to completed, avoiding disruptive auto-collapse mid-reading.
+  $effect.pre(() => {
+    const currentTurnId = turn.id;
+    const partition = foldPartition;
+    const canFold = partition !== null;
+    const expandedPrior = hasExplicitlyExpandedPriorGroup;
+
+    if (lastFoldTurnId !== currentTurnId) {
+      lastFoldTurnId = currentTurnId;
+      foldUserOverride = null;
+      autoCollapseBlocked = false;
+      prevCanFoldWork = canFold;
+      prevHasExplicitlyExpandedPriorGroup = expandedPrior;
+      return;
+    }
+
+    if (
+      expandedPrior &&
+      !prevHasExplicitlyExpandedPriorGroup &&
+      foldUserOverride === false
+    ) {
+      foldUserOverride = null;
+    }
+
+    if (canFold && !prevCanFoldWork) {
+      const blocked = untrack(() => {
+        if (expandedPrior) return true;
+        if (!articleEl) return false;
+        const priorIds = new Set(partition.priorWorkSegments.map((s) => s.id));
+        return hasFocusOrSelectionInSegments(articleEl, priorIds);
+      });
+      if (blocked) {
+        autoCollapseBlocked = true;
+      }
+    } else if (!canFold) {
+      autoCollapseBlocked = false;
+    }
+
+    prevCanFoldWork = canFold;
+    prevHasExplicitlyExpandedPriorGroup = expandedPrior;
+  });
+
+  const isFoldExpanded = $derived.by(() => {
+    if (!foldPartition) return true;
+    if (forceUnfold) return true;
+    if (foldUserOverride !== null) return foldUserOverride;
+    if (defaultActionGroupExpanded) return true;
+    if (hasExplicitlyExpandedPriorGroup) return true;
+    if (autoCollapseBlocked) return true;
+    return false;
+  });
+
+  const workDurationLabel = $derived.by(() => {
+    if (!foldPartition) return "";
+    const durationSec = computeTurnDurationSeconds(
+      turn,
+      allEvents,
+      foldPartition.workStartIndex,
+      streamAddress?.streamId,
+    );
+    return formatWorkDurationLabel(durationSec);
+  });
+
+  function toggleWorkFold(): void {
+    const next = !isFoldExpanded;
+    foldUserOverride = next;
+    onFoldToggle?.(next);
+  }
+
   const activeSeriesSegmentId = $derived.by<string | null>(() => {
     if (!isActiveTurn) return null;
     for (let i = turn.segments.length - 1; i >= 0; i -= 1) {
@@ -121,43 +489,28 @@
     return null;
   });
 
-  const latestActiveSeriesTool = $derived.by<ActiveSeriesToolRef | null>(() => {
+  const activeSeriesSelection = $derived.by<ActiveSeriesSelection | null>(() => {
     if (!isActiveTurn || !activeSeriesSegmentId) return null;
     const seg = turn.segments.find(
       (s): s is XRayActionGroup =>
         s.kind === "action_group" && s.id === activeSeriesSegmentId,
     );
     if (!seg || seg.actions.length === 0) return null;
-    // Prefer a currently running tool (shows confirmed elapsed clock); otherwise
-    // show active/latest thinking or retain the latest tool so the caption stays
-    // aligned with current work instead of flickering blank or sticking on a completed bash call.
-    for (let i = seg.actions.length - 1; i >= 0; i -= 1) {
-      const act = seg.actions[i];
-      if (act.kind === "tool_call" && act.status === "running") {
-        const cap = formatActiveActionCaption(act);
-        return {
-          id: act.id,
-          label: `${cap.verb}|${cap.detail}`,
-          startedAt: act.startedAt,
-        };
-      }
-    }
-    const lastAct = seg.actions[seg.actions.length - 1];
-    if (lastAct.kind === "thinking") {
-      const cap = formatActiveThinkingCaption(lastAct);
-      return {
-        id: lastAct.id,
-        label: `${cap.verb}|${cap.detail}`,
-        startedAt: undefined,
-      };
-    }
-    const cap = formatActiveActionCaption(lastAct);
+    return selectActiveSeriesEntry(seg.actions);
+  });
+
+  const latestActiveSeriesTool = $derived.by<ActiveSeriesToolRef | null>(() => {
+    if (!activeSeriesSelection) return null;
     return {
-      id: lastAct.id,
-      label: `${cap.verb}|${cap.detail}`,
-      startedAt: undefined,
+      id: activeSeriesSelection.id,
+      label: activeSeriesSelection.label,
+      startedAt: activeSeriesSelection.startedAt,
     };
   });
+
+  const activeExtraRunningCount = $derived(
+    activeSeriesSelection?.extraRunningCount ?? 0,
+  );
 
   // Track 5s hold window for active series label without clearing between fast calls,
   // and clear immediately when the series or turn finishes.
@@ -191,6 +544,81 @@
       }, delay);
       return () => clearTimeout(timer);
     }
+  });
+
+  const displayedCaptionLabel = $derived(
+    activeSeriesSegmentId && displayedSeriesTool ? displayedSeriesTool.label : null,
+  );
+
+  // 320ms WAAPI cross-fade on real displayed caption text changes only
+  // (never on identical text or elapsed clock ticks; skipped under reduced motion).
+  $effect(() => {
+    const nextLabel = displayedCaptionLabel;
+    if (!nextLabel) {
+      untrack(() => {
+        lastAnimatedLabel = null;
+        cancelCaptionFade();
+      });
+      return;
+    }
+    if (lastAnimatedLabel === null) {
+      lastAnimatedLabel = nextLabel;
+      return;
+    }
+    if (lastAnimatedLabel === nextLabel) {
+      return;
+    }
+    const prevLabel = lastAnimatedLabel;
+    lastAnimatedLabel = nextLabel;
+
+    untrack(() => {
+      cancelCaptionFade();
+      if (prefersReducedMotion() || typeof incomingCaptionEl?.animate !== "function") {
+        return;
+      }
+      const gen = ++captionFadeGen;
+      outgoingCaption = splitActiveSeriesCaption(prevLabel);
+      void tick().then(() => {
+        if (gen !== captionFadeGen || !incomingCaptionEl) {
+          return;
+        }
+        if (typeof incomingCaptionEl.animate !== "function") {
+          outgoingCaption = null;
+          return;
+        }
+        activeIncomingAnim = incomingCaptionEl.animate(
+          [
+            { opacity: 0, offset: 0 },
+            { opacity: 0, offset: 0.26 },
+            { opacity: 1, offset: 1 },
+          ],
+          { duration: CAPTION_FADE_MS, easing: "linear" },
+        );
+        if (outgoingCaptionEl && typeof outgoingCaptionEl.animate === "function") {
+          activeOutgoingAnim = outgoingCaptionEl.animate(
+            [
+              { opacity: 1, offset: 0 },
+              { opacity: 0, offset: 0.52 },
+              { opacity: 0, offset: 1 },
+            ],
+            { duration: CAPTION_FADE_MS, easing: "linear", fill: "forwards" },
+          );
+        }
+        const clearOutgoing = () => {
+          if (gen === captionFadeGen) {
+            outgoingCaption = null;
+            activeIncomingAnim = null;
+            activeOutgoingAnim = null;
+          }
+        };
+        if (activeIncomingAnim && "onfinish" in activeIncomingAnim) {
+          activeIncomingAnim.onfinish = clearOutgoing;
+          activeIncomingAnim.oncancel = clearOutgoing;
+        } else {
+          clearOutgoing();
+        }
+      });
+    });
   });
 
   // Lightweight 1s ticker ONLY while a confirmed running tool is active online.
@@ -324,6 +752,7 @@
 </script>
 
 <article
+  bind:this={articleEl}
   class="space-y-[12px] {isFirstTurn ? 'pb-[12px]' : 'pt-[22px] pb-[12px]'}"
   data-turn-id={turn.id}
 >
@@ -337,6 +766,23 @@
   {/if}
 
   {#each turn.segments as segment, segIndex (segment.id)}
+    {#if foldPartition && segIndex === foldPartition.workStartIndex}
+      <button
+        type="button"
+        data-testid="turn-summary-fold"
+        aria-expanded={isFoldExpanded}
+        onclick={toggleWorkFold}
+        class="fold-btn"
+      >
+        {workDurationLabel}
+      </button>
+    {/if}
+    {@const isHiddenByFold =
+      foldPartition !== null &&
+      !isFoldExpanded &&
+      segIndex >= foldPartition.workStartIndex &&
+      segIndex < foldPartition.finalAssistantIndex}
+    {#if !isHiddenByFold}
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
@@ -438,13 +884,38 @@
             <span
               data-testid="active-series-label"
               data-tool-id={displayedSeriesTool.id}
-              class="min-w-0 truncate"
+              class="relative inline-grid min-w-0"
             >
-              <span class="font-normal text-[#bdbeb8]">{caption.verb}</span>
-              {#if caption.detail}
-                <span class="ml-1 font-medium text-[#deded8]">{caption.detail}</span>
+              {#if outgoingCaption}
+                <span
+                  bind:this={outgoingCaptionEl}
+                  aria-hidden="true"
+                  class="col-start-1 row-start-1 min-w-0 truncate pointer-events-none"
+                >
+                  <span class="font-normal text-[#bdbeb8]">{outgoingCaption.verb}</span>
+                  {#if outgoingCaption.detail}
+                    <span class="ml-1 font-medium text-[#deded8]">{outgoingCaption.detail}</span>
+                  {/if}
+                </span>
               {/if}
+              <span
+                bind:this={incomingCaptionEl}
+                class="col-start-1 row-start-1 min-w-0 truncate"
+              >
+                <span class="font-normal text-[#bdbeb8]">{caption.verb}</span>
+                {#if caption.detail}
+                  <span class="ml-1 font-medium text-[#deded8]">{caption.detail}</span>
+                {/if}
+              </span>
             </span>
+            {#if activeExtraRunningCount > 0}
+              <span
+                data-testid="active-series-more"
+                class="zavod-active-series-more"
+              >
+                ещё {activeExtraRunningCount}
+              </span>
+            {/if}
             {#if displayedSeriesClock}
               <span
                 data-testid="active-series-clock"
@@ -571,17 +1042,20 @@
       {@const msg = segment.message}
       {@const isEarlierAssistant = turn.segments
         .slice(segIndex + 1)
-        .some((s) => s.kind === "action_group")}
+        .some((s) => s.kind === "assistant_message")}
+      {@const formattedTime = formatMessageTime(msg.createdAt)}
+      {@const copyState = clipboard.getStatus(msg.id)}
       <div
         data-segment-id={segment.id}
         data-segment-kind="assistant_message"
         data-message-id={msg.id}
-        class="min-w-0"
+        data-assistant-earlier={isEarlierAssistant ? "true" : "false"}
+        class="zavod-assistant-msg min-w-0"
       >
         {#if msg.text}
           <MarkdownBody
             content={msg.text}
-            class={isEarlierAssistant ? "text-[#b9bab4]" : "text-[#ecebe6]"}
+            class={isEarlierAssistant ? "earlier text-[#b9bab4]" : "text-[#ecebe6]"}
             {onOpenFileLink}
           />
         {/if}
@@ -590,8 +1064,39 @@
             aria-label="Ответ поступает"
             class="{msg.text ? 'mt-1' : ''} inline-block h-3 w-1.5 animate-pulse bg-accent align-middle"
           ></span>
+        {:else if msg.text}
+          <div class="msg-tools" data-copy-state={copyState}>
+            <button
+              type="button"
+              data-testid="assistant-copy-btn"
+              data-copy-assistant="true"
+              aria-label="Копировать ответ"
+              onclick={() => void clipboard.copy(msg.text, msg.id)}
+              class="msg-copy-btn"
+            >
+              {#if copyState === "copied"}
+                <Icon name="check" size={12} class="shrink-0 text-status-online" />
+                <span class="text-status-online" role="status">Скопировано</span>
+              {:else if copyState === "error"}
+                <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
+                <span class="text-status-danger" role="alert">Не удалось скопировать</span>
+              {:else}
+                <Icon name="copy" size={12} class="shrink-0" />
+              {/if}
+            </button>
+            {#if formattedTime}
+              <time
+                class="stampR"
+                datetime={formattedTime}
+                aria-label="Время сообщения {formattedTime}"
+              >
+                {formattedTime}
+              </time>
+            {/if}
+          </div>
         {/if}
       </div>
+    {/if}
     {/if}
   {/each}
 
@@ -737,6 +1242,13 @@
     white-space: nowrap;
   }
 
+  .zavod-active-series-more {
+    flex: none;
+    font: 400 13px/21px var(--font-sans, system-ui);
+    color: #aaa9a2;
+    font-variant-numeric: tabular-nums;
+  }
+
   .zavod-active-series-clock {
     flex: none;
     border-left: 1px solid #484842;
@@ -746,9 +1258,135 @@
     color: #aaa9a2;
   }
 
+  .fold-btn {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 6px 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: #a7a8a3;
+    font: 14px/22px var(--font-sans, system-ui);
+    text-align: left;
+    cursor: pointer;
+    transition: color 120ms ease;
+  }
+
+  .fold-btn::after {
+    content: "";
+    display: inline-block;
+    box-sizing: border-box;
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+    opacity: 0.85;
+    flex: none;
+    margin-right: 4px;
+    color: #aaa9a2;
+    transition: transform 140ms ease;
+  }
+
+  .fold-btn[aria-expanded="true"]::after {
+    transform: rotate(135deg) translate(-1px, 1px);
+  }
+
+  .fold-btn:hover {
+    color: #f2f1ec;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .fold-btn:is(:active, :focus) {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .fold-btn:focus-visible {
+    outline: 2px solid #efbd69;
+    outline-offset: 2px;
+  }
+
+  .msg-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .zavod-assistant-msg:hover .msg-tools,
+  .zavod-assistant-msg:focus-within .msg-tools,
+  .msg-tools[data-copy-state="copied"],
+  .msg-tools[data-copy-state="error"] {
+    opacity: 1;
+  }
+
+  .msg-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border: 0;
+    border-radius: 6px;
+    padding: 3px 6px;
+    background: transparent;
+    color: #999a95;
+    font: 400 12px/18px var(--font-sans, system-ui);
+    cursor: pointer;
+    transition: color 120ms ease, background-color 120ms ease;
+  }
+
+  .msg-copy-btn:hover {
+    color: #ecebe6;
+    background: rgba(240, 236, 224, 0.08);
+  }
+
+  .msg-copy-btn:focus-visible {
+    outline: 2px solid #efbd69;
+    outline-offset: 2px;
+  }
+
+  .stampR {
+    align-self: center;
+    flex: none;
+    font: 400 13px/20px system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: #999a95;
+    white-space: nowrap;
+    margin-inline: 4px;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .msg-tools {
+      opacity: 1;
+    }
+
+    .msg-copy-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  @media (max-width: 650px) {
+    .fold-btn {
+      min-height: 44px;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .zavod-strip-label,
-    .zavod-strip-label::after {
+    .zavod-strip-label::after,
+    .fold-btn,
+    .fold-btn::after,
+    .msg-tools,
+    .msg-copy-btn {
       transition: none;
     }
     .zavod-tick:global(.zavod-tick-active):not(.is-failed) {

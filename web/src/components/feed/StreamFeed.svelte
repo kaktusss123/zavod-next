@@ -134,8 +134,11 @@
   let pendingCenterJumpSeq: number | null = null;
   let minimapGutterWidth = $state(0);
   let minimapAvailableHeight = $state(0);
+  let planReturnScrollTop = $state<number | null>(null);
+  let planJumpTurnId = $state<string | null>(null);
   const inViewTurnIds = new SvelteSet<string>();
   let minimapJumpToken = 0;
+  let planJumpToken = 0;
 
   const controller = new FeedReadingController((notice) => {
     restoreNotice = notice;
@@ -289,6 +292,7 @@
 
     return () => {
       minimapJumpToken += 1;
+      planJumpToken += 1;
       unregister();
       controller.teardownStream();
     };
@@ -359,6 +363,7 @@
     );
     if (rowIndex < 0) return;
     const jumpToken = ++minimapJumpToken;
+    planJumpToken += 1;
     controller.cancel({ captureAnchor: false });
     scrollEl?.focus({ preventScroll: true });
     const escapedId =
@@ -392,6 +397,234 @@
     if (!scroller) return;
     if (event.deltaY !== 0) {
       scroller.scrollTop += event.deltaY;
+    }
+  }
+
+  function prefersReducedMotion(): boolean {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function escapeCssValue(value: string): string {
+    return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(value)
+      : value.replace(/["\\]/g, "\\$&");
+  }
+
+  // Clear plan jump return state whenever the active session or stream changes.
+  $effect(() => {
+    void streamKey;
+    void streamId;
+    planJumpToken += 1;
+    planReturnScrollTop = null;
+    planJumpTurnId = null;
+    return () => {
+      planJumpToken += 1;
+    };
+  });
+
+  export function jumpToPlanEntry(entryId: string, stepTitle: string): void {
+    const vl = virtualList;
+    if (nested || !vl || feedRows.length === 0) return;
+
+    let targetTurn: XRayTurn | null = null;
+    let targetGroupId: string | null = null;
+    let targetToolId: string | null = null;
+
+    // 1. Prefer the latest turn containing a tool call with the exact entryId.
+    if (entryId) {
+      for (let i = turns.length - 1; i >= 0 && !targetTurn; i -= 1) {
+        const turn = turns[i]!;
+        for (const seg of turn.segments) {
+          if (seg.kind !== "action_group") continue;
+          const matchedTool = seg.actions.find(
+            (act) => act.kind === "tool_call" && act.id === entryId,
+          );
+          if (matchedTool) {
+            targetTurn = turn;
+            targetGroupId = seg.id;
+            targetToolId = matchedTool.id;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Locate the latest turn containing a matching plan update event (or any plan update).
+    if (!targetTurn) {
+      const normalizedTitle = stepTitle.trim().toLowerCase();
+      let matchedPlanTurnId: string | null = null;
+      let fallbackPlanTurnId: string | null = rootPlan?.turnId ?? null;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i]!;
+        if (ev.streamId !== streamId) continue;
+        if (sessionId && ev.sessionId !== sessionId) continue;
+        if (ev.payload.kind !== "plan") continue;
+        const evTurnId = ev.turnId?.trim() || null;
+        if (!fallbackPlanTurnId && evTurnId) {
+          fallbackPlanTurnId = evTurnId;
+        }
+        const hasMatch =
+          (entryId && ev.payload.toolCallId === entryId) ||
+          ev.payload.entries.some(
+            (e) =>
+              (entryId && (e.stepId === entryId || e.toolCallId === entryId)) ||
+              (normalizedTitle && e.text.trim().toLowerCase() === normalizedTitle),
+          );
+        if (hasMatch && evTurnId) {
+          matchedPlanTurnId = evTurnId;
+          break;
+        }
+      }
+      const chosenTurnId = matchedPlanTurnId ?? fallbackPlanTurnId;
+      if (chosenTurnId) {
+        targetTurn =
+          turns.find((t) => t.turnId === chosenTurnId || t.id === chosenTurnId) ?? null;
+      }
+    }
+
+    // 3. Fallback: latest turn mentioning the step title in actions/messages.
+    if (!targetTurn && stepTitle.trim()) {
+      const needle = stepTitle.trim().toLowerCase();
+      for (let i = turns.length - 1; i >= 0; i -= 1) {
+        const turn = turns[i]!;
+        const matchesAction = turn.actions.some(
+          (a) =>
+            a.kind === "tool_call" &&
+            ((a.summary && a.summary.toLowerCase().includes(needle)) ||
+              (a.output && a.output.toLowerCase().includes(needle))),
+        );
+        const matchesMsg =
+          turn.assistantMessages.some((m) => m.text.toLowerCase().includes(needle)) ||
+          turn.userMessages.some((m) => m.text.toLowerCase().includes(needle));
+        if (matchesAction || matchesMsg) {
+          targetTurn = turn;
+          break;
+        }
+      }
+    }
+
+    // 4. Ultimate fallback: latest turn in stream.
+    if (!targetTurn && turns.length > 0) {
+      targetTurn = turns[turns.length - 1]!;
+    }
+    if (!targetTurn) return;
+
+    const rowIndex = feedRows.findIndex(
+      (row) => row.kind === "turn" && row.turn.id === targetTurn!.id,
+    );
+    if (rowIndex < 0) return;
+
+    const jumpToken = ++planJumpToken;
+
+    // Preserve the original reading position across chained plan jumps.
+    if (planReturnScrollTop === null && scrollEl) {
+      planReturnScrollTop = scrollEl.scrollTop;
+    }
+
+    // Force-unfold the target turn if Mode B folded its prior work.
+    planJumpTurnId = targetTurn.id;
+
+    // Expand collapsed action group if relevant so the target step/tool is visible.
+    if (readingState && streamAddress) {
+      const groupToExpand =
+        targetGroupId ??
+        (() => {
+          for (let i = targetTurn!.segments.length - 1; i >= 0; i -= 1) {
+            const seg = targetTurn!.segments[i]!;
+            if (seg.kind === "action_group") return seg.id;
+          }
+          return null;
+        })();
+      if (
+        groupToExpand &&
+        !readingState.isGroupExpanded(
+          streamAddress,
+          groupToExpand,
+          defaultActionGroupExpanded,
+        )
+      ) {
+        readingState.setGroupExpanded(streamAddress, groupToExpand, true);
+      }
+    }
+
+    controller.cancel({ captureAnchor: false });
+    vl.setPinnedToBottom(false);
+
+    const turnSelector = `[data-turn-id="${escapeCssValue(targetTurn.id)}"]`;
+    const targetSelector = targetToolId
+      ? `[data-tool-call-id="${escapeCssValue(targetToolId)}"]`
+      : turnSelector;
+
+    const finishJump = (): void => {
+      void tick().then(() => {
+        if (jumpToken !== planJumpToken || !scrollEl || !scrollEl.isConnected) {
+          return;
+        }
+        syncInViewTurns();
+        controller.onUserScroll();
+        if (prefersReducedMotion()) return;
+        const el =
+          scrollEl.querySelector<HTMLElement>(targetSelector) ??
+          scrollEl.querySelector<HTMLElement>(turnSelector);
+        if (el && typeof el.animate === "function") {
+          el.animate(
+            [{ backgroundColor: "#587c674d" }, { backgroundColor: "transparent" }],
+            { duration: 900, easing: "ease-out" },
+          );
+        }
+      });
+    };
+
+    void tick().then(() => {
+      if (
+        jumpToken !== planJumpToken ||
+        !scrollEl ||
+        !scrollEl.isConnected ||
+        virtualList !== vl
+      ) {
+        return;
+      }
+      if (typeof vl.smoothScrollToIndex === "function") {
+        vl.smoothScrollToIndex(rowIndex, {
+          align: "start",
+          targetSelector,
+          onDone: finishJump,
+        });
+      } else {
+        vl.scrollToIndex(rowIndex, { align: "start" });
+        finishJump();
+      }
+    });
+  }
+
+  function handlePlanReturn(): void {
+    const savedTop = planReturnScrollTop;
+    planReturnScrollTop = null;
+    planJumpTurnId = null;
+    if (savedTop === null || !scrollEl) return;
+    const jumpToken = ++planJumpToken;
+    controller.cancel({ captureAnchor: false });
+    const finalizeReturn = (): void => {
+      void tick().then(() => {
+        if (jumpToken !== planJumpToken || !scrollEl || !scrollEl.isConnected) {
+          return;
+        }
+        syncInViewTurns();
+        controller.onUserScroll();
+      });
+    };
+    const vl = virtualList;
+    if (vl && typeof vl.smoothScrollToTop === "function") {
+      vl.smoothScrollToTop(savedTop, { onDone: finalizeReturn });
+    } else if (vl && typeof vl.setProgrammaticScrollTop === "function") {
+      vl.setProgrammaticScrollTop(savedTop);
+      finalizeReturn();
+    } else {
+      scrollEl.scrollTop = savedTop;
+      finalizeReturn();
     }
   }
 
@@ -690,6 +923,7 @@
         onLayoutChange={() => controller.onLayoutChange()}
         onUserScroll={() => {
           minimapJumpToken += 1;
+          planJumpToken += 1;
           controller.onUserScroll();
         }}
         class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
@@ -716,6 +950,13 @@
                 {readingState}
                 {streamAddress}
                 {defaultActionGroupExpanded}
+                forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
+                  planJumpTurnId === entry.turn.id}
+                onFoldToggle={() => {
+                  if (planJumpTurnId === entry.turn.id) {
+                    planJumpTurnId = null;
+                  }
+                }}
                 {onInspectSubagent}
                 {onOpenFileLink}
                 {resolveAttachmentUrl}
@@ -747,10 +988,21 @@
           {/if}
         {/snippet}
       </VirtualList>
+
+      {#if planReturnScrollTop !== null}
+        <button
+          type="button"
+          data-testid="plan-return-pill"
+          onclick={handlePlanReturn}
+          class="zavod-plan-return-pill"
+        >
+          ↩ К месту чтения
+        </button>
+      {/if}
     </div>
 
     {#if !hidePlanStrip && rootPlan && rootPlan.entries.length > 0}
-      <FeedPlanStrip plan={rootPlan} />
+      <FeedPlanStrip plan={rootPlan} {isOffline} />
     {/if}
   </div>
 {/if}
@@ -768,5 +1020,31 @@
     color: #101512;
     border-radius: 2px;
     padding: 0 2px;
+  }
+
+  .zavod-plan-return-pill {
+    position: absolute;
+    bottom: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #292927;
+    color: #ffffff;
+    padding: 9px 14px;
+    border-radius: 20px;
+    z-index: 34;
+    font-size: 13px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+  }
+
+  .zavod-plan-return-pill:hover {
+    background: #333330;
+  }
+
+  .zavod-plan-return-pill:focus-visible {
+    outline: 2px solid #4fd69c;
+    outline-offset: 2px;
   }
 </style>

@@ -389,6 +389,10 @@ describe("Reading stability on same-address metadata updates and live viewport r
 
       // Verify non-overlapping ranges across user message, action group, and assistant paragraphs
       const turn1 = host.querySelector<HTMLElement>('[data-turn-id="turn-1"]')!;
+      turn1
+        .querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')
+        ?.click();
+      await flushAll();
       const userSeg = turn1.querySelector<HTMLElement>(
         '[data-segment-kind="user_message"]',
       )!;

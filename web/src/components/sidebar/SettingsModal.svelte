@@ -17,12 +17,14 @@
     formatLocalPreferenceValue,
     parseActionGroupDefault,
     parseBusySubmitPreference,
+    parseReadingFont,
     type ActionGroupDefaultPreference,
     type BusySubmitPreference,
     type LocalFieldChange,
     type PreferencesStore,
     type ReadingFontPreference,
     type SectionResetBatch,
+    type SinglePreferenceUndoSpec,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -70,23 +72,49 @@
   const railSearchInputId = `${uid}-rail-search`;
   const undoPauseOwner = Symbol("settings-reset-undo");
 
+  type SettingsResetTarget = "delivery" | "feed" | "readingFont" | "session";
+
+  type SettingsToastPayload =
+    | {
+        readonly kind: "section_reset";
+        readonly batch: SectionResetBatch;
+      }
+    | {
+        readonly kind: "single_change";
+        readonly spec: SinglePreferenceUndoSpec;
+      }
+    | {
+        readonly kind: "reverted";
+      };
+
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
   let railSearchEl = $state<HTMLInputElement | null>(null);
+  let undoToastEl = $state<HTMLDivElement | null>(null);
   let activeSection = $state<SettingsSectionId>("delivery");
   let selectedNodeId = $state<string | null>(null);
   let railQuery = $state("");
   let mobileShowingNav = $state(false);
   let highlightedFieldId = $state<string | null>(null);
-  let confirmingResetSection = $state<"delivery" | "display" | null>(null);
+  let confirmingResetSection = $state<SettingsResetTarget | null>(null);
   let pendingLeaveAction = $state<(() => void) | null>(null);
   let undoConflictNotice = $state<string | null>(null);
 
-  const resetUndoTimer = new VisibleUndoTimer<SectionResetBatch>();
+  const resetUndoTimer = new VisibleUndoTimer<SettingsToastPayload>();
   let wasOpen = false;
 
   onDestroy(() => {
     resetUndoTimer.destroy();
+  });
+
+  $effect(() => {
+    if (!undoToastEl) return;
+    return () => {
+      untrack(() => {
+        resetUndoTimer.setHover(false, undoPauseOwner);
+        resetUndoTimer.setFocus(false, undoPauseOwner);
+      });
+    };
   });
 
   $effect(() => {
@@ -97,6 +125,12 @@
       highlightedFieldId = null;
       railQuery = "";
       mobileShowingNav = false;
+      undoConflictNotice = null;
+      untrack(() => {
+        resetUndoTimer.setHover(false, undoPauseOwner);
+        resetUndoTimer.setFocus(false, undoPauseOwner);
+        resetUndoTimer.dismiss();
+      });
       return;
     }
     if (wasOpen) return;
@@ -147,19 +181,57 @@
     nodeNameDrafts = { ...nodeNameDrafts, [nodeId]: value };
   }
 
+  function openSingleUndoToast(spec: SinglePreferenceUndoSpec): void {
+    undoConflictNotice = null;
+    resetUndoTimer.open({ kind: "single_change", spec });
+  }
+
   function saveNodeName(node: NodeInfo): void {
-    preferences.setNodeAlias(node.nodeId, getNodeNameDraft(node), node.name);
+    const prevAlias = preferences.nodeAliases[node.nodeId] ?? "";
+    const nextDraft = getNodeNameDraft(node);
+    preferences.setNodeAlias(node.nodeId, nextDraft, node.name);
+    const nextAlias = preferences.nodeAliases[node.nodeId] ?? "";
     const nextDrafts = { ...nodeNameDrafts };
     delete nextDrafts[node.nodeId];
     nodeNameDrafts = nextDrafts;
+    if (nextAlias !== prevAlias) {
+      openSingleUndoToast({
+        field: "nodeAlias",
+        nodeId: node.nodeId,
+        defaultName: node.name,
+        previousValue: prevAlias,
+        expectedValue: nextAlias,
+      });
+    }
   }
 
   function setReadingFont(next: ReadingFontPreference): void {
-    preferences.setReadingFont(next);
+    const validated = parseReadingFont(next);
+    const prev = preferences.readingFont;
+    preferences.setReadingFont(validated);
+    confirmingResetSection = null;
+    if (validated !== prev) {
+      openSingleUndoToast({
+        field: "readingFont",
+        previousValue: prev,
+        expectedValue: validated,
+      });
+    }
   }
 
   function setHarnessDefaultMode(harness: string, mode: string): void {
+    const prevValue = preferences.harnessDefaultModes[harness] ?? "";
     preferences.setHarnessDefaultMode(harness, mode);
+    confirmingResetSection = null;
+    const nextValue = preferences.harnessDefaultModes[harness] ?? "";
+    if (nextValue !== prevValue) {
+      openSingleUndoToast({
+        field: "harnessDefaultMode",
+        harness,
+        previousValue: prevValue,
+        expectedValue: nextValue,
+      });
+    }
   }
 
   const BUSY_OPTIONS: readonly {
@@ -226,8 +298,14 @@
   const deliveryModifiedFields = $derived(
     preferences.getModifiedFieldsForSection("delivery"),
   );
-  const displayModifiedFields = $derived(
-    preferences.getModifiedFieldsForSection("display"),
+  const feedModifiedFields = $derived(
+    preferences.getModifiedFieldsForSection("display", ["actionGroupDefault"]),
+  );
+  const readingFontModifiedFields = $derived(
+    preferences.getModifiedFieldsForSection("display", ["readingFont"]),
+  );
+  const sessionModifiedFields = $derived(
+    preferences.getModifiedFieldsForSection("session"),
   );
 
   const duplicateNodeNames = $derived.by<Record<string, true>>(() => {
@@ -304,15 +382,25 @@
     );
   });
 
+  function prefersReducedMotion(): boolean {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
   const undoEntry = $derived(resetUndoTimer.entry);
-  const undoProgressPercent = $derived(
-    undoEntry
-      ? Math.round(
-          Math.max(0, Math.min(1, undoEntry.remainingMs / undoEntry.durationMs)) *
-            100,
-        )
-      : 0,
-  );
+  const undoProgressPercent = $derived.by(() => {
+    if (!undoEntry) return 0;
+    const ratio = Math.max(
+      0,
+      Math.min(1, undoEntry.remainingMs / undoEntry.durationMs),
+    );
+    if (prefersReducedMotion()) {
+      return (Math.ceil(ratio * 13) / 13) * 100;
+    }
+    return Math.round(ratio * 100);
+  });
 
   function shortNodeId(id: string): string {
     return id.length > 8 ? id.slice(-8) : id;
@@ -320,14 +408,32 @@
 
   function handleBusyModeChange(event: Event): void {
     const target = event.currentTarget as HTMLSelectElement;
-    preferences.setBusySubmitMode(parseBusySubmitPreference(target.value));
+    const prev = preferences.busySubmitMode;
+    const next = parseBusySubmitPreference(target.value);
+    preferences.setBusySubmitMode(next);
     confirmingResetSection = null;
+    if (next !== prev) {
+      openSingleUndoToast({
+        field: "busySubmitMode",
+        previousValue: prev,
+        expectedValue: next,
+      });
+    }
   }
 
   function handleGroupDefaultChange(event: Event): void {
     const target = event.currentTarget as HTMLSelectElement;
-    preferences.setActionGroupDefault(parseActionGroupDefault(target.value));
+    const prev = preferences.actionGroupDefault;
+    const next = parseActionGroupDefault(target.value);
+    preferences.setActionGroupDefault(next);
     confirmingResetSection = null;
+    if (next !== prev) {
+      openSingleUndoToast({
+        field: "actionGroupDefault",
+        previousValue: prev,
+        expectedValue: next,
+      });
+    }
   }
 
   function requestLeaveOrRun(action: () => void): void {
@@ -359,11 +465,15 @@
     });
   }
 
-  function startResetPreview(targetSection: "delivery" | "display"): void {
+  function startResetPreview(targetSection: SettingsResetTarget): void {
     const modified =
       targetSection === "delivery"
         ? deliveryModifiedFields
-        : displayModifiedFields;
+        : targetSection === "session"
+          ? sessionModifiedFields
+          : targetSection === "feed"
+            ? feedModifiedFields
+            : readingFontModifiedFields;
     if (modified.length === 0) return;
     undoConflictNotice = null;
     confirmingResetSection = targetSection;
@@ -371,25 +481,44 @@
 
   function confirmSectionReset(): void {
     if (!confirmingResetSection) return;
-    const batch = preferences.resetSection(confirmingResetSection);
+    const batch =
+      confirmingResetSection === "feed"
+        ? preferences.resetSection("display", ["actionGroupDefault"])
+        : confirmingResetSection === "readingFont"
+          ? preferences.resetSection("display", ["readingFont"])
+          : preferences.resetSection(confirmingResetSection);
     confirmingResetSection = null;
     pendingLeaveAction = null;
     if (batch) {
       undoConflictNotice = null;
-      resetUndoTimer.open(batch);
+      resetUndoTimer.open({ kind: "section_reset", batch });
     }
   }
 
-  function handleUndoSectionReset(): void {
+  function handleUndoToastAction(): void {
     const current = resetUndoTimer.entry;
     if (!current) return;
-    const outcome = preferences.undoSectionReset(current.payload);
-    resetUndoTimer.dismiss(current.id);
-    if (outcome.skippedConcurrent.length > 0) {
-      undoConflictNotice =
-        "Некоторые параметры были изменены параллельно (в этой или другой вкладке) и не были перезаписаны при отмене сброса.";
-    } else {
-      undoConflictNotice = null;
+    if (current.payload.kind === "section_reset") {
+      const outcome = preferences.undoSectionReset(current.payload.batch);
+      resetUndoTimer.dismiss(current.id);
+      if (outcome.skippedConcurrent.length > 0) {
+        undoConflictNotice =
+          "Некоторые параметры были изменены параллельно (в этой или другой вкладке) и не были перезаписаны при отмене сброса.";
+      } else {
+        undoConflictNotice = null;
+      }
+      return;
+    }
+    if (current.payload.kind === "single_change") {
+      const outcome = preferences.undoFieldChange(current.payload.spec);
+      if (outcome.conflict) {
+        resetUndoTimer.dismiss(current.id);
+        undoConflictNotice =
+          "Параметр был изменён параллельно (в этой или другой вкладке) и не был перезаписан при отмене.";
+      } else {
+        undoConflictNotice = null;
+        resetUndoTimer.open({ kind: "reverted" }, 2500);
+      }
     }
   }
 
@@ -501,18 +630,18 @@
   </div>
 {/snippet}
 
-{#snippet feedActionsCard(resetTestId: string)}
+{#snippet feedActionsCard(resetTestId: string, showResetControls = true)}
   {@const highlighted = highlightedFieldId === "actionGroupDefault"}
   {@const expandedPreview = preferences.actionGroupDefault === "expanded"}
   <section class="secM" aria-labelledby="settings-feed-heading">
     <div class="secHeadM">
       <h3 id="settings-feed-heading">Лента</h3>
-      {#if displayModifiedFields.length > 0 && confirmingResetSection !== "display"}
+      {#if showResetControls && feedModifiedFields.length > 0 && confirmingResetSection !== "feed"}
         <button
           type="button"
           data-testid={resetTestId}
           class="txbM resetM"
-          onclick={() => startResetPreview("display")}
+          onclick={() => startResetPreview("feed")}
         >
           <span>Сбросить раздел</span>
         </button>
@@ -636,8 +765,8 @@
       </div>
     </div>
 
-    {#if confirmingResetSection === "display" && displayModifiedFields.length > 0}
-      {@render resetPreviewBox("Лента", displayModifiedFields)}
+    {#if showResetControls && confirmingResetSection === "feed" && feedModifiedFields.length > 0}
+      {@render resetPreviewBox("Лента", feedModifiedFields)}
     {/if}
   </section>
 {/snippet}
@@ -877,7 +1006,7 @@
             </div>
           {/if}
 
-          <div class="paneM">
+          <div class="paneM pb-24">
             <div class="colM">
               {#if preferences.storageError}
                 <div
@@ -978,14 +1107,31 @@
 
                 {@render feedActionsCard("settings-reset-display-btn")}
               {:else if activeSection === "display"}
+                {@const fontHighlighted = highlightedFieldId === "readingFont"}
                 <section
                   class="secM"
                   aria-labelledby="settings-appearance-heading"
                 >
-                  <h3 id="settings-appearance-heading">Ответы</h3>
+                  <div class="secHeadM">
+                    <h3 id="settings-appearance-heading">Ответы</h3>
+                    {#if readingFontModifiedFields.length > 0 && confirmingResetSection !== "readingFont"}
+                      <button
+                        type="button"
+                        data-testid="settings-reset-section-btn"
+                        class="txbM resetM"
+                        onclick={() => startResetPreview("readingFont")}
+                      >
+                        <span>Сбросить раздел</span>
+                      </button>
+                    {/if}
+                  </div>
 
                   <div class="boxM">
-                    <div class="rowM">
+                    <div
+                      data-testid="pref-reading-font-row"
+                      data-setting-field="readingFont"
+                      class="rowM {fontHighlighted ? 'hitM' : ''}"
+                    >
                       <div class="txtM">
                         <div class="ttlM">Шрифт ответов</div>
                         <div class="hintM">
@@ -1004,7 +1150,7 @@
                               )}
                           >
                             <option value="system">Системный</option>
-                            <option value="sans">Геометрический</option>
+                            <option value="sans">Avenir Next</option>
                             <option value="mono">Моноширинный</option>
                           </select>
                           <span class="selChevM" aria-hidden="true">
@@ -1021,7 +1167,7 @@
                           style="font-family: {readingFont === 'mono'
                             ? 'var(--font-mono)'
                             : readingFont === 'sans'
-                              ? 'Inter, system-ui, sans-serif'
+                              ? 'Avenir Next, Inter, system-ui, sans-serif'
                               : 'var(--font-sans)'};"
                         >
                           Проверки прошли: <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">git status --short</code> чистый, сборка <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">web</code> и <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">go test</code> зелёные.
@@ -1029,9 +1175,13 @@
                       </div>
                     </div>
                   </div>
+
+                  {#if confirmingResetSection === "readingFont" && readingFontModifiedFields.length > 0}
+                    {@render resetPreviewBox("Ответы", readingFontModifiedFields)}
+                  {/if}
                 </section>
 
-                {@render feedActionsCard("settings-reset-section-btn")}
+                {@render feedActionsCard("settings-reset-display-btn")}
 
                 {#if session}
                   <section
@@ -1189,67 +1339,90 @@
                   {/if}
                 </section>
 
-                {#if accessNode && accessNode.capabilities.length > 0}
+                {#if (accessNode && accessNode.capabilities.length > 0) || sessionModifiedFields.length > 0}
+                  {@const accessHighlighted =
+                    highlightedFieldId === "harnessDefaultModes"}
                   <section
                     class="secM"
                     aria-labelledby="settings-access-executors-heading"
                   >
-                    <h3 id="settings-access-executors-heading">
-                      Новые сессии
-                    </h3>
-                    <div class="boxM">
-                      {#each accessNode.capabilities as cap (cap.harness)}
-                        {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
-                        {@const selectedDefault =
-                          (harnessDefaultModes[cap.harness] &&
-                          cap.permissionModes.includes(harnessDefaultModes[cap.harness]!)
-                            ? harnessDefaultModes[cap.harness]!
-                            : safeDefaultMode?.mode) ?? ""}
-                        <div class="rowM">
-                          <div class="txtM">
-                            <div class="ttlM">
-                              <ExecutorIcon harness={cap.harness} size={16} />
-                              <span>{cap.harness}</span>
-                            </div>
-                            <div class="hintM">
-                              {cap.permissionModes.length > 0
-                                ? getPermissionModeMeta(
-                                    selectedDefault || cap.permissionModes[0]!,
-                                    cap.permissionModeKinds,
-                                  ).description
-                                : "В этом профиле действия выполняются без вопросов."}
-                            </div>
-                          </div>
-                          <div class="ctlM">
-                            {#if cap.permissionModes.length > 0}
-                              <div class="selM">
-                                <select
-                                  aria-label="Режим доступа по умолчанию для {cap.harness}"
-                                  data-testid="pref-access-mode-{cap.harness}"
-                                  value={selectedDefault}
-                                  onchange={(e) =>
-                                    setHarnessDefaultMode(
-                                      cap.harness,
-                                      e.currentTarget.value,
-                                    )}
-                                >
-                                  {#each cap.permissionModes as modeOpt (modeOpt)}
-                                    <option value={modeOpt}>
-                                      {getPermissionModeMeta(modeOpt, cap.permissionModeKinds).label}
-                                    </option>
-                                  {/each}
-                                </select>
-                                <span class="selChevM" aria-hidden="true">
-                                  <Icon name="chevron-down" size={16} />
-                                </span>
-                              </div>
-                            {:else}
-                              <span class="valM">Без запросов</span>
-                            {/if}
-                          </div>
-                        </div>
-                      {/each}
+                    <div class="secHeadM">
+                      <h3 id="settings-access-executors-heading">
+                        Новые сессии
+                      </h3>
+                      {#if sessionModifiedFields.length > 0 && confirmingResetSection !== "session"}
+                        <button
+                          type="button"
+                          data-testid="settings-reset-section-btn"
+                          class="txbM resetM"
+                          onclick={() => startResetPreview("session")}
+                        >
+                          <span>Сбросить раздел</span>
+                        </button>
+                      {/if}
                     </div>
+                    {#if accessNode && accessNode.capabilities.length > 0}
+                      <div
+                        data-setting-field="harnessDefaultModes"
+                        class="boxM"
+                      >
+                        {#each accessNode.capabilities as cap (cap.harness)}
+                          {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
+                          {@const selectedDefault =
+                            (harnessDefaultModes[cap.harness] &&
+                            cap.permissionModes.includes(harnessDefaultModes[cap.harness]!)
+                              ? harnessDefaultModes[cap.harness]!
+                              : safeDefaultMode?.mode) ?? ""}
+                          <div class="rowM {accessHighlighted ? 'hitM' : ''}">
+                            <div class="txtM">
+                              <div class="ttlM">
+                                <ExecutorIcon harness={cap.harness} size={16} />
+                                <span>{cap.harness}</span>
+                              </div>
+                              <div class="hintM">
+                                {cap.permissionModes.length > 0
+                                  ? getPermissionModeMeta(
+                                      selectedDefault || cap.permissionModes[0]!,
+                                      cap.permissionModeKinds,
+                                    ).description
+                                  : "В этом профиле действия выполняются без вопросов."}
+                              </div>
+                            </div>
+                            <div class="ctlM">
+                              {#if cap.permissionModes.length > 0}
+                                <div class="selM">
+                                  <select
+                                    aria-label="Режим доступа по умолчанию для {cap.harness}"
+                                    data-testid="pref-access-mode-{cap.harness}"
+                                    value={selectedDefault}
+                                    onchange={(e) =>
+                                      setHarnessDefaultMode(
+                                        cap.harness,
+                                        e.currentTarget.value,
+                                      )}
+                                  >
+                                    {#each cap.permissionModes as modeOpt (modeOpt)}
+                                      <option value={modeOpt}>
+                                        {getPermissionModeMeta(modeOpt, cap.permissionModeKinds).label}
+                                      </option>
+                                    {/each}
+                                  </select>
+                                  <span class="selChevM" aria-hidden="true">
+                                    <Icon name="chevron-down" size={16} />
+                                  </span>
+                                </div>
+                              {:else}
+                                <span class="valM">Без запросов</span>
+                              {/if}
+                            </div>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+
+                    {#if confirmingResetSection === "session" && sessionModifiedFields.length > 0}
+                      {@render resetPreviewBox("Доступ", sessionModifiedFields)}
+                    {/if}
                   </section>
                 {/if}
               {:else}
@@ -1420,10 +1593,16 @@
 
           <!-- Floating visible-time Undo toast -->
           {#if undoEntry}
+            {@const isSectionReset = undoEntry.payload.kind === "section_reset"}
+            {@const isReverted = undoEntry.payload.kind === "reverted"}
             <div
+              bind:this={undoToastEl}
               role="status"
               aria-live="polite"
-              data-testid="settings-reset-undo-toast"
+              data-testid={isSectionReset
+                ? "settings-reset-undo-toast"
+                : "settings-undo-toast"}
+              data-toast-kind={undoEntry.payload.kind}
               data-paused={undoEntry.paused ? "true" : "false"}
               onpointerenter={() =>
                 resetUndoTimer.setHover(true, undoPauseOwner)}
@@ -1439,17 +1618,27 @@
               class="stM floatM timedM"
             >
               <span class="receiptM">
-                Раздел сброшен ({undoEntry.payload.changes.length})
+                {#if isSectionReset}
+                  Настройки раздела сброшены
+                {:else if isReverted}
+                  Изменение отменено
+                {:else}
+                  Сохранено
+                {/if}
               </span>
               <div class="floatActionsM">
-                <button
-                  type="button"
-                  data-testid="settings-reset-undo-btn"
-                  onclick={handleUndoSectionReset}
-                  class="noM"
-                >
-                  Отменить
-                </button>
+                {#if !isReverted}
+                  <button
+                    type="button"
+                    data-testid={isSectionReset
+                      ? "settings-reset-undo-btn"
+                      : "settings-undo-btn"}
+                    onclick={handleUndoToastAction}
+                    class="noM"
+                  >
+                    Вернуть
+                  </button>
+                {/if}
                 <button
                   type="button"
                   data-testid="settings-reset-undo-dismiss-btn"
@@ -2333,7 +2522,7 @@
     width: max-content;
     max-width: calc(100% - 32px);
     margin: 0;
-    padding: 9px 12px 11px 16px;
+    padding: 9px 12px 10px 16px;
     display: flex;
     align-items: center;
     gap: 22px;

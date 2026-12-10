@@ -215,10 +215,13 @@ describe("Feed-integrated queue, guarded versioned edits/deletes, atomic promote
     expect(rows.map((r) => r.dataset.queueId)).toEqual(["q-1", "q-2"]);
     expect(rows[0].textContent).toContain("First item");
     expect(rows[1].textContent).toContain("Second item");
-    // Short paused queue row keeps actions immediately next to text (not pushed to opposite edge)
-    const rowLayout = rows[0].querySelector<HTMLElement>(".flex.flex-wrap.items-center");
-    expect(rowLayout?.className).toContain("justify-start");
-    expect(rowLayout?.className).not.toContain("justify-between");
+    // Paused queue row renders as right-aligned dashed user bubble with right-aligned action row below
+    expect(rows[0].className).toContain("ml-auto");
+    const bubble = rows[0].querySelector<HTMLElement>('[data-queue-bubble="true"]')!;
+    expect(bubble).not.toBeNull();
+    expect(bubble.className).toContain("border-dashed");
+    const actionsRow = rows[0].querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
+    expect(actionsRow.className).toContain("justify-end");
 
     // 3. Nested subagent StreamFeed never renders queue
     const nestedHost = document.createElement("div");

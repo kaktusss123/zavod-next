@@ -433,19 +433,56 @@
                   </div>
                 {/if}
                 {#if models.length === 0}
-                  <div class="rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[13px] text-[#cccccc]">
-                    Используется модель среды по умолчанию.
+                  <div class="flex items-center gap-[7px] rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[13px] text-[#cccccc]">
+                    {#if !showExecutorRail && harness}
+                      <Tooltip
+                        text={harness}
+                        detail="Среда закреплена за сессией"
+                        placement="top"
+                      >
+                        <span
+                          role="img"
+                          data-testid="composer-model-locked-executor"
+                          aria-label="{harness}: Среда закреплена за сессией"
+                          class="inline-flex shrink-0 items-center justify-center"
+                        >
+                          <ExecutorIcon {harness} size={18} variant="color" />
+                        </span>
+                      </Tooltip>
+                    {/if}
+                    <span>Используется модель среды по умолчанию.</span>
                   </div>
                 {:else}
-                  <input
-                    bind:this={modelSearchEl}
-                    type="search"
-                    data-testid="composer-model-search"
-                    placeholder="Поиск моделей"
-                    aria-label="Поиск моделей"
-                    bind:value={modelSearch}
-                    class="mb-1 h-[31px] w-full shrink-0 rounded-[7px] border-0 bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
-                  />
+                  <div
+                    data-testid="composer-model-search-row"
+                    class="mb-1 flex shrink-0 items-center gap-[7px]"
+                  >
+                    {#if !showExecutorRail && harness}
+                      <Tooltip
+                        text={harness}
+                        detail="Среда закреплена за сессией"
+                        placement="top"
+                      >
+                        <span
+                          role="img"
+                          data-testid="composer-model-locked-executor"
+                          aria-label="{harness}: Среда закреплена за сессией"
+                          class="inline-flex h-[31px] w-[31px] shrink-0 items-center justify-center rounded-[7px] bg-[#1d1d1d]"
+                        >
+                          <ExecutorIcon {harness} size={18} variant="color" />
+                        </span>
+                      </Tooltip>
+                    {/if}
+                    <input
+                      bind:this={modelSearchEl}
+                      type="search"
+                      data-testid="composer-model-search"
+                      placeholder="Поиск моделей"
+                      aria-label="Поиск моделей"
+                      bind:value={modelSearch}
+                      class="h-[31px] min-w-0 flex-1 rounded-[7px] border-0 bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
+                    />
+                  </div>
                   {#if filteredModels.length === 0}
                     <div
                       data-testid="composer-model-empty"

@@ -288,7 +288,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       expect(document.body.querySelector('[data-testid="attachment-preview-modal"]')).toBeNull();
     });
 
-    // Preview PNG -> creates object URL and revokes it on close
+    // Preview PNG -> thumbnail and modal each create an object URL; closing modal revokes its URL
     previewBtns[1].click();
     await vi.waitFor(() => {
       expect(
@@ -297,7 +297,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
           ?.getAttribute("src"),
       ).toBe("blob:test-img");
     });
-    expect(urlStub.createObjectURL).toHaveBeenCalledTimes(1);
+    expect(urlStub.createObjectURL).toHaveBeenCalledTimes(2);
     closePreviewBtn().click();
     await vi.waitFor(() => {
       expect(urlStub.revokeObjectURL).toHaveBeenCalledWith("blob:test-img");
@@ -322,7 +322,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     )!;
     expect(phonePreviewBtn.className).toContain("min-h-[44px]");
     const phoneRemoveBtn = host.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Удалить файл"]',
+      'button[aria-label^="Убрать "]',
     )!;
     expect(phoneRemoveBtn.className).toContain("h-11");
     expect(phoneRemoveBtn.className).toContain("w-11");

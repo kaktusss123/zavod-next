@@ -1,0 +1,556 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NodeInfo, SessionSummary } from "../../gen/client.js";
+import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
+import { SnoozeStore } from "../../stores/snooze.svelte.js";
+import SessionHeader from "../feed/SessionHeader.svelte";
+import CommandPalette from "../search/CommandPalette.svelte";
+import NodeSwitcher from "../sidebar/NodeSwitcher.svelte";
+import Sidebar from "../sidebar/Sidebar.svelte";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+  makeSession,
+} from "./shellFixtures.js";
+
+function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "sess-1",
+    nodeId: "node-local",
+    title: "Default session",
+    harness: "codex",
+    status: "idle",
+    queuePaused: false,
+    hasUncertain: false,
+    pendingDialogsCount: 0,
+    queuedCount: 0,
+    archive: { revision: 1, requiresConfirmation: false },
+    projectCount: 1,
+    firstProjectName: "zavod",
+    createdAt: "2026-12-10T00:00:00Z",
+    updatedAt: "2026-12-10T00:00:00Z",
+    ...overrides,
+  };
+}
+
+async function flushFake(): Promise<void> {
+  flushSync();
+  await tick();
+  for (let i = 0; i < 4; i += 1) {
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+function dispatchPointer(
+  el: HTMLElement,
+  type: "pointerenter" | "pointerleave",
+  pointerType = "mouse",
+): void {
+  const event = new MouseEvent(type, { bubbles: false });
+  Object.defineProperty(event, "pointerType", {
+    configurable: true,
+    value: pointerType,
+  });
+  el.dispatchEvent(event);
+}
+
+describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("renders full untruncated session title at the top of SessionHeader dropdown, supports snooze digit/arrow shortcuts and custom snooze input", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 11, 10, 12, 0, 0, 0).getTime();
+    vi.setSystemTime(now);
+
+    const stores = createTestStores();
+    const longTitle =
+      "Very long untruncated session title that cannot fit inside a narrow mobile header bar without wrapping cleanly";
+    const session = makeSession({ id: "sess-long", title: longTitle });
+    const summary = makeSummary({ id: "sess-long", title: longTitle });
+    activateSession(stores, [], { id: "sess-long", title: longTitle });
+
+    const mounted = mount(SessionHeader, {
+      target: host,
+      props: {
+        session,
+        sessionStore: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        summary,
+        wsConnected: true,
+        summarySynced: true,
+        node: stores.shell.nodes["node-local"],
+        writeEnabled: true,
+      },
+    });
+
+    try {
+      await flushFake();
+      host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+      await flushFake();
+
+      const fullTitleEl = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-header-full-title"]',
+      )!;
+      expect(fullTitleEl).not.toBeNull();
+      expect(fullTitleEl.textContent?.trim()).toBe(longTitle);
+
+      // Open snooze submenu -> presets have aria-keyshortcuts="1".."N"
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="session-header-snooze-btn"]')!
+        .click();
+      await flushFake();
+
+      const snoozeMenu = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-header-snooze-menu"]',
+      )!;
+      const presetButtons = Array.from(
+        snoozeMenu.querySelectorAll<HTMLButtonElement>("button[data-snooze-preset]"),
+      );
+      expect(presetButtons.length).toBeGreaterThanOrEqual(4);
+      expect(presetButtons[0]?.getAttribute("aria-keyshortcuts")).toBe("1");
+      expect(presetButtons[1]?.getAttribute("aria-keyshortcuts")).toBe("2");
+
+      // ArrowDown / End / Home keyboard navigation across menu buttons
+      const allMenuButtons = Array.from(
+        snoozeMenu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+      );
+      allMenuButtons[0]!.focus();
+      snoozeMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement).toBe(allMenuButtons[1]);
+      snoozeMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      expect(document.activeElement).toBe(allMenuButtons[allMenuButtons.length - 1]);
+      snoozeMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      expect(document.activeElement).toBe(allMenuButtons[0]);
+
+      // Meta+2 must NOT trigger preset shortcut
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "2", metaKey: true, bubbles: true }),
+      );
+      await flushFake();
+      expect(stores.snooze.get("node-local", "sess-long")).toBeNull();
+
+      // Plain digit "2" immediately selects 2nd preset (3h) and closes menu
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
+      await flushFake();
+      expect(stores.snooze.get("node-local", "sess-long")).toEqual({
+        kind: "timed",
+        untilMs: now + 3 * 60 * 60 * 1000,
+      });
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+
+      // Reopen -> Snooze -> Custom snooze input with live preview & validation
+      host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+      await flushFake();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="session-header-snooze-btn"]')!
+        .click();
+      await flushFake();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="session-header-snooze-custom-btn"]')!
+        .click();
+      await flushFake();
+
+      const customInput = document.body.querySelector<HTMLInputElement>(
+        '[data-testid="session-header-snooze-custom-input"]',
+      )!;
+      const submitBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-snooze-custom-submit"]',
+      )!;
+      expect(customInput).not.toBeNull();
+
+      // Typing digits inside the custom input must NOT trigger digit shortcuts
+      customInput.value = "31.02";
+      customInput.dispatchEvent(new Event("input", { bubbles: true }));
+      customInput.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+      await flushFake();
+      expect(submitBtn.disabled).toBe(true);
+      expect(
+        document.body.querySelector('[data-testid="session-header-snooze-custom-error"]'),
+      ).not.toBeNull();
+
+      // Valid natural input "завтра 14:30" enables preview & submit
+      customInput.value = "завтра 14:30";
+      customInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushFake();
+      expect(submitBtn.disabled).toBe(false);
+      expect(
+        document.body.querySelector('[data-testid="session-header-snooze-custom-preview"]')
+          ?.textContent,
+      ).toContain("14:30");
+
+      document.body
+        .querySelector<HTMLFormElement>('[data-testid="session-header-snooze-custom-form"]')!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushFake();
+      expect(stores.snooze.get("node-local", "sess-long")).toEqual({
+        kind: "timed",
+        untilMs: new Date(2026, 11, 11, 14, 30, 0, 0).getTime(),
+      });
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("enforces mutually exclusive bottom drawers, auto-opens matching drawers during search, and restores activeDrawer on clear", async () => {
+    const stores = createTestStores();
+    const until = Date.now() + 2 * 3_600_000;
+    stores.snooze.snoozeTimed("node-local", "timed-1", until, { silent: true });
+    stores.snooze.snoozeForever("node-local", "keep-1", { silent: true });
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({ id: "active-1", title: "Active item" }),
+        makeSummary({ id: "timed-1", title: "Timed alpha" }),
+        makeSummary({ id: "keep-1", title: "Forever alpha" }),
+        makeSummary({
+          id: "arch-1",
+          title: "Archived alpha",
+          archivedAt: "2026-12-09T12:00:00Z",
+        }),
+      ],
+    };
+
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const timedToggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="snoozed-timed-toggle"]')!;
+      const keepToggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="snoozed-forever-toggle"]')!;
+      const archToggle = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!;
+
+      // Open timed -> only timed is open
+      timedToggle().click();
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("true");
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(archToggle().getAttribute("aria-expanded")).toBe("false");
+
+      // Open forever -> timed closes automatically
+      keepToggle().click();
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("true");
+      expect(archToggle().getAttribute("aria-expanded")).toBe("false");
+
+      // Open archive -> forever closes automatically
+      archToggle().click();
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(archToggle().getAttribute("aria-expanded")).toBe("true");
+
+      // Switch active drawer back to "timed", then enter sidebar search "alpha"
+      timedToggle().click();
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("true");
+
+      stores.archive.searchOpen = true;
+      stores.archive.searchQuery = "alpha";
+      await flushAll();
+
+      // Matching timed, forever, and archive search group auto-open
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("true");
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("true");
+      expect(
+        host
+          .querySelector<HTMLButtonElement>('[data-testid="sidebar-search-archive-toggle"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true");
+
+      // Manually collapse "keep" during search -> stays collapsed during search
+      keepToggle().click();
+      await flushAll();
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("true");
+
+      // Clearing search restores prior activeDrawer ("timed" open, "keep" & "archive" closed)
+      stores.archive.searchQuery = "";
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("true");
+      expect(keepToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(archToggle().getAttribute("aria-expanded")).toBe("false");
+
+      // Clicking open drawer header again closes it
+      timedToggle().click();
+      await flushAll();
+      expect(timedToggle().getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("auto-wakes snoozed sessions on waiting_input/error transitions, renders snooze undo toast with pause/reduced-motion/undo, and supports card digit shortcuts", async () => {
+    vi.useFakeTimers();
+    const start = new Date(2026, 11, 10, 12, 0, 0, 0).getTime();
+    vi.setSystemTime(start);
+
+    const stores = createTestStores();
+    stores.snooze.snoozeTimed("node-local", "already-wait", start + 3_600_000, { silent: true });
+    stores.snooze.snoozeTimed("node-local", "run-1", start + 3_600_000, { silent: true });
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({ id: "already-wait", title: "Already waiting", status: "waiting_input" }),
+        makeSummary({ id: "run-1", title: "Background run", status: "running" }),
+        makeSummary({ id: "active-card", title: "Active card", status: "idle" }),
+      ],
+    };
+
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+
+    try {
+      await flushFake();
+      // First mount must NOT wake already-waiting snoozed session
+      expect(stores.snooze.get("node-local", "already-wait")).not.toBeNull();
+      expect(stores.snooze.get("node-local", "run-1")).not.toBeNull();
+
+      // Transition run-1 from running -> waiting_input wakes it automatically
+      stores.shell.sessionsByNode = {
+        "node-local": [
+          makeSummary({ id: "already-wait", title: "Already waiting", status: "waiting_input" }),
+          makeSummary({ id: "run-1", title: "Background run", status: "waiting_input" }),
+          makeSummary({ id: "active-card", title: "Active card", status: "idle" }),
+        ],
+      };
+      await flushFake();
+      expect(stores.snooze.get("node-local", "already-wait")).not.toBeNull();
+      expect(stores.snooze.get("node-local", "run-1")).toBeNull();
+
+      // Open SessionCard snooze popover and trigger preset 1 via keyboard digit "1"
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-snooze-btn-node-local-active-card"]')!
+        .click();
+      await flushFake();
+      const cardMenu = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-snooze-menu"]',
+      )!;
+      expect(
+        cardMenu.querySelector('button[data-snooze-preset]')?.getAttribute("aria-keyshortcuts"),
+      ).toBe("1");
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+      await flushFake();
+      expect(stores.snooze.get("node-local", "active-card")).toEqual({
+        kind: "timed",
+        untilMs: start + 3_600_000,
+      });
+
+      // Undo toast renders with "До ..." wording and pauses on mouse hover
+      const toast = host.querySelector<HTMLElement>('[data-testid="snooze-undo-toast"]')!;
+      expect(toast).not.toBeNull();
+      expect(
+        toast.querySelector('[data-testid="snooze-undo-message"]')?.textContent?.trim(),
+      ).toMatch(/^До /);
+
+      dispatchPointer(toast, "pointerenter", "mouse");
+      flushSync();
+      expect(toast.dataset.paused).toBe("true");
+      vi.advanceTimersByTime(3000);
+      flushSync();
+      expect(stores.snooze.undoToast?.remainingMs).toBe(6500);
+
+      dispatchPointer(toast, "pointerleave", "mouse");
+      flushSync();
+      expect(toast.dataset.paused).toBe("false");
+
+      // Under reduced motion, progress quantizes into 13 discrete steps
+      vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+      vi.advanceTimersByTime(250);
+      flushSync();
+      const progressBar = toast.querySelector<HTMLElement>('[data-testid="snooze-undo-progress"]')!;
+      const remainingVar = Number.parseFloat(progressBar.style.getPropertyValue("--remaining"));
+      expect(Math.round(remainingVar * 13) / 13).toBeCloseTo(remainingVar, 5);
+
+      // Clicking "Отменить" restores exact unsnoozed state
+      toast.querySelector<HTMLButtonElement>('[data-testid="snooze-undo-btn"]')!.click();
+      await flushFake();
+      expect(stores.snooze.get("node-local", "active-card")).toBeNull();
+      expect(host.querySelector('[data-testid="snooze-undo-toast"]')).toBeNull();
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("renders forever and timed snooze states in CommandPalette with muted icons, aria-description, and remaining badge", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 11, 10, 12, 0, 0, 0).getTime();
+    vi.setSystemTime(now);
+
+    const snooze = new SnoozeStore();
+    snooze.snoozeForever("node-mac", "sess-forever", { silent: true });
+    snooze.snoozeTimed("node-mac", "sess-timed", now + 75 * 60_000, { silent: true });
+
+    const nodes: NodeInfo[] = [
+      { nodeId: "node-mac", name: "Mac", role: "local", state: "online", capabilities: [] },
+    ];
+    const result = buildSearchPaletteResults({
+      query: "",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode: {
+        "node-mac": [
+          makeSummary({ id: "sess-forever", nodeId: "node-mac", title: "Forever task", status: "waiting_input" }),
+          makeSummary({ id: "sess-timed", nodeId: "node-mac", title: "Timed task", status: "running" }),
+          makeSummary({ id: "sess-live", nodeId: "node-mac", title: "Live task", status: "running" }),
+        ],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      getSnooze: (nodeId, sessionId) => snooze.get(nodeId, sessionId, now),
+    });
+
+    const mounted = mount(CommandPalette, {
+      target: host,
+      props: {
+        open: true,
+        query: "",
+        selectedIndex: 0,
+        result,
+        snooze,
+        onQueryChange: vi.fn(),
+        onSelectedIndexChange: vi.fn(),
+        onClearNodeFilter: vi.fn(),
+        onSelectItem: vi.fn(),
+        onJumpToPhrase: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushFake();
+      const rows = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[data-testid="command-palette-item"][data-palette-kind="session"]'),
+      );
+      const foreverRow = rows.find((r) => r.textContent?.includes("Forever task"))!;
+      const timedRow = rows.find((r) => r.textContent?.includes("Timed task"))!;
+      const liveRow = rows.find((r) => r.textContent?.includes("Live task"))!;
+
+      // Forever-snoozed: muted icon box, no colored signal, aria-description="Отложено без срока"
+      expect(foreverRow.dataset.st).toBe("idle");
+      expect(foreverRow.dataset.snooze).toBe("forever");
+      expect(foreverRow.querySelector(".palIconBoxL")?.classList.contains("palIconMutedL")).toBe(true);
+      expect(foreverRow.querySelector('[role="option"]')?.getAttribute("aria-description")).toBe(
+        "Отложено без срока",
+      );
+      expect(foreverRow.querySelector('[data-testid="palette-snooze-badge"]')).toBeNull();
+
+      // Timed-snoozed: muted icon box, alarm icon + "1 ч 15 мин" badge + tooltip "До ..."
+      expect(timedRow.dataset.st).toBe("idle");
+      expect(timedRow.dataset.snooze).toBe("until");
+      expect(timedRow.querySelector(".palIconBoxL")?.classList.contains("palIconMutedL")).toBe(true);
+      const badge = timedRow.querySelector<HTMLElement>('[data-testid="palette-snooze-badge"]')!;
+      expect(badge).not.toBeNull();
+      expect(badge.textContent?.trim()).toBe("1 ч 15 мин");
+      expect(badge.dataset.snoozeUntil).toMatch(/^До /);
+      expect(badge.querySelector("svg")).not.toBeNull();
+
+      // Non-snoozed live session retains its colored running signal
+      expect(liveRow.dataset.st).toBe("running");
+      expect(liveRow.querySelector(".palIconBoxL")?.classList.contains("palIconMutedL")).toBe(false);
+    } finally {
+      unmount(mounted);
+      snooze.destroy();
+    }
+  });
+
+  it("renders colored activity counters on expanded Все узлы option in NodeSwitcher matching the collapsed trigger", async () => {
+    const nodes: NodeInfo[] = [
+      { nodeId: "node-a", name: "Mac", role: "local", state: "online", capabilities: [] },
+      { nodeId: "node-b", name: "VM", role: "node", state: "online", capabilities: [] },
+    ];
+    const mounted = mount(NodeSwitcher, {
+      target: host,
+      props: {
+        nodes,
+        localNodeId: "node-a",
+        selectedNodeFilter: "all",
+        open: true,
+        signals: {
+          waiting: 2,
+          error: 1,
+          result: 0,
+          running: 3,
+          uncertain: 0,
+          active: 6,
+          archived: 0,
+          offlineNodeCount: 0,
+          awaitingSyncNodeCount: 0,
+          wsDisconnected: false,
+          byNode: {
+            "node-a": { waiting: 1, error: 1, result: 0, running: 2, uncertain: 0, active: 4, archived: 0 },
+            "node-b": { waiting: 1, error: 0, result: 0, running: 1, uncertain: 0, active: 2, archived: 0 },
+          },
+        },
+        nodeSummarySynced: { "node-a": true, "node-b": true },
+        onSelectNode: vi.fn(),
+        onToggleOpen: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const allOption = host.querySelector<HTMLElement>('[data-testid="node-option-all"]')!;
+      const allCounters = allOption.querySelector<HTMLElement>('[data-testid="node-option-all-counters"]')!;
+      expect(allCounters).not.toBeNull();
+      expect(allCounters.querySelector('[data-signal="waiting"]')?.textContent).toContain("2");
+      expect(allCounters.querySelector('[data-signal="error"]')?.textContent).toContain("1");
+      expect(allCounters.querySelector('[data-signal="result"]')).toBeNull();
+      expect(allCounters.querySelector('[data-signal="running"]')?.textContent).toContain("3");
+      expect(allOption.textContent).toContain("6");
+    } finally {
+      unmount(mounted);
+    }
+  });
+});

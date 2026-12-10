@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
+  import { tick } from "svelte";
   import type {
     NodeInfo,
     ProjectRef,
@@ -81,6 +82,8 @@
   let snoozeMenuNowMs = $state(Date.now());
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
+  let snoozeMenuEl = $state<HTMLDivElement | null>(null);
+  let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   const snoozeEntry = $derived(
     snooze ? snooze.get(item.nodeId, item.id) : null,
   );
@@ -92,6 +95,99 @@
   const snoozePresets = $derived(
     buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
   );
+  const parsedCustomSnooze = $derived(
+    parseCustomSnoozeDuration(customSnoozeDraft, snoozeMenuNowMs),
+  );
+  const customSnoozePreview = $derived(
+    parsedCustomSnooze !== null
+      ? formatSnoozeUntil(parsedCustomSnooze, snoozeMenuNowMs)
+      : null,
+  );
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target.isContentEditable
+    );
+  }
+
+  function focusSnoozeMenuButton(index: number): void {
+    if (!snoozeMenuEl) return;
+    const buttons = Array.from(
+      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const clamped = ((index % buttons.length) + buttons.length) % buttons.length;
+    buttons[clamped]?.focus();
+  }
+
+  function handleSnoozeMenuKeydown(event: KeyboardEvent): void {
+    if (!snoozeMenuOpen || customSnoozeOpen || !snoozeMenuEl) return;
+    if (isEditableTarget(event.target)) return;
+    const buttons = Array.from(
+      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const currentIdx = buttons.findIndex(
+      (btn) => btn === document.activeElement || btn === event.target,
+    );
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        focusSnoozeMenuButton(currentIdx < 0 ? 0 : currentIdx + 1);
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        focusSnoozeMenuButton(currentIdx < 0 ? buttons.length - 1 : currentIdx - 1);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusSnoozeMenuButton(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusSnoozeMenuButton(buttons.length - 1);
+        break;
+    }
+  }
+
+  $effect(() => {
+    if (!snoozeMenuOpen || customSnoozeOpen || !snooze) return;
+    const handleDigitShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        isEditableTarget(event.target)
+      ) {
+        return;
+      }
+      if (event.key >= "1" && event.key <= "9") {
+        const idx = Number.parseInt(event.key, 10) - 1;
+        const preset = snoozePresets[idx];
+        if (!preset) return;
+        event.preventDefault();
+        event.stopPropagation();
+        snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
+        snoozeMenuOpen = false;
+      }
+    };
+    window.addEventListener("keydown", handleDigitShortcut);
+    return () => window.removeEventListener("keydown", handleDigitShortcut);
+  });
+
+  async function openCustomSnooze(): Promise<void> {
+    snoozeMenuNowMs = Date.now();
+    customSnoozeOpen = true;
+    await tick();
+    if (customSnoozeOpen) {
+      customSnoozeInputEl?.focus();
+      customSnoozeInputEl?.select();
+    }
+  }
 
   const nodeOnline = $derived(node?.state === "online");
   const freshness = $derived(
@@ -494,6 +590,7 @@
             >
               {#if customSnoozeOpen}
                 <form
+                  data-testid="session-card-snooze-custom-form"
                   class="flex flex-col gap-2 p-1.5"
                   onsubmit={(e) => {
                     e.preventDefault();
@@ -507,20 +604,54 @@
                   }}
                 >
                   <label class="text-[12px] text-[#aaa9a2]">
-                    Через сколько вернуть
+                    Когда вернуть
                     <input
+                      bind:this={customSnoozeInputEl}
                       type="text"
+                      data-testid="session-card-snooze-custom-input"
                       bind:value={customSnoozeDraft}
-                      placeholder="45м, 2ч, 3д"
-                      class="mt-1 w-full rounded-[6px] border border-[#4a4b47] bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                      placeholder="45м, 2ч, 18:00, завтра, пн 10:00, 15.05"
+                      aria-invalid={customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                        ? "true"
+                        : undefined}
+                      oninput={() => {
+                        snoozeMenuNowMs = Date.now();
+                      }}
+                      onkeydown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          customSnoozeOpen = false;
+                          void tick().then(() => focusSnoozeMenuButton(0));
+                        }
+                      }}
+                      class="mt-1 w-full rounded-[6px] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                        ? 'border-status-danger'
+                        : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
                     />
                   </label>
+                  {#if customSnoozePreview}
+                    <div
+                      data-testid="session-card-snooze-custom-preview"
+                      class="text-[12px] text-[#9bc6b2]"
+                    >
+                      {customSnoozePreview}
+                    </div>
+                  {:else if customSnoozeDraft.trim().length > 0}
+                    <div
+                      data-testid="session-card-snooze-custom-error"
+                      class="text-[12px] text-[#aaa9a2]"
+                    >
+                      Например: 45м, 2ч, 18:00, завтра, пн 10:00, 15.05
+                    </div>
+                  {/if}
                   <div class="flex items-center justify-end gap-1.5">
                     <button
                       type="button"
                       onclick={(e) => {
                         e.stopPropagation();
                         customSnoozeOpen = false;
+                        void tick().then(() => focusSnoozeMenuButton(0));
                       }}
                       class="rounded-[6px] px-2 py-1 text-[12px] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
                     >
@@ -528,49 +659,61 @@
                     </button>
                     <button
                       type="submit"
-                      class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white cursor-pointer"
+                      data-testid="session-card-snooze-custom-submit"
+                      disabled={parsedCustomSnooze === null}
+                      class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
                     >
                       Отложить
                     </button>
                   </div>
                 </form>
               {:else}
-                {#each snoozePresets as preset (preset.id)}
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                  bind:this={snoozeMenuEl}
+                  onkeydown={handleSnoozeMenuKeydown}
+                >
+                  {#each snoozePresets as preset, idx (preset.id)}
+                    <button
+                      type="button"
+                      data-snooze-preset={preset.id}
+                      aria-keyshortcuts={String(idx + 1)}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
+                        snoozeMenuOpen = false;
+                      }}
+                      class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    >
+                      <span>{preset.label}</span>
+                      <span class="text-[13px] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
+                    </button>
+                  {/each}
+                  <div class="my-1 border-t border-[#3b3c39]"></div>
                   <button
                     type="button"
+                    data-testid="session-card-snooze-forever-btn"
                     onclick={(e) => {
                       e.stopPropagation();
-                      snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
+                      snooze.snoozeForever(item.nodeId, item.id);
                       snoozeMenuOpen = false;
                     }}
                     class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
-                    <span>{preset.label}</span>
-                    <span class="text-[13px] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
+                    <span>Без срока</span>
                   </button>
-                {/each}
-                <div class="my-1 border-t border-[#3b3c39]"></div>
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    snooze.snoozeForever(item.nodeId, item.id);
-                    snoozeMenuOpen = false;
-                  }}
-                  class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
-                >
-                  <span>Без срока</span>
-                </button>
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    customSnoozeOpen = true;
-                  }}
-                  class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
-                >
-                  <span>Другой срок…</span>
-                </button>
+                  <button
+                    type="button"
+                    data-testid="session-card-snooze-custom-btn"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void openCustomSnooze();
+                    }}
+                    class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                  >
+                    <span>Другой срок…</span>
+                  </button>
+                </div>
               {/if}
             </Popover.Content>
           </Popover.Portal>

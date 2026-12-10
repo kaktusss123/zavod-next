@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { formatFileSize } from "../../lib/attachmentPreview.js";
+  import { onDestroy, untrack } from "svelte";
+  import type { AttachmentRef } from "../../gen/client.js";
+  import {
+    formatFileSize,
+    isSafeRasterImage,
+  } from "../../lib/attachmentPreview.js";
   import {
     isSessionUploadProblem,
     resolveSessionUploadError,
@@ -8,11 +13,13 @@
   } from "../../lib/sessionUploads.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     uploads: readonly SessionUploadItem[];
     canWrite: boolean;
     isPhone?: boolean;
+    resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreview: (item: SessionUploadItem, triggerEl: HTMLElement | null) => void;
     onReconcile: (localId: string) => void;
     onRetry: (localId: string) => void;
@@ -24,12 +31,106 @@
     uploads,
     canWrite,
     isPhone = false,
+    resolveAttachmentUrl,
     onPreview,
     onReconcile,
     onRetry,
     onReuploadAsNew,
     onRemove,
   }: Props = $props();
+
+  let brokenThumbUrls = $state<Record<string, true>>({});
+  let localThumbUrls = $state<Record<string, string>>({});
+  const thumbCache: Record<string, { file: File; url: string }> = {};
+
+  function revokeUrl(url: string): void {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function isRasterUpload(item: SessionUploadItem): boolean {
+    return isSafeRasterImage({
+      type: item.ref?.mimeType || item.mimeType,
+      name: item.ref?.name || item.name,
+    });
+  }
+
+  function resolveRemoteThumbUrl(item: SessionUploadItem): string | null {
+    if (!item.ref || !resolveAttachmentUrl || !isRasterUpload(item)) return null;
+    return resolveAttachmentUrl(item.ref);
+  }
+
+  $effect(() => {
+    const activeIds: Record<string, true> = {};
+    const activeUrls: Record<string, true> = {};
+    let changed = false;
+
+    for (const item of uploads) {
+      activeIds[item.localId] = true;
+      const remoteUrl = resolveRemoteThumbUrl(item);
+      if (remoteUrl) {
+        activeUrls[remoteUrl] = true;
+      }
+      const file = item.file;
+      const needsLocalUrl =
+        !remoteUrl &&
+        file !== null &&
+        isSafeRasterImage(file) &&
+        typeof URL.createObjectURL === "function";
+      const existing = thumbCache[item.localId];
+
+      if (needsLocalUrl && file) {
+        if (existing && existing.file === file) {
+          activeUrls[existing.url] = true;
+          continue;
+        }
+        if (existing) revokeUrl(existing.url);
+        const url = URL.createObjectURL(file);
+        thumbCache[item.localId] = { file, url };
+        activeUrls[url] = true;
+        changed = true;
+      } else if (existing) {
+        revokeUrl(existing.url);
+        delete thumbCache[item.localId];
+        changed = true;
+      }
+    }
+
+    for (const id of Object.keys(thumbCache)) {
+      if (!activeIds[id]) {
+        revokeUrl(thumbCache[id].url);
+        delete thumbCache[id];
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      const next: Record<string, string> = {};
+      for (const id of Object.keys(thumbCache)) {
+        next[id] = thumbCache[id].url;
+      }
+      localThumbUrls = next;
+    }
+
+    untrack(() => {
+      const brokenKeys = Object.keys(brokenThumbUrls);
+      if (brokenKeys.some((url) => !activeUrls[url])) {
+        const nextBroken: Record<string, true> = {};
+        for (const url of brokenKeys) {
+          if (activeUrls[url]) nextBroken[url] = true;
+        }
+        brokenThumbUrls = nextBroken;
+      }
+    });
+  });
+
+  onDestroy(() => {
+    for (const id of Object.keys(thumbCache)) {
+      revokeUrl(thumbCache[id].url);
+      delete thumbCache[id];
+    }
+  });
 </script>
 
 {#if uploads.length > 0}
@@ -40,41 +141,65 @@
       {@const sizeText = item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ""}
       {@const statusText = sessionUploadStatusLabel(item)}
       {@const effectiveError = resolveSessionUploadError(item)}
+      {@const candidateThumbUrl =
+        resolveRemoteThumbUrl(item) ?? localThumbUrls[item.localId] ?? null}
+      {@const thumbUrl =
+        candidateThumbUrl && !brokenThumbUrls[candidateThumbUrl]
+          ? candidateThumbUrl
+          : null}
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
-        title={sizeText ? `${item.name} · ${sizeText} · ${statusText}` : `${item.name} · ${statusText}`}
-        class="inline-flex max-w-full flex-col rounded-[12px] border text-[13px] leading-[18px] {isPhone ? 'px-2.5 py-1' : 'px-3 py-1.5'} {item.status === 'failed' ||
+        class="inline-flex max-w-full flex-col overflow-hidden rounded-[9px] border text-[13px] leading-[18px] {item.status === 'failed' ||
         item.status === 'integrity_conflict'
           ? 'border-status-danger/35 bg-status-danger-soft text-[#ecebe6]'
           : hasProblem
             ? 'border-status-warning/35 bg-status-warning-soft text-[#ecebe6]'
-            : 'border-[#303030] bg-[#181917] text-[#ecebe6]'}"
+            : 'border-[#474d41] bg-[#20241d] text-[#e2e6da]'}"
       >
-        <div class="flex max-w-full flex-wrap items-center gap-2">
+        <div class="flex max-w-full flex-wrap items-center gap-1 pr-1.5">
           {#if inFlight}
-            <Icon name="loader-circle" size={13} class="shrink-0 animate-spin text-text-muted" />
+            <Icon name="loader-circle" size={13} class="ml-2 shrink-0 animate-spin text-text-muted" />
           {:else if hasProblem}
             <Icon
               name="triangle-alert"
               size={13}
-              class="shrink-0 {item.status === 'failed' || item.status === 'integrity_conflict'
+              class="ml-2 shrink-0 {item.status === 'failed' || item.status === 'integrity_conflict'
                 ? 'text-status-danger'
                 : 'text-status-warning'}"
             />
           {/if}
 
-          <button
-            type="button"
-            data-testid="session-attachment-preview-btn"
-            aria-label="Просмотр файла {item.name}"
-            onclick={(e) => onPreview(item, e.currentTarget)}
-            class="min-w-0 max-w-[220px] truncate text-left text-[#ecebe6] underline-offset-2 hover:text-white hover:underline cursor-pointer {isPhone
-              ? 'inline-flex min-h-[44px] items-center'
-              : ''}"
+          <Tooltip
+            text={item.name}
+            detail={sizeText ? `${sizeText} · ${statusText}` : statusText}
+            placement="top"
           >
-            {item.name}
-          </button>
+            <button
+              type="button"
+              data-testid="session-attachment-preview-btn"
+              aria-label="Просмотр файла {item.name}"
+              onclick={(e) => onPreview(item, e.currentTarget)}
+              class="session-attachment-chip-btn inline-flex min-w-0 max-w-[240px] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
+                ? 'is-compact min-h-[44px]'
+                : ''}"
+            >
+              {#if thumbUrl}
+                <img
+                  src={thumbUrl}
+                  alt=""
+                  data-testid="session-attachment-thumb"
+                  onerror={() => {
+                    brokenThumbUrls = { ...brokenThumbUrls, [thumbUrl]: true };
+                  }}
+                  class="h-8 w-10 shrink-0 rounded-[4px] object-cover"
+                />
+              {:else}
+                <Icon name="paperclip" size={14} class="shrink-0 text-[#9aa092]" />
+              {/if}
+              <span class="min-w-0 truncate">{item.name}</span>
+            </button>
+          </Tooltip>
 
           {#if item.status === "uncertain"}
             <Button
@@ -134,9 +259,9 @@
               type="button"
               disabled={inFlight}
               onclick={() => onRemove(item.localId)}
-              class="inline-flex shrink-0 items-center justify-center rounded-md text-[#b5b4ae] transition-colors hover:bg-[#2a2b27] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-                ? 'h-11 w-11 -mr-1.5'
-                : 'h-5 w-5 -mr-1'}"
+              class="inline-flex shrink-0 items-center justify-center rounded-md text-[#b5b4ae] transition-colors hover:bg-[#2a2f26] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                ? 'h-11 w-11 -mr-1'
+                : 'h-6 w-6'}"
               aria-label="Remove attachment {item.name}"
             >
               <Icon name="x" size={isPhone ? 16 : 13} />
@@ -145,7 +270,7 @@
         </div>
 
         {#if effectiveError}
-          <p role="alert" class="mt-1 text-[12px] leading-snug text-status-danger">
+          <p role="alert" class="px-2 pb-1.5 text-[12px] leading-snug text-status-danger">
             {effectiveError}
           </p>
         {/if}
@@ -153,3 +278,27 @@
     {/each}
   </div>
 {/if}
+
+<style>
+  .session-attachment-chip-btn {
+    min-height: 38px;
+    padding: 6px;
+    gap: 7px;
+    color: #e2e6da;
+    font: 13px system-ui;
+  }
+
+  .session-attachment-chip-btn:hover {
+    color: #ffffff;
+  }
+
+  .session-attachment-chip-btn.is-compact {
+    min-height: 44px;
+  }
+
+  @media (hover: none), (pointer: coarse), (max-width: 960px) {
+    .session-attachment-chip-btn {
+      min-height: 44px;
+    }
+  }
+</style>

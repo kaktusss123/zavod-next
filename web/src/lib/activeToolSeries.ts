@@ -80,3 +80,177 @@ export class ActiveSeriesLabelTracker {
     };
   }
 }
+
+export interface RunningSubagentActionSource {
+  readonly isConfirmedActive: boolean;
+  readonly activeActionLabel?: string | null;
+  readonly turns: readonly {
+    readonly actions: readonly {
+      readonly kind: string;
+      readonly id: string;
+      readonly status?: string;
+      readonly startedAt?: string;
+    }[];
+  }[];
+}
+
+export interface ThrottledSeriesItem {
+  readonly id: string;
+  readonly tool: ActiveSeriesToolRef | null;
+}
+
+export interface SubagentSeriesThrottleOptions {
+  readonly holdMs?: number;
+  readonly now?: () => number;
+  readonly onChange: (labels: Record<string, string>) => void;
+}
+
+export function extractLatestRunningToolRef(
+  run: RunningSubagentActionSource,
+): ActiveSeriesToolRef | null {
+  if (!run.isConfirmedActive || !run.activeActionLabel) return null;
+  const lastTurn = run.turns[run.turns.length - 1];
+  if (lastTurn) {
+    for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
+      const act = lastTurn.actions[i]!;
+      if (act.kind === "tool_call" && act.status === "running") {
+        return {
+          id: act.id,
+          label: run.activeActionLabel,
+          ...(act.startedAt ? { startedAt: act.startedAt } : {}),
+        };
+      }
+    }
+  }
+  return { id: run.activeActionLabel, label: run.activeActionLabel };
+}
+
+/**
+ * Manages per-stream 5s active-action label throttling and timers for running
+ * subagent lists. Reschedules automatically if a timer fires early before
+ * `nextSwitchAtMs`, and clears all timers whenever disabled (hidden/stale).
+ */
+export class SubagentSeriesThrottleMap {
+  private readonly trackers = new Map<string, ActiveSeriesLabelTracker>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private latestTools = new Map<string, ActiveSeriesToolRef | null>();
+  private labels: Record<string, string> = {};
+  private enabled = false;
+  private readonly holdMs: number;
+  private readonly now: () => number;
+  private readonly onChange: (labels: Record<string, string>) => void;
+
+  constructor(options: SubagentSeriesThrottleOptions) {
+    this.holdMs = options.holdMs ?? ACTIVE_SERIES_HOLD_MS;
+    this.now = options.now ?? (() => Date.now());
+    this.onChange = options.onChange;
+  }
+
+  sync(
+    items: readonly ThrottledSeriesItem[],
+    enabled: boolean,
+  ): Record<string, string> {
+    this.enabled = enabled;
+    if (!enabled || items.length === 0) {
+      this.clearAll();
+      if (Object.keys(this.labels).length > 0) {
+        this.labels = {};
+        this.onChange(this.labels);
+      }
+      return this.labels;
+    }
+
+    const nowMs = this.now();
+    const activeIds = new Set<string>();
+    const nextLatest = new Map<string, ActiveSeriesToolRef | null>();
+    const nextLabels: Record<string, string> = {};
+
+    for (const item of items) {
+      activeIds.add(item.id);
+      nextLatest.set(item.id, item.tool);
+      if (!item.tool) {
+        this.clearTimer(item.id);
+        this.trackers.get(item.id)?.reset();
+        this.trackers.delete(item.id);
+        continue;
+      }
+      let tracker = this.trackers.get(item.id);
+      if (!tracker) {
+        tracker = new ActiveSeriesLabelTracker(this.holdMs);
+        this.trackers.set(item.id, tracker);
+      }
+      const res = tracker.sync(item.tool, nowMs);
+      if (res.tool) {
+        nextLabels[item.id] = res.tool.label;
+      }
+      this.clearTimer(item.id);
+      if (res.pendingNext && res.nextSwitchAtMs !== null) {
+        this.scheduleSwitch(item.id, res.nextSwitchAtMs, nowMs);
+      }
+    }
+
+    for (const existingId of [...this.trackers.keys()]) {
+      if (!activeIds.has(existingId)) {
+        this.clearTimer(existingId);
+        this.trackers.get(existingId)?.reset();
+        this.trackers.delete(existingId);
+      }
+    }
+
+    this.latestTools = nextLatest;
+    this.labels = nextLabels;
+    this.onChange(this.labels);
+    return this.labels;
+  }
+
+  destroy(): void {
+    this.enabled = false;
+    this.clearAll();
+    this.labels = {};
+  }
+
+  private scheduleSwitch(id: string, nextSwitchAtMs: number, nowMs: number): void {
+    const delay = Math.max(1, nextSwitchAtMs - nowMs);
+    const timer = setTimeout(() => {
+      this.timers.delete(id);
+      if (!this.enabled) return;
+      const tracker = this.trackers.get(id);
+      if (!tracker) return;
+      const currentTool = this.latestTools.get(id) ?? null;
+      const currentNow = this.now();
+      const switched = tracker.sync(currentTool, currentNow);
+      const updated = { ...this.labels };
+      if (switched.tool) {
+        updated[id] = switched.tool.label;
+      } else {
+        delete updated[id];
+      }
+      this.labels = updated;
+      this.onChange(this.labels);
+      if (switched.pendingNext && switched.nextSwitchAtMs !== null) {
+        this.scheduleSwitch(id, switched.nextSwitchAtMs, currentNow);
+      }
+    }, delay);
+    this.timers.set(id, timer);
+  }
+
+  private clearTimer(id: string): void {
+    const existing = this.timers.get(id);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.timers.delete(id);
+    }
+  }
+
+  private clearAll(): void {
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+    for (const tracker of this.trackers.values()) {
+      tracker.reset();
+    }
+    this.trackers.clear();
+    this.latestTools.clear();
+  }
+}

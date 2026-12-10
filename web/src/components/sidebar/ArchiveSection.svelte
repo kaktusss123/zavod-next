@@ -43,6 +43,7 @@
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onToggleOpen?: (nextOpen: boolean) => void;
     onCollapseFocusRecover?: (toggleEl: HTMLButtonElement | null) => void;
   }
 
@@ -63,6 +64,7 @@
     onSelect,
     onArchive,
     onRestore,
+    onToggleOpen,
     onCollapseFocusRecover,
   }: Props = $props();
 
@@ -157,7 +159,12 @@
     if (wasOpen && scrollEl && !isFiltering) {
       archive.archiveScrollTop = scrollEl.scrollTop;
     }
-    archive.archiveOpen = !wasOpen;
+    const nextOpen = !wasOpen;
+    if (onToggleOpen) {
+      onToggleOpen(nextOpen);
+    } else {
+      archive.archiveOpen = nextOpen;
+    }
     if (!archive.archiveOpen) {
       archive.archiveExpanded = false;
       onCollapseFocusRecover?.(headerToggleEl);
