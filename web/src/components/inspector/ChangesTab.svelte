@@ -63,6 +63,7 @@
     inspector: InspectorStore;
     active?: boolean;
     overlayMode?: boolean;
+    suppressEscape?: boolean;
     onOpenFile?: (request: OpenDiffFileRequest) => void;
     onClose?: () => void;
   }
@@ -72,6 +73,7 @@
     inspector,
     active = true,
     overlayMode = false,
+    suppressEscape = false,
     onOpenFile,
     onClose,
   }: Props = $props();
@@ -440,27 +442,43 @@
 
   const EXTERNAL_MODAL_SELECTOR =
     '[role="dialog"], [role="alertdialog"], dialog[open], [data-testid="command-palette"]';
+  const LOWER_DRAWER_SELECTOR =
+    '[data-testid="details-sheet"], [data-testid="right-drawer"], [data-testid="left-drawer"]';
+
+  function isIgnoredExternalDialog(dialog: Element, root: HTMLElement | null): boolean {
+    if (root && (dialog.contains(root) || root.contains(dialog))) {
+      return true;
+    }
+    if (dialog.matches(LOWER_DRAWER_SELECTOR)) {
+      return true;
+    }
+    if (
+      dialog instanceof HTMLElement &&
+      (dialog.hidden ||
+        dialog.inert ||
+        dialog.hasAttribute("inert") ||
+        dialog.getAttribute("aria-hidden") === "true")
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   function hasHigherExternalModal(
     root: HTMLElement | null,
     target: EventTarget | null,
   ): boolean {
+    if (suppressEscape) return true;
     const targetEl = target instanceof Element ? target : document.activeElement;
     if (targetEl && (!root || !root.contains(targetEl))) {
       const targetDialog = targetEl.closest(EXTERNAL_MODAL_SELECTOR);
-      if (targetDialog && (!root || !targetDialog.contains(root))) {
+      if (targetDialog && !isIgnoredExternalDialog(targetDialog, root)) {
         return true;
       }
     }
     const openDialogs = document.querySelectorAll(EXTERNAL_MODAL_SELECTOR);
     for (const dialog of openDialogs) {
-      if (root && (dialog.contains(root) || root.contains(dialog))) {
-        continue;
-      }
-      if (
-        dialog instanceof HTMLElement &&
-        (dialog.hidden || dialog.getAttribute("aria-hidden") === "true")
-      ) {
+      if (isIgnoredExternalDialog(dialog, root)) {
         continue;
       }
       return true;

@@ -2003,6 +2003,7 @@
             inspector={app.inspector}
             active={true}
             overlayMode={true}
+            suppressEscape={changesDismissSuppressed}
             onOpenFile={handleOpenDiffFile}
             onClose={() => (inspectorTab = "workspace")}
           />

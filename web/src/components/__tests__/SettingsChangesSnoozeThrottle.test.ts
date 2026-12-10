@@ -25,6 +25,7 @@ import {
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import ChangesTab from "../inspector/ChangesTab.svelte";
+import RightInspector from "../inspector/RightInspector.svelte";
 import SubagentTab from "../inspector/SubagentTab.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import Sidebar from "../sidebar/Sidebar.svelte";
@@ -498,8 +499,14 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       expect(escOnModal.defaultPrevented).toBe(false);
       expect(hostDialog.querySelector('[data-testid="changes-file-tree"]')).not.toBeNull();
 
-      // Remove higher modal -> Escape inside hostDialog now closes ONLY the narrow tree.
+      // Remove higher modal, keep a lower SidePanel details-sheet dialog open in body
+      // (mirrors App.svelte on <1148px/mobile where SidePanel remains mounted beneath changes-overlay).
       higherModal.remove();
+      const lowerSheet = document.createElement("div");
+      lowerSheet.setAttribute("role", "dialog");
+      lowerSheet.setAttribute("data-testid", "details-sheet");
+      document.body.appendChild(lowerSheet);
+
       const escOnTree = new KeyboardEvent("keydown", {
         key: "Escape",
         bubbles: true,
@@ -507,6 +514,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       });
       window.dispatchEvent(escOnTree);
       await flushAll();
+      lowerSheet.remove();
       expect(escOnTree.defaultPrevented).toBe(true);
       expect(hostDialog.querySelector('[data-testid="changes-file-tree"]')).toBeNull();
       expect(document.activeElement).toBe(toggleBtn);
@@ -844,6 +852,64 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
     } finally {
       await unmount(comp);
       stores.destroy();
+    }
+
+    // 3. RightInspector passes active={activeTab === "subagent"} so SubagentTab keeps
+    // zero timers running when mounted hidden inside another inspector tab.
+    activeTimeouts.clear();
+    activeIntervals.clear();
+    const inspectorStores = createTestStores();
+    const inspSubId = inspectorStores.session.open("node-local", "sess-1");
+    inspectorStores.session.handleFrame({
+      type: "session.snapshot",
+      subId: inspSubId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "ep-1",
+      seq: 2,
+      state: {
+        session: makeSession({ status: "running" }),
+        streams: [root, sub],
+        events,
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    const inspHost = document.createElement("div");
+    host.appendChild(inspHost);
+    const inactiveInspComp = mount(RightInspector, {
+      target: inspHost,
+      props: {
+        session: inspectorStores.session,
+        inspector: inspectorStores.inspector,
+        activeTab: "usage",
+        onTabChange: () => {},
+      },
+    });
+    try {
+      await flushFake();
+      expect([...activeIntervals.values()]).toEqual([]);
+      expect([...activeTimeouts.values()]).not.toContain(4000);
+    } finally {
+      await unmount(inactiveInspComp);
+    }
+    const activeInspComp = mount(RightInspector, {
+      target: inspHost,
+      props: {
+        session: inspectorStores.session,
+        inspector: inspectorStores.inspector,
+        activeTab: "subagent",
+        onTabChange: () => {},
+      },
+    });
+    try {
+      await flushFake();
+      expect([...activeIntervals.values()]).toContain(1000);
+    } finally {
+      await unmount(activeInspComp);
+      inspectorStores.destroy();
     }
   });
 });

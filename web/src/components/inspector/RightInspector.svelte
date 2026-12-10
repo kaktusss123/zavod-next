@@ -192,7 +192,7 @@
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
-        <SubagentTab {session} {readingState} />
+        <SubagentTab {session} {readingState} active={activeTab === "subagent"} />
       </Tabs.Content>
 
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">

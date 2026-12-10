@@ -35,9 +35,10 @@
   interface Props {
     session: SessionStore;
     readingState?: ReadingStateStore;
+    active?: boolean;
   }
 
-  let { session, readingState }: Props = $props();
+  let { session, readingState, active = true }: Props = $props();
 
   let listScrollEl = $state<HTMLDivElement | null>(null);
   let savedListScrollTop = 0;
@@ -105,7 +106,7 @@
   // Throttle running subagent active action captions to swap at most once every 5s,
   // pausing timers whenever detail or unavailable view hides the list.
   $effect(() => {
-    const enabled = !isStale && !requestedId;
+    const enabled = active && !isStale && !requestedId;
     const items = enabled
       ? activeRuns.map((run) => ({
           id: run.stream.id,
@@ -118,7 +119,7 @@
   });
 
   $effect(() => {
-    if (isStale || Boolean(requestedId) || activeRuns.length === 0) return;
+    if (!active || isStale || Boolean(requestedId) || activeRuns.length === 0) return;
     nowMs = Date.now();
     const timer = setInterval(() => {
       nowMs = Date.now();
