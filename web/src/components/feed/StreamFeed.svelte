@@ -135,6 +135,7 @@
   let minimapGutterWidth = $state(0);
   let minimapAvailableHeight = $state(0);
   const inViewTurnIds = new SvelteSet<string>();
+  let minimapJumpToken = 0;
 
   const controller = new FeedReadingController((notice) => {
     restoreNotice = notice;
@@ -287,6 +288,7 @@
     );
 
     return () => {
+      minimapJumpToken += 1;
       unregister();
       controller.teardownStream();
     };
@@ -356,6 +358,7 @@
       (row) => row.kind === "turn" && row.turn.id === mark.turnId,
     );
     if (rowIndex < 0) return;
+    const jumpToken = ++minimapJumpToken;
     controller.cancel({ captureAnchor: false });
     scrollEl?.focus({ preventScroll: true });
     const escapedId =
@@ -363,19 +366,24 @@
         ? CSS.escape(mark.turnId)
         : mark.turnId.replace(/["\\]/g, "\\$&");
     const selector = `[data-turn-id="${escapedId}"]`;
+    const finalizeJump = (): void => {
+      void tick().then(() => {
+        if (jumpToken !== minimapJumpToken || !scrollEl || !scrollEl.isConnected) {
+          return;
+        }
+        syncInViewTurns();
+        controller.onUserScroll();
+      });
+    };
     if (typeof vl.smoothScrollToIndex === "function") {
       vl.smoothScrollToIndex(rowIndex, {
         align: "start",
         targetSelector: selector,
-        onDone: () => {
-          syncInViewTurns();
-          controller.onUserScroll();
-        },
+        onDone: finalizeJump,
       });
     } else {
       vl.scrollToIndex(rowIndex, { align: "start" });
-      syncInViewTurns();
-      controller.onUserScroll();
+      finalizeJump();
     }
   }
 
@@ -680,7 +688,10 @@
           visibleRowsVersion += 1;
         }}
         onLayoutChange={() => controller.onLayoutChange()}
-        onUserScroll={() => controller.onUserScroll()}
+        onUserScroll={() => {
+          minimapJumpToken += 1;
+          controller.onUserScroll();
+        }}
         class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"

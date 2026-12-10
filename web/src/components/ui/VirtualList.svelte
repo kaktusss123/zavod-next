@@ -384,7 +384,12 @@
       updatePinned(distanceFromBottom <= 64);
     };
     const initialTarget = getTargetTop();
-    syncPinnedForTop(initialTarget);
+    if (followBottom) {
+      const contentHeight = Math.max(el.scrollHeight, totalSize);
+      if (contentHeight - initialTarget - el.clientHeight > 64) {
+        updatePinned(false);
+      }
+    }
     runSmoothScroll(getTargetTop, {
       onDone: () => {
         syncPinnedForTop(el.scrollTop);

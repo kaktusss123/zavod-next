@@ -1,4 +1,4 @@
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Stream, StreamEvent } from "../../gen/client.js";
 import FeedMinimap from "../feed/FeedMinimap.svelte";
@@ -127,7 +127,7 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
     unmount(clippedComp);
   });
 
-  it("jumps from pinned and unpinned states inside StreamFeed without anchor snap-back or ResizeObserver churn", () => {
+  it("jumps across >overscan history from pinned and unpinned states inside StreamFeed without anchor snap-back or ResizeObserver churn", async () => {
     const originalResizeObserver = globalThis.ResizeObserver;
     const originalMatchMedia = window.matchMedia;
     const originalGetBCR = HTMLElement.prototype.getBoundingClientRect;
@@ -181,7 +181,7 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get() {
-        return 2400;
+        return 25 * 240;
       },
     });
 
@@ -206,11 +206,28 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
           top: 0,
           left: 230,
           right: 970,
-          bottom: 2400,
+          bottom: 25 * 240,
           width: 740,
-          height: 2400,
+          height: 25 * 240,
           x: 230,
           y: 0,
+          toJSON: () => ({}),
+        };
+      }
+      if (this.dataset?.index !== undefined) {
+        const idx = Number(this.dataset.index);
+        const scroller = this.closest<HTMLElement>(".overflow-y-auto");
+        const scrollTop = scroller?.scrollTop ?? 0;
+        const top = idx * 240 - scrollTop;
+        return {
+          top,
+          left: 230,
+          right: 970,
+          bottom: top + 240,
+          width: 740,
+          height: 240,
+          x: 230,
+          y: top,
           toJSON: () => ({}),
         };
       }
@@ -247,7 +264,7 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
 
     const events: StreamEvent[] = [];
     let seq = 1;
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 25; i += 1) {
       const turnId = `turn-${i}`;
       events.push(
         {
@@ -305,18 +322,24 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
       const marks = Array.from(
         target.querySelectorAll<HTMLButtonElement>('[data-testid="minimap-mark"]'),
       );
-      expect(marks).toHaveLength(10);
+      expect(marks).toHaveLength(25);
       const observersAfterMount = observerConstructCount;
 
-      // Jump 1: from pinned-to-bottom up to turn 0.
+      // Jump 1: from pinned-to-bottom (turn 24) across >overscan up to turn 0.
       marks[0]!.click();
       flushSync();
-      expect(scroller.scrollTop).toBeLessThan(100);
-
-      // Jump 2: from already-unpinned state to turn 5 — must stay at turn 5, not snap back to turn 0.
-      marks[5]!.click();
+      await tick();
       flushSync();
-      expect(scroller.scrollTop).toBeGreaterThanOrEqual(500);
+      expect(scroller.scrollTop).toBeLessThan(100);
+      expect(scroller.querySelector('[data-turn-id="turn-0"]')).not.toBeNull();
+
+      // Jump 2: from already-unpinned state across >overscan to turn 14 — must stay at turn 14.
+      marks[14]!.click();
+      flushSync();
+      await tick();
+      flushSync();
+      expect(scroller.scrollTop).toBeGreaterThanOrEqual(2000);
+      expect(scroller.querySelector('[data-turn-id="turn-14"]')).not.toBeNull();
       // Scroll listener / ResizeObserver must NOT be recreated when inViewTurnIds updates.
       expect(observerConstructCount).toBe(observersAfterMount);
     } finally {
