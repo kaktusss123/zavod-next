@@ -684,8 +684,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       ms?: number,
       ...rest: unknown[]
     ) => {
-      let handle!: ReturnType<typeof setTimeout>;
-      handle = realSetTimeout(
+      const handle = realSetTimeout(
         (...cbArgs: unknown[]) => {
           activeTimeouts.delete(handle);
           fn(...cbArgs);
