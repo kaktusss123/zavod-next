@@ -140,6 +140,9 @@
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
+  let streamFeedRef = $state<{ jumpToPlanEntry(entryId: string, stepTitle: string): void } | null>(
+    null,
+  );
 
   const navigation = new SessionNavigationController(
     app.session,
@@ -1653,6 +1656,7 @@
                 : 'flex-1'}"
             >
               <StreamFeed
+                bind:this={streamFeedRef}
                 nodeId={app.session.activeNodeId!}
                 sessionId={app.session.activeSessionId!}
                 nodeEpoch={activeNodeEpoch}
@@ -1915,6 +1919,12 @@
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}
+        onJumpToPlanEntry={(entryId, stepTitle) => {
+          if (layout.isOverlay && layout.rightOpen) {
+            layout.closeRight();
+          }
+          streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
+        }}
         bind:closeButtonEl={rightCloseBtn}
       />
     {/key}

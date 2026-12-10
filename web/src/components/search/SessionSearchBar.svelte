@@ -19,7 +19,7 @@
     onQueryChange: (next: string) => void;
     onToggleIncludeTools: () => void;
     onStepMatch: (delta: number) => void;
-    onOpenGlobalSearch: (query: string) => void;
+    onOpenGlobalSearch?: (query: string) => void;
     onClose: () => void;
   }
 
@@ -33,7 +33,7 @@
     onQueryChange,
     onToggleIncludeTools,
     onStepMatch,
-    onOpenGlobalSearch: _onOpenGlobalSearch,
+    onOpenGlobalSearch,
     onClose,
   }: Props = $props();
 
@@ -173,6 +173,21 @@
         >
           <ChevronDown class="h-4 w-4" />
         </button>
+
+        {#if onOpenGlobalSearch}
+          <button
+            type="button"
+            data-testid="session-search-global-btn"
+            aria-label="Общий поиск"
+            aria-keyshortcuts="Meta+K Control+K"
+            onclick={() => onOpenGlobalSearch(query)}
+            class="inline-flex shrink-0 items-center justify-center rounded-[6px] border border-[#30322f] bg-transparent px-2 text-[12px] leading-[18px] text-[#c5cac5] whitespace-nowrap transition-colors hover:bg-white/[0.07] hover:text-[#eeeeee] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {isPhone
+              ? 'min-h-[44px]'
+              : 'h-8 [@media(pointer:coarse)]:min-h-[44px]'}"
+          >
+            Общий поиск
+          </button>
+        {/if}
 
         <button
           type="button"

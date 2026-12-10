@@ -263,9 +263,8 @@ export function formatCostUsd(
       : costUsd < 0.01
         ? `$${costUsd.toFixed(4)}`
         : `$${costUsd.toFixed(2)}`;
-  const prefix = options?.estimated ? "~" : "";
   const suffix = options?.partial ? " (частично)" : "";
-  return `${prefix}${formatted}${suffix}`;
+  return `${formatted}${suffix}`;
 }
 
 /**

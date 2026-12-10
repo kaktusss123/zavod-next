@@ -30,8 +30,10 @@ export interface LocalFieldChange {
   readonly nextValue: string;
 }
 
+export type ResettableSettingsSectionId = "delivery" | "display" | "session";
+
 export interface SectionResetBatch {
-  readonly sectionId: "delivery" | "display";
+  readonly sectionId: ResettableSettingsSectionId;
   readonly changes: readonly LocalFieldChange[];
 }
 
@@ -105,7 +107,7 @@ export function applyReadingFontToDocument(font: ReadingFontPreference): void {
     font === "mono"
       ? "var(--font-mono)"
       : font === "sans"
-        ? '"Inter", system-ui, -apple-system, sans-serif'
+        ? '"Avenir Next", "Inter", system-ui, -apple-system, sans-serif'
         : "var(--font-sans)";
   document.documentElement.style.setProperty("--zavod-reading-font", value);
 }
@@ -154,12 +156,36 @@ function safeReadKey(storage: PreferencesStorage | null, key: string): {
   }
 }
 
+function serializeStringRecord(record: Readonly<Record<string, string>>): string {
+  const keys = Object.keys(record).sort();
+  if (keys.length === 0) return "{}";
+  const ordered: Record<string, string> = {};
+  for (const key of keys) {
+    const val = record[key]?.trim();
+    if (val) {
+      ordered[key] = val;
+    }
+  }
+  return JSON.stringify(ordered);
+}
+
 export function formatLocalPreferenceValue(
   field: LocalPreferenceFieldId,
   value: string,
 ): string {
   if (field === "busySubmitMode") {
     return value === "queue" ? "Поставить в очередь" : "Уточнить сейчас";
+  }
+  if (field === "readingFont") {
+    if (value === "sans") return "Avenir Next";
+    if (value === "mono") return "Моноширинный";
+    return "Системный";
+  }
+  if (field === "harnessDefaultModes") {
+    const parsed = parseStringRecord(value);
+    const entries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) return "По умолчанию";
+    return entries.map(([harness, mode]) => `${harness}: ${mode}`).join(", ");
   }
   return value === "expanded" ? "Развёрнуты" : "Свёрнуты";
 }
@@ -269,8 +295,19 @@ export class PreferencesStore {
     } else {
       delete next[harness];
     }
-    this.harnessDefaultModes = next;
-    this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, JSON.stringify(next));
+    this.setHarnessDefaultModes(next);
+  }
+
+  setHarnessDefaultModes(nextModes: Readonly<Record<string, string>>): void {
+    const cleaned: Record<string, string> = {};
+    for (const [key, val] of Object.entries(nextModes)) {
+      const trimmed = val.trim();
+      if (trimmed) {
+        cleaned[key] = trimmed;
+      }
+    }
+    this.harnessDefaultModes = cleaned;
+    this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, serializeStringRecord(cleaned));
   }
 
   getNodeDisplayName(node: Pick<NodeInfo, "nodeId" | "name">): string {
@@ -290,7 +327,7 @@ export class PreferencesStore {
   }
 
   getModifiedFieldsForSection(
-    sectionId: "delivery" | "display",
+    sectionId: ResettableSettingsSectionId,
   ): readonly LocalFieldChange[] {
     if (sectionId === "delivery") {
       if (this.busySubmitMode === DEFAULT_BUSY_SUBMIT_PREFERENCE) return [];
@@ -303,18 +340,39 @@ export class PreferencesStore {
         },
       ];
     }
-    if (this.actionGroupDefault === DEFAULT_ACTION_GROUP_PREFERENCE) return [];
-    return [
-      {
+    if (sectionId === "session") {
+      const currentSerialized = serializeStringRecord(this.harnessDefaultModes);
+      if (currentSerialized === "{}") return [];
+      return [
+        {
+          field: "harnessDefaultModes",
+          label: "Режимы доступа для новых сессий",
+          previousValue: currentSerialized,
+          nextValue: "{}",
+        },
+      ];
+    }
+    const changes: LocalFieldChange[] = [];
+    if (this.readingFont !== DEFAULT_READING_FONT_PREFERENCE) {
+      changes.push({
+        field: "readingFont",
+        label: "Шрифт ответов",
+        previousValue: this.readingFont,
+        nextValue: DEFAULT_READING_FONT_PREFERENCE,
+      });
+    }
+    if (this.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE) {
+      changes.push({
         field: "actionGroupDefault",
         label: "Раскрытие групп действий по умолчанию",
         previousValue: this.actionGroupDefault,
         nextValue: DEFAULT_ACTION_GROUP_PREFERENCE,
-      },
-    ];
+      });
+    }
+    return changes;
   }
 
-  resetSection(sectionId: "delivery" | "display"): SectionResetBatch | null {
+  resetSection(sectionId: ResettableSettingsSectionId): SectionResetBatch | null {
     const changes = this.getModifiedFieldsForSection(sectionId);
     if (changes.length === 0) return null;
     for (const change of changes) {
@@ -322,6 +380,10 @@ export class PreferencesStore {
         this.setBusySubmitMode(DEFAULT_BUSY_SUBMIT_PREFERENCE);
       } else if (change.field === "actionGroupDefault") {
         this.setActionGroupDefault(DEFAULT_ACTION_GROUP_PREFERENCE);
+      } else if (change.field === "readingFont") {
+        this.setReadingFont(DEFAULT_READING_FONT_PREFERENCE);
+      } else if (change.field === "harnessDefaultModes") {
+        this.setHarnessDefaultModes({});
       }
     }
     return { sectionId, changes };
@@ -370,6 +432,46 @@ export class PreferencesStore {
           continue;
         }
         this.setActionGroupDefault(parseActionGroupDefault(change.previousValue));
+        restored.push(change.field);
+      } else if (change.field === "readingFont") {
+        const persisted = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
+        const livePersisted = persisted.ok
+          ? parseReadingFont(persisted.raw)
+          : this.readingFont;
+        if (
+          this.readingFont !== change.nextValue ||
+          livePersisted !== change.nextValue
+        ) {
+          if (persisted.ok && livePersisted !== this.readingFont) {
+            this.readingFont = livePersisted;
+            applyReadingFontToDocument(livePersisted);
+          }
+          skippedConcurrent.push(change.field);
+          continue;
+        }
+        this.setReadingFont(parseReadingFont(change.previousValue));
+        restored.push(change.field);
+      } else if (change.field === "harnessDefaultModes") {
+        const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
+        const livePersisted = persisted.ok
+          ? parseStringRecord(persisted.raw)
+          : this.harnessDefaultModes;
+        const liveMemorySerialized = serializeStringRecord(this.harnessDefaultModes);
+        const livePersistedSerialized = serializeStringRecord(livePersisted);
+        const expectedSerialized = serializeStringRecord(
+          parseStringRecord(change.nextValue),
+        );
+        if (
+          liveMemorySerialized !== expectedSerialized ||
+          livePersistedSerialized !== expectedSerialized
+        ) {
+          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
+            this.harnessDefaultModes = livePersisted;
+          }
+          skippedConcurrent.push(change.field);
+          continue;
+        }
+        this.setHarnessDefaultModes(parseStringRecord(change.previousValue));
         restored.push(change.field);
       }
     }

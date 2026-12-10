@@ -9,14 +9,20 @@
     RefreshCw,
     X,
   } from "lucide-svelte";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
+  import {
+    ACTIVE_SERIES_HOLD_MS,
+    ActiveSeriesLabelTracker,
+    type ActiveSeriesToolRef,
+  } from "../../lib/activeToolSeries.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
+    type ChildRunSummary,
   } from "../../lib/childVerdict.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
-  import { projectStreamPlan } from "../../lib/xray.js";
+  import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -32,6 +38,7 @@
     active?: boolean;
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
+    onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
   }
 
   let {
@@ -41,6 +48,7 @@
     active = true,
     onInspectSubagent,
     onOpenChanges,
+    onJumpToPlanEntry,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
@@ -152,6 +160,124 @@
   }
 
   let nowMs = $state(Date.now());
+  const agentActionTrackers: Record<string, ActiveSeriesLabelTracker> =
+    Object.create(null);
+  const agentActionTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+  let displayedAgentActionLabels = $state<Record<string, string>>({});
+
+  function extractLatestRunningToolRef(
+    run: ChildRunSummary,
+  ): ActiveSeriesToolRef | null {
+    if (!run.isConfirmedActive || !run.activeActionLabel) return null;
+    const lastTurn = run.turns[run.turns.length - 1];
+    if (lastTurn) {
+      for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
+        const act = lastTurn.actions[i]!;
+        if (act.kind === "tool_call" && act.status === "running") {
+          return {
+            id: act.id,
+            label: run.activeActionLabel,
+            ...(act.startedAt ? { startedAt: act.startedAt } : {}),
+          };
+        }
+      }
+    }
+    return { id: run.activeActionLabel, label: run.activeActionLabel };
+  }
+
+  function clearAgentActionTimer(streamId: string): void {
+    const existing = agentActionTimers[streamId];
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      delete agentActionTimers[streamId];
+    }
+  }
+
+  function clearAllAgentActionTrackers(): void {
+    for (const id of Object.keys(agentActionTimers)) {
+      clearTimeout(agentActionTimers[id]);
+      delete agentActionTimers[id];
+    }
+    for (const id of Object.keys(agentActionTrackers)) {
+      agentActionTrackers[id]?.reset();
+      delete agentActionTrackers[id];
+    }
+  }
+
+  onDestroy(() => {
+    clearAllAgentActionTrackers();
+  });
+
+  // Throttle running subagent active action captions to swap at most once every 5s.
+  $effect(() => {
+    const runs = runningAgentSummaries;
+    const stale = isStale;
+    if (stale || runs.length === 0) {
+      untrack(() => {
+        clearAllAgentActionTrackers();
+        displayedAgentActionLabels = {};
+      });
+      return;
+    }
+
+    untrack(() => {
+      const now = Date.now();
+      const activeIds: Record<string, true> = Object.create(null);
+      const nextLabels: Record<string, string> = {};
+
+      for (const run of runs) {
+        const id = run.stream.id;
+        activeIds[id] = true;
+        const latest = extractLatestRunningToolRef(run);
+        if (!latest) {
+          clearAgentActionTimer(id);
+          agentActionTrackers[id]?.reset();
+          delete agentActionTrackers[id];
+          continue;
+        }
+        let tracker = agentActionTrackers[id];
+        if (!tracker) {
+          tracker = new ActiveSeriesLabelTracker(ACTIVE_SERIES_HOLD_MS);
+          agentActionTrackers[id] = tracker;
+        }
+        const res = tracker.sync(latest, now);
+        if (res.tool) {
+          nextLabels[id] = res.tool.label;
+        }
+        clearAgentActionTimer(id);
+        if (res.pendingNext && res.nextSwitchAtMs !== null) {
+          const delay = Math.max(0, res.nextSwitchAtMs - now);
+          agentActionTimers[id] = setTimeout(() => {
+            delete agentActionTimers[id];
+            if (isStale) return;
+            const currentRun = runningAgentSummaries.find((r) => r.stream.id === id);
+            const currentTracker = agentActionTrackers[id];
+            if (!currentRun || !currentTracker) return;
+            const currentRef = extractLatestRunningToolRef(currentRun);
+            const switched = currentTracker.sync(currentRef, Date.now());
+            const updated = { ...displayedAgentActionLabels };
+            if (switched.tool) {
+              updated[id] = switched.tool.label;
+            } else {
+              delete updated[id];
+            }
+            displayedAgentActionLabels = updated;
+          }, delay);
+        }
+      }
+
+      for (const existingId of Object.keys(agentActionTrackers)) {
+        if (!activeIds[existingId]) {
+          clearAgentActionTimer(existingId);
+          agentActionTrackers[existingId]?.reset();
+          delete agentActionTrackers[existingId];
+        }
+      }
+
+      displayedAgentActionLabels = nextLabels;
+    });
+  });
 
   $effect(() => {
     if (!active || isStale || runningAgentSummaries.length === 0) return;
@@ -190,6 +316,19 @@
       `[data-tool-call-id="${CSS.escape(toolCallId)}"]`,
     );
     el?.scrollIntoView?.({ block: "center" });
+  }
+
+  function handlePlanEntryClick(entry: XRayPlanEntry): void {
+    if (onJumpToPlanEntry) {
+      const entryId =
+        entry.toolCallId ??
+        entry.stepId ??
+        rootPlan?.toolCallId ??
+        String(entry.index);
+      onJumpToPlanEntry(entryId, entry.text);
+      return;
+    }
+    jumpToToolCall(entry.toolCallId);
   }
 
   function projectChangedCount(item: WorkspaceProjectStatus): number {
@@ -486,10 +625,11 @@
 
         <ul class="space-y-1.5">
           {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+            {@const clickable = Boolean(onJumpToPlanEntry || entry.toolCallId)}
             <li
               data-work-plan-step={entry.index}
               data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {entry.toolCallId
+              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {clickable
                 ? 'hover:bg-[#ffffff09]'
                 : ''}"
             >
@@ -506,10 +646,11 @@
                   <Circle class="h-3.5 w-3.5 text-[#73716a]" />
                 {/if}
               </span>
-              {#if entry.toolCallId}
+              {#if clickable}
                 <button
                   type="button"
-                  onclick={() => jumpToToolCall(entry.toolCallId)}
+                  data-testid="work-plan-step-btn"
+                  onclick={() => handlePlanEntryClick(entry)}
                   class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
@@ -870,9 +1011,12 @@
                   {taskSnippet}
                 </p>
               {/if}
-              {#if item.activeActionLabel}
-                <div class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
-                  {item.activeActionLabel}
+              {#if displayedAgentActionLabels[item.stream.id]}
+                <div
+                  data-testid="work-running-agent-action"
+                  class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]"
+                >
+                  {displayedAgentActionLabels[item.stream.id]}
                 </div>
               {/if}
             </button>

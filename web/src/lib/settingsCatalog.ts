@@ -4,7 +4,11 @@ export type SettingsScopeKind = "browser" | "session" | "node";
 
 export type SettingsSectionId = "delivery" | "display" | "session" | "nodes";
 
-export type LocalPreferenceFieldId = "busySubmitMode" | "actionGroupDefault";
+export type LocalPreferenceFieldId =
+  | "busySubmitMode"
+  | "actionGroupDefault"
+  | "readingFont"
+  | "harnessDefaultModes";
 
 export interface SettingCatalogField {
   readonly id: string;
@@ -56,7 +60,7 @@ export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze
     scope: "session",
     scopeLabel: "Этот браузер",
     icon: "shield-check",
-    resettable: false,
+    resettable: true,
     description:
       "Режим доступа и параметры активной задачи на её узле: модель, глубина рассуждения и права.",
   },
@@ -105,6 +109,56 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "общие",
     ],
     localField: "actionGroupDefault",
+  },
+  {
+    id: "readingFont",
+    sectionId: "display",
+    scope: "browser",
+    scopeLabel: "Этот браузер",
+    icon: "type",
+    label: "Шрифт ответов",
+    description:
+      "Гарнитура текста сообщений и ответов агента в ленте: Системный или Avenir Next.",
+    keywords: [
+      "текст",
+      "оформление",
+      "отображение",
+      "чтение",
+      "avenir",
+      "avenir next",
+      "шрифт",
+      "шрифта",
+      "системный",
+      "appearance",
+      "font",
+    ],
+    localField: "readingFont",
+  },
+  {
+    id: "harnessDefaultModes",
+    sectionId: "session",
+    scope: "browser",
+    scopeLabel: "Этот браузер",
+    icon: "shield-check",
+    label: "Режимы доступа для новых сессий",
+    description:
+      "Режим доступа по умолчанию для codex, agy, pi и claude при запуске новых сессий.",
+    keywords: [
+      "права",
+      "разрешения",
+      "подтверждение",
+      "режим",
+      "доступа",
+      "sandbox",
+      "access",
+      "codex",
+      "agy",
+      "pi",
+      "claude",
+      "новые",
+      "сессии",
+    ],
+    localField: "harnessDefaultModes",
   },
   {
     id: "session.modelId",

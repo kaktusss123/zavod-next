@@ -146,4 +146,59 @@ describe("PreferencesStore browser preferences, section reset, and concurrent un
       applyNodeAliasesToMap({ n1: nodes[0]! }, reloaded.nodeAliases).n1?.name,
     ).toBe("Studio Mac");
   });
+
+  it("includes readingFont in display reset/undo and harnessDefaultModes in session reset/undo with concurrent-edit safety", () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    prefs.setReadingFont("sans");
+    prefs.setActionGroupDefault("expanded");
+    prefs.setHarnessDefaultMode("codex", "full-auto");
+    prefs.setHarnessDefaultMode("claude", "plan");
+
+    const displayModified = prefs.getModifiedFieldsForSection("display");
+    expect(displayModified.map((f) => f.field)).toEqual([
+      "readingFont",
+      "actionGroupDefault",
+    ]);
+
+    const displayBatch = prefs.resetSection("display")!;
+    expect(prefs.readingFont).toBe("system");
+    expect(prefs.actionGroupDefault).toBe("collapsed");
+    expect(prefs.harnessDefaultModes).toEqual({ codex: "full-auto", claude: "plan" });
+
+    // Simulate concurrent edit to readingFont in another tab while actionGroupDefault stays default.
+    storage.setItem(READING_FONT_STORAGE_KEY, "mono");
+    const displayUndo = prefs.undoSectionReset(displayBatch);
+    expect(displayUndo).toEqual({
+      restored: ["actionGroupDefault"],
+      skippedConcurrent: ["readingFont"],
+    });
+    expect(prefs.readingFont).toBe("mono");
+    expect(prefs.actionGroupDefault).toBe("expanded");
+
+    // Reset session access modes and undo cleanly.
+    const sessionModified = prefs.getModifiedFieldsForSection("session");
+    expect(sessionModified.map((f) => f.field)).toEqual(["harnessDefaultModes"]);
+
+    const sessionBatch = prefs.resetSection("session")!;
+    expect(prefs.harnessDefaultModes).toEqual({});
+
+    const sessionUndo = prefs.undoSectionReset(sessionBatch);
+    expect(sessionUndo).toEqual({
+      restored: ["harnessDefaultModes"],
+      skippedConcurrent: [],
+    });
+    expect(prefs.harnessDefaultModes).toEqual({ codex: "full-auto", claude: "plan" });
+
+    // Concurrent edit to harnessDefaultModes protects the newer value.
+    const sessionBatch2 = prefs.resetSection("session")!;
+    storage.setItem(DEFAULT_ACCESS_MODES_STORAGE_KEY, JSON.stringify({ agy: "auto" }));
+    const sessionUndo2 = prefs.undoSectionReset(sessionBatch2);
+    expect(sessionUndo2).toEqual({
+      restored: [],
+      skippedConcurrent: ["harnessDefaultModes"],
+    });
+    expect(prefs.harnessDefaultModes).toEqual({ agy: "auto" });
+  });
 });

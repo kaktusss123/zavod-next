@@ -1,6 +1,18 @@
 <script lang="ts">
-  import { AlertTriangle, ArrowLeft } from "lucide-svelte";
-  import { tick } from "svelte";
+  import {
+    AlertTriangle,
+    ArrowLeft,
+    ChevronDown,
+    ChevronUp,
+    Search,
+    X,
+  } from "lucide-svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import {
+    ACTIVE_SERIES_HOLD_MS,
+    ActiveSeriesLabelTracker,
+    type ActiveSeriesToolRef,
+  } from "../../lib/activeToolSeries.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
@@ -9,7 +21,12 @@
     type ChildRunSummary,
     type ChildVerdict,
   } from "../../lib/childVerdict.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
+  import {
+    reconcileActiveSearchMatch,
+    searchSessionTurns,
+  } from "../../lib/sessionSearch.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import StreamFeed from "../feed/StreamFeed.svelte";
@@ -73,6 +90,125 @@
   const finishedLabelCounts = $derived(countDuplicateLabels(finishedRuns));
 
   let nowMs = $state(Date.now());
+  const agentActionTrackers: Record<string, ActiveSeriesLabelTracker> =
+    Object.create(null);
+  const agentActionTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+  let displayedAgentActionLabels = $state<Record<string, string>>({});
+
+  function extractLatestRunningToolRef(
+    run: ChildRunSummary,
+  ): ActiveSeriesToolRef | null {
+    if (!run.isConfirmedActive || !run.activeActionLabel) return null;
+    const lastTurn = run.turns[run.turns.length - 1];
+    if (lastTurn) {
+      for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
+        const act = lastTurn.actions[i]!;
+        if (act.kind === "tool_call" && act.status === "running") {
+          return {
+            id: act.id,
+            label: run.activeActionLabel,
+            ...(act.startedAt ? { startedAt: act.startedAt } : {}),
+          };
+        }
+      }
+    }
+    return { id: run.activeActionLabel, label: run.activeActionLabel };
+  }
+
+  function clearAgentActionTimer(streamId: string): void {
+    const existing = agentActionTimers[streamId];
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      delete agentActionTimers[streamId];
+    }
+  }
+
+  function clearAllAgentActionTrackers(): void {
+    for (const id of Object.keys(agentActionTimers)) {
+      clearTimeout(agentActionTimers[id]);
+      delete agentActionTimers[id];
+    }
+    for (const id of Object.keys(agentActionTrackers)) {
+      agentActionTrackers[id]?.reset();
+      delete agentActionTrackers[id];
+    }
+  }
+
+  onDestroy(() => {
+    clearAllAgentActionTrackers();
+  });
+
+  // Throttle running subagent active action captions to swap at most once every 5s.
+  $effect(() => {
+    const runs = activeRuns;
+    const stale = isStale;
+    if (stale || runs.length === 0) {
+      untrack(() => {
+        clearAllAgentActionTrackers();
+        displayedAgentActionLabels = {};
+      });
+      return;
+    }
+
+    untrack(() => {
+      const now = Date.now();
+      const activeIds: Record<string, true> = Object.create(null);
+      const nextLabels: Record<string, string> = {};
+
+      for (const run of runs) {
+        const id = run.stream.id;
+        activeIds[id] = true;
+        const latest = extractLatestRunningToolRef(run);
+        if (!latest) {
+          clearAgentActionTimer(id);
+          agentActionTrackers[id]?.reset();
+          delete agentActionTrackers[id];
+          continue;
+        }
+        let tracker = agentActionTrackers[id];
+        if (!tracker) {
+          tracker = new ActiveSeriesLabelTracker(ACTIVE_SERIES_HOLD_MS);
+          agentActionTrackers[id] = tracker;
+        }
+        const res = tracker.sync(latest, now);
+        if (res.tool) {
+          nextLabels[id] = res.tool.label;
+        }
+        clearAgentActionTimer(id);
+        if (res.pendingNext && res.nextSwitchAtMs !== null) {
+          const delay = Math.max(0, res.nextSwitchAtMs - now);
+          agentActionTimers[id] = setTimeout(() => {
+            delete agentActionTimers[id];
+            if (isStale) return;
+            const currentRun = activeRuns.find((r) => r.stream.id === id);
+            const currentTracker = agentActionTrackers[id];
+            if (!currentRun || !currentTracker) return;
+            const currentRef = extractLatestRunningToolRef(currentRun);
+            const switched = currentTracker.sync(currentRef, Date.now());
+            const updated = { ...displayedAgentActionLabels };
+            if (switched.tool) {
+              updated[id] = switched.tool.label;
+            } else {
+              delete updated[id];
+            }
+            displayedAgentActionLabels = updated;
+          }, delay);
+        }
+      }
+
+      for (const existingId of Object.keys(agentActionTrackers)) {
+        if (!activeIds[existingId]) {
+          clearAgentActionTimer(existingId);
+          agentActionTrackers[existingId]?.reset();
+          delete agentActionTrackers[existingId];
+        }
+      }
+
+      displayedAgentActionLabels = nextLabels;
+    });
+  });
+
   $effect(() => {
     if (isStale || activeRuns.length === 0) return;
     nowMs = Date.now();
@@ -131,6 +267,99 @@
         )
       : null,
   );
+
+  // Scoped search strictly within the selected subagent stream.
+  let searchOpen = $state(false);
+  let searchQuery = $state("");
+  let searchActiveMatchKey = $state<string | null>(null);
+  let searchActiveMatchIndex = $state(0);
+  let searchJumpSeq = $state(0);
+  let searchToggleBtnEl = $state<HTMLButtonElement | null>(null);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
+  const selectedStreamId = $derived(selectedRun?.stream.id ?? null);
+
+  $effect(() => {
+    void selectedStreamId;
+    searchOpen = false;
+    searchQuery = "";
+    searchActiveMatchKey = null;
+    searchActiveMatchIndex = 0;
+  });
+
+  const searchMatches = $derived(
+    searchOpen && selectedRun && searchQuery
+      ? searchSessionTurns(selectedRun.turns, searchQuery, { includeTools: true })
+      : [],
+  );
+
+  const reconciledSearchMatch = $derived(
+    reconcileActiveSearchMatch(
+      searchMatches,
+      searchActiveMatchKey,
+      searchActiveMatchIndex,
+    ),
+  );
+
+  const searchCounterLabel = $derived(
+    searchMatches.length > 0
+      ? `${reconciledSearchMatch.index + 1} / ${searchMatches.length}`
+      : "0 / 0",
+  );
+
+  async function openSearch(): Promise<void> {
+    searchOpen = true;
+    await tick();
+    if (searchInputEl?.isConnected) {
+      restoreFocusWithoutTooltip(searchInputEl);
+      searchInputEl.select();
+    }
+  }
+
+  function closeSearch(restoreFocus = true): void {
+    searchOpen = false;
+    searchQuery = "";
+    searchActiveMatchKey = null;
+    searchActiveMatchIndex = 0;
+    if (restoreFocus) {
+      void tick().then(() => {
+        restoreFocusWithoutTooltip(searchToggleBtnEl);
+      });
+    }
+  }
+
+  function toggleSearch(): void {
+    if (searchOpen) {
+      closeSearch(true);
+    } else {
+      void openSearch();
+    }
+  }
+
+  function stepSearchMatch(delta: number): void {
+    if (searchMatches.length === 0) return;
+    const base = reconciledSearchMatch.index >= 0 ? reconciledSearchMatch.index : 0;
+    const nextIdx = (base + delta + searchMatches.length) % searchMatches.length;
+    searchActiveMatchIndex = nextIdx;
+    searchActiveMatchKey = searchMatches[nextIdx]?.key ?? null;
+    searchJumpSeq += 1;
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch(true);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (searchMatches.length > 0) {
+        stepSearchMatch(event.shiftKey ? -1 : 1);
+      }
+    }
+  }
 
   function openRun(streamId: string): void {
     if (listScrollEl) {
@@ -260,13 +489,30 @@
           Все запуски
         </button>
 
-        <span
-          data-testid="subagent-selected-verdict"
-          class="zavod-outcome-k"
-          data-tone={latestTone}
-        >
-          {outcomeBadgeText(latest.label, latest.verdict)}
-        </span>
+        <div class="flex items-center gap-1.5">
+          <span
+            data-testid="subagent-selected-verdict"
+            class="zavod-outcome-k"
+            data-tone={latestTone}
+          >
+            {outcomeBadgeText(latest.label, latest.verdict)}
+          </span>
+
+          <button
+            bind:this={searchToggleBtnEl}
+            type="button"
+            data-testid="subagent-search-toggle"
+            aria-label="Найти у исполнителя"
+            aria-expanded={searchOpen}
+            aria-pressed={searchOpen}
+            onclick={toggleSearch}
+            class="find-open inline-flex shrink-0 items-center justify-center rounded-[6px] border-0 bg-transparent text-[#aaa9a2] transition-colors hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {searchOpen
+              ? 'bg-[#21392e] text-[#80deb2]'
+              : ''}"
+          >
+            <Search class="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       <div class="flex items-center justify-between gap-2">
@@ -320,6 +566,69 @@
       {/if}
     </div>
 
+    {#if searchOpen}
+      <div
+        data-testid="subagent-search-bar"
+        role="search"
+        aria-label="Поиск у исполнителя"
+        class="zavod-subagent-find shrink-0"
+      >
+        <Search class="h-3.5 w-3.5 shrink-0 text-[#858b84]" />
+        <input
+          bind:this={searchInputEl}
+          type="search"
+          data-testid="subagent-search-input"
+          placeholder="У исполнителя"
+          aria-label="У исполнителя"
+          value={searchQuery}
+          oninput={(event) => {
+            searchQuery = event.currentTarget.value;
+            searchActiveMatchIndex = 0;
+            searchActiveMatchKey = null;
+            searchJumpSeq += 1;
+          }}
+          onkeydown={handleSearchKeydown}
+          class="zavod-subagent-find-input min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-[13px] leading-[18px] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] focus:outline-none"
+        />
+        <span
+          data-testid="subagent-search-counter"
+          aria-live="polite"
+          class="shrink-0 whitespace-nowrap px-1 text-[12px] text-[#afb5ae] tabular-nums"
+        >
+          {searchCounterLabel}
+        </span>
+        <button
+          type="button"
+          data-testid="subagent-search-prev-btn"
+          aria-label="Предыдущее совпадение"
+          disabled={searchMatches.length === 0}
+          onclick={() => stepSearchMatch(-1)}
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
+        >
+          <ChevronUp class="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          data-testid="subagent-search-next-btn"
+          aria-label="Следующее совпадение"
+          disabled={searchMatches.length === 0}
+          onclick={() => stepSearchMatch(1)}
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
+        >
+          <ChevronDown class="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          data-testid="subagent-search-close-btn"
+          aria-label="Закрыть поиск у исполнителя"
+          onclick={() => closeSearch(true)}
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] cursor-pointer"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    {/if}
+
     {#if selectedRun.turns.length === 0 && latest.fullReport}
       <div class="border-b border-[rgba(240,236,224,0.07)] bg-[#111110] px-[14px] py-2.5 text-[12px]">
         <div class="zavod-rl-sec mb-0 space-y-1.5">
@@ -348,6 +657,9 @@
         streamId={selectedRun.stream.id}
         events={session.events}
         streams={session.streams}
+        searchQuery={searchOpen ? searchQuery : ""}
+        activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
+        {searchJumpSeq}
         onInspectSubagent={(id) => openRun(id)}
       />
     </div>
@@ -409,9 +721,12 @@
                     {taskSnippet}
                   </p>
                 {/if}
-                {#if run.activeActionLabel}
-                  <div class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]">
-                    {run.activeActionLabel}
+                {#if displayedAgentActionLabels[run.stream.id]}
+                  <div
+                    data-testid="subagent-running-action"
+                    class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]"
+                  >
+                    {displayedAgentActionLabels[run.stream.id]}
                   </div>
                 {/if}
               </button>
@@ -615,6 +930,29 @@
   .zavod-outcome-k[data-tone="neutral"] {
     background: rgba(240, 236, 224, 0.08);
     color: #bdbeb8;
+  }
+
+  .find-open {
+    width: 32px;
+    height: 32px;
+  }
+
+  .zavod-subagent-find {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: #131513;
+    border-bottom: 1px solid #30322f;
+    padding: 4px 9px 4px 15px;
+    transition: border-color 120ms ease;
+  }
+
+  .zavod-subagent-find:focus-within {
+    border-bottom-color: color-mix(in srgb, #4fd69c 42%, transparent);
+  }
+
+  .zavod-subagent-find-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
   }
 
   @media (pointer: coarse) {
