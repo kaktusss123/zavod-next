@@ -5,27 +5,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-var _ domain.HarnessDriver = (*Driver)(nil)
+var (
+	_ domain.HarnessDriver             = (*Driver)(nil)
+	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+)
 
 const maxSessionIDBytes = 256
 
 // Driver adapts the Antigravity Agent Client Protocol to the harness port.
 type Driver struct {
 	cfg          Config
+	launchMu     sync.RWMutex
+	launchSpec   domain.HarnessLaunchSpec
 	catalogCache catalogCache
 }
 
 func New(cfg Config) *Driver {
 	cfg = cfg.withDefaults()
+	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
 	cfg.Models = catalog{models: cfg.Models}.clone().models
 	if cfg.EnableJournalObserver != nil {
 		enabled := *cfg.EnableJournalObserver
@@ -35,6 +43,22 @@ func New(cfg Config) *Driver {
 }
 
 func (*Driver) Name() string { return HarnessName }
+
+func (d *Driver) DefaultBinary() string { return d.cfg.BinaryPath }
+
+func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
+	d.launchMu.Lock()
+	d.launchSpec = spec.Clone()
+	d.launchMu.Unlock()
+	d.invalidateCatalogCache()
+}
+
+func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
+	d.launchMu.RLock()
+	spec := d.launchSpec.Clone()
+	d.launchMu.RUnlock()
+	return spec
+}
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
@@ -113,10 +137,12 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir st
 	for _, project := range projects {
 		addDir(project.CanonicalPath)
 	}
+	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, args, d.cfg.ExtraEnv, d.currentLaunchSpec())
 	cfg := transport.Config{
-		Binary:            d.cfg.BinaryPath,
-		Args:              args,
+		Binary:            binary,
+		Args:              launchArgs,
 		Dir:               cwd,
+		ExtraEnv:          extraEnv,
 		MaxFrameBytes:     d.cfg.MaxFrameBytes,
 		CloseOnFrameError: true,
 		CloseGrace:        d.cfg.CloseGrace,

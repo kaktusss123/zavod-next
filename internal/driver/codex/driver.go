@@ -4,20 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-var _ domain.HarnessDriver = (*Driver)(nil)
+var (
+	_ domain.HarnessDriver             = (*Driver)(nil)
+	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+)
 
 // Driver implements domain.HarnessDriver for the Codex CLI app-server protocol.
 type Driver struct {
 	cfg            Config
+	launchMu       sync.RWMutex
+	launchSpec     domain.HarnessLaunchSpec
 	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
 	modelCache     modelCache
 }
@@ -31,12 +38,47 @@ func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTranspor
 
 // New constructs a Codex HarnessDriver with the provided configuration.
 func New(cfg Config) *Driver {
-	return &Driver{cfg: cfg.withDefaults()}
+	cfg = cfg.withDefaults()
+	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
+	return &Driver{cfg: cfg}
 }
 
 // Name returns the canonical harness identifier ("codex").
 func (*Driver) Name() string {
 	return HarnessName
+}
+
+// DefaultBinary returns the configured default Codex executable path.
+func (d *Driver) DefaultBinary() string {
+	return d.cfg.BinaryPath
+}
+
+// ApplyLaunchSpec updates the runtime launch wrapper/env spec and invalidates the model cache.
+func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
+	d.launchMu.Lock()
+	d.launchSpec = spec.Clone()
+	d.launchMu.Unlock()
+	d.invalidateModelCache()
+}
+
+func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
+	d.launchMu.RLock()
+	spec := d.launchSpec.Clone()
+	d.launchMu.RUnlock()
+	return spec
+}
+
+func (d *Driver) baseTransportConfig() transport.Config {
+	binary, args, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, d.cfg.commandArgs(), d.cfg.ExtraEnv, d.currentLaunchSpec())
+	return transport.Config{
+		Binary:             binary,
+		Args:               args,
+		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
+		ExtraEnv:           extraEnv,
+		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseOnFrameError:  true,
+		CloseGrace:         d.cfg.CloseGrace,
+	}
 }
 
 // Capabilities reports the real capabilities of the Codex app-server driver.
@@ -103,22 +145,14 @@ func (d *Driver) Start(
 ) (domain.DriverSession, error) {
 	sess := newSession(d.cfg, spec, sink)
 
-	trCfg := transport.Config{
-		Binary:             d.cfg.BinaryPath,
-		Args:               d.cfg.commandArgs(),
-		Dir:                spec.WorkspaceDir,
-		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
-		ExtraEnv:           d.cfg.ExtraEnv,
-		MaxFrameBytes:      d.cfg.MaxFrameBytes,
-		CloseOnFrameError:  true,
-		CloseGrace:         d.cfg.CloseGrace,
-		SessionID:          spec.SessionID,
-		LaunchAttemptID:    spec.LaunchAttemptID,
-		OnSpawned:          onSpawned,
-		OnNotification:     sess.handleNotification,
-		OnServerRequest:    sess.handleServerRequest,
-		OnExit:             sess.handleProcessExit,
-	}
+	trCfg := d.baseTransportConfig()
+	trCfg.Dir = spec.WorkspaceDir
+	trCfg.SessionID = spec.SessionID
+	trCfg.LaunchAttemptID = spec.LaunchAttemptID
+	trCfg.OnSpawned = onSpawned
+	trCfg.OnNotification = sess.handleNotification
+	trCfg.OnServerRequest = sess.handleServerRequest
+	trCfg.OnExit = sess.handleProcessExit
 
 	tr, err := transport.Start(ctx, trCfg)
 	if tr != nil {

@@ -244,10 +244,21 @@ type catalogFetch struct {
 }
 
 type catalogCache struct {
-	mu       sync.Mutex
-	result   catalog
-	expires  time.Time
-	inflight *catalogFetch
+	mu         sync.Mutex
+	generation uint64
+	result     catalog
+	expires    time.Time
+	inflight   *catalogFetch
+}
+
+func (d *Driver) invalidateCatalogCache() {
+	cache := &d.catalogCache
+	cache.mu.Lock()
+	cache.generation++
+	cache.result = catalog{}
+	cache.expires = time.Time{}
+	cache.inflight = nil
+	cache.mu.Unlock()
 }
 
 func (d *Driver) resolveCatalog(ctx context.Context) catalog {
@@ -278,6 +289,7 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 		}
 	}
 	fetch := &catalogFetch{done: make(chan struct{})}
+	fetchGen := cache.generation
 	cache.inflight = fetch
 	cache.mu.Unlock()
 
@@ -290,10 +302,12 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 		result.modes = fallbackCatalog().modes
 	}
 	cache.mu.Lock()
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && cache.generation == fetchGen {
 		cache.result, cache.expires = result, time.Now().Add(ttl)
 	}
-	cache.inflight = nil
+	if cache.inflight == fetch {
+		cache.inflight = nil
+	}
 	fetch.result = result
 	close(fetch.done)
 	cache.mu.Unlock()
