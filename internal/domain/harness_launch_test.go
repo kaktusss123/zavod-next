@@ -45,13 +45,15 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 	}
 
 	t.Run("normalizes valid entries and drops empty specs", func(t *testing.T) {
+		paddedHarness := " agy "
+		paddedEnvKey := " HTTPS_PROXY "
 		input := NodeHarnessLaunchConfig{
 			Harnesses: map[string]HarnessLaunchSpec{
-				" agy ": {
+				paddedHarness: {
 					Command: []string{" proxychains4 ", "-q", " agy "},
 					Env: map[string]string{
-						" HTTPS_PROXY ": "http://user:pass@proxy.local:8080",
-						"EMPTY_VAL":     "",
+						paddedEnvKey: "http://user:pass@proxy.local:8080",
+						"EMPTY_VAL":  "",
 					},
 				},
 				"codex": {
@@ -84,8 +86,8 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 		}
 
 		// Mutating original input must not affect normalized output.
-		input.Harnesses[" agy "].Command[1] = "changed"
-		input.Harnesses[" agy "].Env[" HTTPS_PROXY "] = "changed"
+		input.Harnesses[paddedHarness].Command[1] = "changed"
+		input.Harnesses[paddedHarness].Env[paddedEnvKey] = "changed"
 		if spec.Command[1] != "-q" || spec.Env["HTTPS_PROXY"] != "http://user:pass@proxy.local:8080" {
 			t.Fatalf("normalized config aliased input: %+v", spec)
 		}
@@ -128,6 +130,9 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 		tooManyEnv[fmt.Sprintf("KEY_%d", i)] = "val"
 	}
 
+	paddedDuplicateHarness := " agy "
+	paddedDuplicateEnvKey := " HTTP_PROXY "
+
 	invalidCases := []struct {
 		name string
 		cfg  NodeHarnessLaunchConfig
@@ -142,8 +147,8 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 			name: "duplicate harness after trim",
 			cfg: NodeHarnessLaunchConfig{
 				Harnesses: map[string]HarnessLaunchSpec{
-					"agy":   {Command: []string{"agy"}},
-					" agy ": {Command: []string{"other"}},
+					"agy":                  {Command: []string{"agy"}},
+					paddedDuplicateHarness: {Command: []string{"other"}},
 				},
 			},
 		},
@@ -151,7 +156,7 @@ func TestValidateAndNormalizeHarnessLaunchConfig(t *testing.T) {
 			name: "duplicate env key after trim",
 			cfg: NodeHarnessLaunchConfig{
 				Harnesses: map[string]HarnessLaunchSpec{
-					"codex": {Env: map[string]string{"HTTP_PROXY": "a", " HTTP_PROXY ": "b"}},
+					"codex": {Env: map[string]string{"HTTP_PROXY": "a", paddedDuplicateEnvKey: "b"}},
 				},
 			},
 		},
