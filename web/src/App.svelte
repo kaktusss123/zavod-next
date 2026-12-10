@@ -1233,6 +1233,7 @@
       wsConnected: app.ws.status === "connected",
       nodeSummarySynced: app.shell.nodeSummarySynced,
       recentSessionKeys,
+      getSnooze: (nodeId, sessionId) => app.snooze.get(nodeId, sessionId),
       activeSession:
         hasActiveSession && app.session.activeNodeId && app.session.activeSessionId
           ? {
@@ -1769,7 +1770,10 @@
         </div>
       {/if}
       {#if rootPlan && rootPlan.entries.length > 0}
-        <FeedPlanStrip plan={rootPlan} />
+        <FeedPlanStrip
+          plan={rootPlan}
+          isOffline={activeNodeOffline || app.ws.status !== "connected"}
+        />
       {/if}
     {/if}
 
@@ -2117,6 +2121,7 @@
   query={paletteQuery}
   selectedIndex={paletteSelectedIndex}
   result={paletteResult}
+  snooze={app.snooze}
   isPhone={layout.isPhone}
   selectQueryOnOpen={paletteSelectQueryOnOpen}
   initialScrollTop={paletteScrollTop}

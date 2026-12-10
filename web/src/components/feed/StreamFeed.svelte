@@ -956,7 +956,7 @@
     </div>
 
     {#if !hidePlanStrip && rootPlan && rootPlan.entries.length > 0}
-      <FeedPlanStrip plan={rootPlan} />
+      <FeedPlanStrip plan={rootPlan} {isOffline} />
     {/if}
   </div>
 {/if}
