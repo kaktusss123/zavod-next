@@ -884,8 +884,11 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       props: {
         session: inspectorStores.session,
         inspector: inspectorStores.inspector,
+        writeDisabledReason: null,
+        hasActiveSession: true,
         activeTab: "usage",
         onTabChange: () => {},
+        onClose: () => {},
       },
     });
     try {
@@ -900,8 +903,11 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       props: {
         session: inspectorStores.session,
         inspector: inspectorStores.inspector,
+        writeDisabledReason: null,
+        hasActiveSession: true,
         activeTab: "subagent",
         onTabChange: () => {},
+        onClose: () => {},
       },
     });
     try {
