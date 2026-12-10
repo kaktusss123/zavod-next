@@ -89,6 +89,10 @@ describe("Reading state survival on stale shell.snapshot and cleanup on real own
 
       const turn3 = host.querySelector<HTMLElement>('[data-turn-id="turn-3"]')!;
       turn3
+        .querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')
+        ?.click();
+      await flushAll();
+      turn3
         .querySelector<HTMLButtonElement>('[data-action-group-toggle="true"]')!
         .click();
       await flushAll();
