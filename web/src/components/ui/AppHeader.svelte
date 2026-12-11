@@ -7,6 +7,11 @@
   } from "../../gen/client.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
+  import {
+    extractPrimaryTaskRef,
+    receiveTaskBadge,
+    sendTaskBadge,
+  } from "../../lib/taskBadge.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
@@ -30,6 +35,8 @@
     summarySynced: boolean;
     openGeneration: number;
     node?: NodeInfo;
+    nodeDisplayName?: string | null;
+    fallbackTaskRef?: string | null;
     writeEnabled: boolean;
     hasActiveSession: boolean;
     isSessionRoute?: boolean;
@@ -53,6 +60,8 @@
     summarySynced,
     openGeneration,
     node,
+    nodeDisplayName = null,
+    fallbackTaskRef = null,
     writeEnabled,
     hasActiveSession,
     isSessionRoute = false,
@@ -152,6 +161,19 @@
   let showRightToggle = $derived(
     (!isSessionRoute || hasActiveSession) && (!layout.rightOpen || layout.isOverlay),
   );
+  const headerNodeBadgeLabel = $derived(
+    hasActiveSession && !layout.leftOpen
+      ? (nodeDisplayName?.trim() || node?.name || sessionStore.activeNodeId || null)
+      : null,
+  );
+  const primaryTaskRef = $derived(
+    hasActiveSession
+      ? (extractPrimaryTaskRef(sessionStore.projects) ?? fallbackTaskRef)
+      : null,
+  );
+  const showHeaderTaskBadge = $derived(
+    hasActiveSession && !layout.rightOpen && Boolean(primaryTaskRef),
+  );
 
   // Align the header column with the feed and composer track. Only add edge
   // clearance when the centered column would actually overlap a visible edge toggle.
@@ -169,7 +191,9 @@
     showLeftToggle ? (layout.isPhone ? 58 : 46) : 0,
   );
   let minRightClearance = $derived(
-    showRightToggle ? (layout.isPhone ? 56 : 42) : 0,
+    showRightToggle
+      ? (layout.isPhone ? 56 : 42) + (showHeaderTaskBadge ? 190 : 0)
+      : 0,
   );
   let headerPadLeft = $derived(
     minLeftClearance > 0 && layout.gutter + autoMargin < minLeftClearance
@@ -192,7 +216,7 @@
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
       <Tooltip
-        text="Open sessions sidebar"
+        text="Открыть список сессий"
         detail={leftToggleDetail}
         placement="bottom"
       >
@@ -200,7 +224,7 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label="Open sessions sidebar"
+          aria-label="Открыть список сессий"
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -277,6 +301,7 @@
             {node}
             {writeEnabled}
             isPhone={layout.isPhone}
+            nodeBadgeLabel={headerNodeBadgeLabel}
             {onOpenLocalSearch}
           />
         {/key}
@@ -363,33 +388,45 @@
     </div>
   </div>
 
-  {#if showRightToggle}
-    <div class="absolute top-1/2 right-[0.375rem] z-20 -translate-y-1/2">
-      <Tooltip
-        text={layout.rightOpen ? "Hide session details" : "Open session details"}
-        placement="left"
-      >
-        <button
-          bind:this={rightToggleEl}
-          type="button"
-          onclick={onToggleRight}
-          aria-label={layout.rightOpen
-            ? "Hide session details"
-            : "Open session details"}
-          aria-expanded={layout.rightOpen}
-          aria-controls="zavod-details"
-          data-testid="details-toggle-btn"
-          class="zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-            ? 'h-11 w-11'
-            : 'h-7 w-7'}"
+  {#if showRightToggle || showHeaderTaskBadge}
+    <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
+      {#if showHeaderTaskBadge && primaryTaskRef}
+        <span
+          data-testid="header-task-badge"
+          in:receiveTaskBadge={{ key: "session-task-badge" }}
+          out:sendTaskBadge={{ key: "session-task-badge" }}
+          class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be]"
         >
-          <Icon
-            name={layout.rightOpen ? "panel-right-close" : "panel-right-open"}
-            size={16}
-            rotate={layout.detailsAsSheet ? 90 : 0}
-          />
-        </button>
-      </Tooltip>
+          {primaryTaskRef}
+        </span>
+      {/if}
+      {#if showRightToggle}
+        <Tooltip
+          text={layout.rightOpen ? "Скрыть детали сессии" : "Открыть детали сессии"}
+          placement="left"
+        >
+          <button
+            bind:this={rightToggleEl}
+            type="button"
+            onclick={onToggleRight}
+            aria-label={layout.rightOpen
+              ? "Скрыть детали сессии"
+              : "Открыть детали сессии"}
+            aria-expanded={layout.rightOpen}
+            aria-controls="zavod-details"
+            data-testid="details-toggle-btn"
+            class="zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
+              ? 'h-11 w-11'
+              : 'h-7 w-7'}"
+          >
+            <Icon
+              name={layout.rightOpen ? "panel-right-close" : "panel-right-open"}
+              size={16}
+              rotate={layout.detailsAsSheet ? 90 : 0}
+            />
+          </button>
+        </Tooltip>
+      {/if}
     </div>
   {/if}
 </header>

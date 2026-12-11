@@ -131,6 +131,7 @@
   let localSearchActiveMatchKey = $state<string | null>(null);
   let localSearchActiveMatchIndex = $state(0);
   let localSearchJumpSeq = $state(0);
+  let preSearchFocusEl: HTMLElement | null = null;
   let navigationNotice = $state<string | null>(null);
   let pendingFileRestore = $state<{
     readonly restoreToken: number;
@@ -138,6 +139,7 @@
   } | null>(null);
 
   let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
+  let rightInspectorRef = $state<{ openSubagentSearch(): boolean } | null>(null);
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
@@ -150,8 +152,13 @@
     app.readingState,
   );
   let navReturn = $state<NavigationReturnSummary>(navigation.getReturnSummary());
+  let feedRegionEl = $state<HTMLDivElement | null>(null);
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let composerRef = $state<{
+    handleStopSession(): boolean;
+    hasOpenOverlay(): boolean;
+  } | null>(null);
   let composerGliding = $state(false);
   let visualViewportHeight = $state<number | null>(null);
   let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
@@ -279,6 +286,10 @@
 
   function openLocalSearch(initialQuery?: string, includeTools?: boolean): void {
     if (!hasActiveSession) return;
+    if (!localSearchOpen) {
+      const active = document.activeElement;
+      preSearchFocusEl = isUsableFocusTarget(active) ? active : null;
+    }
     if (initialQuery !== undefined) {
       localSearchQuery = initialQuery;
     }
@@ -292,15 +303,60 @@
   }
 
   function closeLocalSearch(): void {
+    const returnTarget = preSearchFocusEl;
+    preSearchFocusEl = null;
     localSearchOpen = false;
     localSearchQuery = "";
     localSearchActiveMatchKey = null;
     localSearchActiveMatchIndex = 0;
     void tick().then(() => {
-      if (!isUsableFocusTarget(document.activeElement) && isFocusableElement(composerTextareaEl)) {
-        restoreFocusWithoutTooltip(composerTextareaEl);
-      }
+      if (isUsableFocusTarget(document.activeElement)) return;
+      const target = isFocusableElement(returnTarget)
+        ? returnTarget
+        : isFocusableElement(composerTextareaEl)
+          ? composerTextareaEl
+          : null;
+      restoreFocusWithoutTooltip(target);
     });
+  }
+
+  function hasBlockingStopLayer(): boolean {
+    if (
+      hasOpenModal() ||
+      localSearchOpen ||
+      (layout.isOverlay && layout.overlayPanel !== null) ||
+      (hasActiveSession && inspectorTab === "changes" && layout.rightOpen) ||
+      composerRef?.hasOpenOverlay()
+    ) {
+      return true;
+    }
+    if (typeof document !== "undefined") {
+      return (
+        document.querySelector(
+          '[role="menu"], [role="listbox"], [role="dialog"], [data-bits-popover-content]',
+        ) !== null
+      );
+    }
+    return false;
+  }
+
+  function isFocusInComposerOrFeed(): boolean {
+    const active = document.activeElement;
+    if (
+      active === null ||
+      active === document.body ||
+      active === document.documentElement
+    ) {
+      return true;
+    }
+    return (
+      Boolean(composerRegionEl?.contains(active)) ||
+      Boolean(feedRegionEl?.contains(active))
+    );
+  }
+
+  function handleStopSession(): boolean {
+    return composerRef?.handleStopSession() ?? false;
   }
 
   function handleGlobalKeydown(event: KeyboardEvent): void {
@@ -321,15 +377,52 @@
       return;
     }
 
-    // Cmd/Ctrl+Shift+F opens local search (never intercepts plain Cmd/Ctrl+F!).
-    if (key === "f" && event.shiftKey) {
+    // Cmd/Ctrl+F (and Cmd/Ctrl+Shift+F alias) opens local search for file viewer,
+    // subagent history, or open conversation unless a blocking modal/overlay is open.
+    if (key === "f" || event.code === "KeyF") {
       if (event.repeat) return;
+      if (
+        paletteOpen ||
+        settingsModalOpen ||
+        peersModalOpen ||
+        Boolean(feedPreviewTarget) ||
+        Boolean(app.archive.pendingConfirm) ||
+        composerRef?.hasOpenOverlay()
+      ) {
+        return;
+      }
       if (app.inspector.viewer.open) {
         event.preventDefault();
         void fileViewerRef?.openInFileSearch();
-      } else if (hasActiveSession) {
+        return;
+      }
+      if (hasActiveSession && inspectorTab === "changes" && layout.rightOpen) {
+        return;
+      }
+      if (
+        hasActiveSession &&
+        layout.rightOpen &&
+        inspectorTab === "subagent" &&
+        rightInspectorRef?.openSubagentSearch()
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (hasActiveSession) {
         event.preventDefault();
         openLocalSearch();
+      }
+      return;
+    }
+
+    // Cmd+. (macOS) / Ctrl+. (Win/Linux) stops the active turn without clearing draft text or selection.
+    if (!event.shiftKey && (event.key === "." || event.code === "Period")) {
+      if (event.repeat) return;
+      if (!hasActiveSession || hasBlockingStopLayer() || !isFocusInComposerOrFeed()) {
+        return;
+      }
+      if (handleStopSession()) {
+        event.preventDefault();
       }
     }
   }
@@ -673,6 +766,7 @@
     if (key !== lastSearchSessionKey) {
       lastSearchSessionKey = key;
       if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {
+        preSearchFocusEl = null;
         localSearchOpen = false;
         localSearchQuery = "";
         localSearchActiveMatchKey = null;
@@ -1564,6 +1658,11 @@
       summarySynced={activeNodeSummarySynced}
       openGeneration={app.session.openGeneration}
       node={activeNode}
+      nodeDisplayName={activeNodeName}
+      fallbackTaskRef={app.inspector.getWorkspaceState(
+        app.session.activeNodeId,
+        app.session.activeSessionId,
+      ).primaryTaskRef ?? null}
       writeEnabled={sessionWritable}
       {hasActiveSession}
       {isSessionRoute}
@@ -1679,6 +1778,7 @@
 
           {#if hasFeedContent}
             <div
+              bind:this={feedRegionEl}
               class="min-h-0 overflow-hidden {hasVisiblePermission
                 ? 'flex-[0_1_auto]'
                 : 'flex-1'}"
@@ -1703,6 +1803,7 @@
                 optimisticPending={activeOptimisticPending}
                 hidePlanStrip={hasDialogSurface}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
+                isPhone={layout.isPhone}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
                 searchQuery={localSearchOpen ? localSearchQuery : ""}
                 activeSearchMatch={localSearchOpen ? reconciledLocalMatch.match : null}
@@ -1732,6 +1833,7 @@
             streams={cached.streams}
             sessionStatus={cached.session.status}
             reserveScrollbarGutter={layout.scrollbarWidth > 0}
+            isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
           />
@@ -1864,6 +1966,7 @@
         {/if}
 
         <Composer
+          bind:this={composerRef}
           mode={isSessionRoute ? "session" : "draft"}
           nodeId={app.session.activeNodeId}
           session={app.session.session}
@@ -1931,12 +2034,14 @@
   >
     {#key app.session.openGeneration}
       <RightInspector
+        bind:this={rightInspectorRef}
         session={app.session}
         inspector={app.inspector}
         readingState={app.readingState}
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
+        rightOpen={layout.rightOpen}
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}

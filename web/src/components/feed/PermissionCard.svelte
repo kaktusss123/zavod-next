@@ -10,6 +10,7 @@
   import { formatJsonSafe } from "../../lib/xray.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
   import PermissionConfirmStep, {
     type PendingPermissionConfirmation,
   } from "./PermissionConfirmStep.svelte";
@@ -196,23 +197,32 @@
 
 {#snippet optionBtn(opt: PermissionActionOption, describedBy?: string)}
   {@const isPrimaryPill = opt.tone === "primary" && !opt.requiresConfirmation}
-  <Button
-    variant={opt.tone}
-    size="md"
-    data-testid={`permission-option-${opt.kind}`}
-    data-permission-option={opt.key}
-    aria-describedby={describedBy}
-    title={optionTooltip(opt)}
-    class="{isPrimaryPill
-      ? '!rounded-full !border-transparent !bg-[#e6e5da] !px-4 !py-1.5 !text-[0.8125rem] !font-medium !text-[#171715] hover:!bg-white'
-      : '!rounded-full !border-[#3a3b36] !bg-[#21221f] !px-3.5 !py-1.5 !text-[0.8125rem] !font-medium !text-[#ecebe6] hover:!bg-[#2b2c28] hover:!text-white'} {opt.exactAnswerJson === undefined
-      ? touchBtnClass
-      : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
-    disabled={!canWrite}
-    onclick={(e) => triggerOption(opt, e)}
-  >
-    {opt.label}
-  </Button>
+  {@const tipText = optionTooltip(opt)}
+  {#snippet buttonEl()}
+    <Button
+      variant={opt.tone}
+      size="md"
+      data-testid={`permission-option-${opt.kind}`}
+      data-permission-option={opt.key}
+      aria-describedby={describedBy}
+      class="{isPrimaryPill
+        ? '!rounded-full !border-transparent !bg-[#e6e5da] !px-4 !py-1.5 !text-[0.8125rem] !font-medium !text-[#171715] hover:!bg-white'
+        : '!rounded-full !border-[#3a3b36] !bg-[#21221f] !px-3.5 !py-1.5 !text-[0.8125rem] !font-medium !text-[#ecebe6] hover:!bg-[#2b2c28] hover:!text-white'} {opt.exactAnswerJson === undefined
+        ? touchBtnClass
+        : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
+      disabled={!canWrite}
+      onclick={(e) => triggerOption(opt, e)}
+    >
+      {opt.label}
+    </Button>
+  {/snippet}
+  {#if tipText}
+    <Tooltip text={tipText} placement="top">
+      {@render buttonEl()}
+    </Tooltip>
+  {:else}
+    {@render buttonEl()}
+  {/if}
 {/snippet}
 
 <section

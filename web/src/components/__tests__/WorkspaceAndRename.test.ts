@@ -180,11 +180,11 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
 
       const attachBtn = () =>
         Array.from(host.querySelectorAll<HTMLButtonElement>("#zavod-details button")).find(
-          (b) => b.textContent?.trim() === "Attach",
+          (b) => b.textContent?.trim() === "Привязать",
         )!;
       const detachBtn = () =>
         host.querySelector<HTMLButtonElement>(
-          '#zavod-details button[aria-label="Detach project zavod-next"]',
+          '#zavod-details button[aria-label="Отвязать проект zavod-next"]',
         )!;
       const descOf = (btn: HTMLButtonElement) =>
         document.getElementById(btn.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
@@ -256,9 +256,9 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
         setNodeState("online");
         await flushAll();
         expect(detachBtn().disabled).toBe(false);
-        expect(descOf(detachBtn())).toBe("Detach project");
+        expect(descOf(detachBtn())).toBe("Отвязать проект");
         expect(attachBtn().disabled).toBe(true);
-        expect(descOf(attachBtn())).toContain("Enter a project path to attach");
+        expect(descOf(attachBtn())).toContain("Укажите путь к проекту");
 
         const pathInput = host.querySelector<HTMLInputElement>("#attach-project-path")!;
         pathInput.value = "/Users/dev/another-repo";

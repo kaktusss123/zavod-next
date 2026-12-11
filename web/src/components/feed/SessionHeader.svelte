@@ -38,6 +38,7 @@
     node?: NodeInfo;
     writeEnabled: boolean;
     isPhone?: boolean;
+    nodeBadgeLabel?: string | null;
     onOpenLocalSearch?: () => void;
   }
 
@@ -52,6 +53,7 @@
     node,
     writeEnabled,
     isPhone = false,
+    nodeBadgeLabel = null,
     onOpenLocalSearch,
   }: Props = $props();
 
@@ -715,6 +717,15 @@
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>
+
+  {#if nodeBadgeLabel}
+    <span
+      data-testid="header-node-badge"
+      class="inline-flex max-w-[9rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.1)] bg-[#191a18] px-2 py-0.5 text-[0.6875rem] leading-[1rem] text-[#9b9b94]"
+    >
+      {nodeBadgeLabel}
+    </span>
+  {/if}
 </div>
 
 <style>

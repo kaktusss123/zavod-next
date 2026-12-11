@@ -2,6 +2,11 @@
   import { Tabs } from "bits-ui";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import {
+    extractPrimaryTaskRef,
+    receiveTaskBadge,
+    sendTaskBadge,
+  } from "../../lib/taskBadge.js";
+  import {
     formatCostUsd,
     projectSessionUsage,
     type ContextBand,
@@ -24,6 +29,7 @@
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
+    rightOpen?: boolean;
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
@@ -38,6 +44,7 @@
     writeDisabledReason,
     activeTab,
     asSheet = false,
+    rightOpen = true,
     hasActiveSession,
     onTabChange,
     onClose,
@@ -45,10 +52,25 @@
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
+  let subagentTabRef = $state<{ openSearch(): boolean } | null>(null);
   let subagentCount = $derived(session.subagentStreams.length);
   let visibleTab = $derived<Exclude<InspectorTab, "changes">>(
     activeTab === "changes" ? "workspace" : activeTab,
   );
+  const workspaceTaskRef = $derived(
+    inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId)
+      .primaryTaskRef ?? null,
+  );
+  const primaryTaskRef = $derived(
+    extractPrimaryTaskRef(session.projects) ?? workspaceTaskRef,
+  );
+
+  export function openSubagentSearch(): boolean {
+    if (visibleTab !== "subagent" || !session.selectedSubagentStreamId || !subagentTabRef) {
+      return false;
+    }
+    return subagentTabRef.openSearch();
+  }
 
   const isStale = $derived(
     session.isOfflineSnapshot ||
@@ -106,32 +128,47 @@
 
 <aside
   id="zavod-details"
-  aria-label="Session details"
+  aria-label="Детали сессии"
   class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
 >
-  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[0.375rem] pl-[0.9375rem]">
-    <h2 class="zavod-details-heading text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">Session details</h2>
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 px-[0.9375rem]">
+    <h2 class="zavod-details-heading min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+      Детали сессии
+    </h2>
 
-    <Tooltip text="Hide session details" placement="left">
-      <button
-        bind:this={closeButtonEl}
-        type="button"
-        onclick={onClose}
-        aria-label="Hide session details"
-        aria-expanded="true"
-        aria-controls="zavod-details"
-        data-testid="details-close-btn"
-        class="inline-flex shrink-0 items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer {asSheet
-          ? 'h-11 w-11'
-          : 'h-7 w-7'}"
-      >
-        {#if asSheet}
-          <Icon name="x" size={16} />
-        {:else}
-          <Icon name="panel-right-close" size={16} />
-        {/if}
-      </button>
-    </Tooltip>
+    <div class="flex shrink-0 items-center gap-1.5">
+      {#if rightOpen && hasActiveSession && primaryTaskRef}
+        <span
+          data-testid="inspector-task-badge"
+          in:receiveTaskBadge={{ key: "session-task-badge" }}
+          out:sendTaskBadge={{ key: "session-task-badge" }}
+          class="inline-flex max-w-[9rem] items-center truncate rounded-[0.3125rem] border border-[rgba(240,236,224,0.12)] bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-[1rem] font-medium text-[#d8d7d1]"
+        >
+          {primaryTaskRef}
+        </span>
+      {/if}
+
+      <Tooltip text="Скрыть детали сессии" placement="left">
+        <button
+          bind:this={closeButtonEl}
+          type="button"
+          onclick={onClose}
+          aria-label="Скрыть детали сессии"
+          aria-expanded="true"
+          aria-controls="zavod-details"
+          data-testid="details-close-btn"
+          class="inline-flex shrink-0 items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer {asSheet
+            ? 'h-11 w-11'
+            : 'h-7 w-7'}"
+        >
+          {#if asSheet}
+            <Icon name="x" size={16} />
+          {:else}
+            <Icon name="panel-right-close" size={16} />
+          {/if}
+        </button>
+      </Tooltip>
+    </div>
   </div>
 
   {#if hasActiveSession}
@@ -146,10 +183,10 @@
             value="workspace"
             class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
-            Work
+            В работе
             {#if session.sandboxRestartRequired}
               <span
-                aria-label="Restart required"
+                aria-label="Требуется перезапуск"
                 class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e3a33b]"
               ></span>
             {/if}
@@ -159,7 +196,7 @@
             value="subagent"
             class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
-            Agents
+            Агенты
             {#if subagentCount > 0}
               <span class="zavod-rl-tab-count">
                 {subagentCount}
@@ -171,7 +208,7 @@
             value="usage"
             class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
-            Usage
+            Ресурсы
           </Tabs.Trigger>
         </Tabs.List>
       </div>
@@ -192,7 +229,12 @@
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
-        <SubagentTab {session} {readingState} active={activeTab === "subagent"} />
+        <SubagentTab
+          bind:this={subagentTabRef}
+          {session}
+          {readingState}
+          active={activeTab === "subagent"}
+        />
       </Tabs.Content>
 
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">

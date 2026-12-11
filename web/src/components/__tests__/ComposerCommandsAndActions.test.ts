@@ -12,6 +12,23 @@ import {
   makeSession,
 } from "./shellFixtures.js";
 
+function stubNavigatorPlatform(platform: string, userAgent: string): () => void {
+  const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+  const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
+  Object.defineProperty(Navigator.prototype, "platform", {
+    configurable: true,
+    get: () => platform,
+  });
+  Object.defineProperty(Navigator.prototype, "userAgent", {
+    configurable: true,
+    get: () => userAgent,
+  });
+  return () => {
+    if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);
+    if (origUA) Object.defineProperty(Navigator.prototype, "userAgent", origUA);
+  };
+}
+
 function dispatchPointer(
   el: EventTarget,
   type: "pointerdown" | "pointerup" | "pointerleave" | "pointercancel",
@@ -74,6 +91,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
   let origInnerHeightDesc: PropertyDescriptor | undefined;
 
   beforeEach(() => {
+    window.sessionStorage.clear();
     host = document.createElement("div");
     document.body.appendChild(host);
     window.history.replaceState(null, "", "/");
@@ -85,6 +103,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
   afterEach(() => {
     vi.useRealTimers();
     host.remove();
+    window.sessionStorage.clear();
     if (origMatchMedia === undefined) {
       delete (window as { matchMedia?: typeof window.matchMedia }).matchMedia;
     } else {
@@ -203,6 +222,10 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
   });
 
   it("enforces desktop/phone Enter, IME/repeat/double-click guards, single round button, Cmd+Enter alternative, and portaled one-shot menu", async () => {
+    const restorePlatform = stubNavigatorPlatform(
+      "MacIntel",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
     const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
       commandId,
       mode: body.mode,
@@ -470,6 +493,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter");
     } finally {
       unmount(component);
+      restorePlatform();
     }
   });
 
@@ -1158,6 +1182,219 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(submitInput).toHaveBeenCalledTimes(1);
     } finally {
       unmount(component);
+    }
+  });
+
+  it("handles Cmd+. / Ctrl+. stop hotkey preserving text & selection, respects focus/modal guards, and exposes shortcut-rich tooltip on Mac and non-Mac", async () => {
+    const stopSession = vi.fn<ZavodApi["stopSession"]>(async () => ({ ok: true }));
+    const stores = createTestStores({ stopSession });
+    stores.preferences.setBusySubmitMode("queue");
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: { kind: "turn", status: "started" },
+        },
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:01Z",
+          payload: { kind: "message", role: "assistant", text: "Working on task" },
+        },
+      ],
+      { status: "running" },
+    );
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    setPointerMedia("desktop");
+
+    const restoreMac = stubNavigatorPlatform(
+      "MacIntel",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      const primaryBtn = () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      const primaryTipDesc = () => {
+        const id = primaryBtn().getAttribute("aria-describedby");
+        return id ? (document.getElementById(id)?.textContent ?? "") : "";
+      };
+
+      // Strictly 1 circular action button on the right; zero native title attrs on composer buttons
+      expect(host.querySelectorAll('[data-testid="composer-send"]')).toHaveLength(1);
+      expect(primaryBtn().getAttribute("title")).toBeNull();
+
+      // Busy with draft text: tooltip advertises primary action, Cmd+Enter alternative, Cmd+. stop, and RMB menu
+      textarea.focus();
+      textarea.value = "Draft with selected words";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      textarea.setSelectionRange(6, 10);
+      textarea.dispatchEvent(new Event("select", { bubbles: true }));
+      await flushAll();
+
+      const macDesc = primaryTipDesc();
+      expect(macDesc).toContain("Поставить в очередь");
+      expect(macDesc).toContain("⌘↵ — Уточнить сейчас");
+      expect(macDesc).toContain("⌘. — остановить ход");
+      expect(macDesc).toContain("ПКМ");
+
+      // Guard: while focus is in sidebar, Cmd+. does NOT trigger stop
+      const sidebarBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-new-session-btn"]',
+      )!;
+      sidebarBtn.focus();
+      const sidebarDot = new KeyboardEvent("keydown", {
+        key: ".",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(sidebarDot);
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+
+      // Guard: while local search is open, Cmd+. does NOT trigger stop
+      textarea.focus();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(document.querySelector('[data-testid="session-search-bar"]')).not.toBeNull();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+      document
+        .querySelector<HTMLInputElement>('[data-testid="session-search-input"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushAll();
+
+      // Guard: while composer one-shot menu is open, Cmd+. does NOT trigger stop
+      primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+      primaryBtn().click();
+      await flushAll();
+
+      // Focused in composer textarea: Cmd+. stops active turn WITHOUT clearing draft text or selection!
+      textarea.focus();
+      textarea.setSelectionRange(6, 10);
+      const stopHotkey = new KeyboardEvent("keydown", {
+        key: ".",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(stopHotkey);
+      await flushAll();
+      expect(stopHotkey.defaultPrevented).toBe(true);
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(textarea.value).toBe("Draft with selected words");
+      expect(textarea.selectionStart).toBe(6);
+      expect(textarea.selectionEnd).toBe(10);
+
+      // Ctrl+. also works when focus is in the feed (after stopPhase resets for a new active turn)
+      stores.session.dismissStopError();
+      stores.session.stopPhase = "idle";
+      stores.session.stopPending = false;
+      await flushAll();
+      const feedScroll = host.querySelector<HTMLElement>(".virtual-scroll-region")!;
+      feedScroll.focus();
+      const ctrlDot = new KeyboardEvent("keydown", {
+        key: ".",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(ctrlDot);
+      await flushAll();
+      expect(ctrlDot.defaultPrevented).toBe(true);
+      expect(stopSession).toHaveBeenCalledTimes(2);
+    } finally {
+      unmount(component);
+      restoreMac();
+    }
+
+    // Non-Mac platform renders Ctrl+↵ and Ctrl+. in tooltip instead of ⌘,
+    // routes Ctrl+Enter to the one-shot alternative while busy, and keeps
+    // Ctrl+Enter submitting primary send on idle sessions.
+    const restoreWin = stubNavigatorPlatform(
+      "Win32",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    );
+    const winComponent = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+    try {
+      stores.session.stopPhase = "idle";
+      stores.session.stopPending = false;
+      await flushAll();
+      const winBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      const winDesc = document.getElementById(winBtn.getAttribute("aria-describedby")!)?.textContent ?? "";
+      expect(winDesc).toContain("Ctrl+↵ — Уточнить сейчас");
+      expect(winDesc).toContain("Ctrl+. — остановить ход");
+      expect(winDesc).not.toContain("⌘");
+
+      // Pressing Ctrl+Enter on Windows triggers the advertised alternative action (Steer)
+      const steerSpy = vi.spyOn(stores.api, "steerSession").mockResolvedValue({
+        commandId: "cmd-win-steer",
+        mode: "steer",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-win-steer",
+        deliveryState: "dispatching",
+      });
+      const submitSpy = vi.spyOn(stores.api, "submitInput").mockResolvedValue({
+        commandId: "cmd-win-idle",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryState: "delivered",
+      });
+      const winTa = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      winTa.focus();
+      winTa.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(steerSpy).toHaveBeenCalledTimes(1);
+
+      // When session becomes idle on Windows/Linux, Ctrl+Enter still submits primary send
+      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      stores.composer.setDraftText("node-local", "sess-1", "Idle Windows prompt");
+      await flushAll();
+      winTa.focus();
+      winTa.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(submitSpy.mock.calls[0][3].mode).toBe("send");
+    } finally {
+      unmount(winComponent);
+      restoreWin();
     }
   });
 });

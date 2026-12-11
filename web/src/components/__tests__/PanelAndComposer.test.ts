@@ -69,7 +69,7 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
 
   it("resets custom widths from overlay drawers to restore pinning without widening the window", async () => {
     const stores = createTestStores();
-    const layout = new LayoutStore({ viewportWidth: 1256, storage: null });
+    const layout = new LayoutStore({ viewportWidth: 1204, storage: null });
 
     const component = mount(App, {
       target: host,
@@ -79,8 +79,8 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
     try {
       await flushAll();
 
-      // Default overlay at 1255 must not show the custom-width reset bar
-      layout.setViewportWidth(1255);
+      // Default overlay at 1203 must not show the custom-width reset bar
+      layout.setViewportWidth(1203);
       await flushAll();
       host
         .querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!
@@ -91,8 +91,8 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       ).toBeNull();
       layout.closeOverlay();
 
-      // Return to 1256 (pinned) and widen left panel via ArrowRight -> 304, threshold 1264 -> overlay
-      layout.setViewportWidth(1256);
+      // Return to 1204 (pinned) and widen left panel via ArrowRight -> 280, threshold 1212 -> overlay
+      layout.setViewportWidth(1204);
       await flushAll();
       const leftHandle = host.querySelector<HTMLElement>(
         '[data-testid="left-resize-handle"]',
@@ -103,8 +103,8 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       );
       await flushAll();
 
-      expect(layout.leftWidth).toBe(304);
-      expect(layout.pinThreshold).toBe(1264);
+      expect(layout.leftWidth).toBe(280);
+      expect(layout.pinThreshold).toBe(1212);
       expect(layout.mode).toBe("overlay");
       expect(host.querySelector('[data-testid="left-resize-handle"]')).toBeNull();
 
@@ -294,13 +294,13 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         '[data-testid="composer-region"]',
       )!;
 
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
 
       activateSession(stores, []);
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
 
       stores.session.events = [
         {
@@ -327,12 +327,12 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       ];
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
 
       layout.setScrollbarWidth(0);
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(false);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("613px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("669px");
     } finally {
       unmount(component);
     }

@@ -155,6 +155,14 @@
     return status === "blocked";
   }
 
+  function planEntryTextClass(status: string): string {
+    if (status === "cancelled") return "line-through text-[#73716a]";
+    if (isBlockedPlanStatus(status)) return "font-medium text-[#f3b6ae]";
+    if (status === "in_progress") return "font-[550] text-[#ecebe6]";
+    if (status === "completed") return "text-[#aaa9a2]";
+    return "text-[#bdbeb8]";
+  }
+
   let nowMs = $state(Date.now());
   let displayedAgentActionLabels = $state<Record<string, string>>({});
   const agentActionThrottle = new SubagentSeriesThrottleMap({
@@ -284,7 +292,7 @@
     ),
   );
   let mutationDisabledReason = $derived<string | undefined>(
-    writeDisabledReason ?? (mutating ? "Updating projects..." : undefined),
+    writeDisabledReason ?? (mutating ? "Обновление проектов…" : undefined),
   );
   let refreshRequest = 0;
 
@@ -313,15 +321,20 @@
         workspace = result;
         if (result) {
           const branches: Record<string, string> = Object.create(null);
+          let primaryTaskRef: string | null = null;
           for (const item of result.projects) {
             if (item.branch) branches[item.project.name] = item.branch;
+            if (!primaryTaskRef) {
+              const ref = (item.agentKitTaskRef ?? item.project.agentKitTaskRef)?.trim();
+              if (ref) primaryTaskRef = ref;
+            }
           }
-          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches);
+          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches, primaryTaskRef);
         }
       }
     } catch (err) {
       if (isCurrent()) {
-        loadError = err instanceof Error ? err.message : "Failed to inspect workspace";
+        loadError = err instanceof Error ? err.message : "Не удалось загрузить проекты";
       }
     }
   }
@@ -484,7 +497,7 @@
       >
         <div class="zavod-rl-sec-head">
           <div class="flex items-center gap-2">
-            <span class="zavod-rl-sec-title">Plan</span>
+            <span class="zavod-rl-sec-title">План</span>
             <span
               data-testid="work-plan-counter"
               class="zavod-sub-k tabular-nums"
@@ -511,7 +524,7 @@
               class="zavod-rl-seg {entry.status === 'in_progress'
                 ? 'bg-[#4fd69c]'
                 : isBlockedPlanStatus(entry.status)
-                  ? 'bg-[#e69a90]'
+                  ? 'bg-[#ef7a6e]'
                   : entry.status === 'completed'
                     ? 'bg-[#bdbeb8]'
                     : entry.status === 'cancelled'
@@ -531,7 +544,7 @@
             <li
               data-work-plan-step={entry.index}
               data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-[0.25rem] px-0.5 py-0.5 {clickable
+              class="flex items-start gap-2 rounded-[0.25rem] py-0.5 {clickable
                 ? 'hover:bg-[#ffffff09]'
                 : ''}"
             >
@@ -541,7 +554,7 @@
                 {:else if entry.status === "in_progress"}
                   <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
                 {:else if isBlockedPlanStatus(entry.status)}
-                  <AlertTriangle class="h-3.5 w-3.5 text-[#e69a90]" />
+                  <AlertTriangle class="h-3.5 w-3.5 text-[#ef7a6e]" />
                 {:else if entry.status === "cancelled"}
                   <Minus class="h-3.5 w-3.5 text-[#73716a]" />
                 {:else}
@@ -553,25 +566,13 @@
                   type="button"
                   data-testid="work-plan-step-btn"
                   onclick={() => handlePlanEntryClick(entry)}
-                  class="zavod-plain-k min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
-                    ? 'line-through text-[#aaa9a2]'
-                    : entry.status === 'in_progress'
-                      ? 'font-[550] text-[#ecebe6]'
-                      : entry.status === 'completed'
-                        ? 'text-[#aaa9a2]'
-                        : 'text-[#bdbeb8]'}"
+                  class="zavod-plain-k min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
                 >
                   {entry.text}
                 </button>
               {:else}
                 <span
-                  class="min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
-                    ? 'line-through text-[#aaa9a2]'
-                    : entry.status === 'in_progress'
-                      ? 'font-[550] text-[#ecebe6]'
-                      : entry.status === 'completed'
-                        ? 'text-[#aaa9a2]'
-                        : 'text-[#bdbeb8]'}"
+                  class="min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
                 >
                   {entry.text}
                 </span>
@@ -589,16 +590,16 @@
         class="zavod-rl-sec"
       >
       <div class="zavod-rl-sec-head">
-        <span class="zavod-rl-sec-title">Workspace</span>
+        <span class="zavod-rl-sec-title">Проекты</span>
         <Tooltip
-          text="Attach project"
+          text="Привязать проект"
           detail={mutationDisabledReason}
           placement="left"
         >
           <button
             type="button"
             data-testid="workspace-attach-toggle"
-            aria-label="Attach project"
+            aria-label="Привязать проект"
             aria-expanded={showAttachForm}
             onclick={() => void toggleAttachForm()}
             class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
@@ -620,7 +621,7 @@
             bind:this={attachInputEl}
             autocomplete="off"
             id="attach-project-path"
-            aria-label="Attach project path"
+            aria-label="Путь к проекту"
             type="text"
             value={attachPath}
             oninput={handleAttachPathInput}
@@ -636,7 +637,7 @@
           />
           <Tooltip
             disabled={canWrite && !mutating && Boolean(attachPath.trim())}
-            text={mutationDisabledReason ?? "Enter a project path to attach"}
+            text={mutationDisabledReason ?? "Укажите путь к проекту"}
             placement="top"
           >
             <Button
@@ -645,7 +646,7 @@
               size="xs"
               disabled={!canWrite || mutating || !attachPath.trim()}
             >
-              Attach
+              Привязать
             </Button>
           </Tooltip>
         </form>
@@ -656,9 +657,9 @@
           <div class="flex items-start gap-2">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div class="min-w-0 flex-1 space-y-1.5">
-              <p class="font-medium leading-snug">Sandbox restart required</p>
+              <p class="font-medium leading-snug">Требуется перезапуск sandbox</p>
               <p class="text-[0.6875rem] leading-snug text-status-warning/85">
-                Active process keeps previous sandbox write roots until restarted.
+                Активный процесс сохраняет прежние права записи до перезапуска.
               </p>
               {#if canWrite}
                 <Button
@@ -668,7 +669,7 @@
                   disabled={session.restarting}
                 >
                   <RefreshCw class="h-3 w-3" />
-                  {session.restarting ? "Restarting..." : "Restart session"}
+                  {session.restarting ? "Перезапуск…" : "Перезапустить сессию"}
                 </Button>
               {/if}
             </div>
@@ -692,10 +693,6 @@
             {@const showLineStats = Boolean(
               stats && !stats.hasCombinedSides && (stats.additions > 0 || stats.deletions > 0),
             )}
-            {@const addPct =
-              showLineStats && stats
-                ? Math.round((stats.additions / Math.max(1, stats.additions + stats.deletions)) * 100)
-                : 0}
             {@const taskRef = item.agentKitTaskRef ?? item.project.agentKitTaskRef}
             <div class="zavod-project-k group/proj">
               <div class="flex items-center justify-between gap-1.5">
@@ -728,7 +725,7 @@
                 {/if}
 
                 <Tooltip
-                  text="Detach project"
+                  text="Отвязать проект"
                   detail={mutationDisabledReason}
                   placement="left"
                 >
@@ -736,7 +733,7 @@
                     type="button"
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(item.project.name, item.project.bindingId)}
-                    aria-label="Detach project {item.project.name}"
+                    aria-label="Отвязать проект {item.project.name}"
                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
@@ -785,14 +782,6 @@
                           {#if stats.deletions > 0}
                             <span class="zavod-minus-k">−{stats.deletions}</span>
                           {/if}
-                          <span class="inline-flex h-[3px] w-7 overflow-hidden rounded-full bg-[rgba(240,236,224,0.1)]">
-                            {#if addPct > 0}
-                              <span style="width: {addPct}%;" class="h-full bg-[#4fd69c]"></span>
-                            {/if}
-                            {#if addPct < 100}
-                              <span style="width: {100 - addPct}%;" class="h-full bg-[#e69a90]"></span>
-                            {/if}
-                          </span>
                         {/if}
                         {#if item.headSha}
                           <span class="font-mono text-[0.71875rem] text-[#aaa9a2]">
@@ -840,7 +829,7 @@
                   </Tooltip>
                 {/if}
                 <Tooltip
-                  text="Detach project"
+                  text="Отвязать проект"
                   detail={mutationDisabledReason}
                   placement="left"
                 >
@@ -848,7 +837,7 @@
                     type="button"
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(proj.name, proj.bindingId)}
-                    aria-label="Detach project {proj.name}"
+                    aria-label="Отвязать проект {proj.name}"
                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
@@ -870,7 +859,7 @@
       >
         <div class="zavod-rl-sec-head">
           <div class="flex items-center gap-2">
-            <span class="zavod-rl-sec-title">Running agents</span>
+            <span class="zavod-rl-sec-title">Активные агенты</span>
             <span class="zavod-sub-k tabular-nums">
               {runningAgentSummaries.length}
             </span>
@@ -937,7 +926,7 @@
           <button
             type="button"
             data-testid="workspace-attach-toggle"
-            aria-label="Attach project"
+            aria-label="Привязать проект"
             aria-expanded="false"
             onclick={() => void toggleAttachForm()}
             class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer"
@@ -963,6 +952,10 @@
     border-radius: 0.6875rem;
     padding: 0.75rem 0.5625rem;
     margin: 0 0 0.625rem;
+  }
+
+  .zavod-rl-sec:last-child {
+    margin-bottom: 0;
   }
 
   .zavod-rl-sec-head {
@@ -1063,7 +1056,7 @@
     flex-direction: column;
     gap: 3px;
     min-height: 1.875rem;
-    padding: 3px 0.25rem;
+    padding: 3px 0 3px 0.25rem;
     border-radius: 0.25rem;
   }
 
@@ -1091,7 +1084,7 @@
   .zavod-who-k {
     display: block;
     width: 100%;
-    padding: 0.375rem 0.25rem;
+    padding: 0.375rem 0;
     font-size: 0.8125rem;
     border-radius: 0.25rem;
   }

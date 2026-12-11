@@ -680,18 +680,25 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       expect(unavailableItem?.textContent).toContain("условия правила не подтверждены");
       expect(unavailableItem?.querySelector("button")).toBeNull();
       expect(host.querySelector('[data-testid="permission-details"]')).toBeNull();
-      // Accessible keyboard link from ACP option buttons to their visible metadata without repeating text
+      // Accessible keyboard link from ACP option buttons to their visible metadata and custom Tooltip (never native title)
+      expect(host.querySelectorAll("[title]").length).toBe(0);
       const allowBtns = host.querySelectorAll<HTMLButtonElement>(
         '[data-testid="permission-option-allow_once"]',
       );
       expect(allowBtns).toHaveLength(2);
       const allowDescs = Array.from(allowBtns, (btn) => {
-        const descId = btn.getAttribute("aria-describedby");
-        expect(descId).toBeTruthy();
-        return document.getElementById(descId!)?.textContent ?? "";
+        expect(btn.getAttribute("title")).toBeNull();
+        const descIds = btn.getAttribute("aria-describedby");
+        expect(descIds).toBeTruthy();
+        return descIds!
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent ?? "")
+          .join(" ");
       });
       expect(allowDescs[0]).toContain("opt-allow-a");
+      expect(allowDescs[0]).toContain("Allow");
       expect(allowDescs[1]).toContain("opt-allow-b");
+      expect(allowDescs[1]).toContain("Allow");
       const unknownBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="permission-option-unknown"]',
       )!;
@@ -922,17 +929,26 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       await flushAll();
       expect(detailsPanel.hidden).toBe(false);
 
-      // allow_always and deny_always render as direct 1-click buttons with native name tooltips
+      // allow_always and deny_always render as direct 1-click buttons with custom Tooltips (never native title attrs)
       const allowAlwaysBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="permission-option-allow_always"]',
       )!;
       const denyAlwaysBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="permission-option-deny_always"]',
       )!;
+      const describedText = (btn: HTMLButtonElement) =>
+        (btn.getAttribute("aria-describedby") ?? "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((id) => document.getElementById(id)?.textContent ?? "")
+          .join(" ");
       expect(allowAlwaysBtn.textContent?.trim()).toBe("Всегда разрешать");
-      expect(allowAlwaysBtn.getAttribute("title")).toBe("Always allow Bash(git:*)");
+      expect(allowAlwaysBtn.getAttribute("title")).toBeNull();
+      expect(describedText(allowAlwaysBtn)).toContain("Always allow Bash(git:*)");
       expect(denyAlwaysBtn.textContent?.trim()).toBe("Всегда отклонять");
-      expect(denyAlwaysBtn.getAttribute("title")).toBe("Always deny Bash(git:*)");
+      expect(denyAlwaysBtn.getAttribute("title")).toBeNull();
+      expect(describedText(denyAlwaysBtn)).toContain("Always deny Bash(git:*)");
+      expect(host.querySelectorAll("[title]").length).toBe(0);
 
       allowAlwaysBtn.click();
       await flushAll();

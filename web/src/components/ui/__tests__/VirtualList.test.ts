@@ -330,6 +330,15 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         'button[aria-label="К свежему тексту"]',
       );
       expect(jumpBtn).not.toBeNull();
+      expect(jumpBtn!.textContent?.trim()).toBe("");
+      expect(jumpBtn!.getAttribute("title")).toBeNull();
+      expect(jumpBtn!.className).toContain("rounded-full");
+      expect(jumpBtn!.className).toContain("h-9");
+      expect(jumpBtn!.className).toContain("w-9");
+      expect(jumpBtn!.querySelector('svg[data-icon="arrow-down"]')).not.toBeNull();
+      const tipDescId = jumpBtn!.getAttribute("aria-describedby");
+      expect(tipDescId).toBeTruthy();
+      expect(document.getElementById(tipDescId!)?.textContent).toContain("К свежему тексту");
 
       // Appending another turn must NOT yank the user back down
       heightsByTurnId.set("turn-12", 200);

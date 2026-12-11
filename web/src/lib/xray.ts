@@ -229,6 +229,24 @@ interface ActionSummaryStats {
   hasFailedAction: boolean;
 }
 
+export function formatRussianActionCount(n: number): string {
+  const mod100 = Math.abs(n) % 100;
+  const mod10 = mod100 % 10;
+  if (mod100 >= 11 && mod100 <= 19) return `${n} действий`;
+  if (mod10 === 1) return `${n} действие`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} действия`;
+  return `${n} действий`;
+}
+
+function formatRussianThinkingCount(n: number): string {
+  const mod100 = Math.abs(n) % 100;
+  const mod10 = mod100 % 10;
+  if (mod100 >= 11 && mod100 <= 19) return `${n} размышлений`;
+  if (mod10 === 1) return `${n} размышление`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} размышления`;
+  return `${n} размышлений`;
+}
+
 function summarizeActions(actions: readonly XRayActionItem[]): ActionSummaryStats {
   const categoryOrder: ToolCallCategory[] = [];
   let toolCalls = 0;
@@ -258,11 +276,11 @@ function summarizeActions(actions: readonly XRayActionItem[]): ActionSummaryStat
 
   let actionSummary = "";
   if (toolCalls > 0) {
-    const label = `${toolCalls} ${toolCalls === 1 ? "action" : "actions"}`;
+    const label = formatRussianActionCount(toolCalls);
     actionSummary =
       categoryOrder.length > 0 ? `${label} · ${categoryOrder.join(", ")}` : label;
   } else if (thinking > 0) {
-    actionSummary = thinking === 1 ? "1 thinking block" : `${thinking} thinking blocks`;
+    actionSummary = formatRussianThinkingCount(thinking);
   }
 
   return {

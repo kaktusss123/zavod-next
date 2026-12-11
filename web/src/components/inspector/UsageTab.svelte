@@ -276,7 +276,7 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 1px 0.875rem 1.25rem 0.9375rem;
+    padding: 1px 0.9375rem 1.25rem 0.9375rem;
     overflow-anchor: none;
     font-family: var(--font-sans);
     font-size: 0.8125rem;
