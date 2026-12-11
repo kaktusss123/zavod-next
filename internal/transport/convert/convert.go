@@ -197,6 +197,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		FirstProjectName:     cloneNonEmptyStrPtr(s.FirstProjectName),
 		Result:               SessionResultPreviewToAPI(s.Result),
 		RunningSubagentCount: intToInt32Ptr(s.RunningSubagentCount),
+		ChangeRequests:       ChangeRequestsToAPIOpt(s.ChangeRequests),
 		CreatedAt:            s.CreatedAt,
 		UpdatedAt:            s.UpdatedAt,
 	}
@@ -426,6 +427,8 @@ func WorkspaceViewToAPI(v domain.WorkspaceView) api.WorkspaceView {
 		SessionDir:             v.SessionDir,
 		Projects:               projects,
 		SandboxRestartRequired: v.SandboxRestartRequired,
+		ChangeRequests:         ChangeRequestsToAPIOpt(v.ChangeRequests),
+		ForgeIssues:            WorkspaceForgeIssuesToAPI(v.ForgeIssues),
 	}
 }
 
@@ -541,4 +544,133 @@ func HarnessLaunchConfigFromAPI(req api.UpdateHarnessLaunchConfigRequest) domain
 		}
 	}
 	return domain.NodeHarnessLaunchConfig{Harnesses: out}
+}
+
+func ChangeRequestToAPI(c domain.ChangeRequest) api.ChangeRequest {
+	return api.ChangeRequest{
+		Provider:    api.ForgeProvider(c.Provider),
+		Host:        c.Host,
+		RepoPath:    c.RepoPath,
+		Number:      int32(c.Number),
+		ProjectName: strPtr(c.ProjectName),
+		Branch:      strPtr(c.Branch),
+		Title:       strPtr(c.Title),
+		Url:         c.URL,
+		State:       api.ChangeRequestState(c.State),
+		CiState:     api.ChangeRequestCIState(c.CIState),
+		CiUrl:       strPtr(c.CIURL),
+		CiRunId:     strPtr(c.CIRunID),
+		Source:      api.ChangeRequestSource(c.Source),
+		UpdatedAt:   c.UpdatedAt,
+	}
+}
+
+func ChangeRequestsToAPI(items []domain.ChangeRequest) []api.ChangeRequest {
+	out := make([]api.ChangeRequest, 0, len(items))
+	for _, c := range items {
+		out = append(out, ChangeRequestToAPI(c))
+	}
+	return out
+}
+
+func ChangeRequestsToAPIOpt(items []domain.ChangeRequest) []api.ChangeRequest {
+	if len(items) == 0 {
+		return nil
+	}
+	return ChangeRequestsToAPI(items)
+}
+
+func WorkspaceForgeIssuesToAPI(items []domain.WorkspaceForgeIssue) []api.WorkspaceForgeIssue {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.WorkspaceForgeIssue, 0, len(items))
+	for _, item := range items {
+		out = append(out, api.WorkspaceForgeIssue{
+			Provider:    api.ForgeProvider(item.Provider),
+			Host:        item.Host,
+			ProjectName: strPtr(item.ProjectName),
+			Status:      api.ForgeHostStatusKind(item.Status),
+			Message:     item.Message,
+		})
+	}
+	return out
+}
+
+func NodeForgeStatusToAPI(s domain.NodeForgeStatus) api.NodeForgeStatusResponse {
+	providers := make([]api.ForgeProviderStatus, 0, len(s.Providers))
+	for _, p := range s.Providers {
+		hosts := make([]api.ForgeHostStatus, 0, len(p.Hosts))
+		for _, h := range p.Hosts {
+			var detected *bool
+			if h.DetectedFromRepos {
+				v := true
+				detected = &v
+			}
+			hosts = append(hosts, api.ForgeHostStatus{
+				Host:              h.Host,
+				Status:            api.ForgeHostStatusKind(h.Status),
+				Username:          strPtr(h.Username),
+				Protocol:          strPtr(h.Protocol),
+				DetectedFromRepos: detected,
+				Message:           strPtr(h.Message),
+				TokenUrl:          strPtr(h.TokenURL),
+			})
+		}
+		var env map[string]string
+		if len(p.Env) > 0 {
+			env = maps.Clone(p.Env)
+		}
+		providers = append(providers, api.ForgeProviderStatus{
+			Provider:     api.ForgeProvider(p.Provider),
+			Binary:       p.Binary,
+			Installed:    p.Installed,
+			ResolvedPath: strPtr(p.ResolvedPath),
+			Version:      strPtr(p.Version),
+			InstallHint:  strPtr(p.InstallHint),
+			Env:          env,
+			Hosts:        hosts,
+		})
+	}
+	return api.NodeForgeStatusResponse{
+		Providers: providers,
+		CheckedAt: s.CheckedAt,
+	}
+}
+
+func ForgeConfigFromAPI(req api.UpdateForgeConfigRequest) domain.NodeForgeConfig {
+	out := domain.NodeForgeConfig{
+		Providers: make(map[domain.ForgeProvider]domain.ForgeProviderConfig, len(req.Providers)),
+	}
+	for rawProv, pcfg := range req.Providers {
+		bin := ""
+		if pcfg.Binary != nil {
+			bin = *pcfg.Binary
+		}
+		out.Providers[domain.ForgeProvider(rawProv)] = domain.ForgeProviderConfig{
+			Binary: bin,
+			Env:    maps.Clone(pcfg.Env),
+		}
+	}
+	return out
+}
+
+func ForgeAuthLoginFromAPI(req api.ForgeAuthLoginRequest) domain.ForgeAuthLoginCmd {
+	proto := ""
+	if req.GitProtocol != nil {
+		proto = string(*req.GitProtocol)
+	}
+	return domain.ForgeAuthLoginCmd{
+		Provider:    domain.ForgeProvider(req.Provider),
+		Host:        req.Host,
+		Token:       req.Token,
+		GitProtocol: proto,
+	}
+}
+
+func ForgeAuthLogoutFromAPI(req api.ForgeAuthLogoutRequest) domain.ForgeAuthLogoutCmd {
+	return domain.ForgeAuthLogoutCmd{
+		Provider: domain.ForgeProvider(req.Provider),
+		Host:     req.Host,
+	}
 }

@@ -236,6 +236,32 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "pi",
     ],
   },
+  {
+    id: "nodes.forgeIntegrations",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "git-pull-request",
+    label: "GitHub и GitLab (gh / glab)",
+    description:
+      "Проверка и авторизация gh / glab на узле для отображения PR/MR и статуса CI.",
+    keywords: [
+      "github",
+      "gitlab",
+      "gh",
+      "glab",
+      "pr",
+      "mr",
+      "crq",
+      "ci",
+      "pipeline",
+      "токен",
+      "token",
+      "интеграции",
+      "прокси",
+      "запросы",
+    ],
+  },
 ]);
 
 export function getSettingsSection(id: string): SettingCatalogSection | undefined {

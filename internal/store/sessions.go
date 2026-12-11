@@ -157,17 +157,32 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Sessio
 }
 
 func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
-	row, err := db.New(s.readers).GetShellSession(ctx, sessionID)
-	if err != nil {
-		return domain.SessionSummary{}, mapSQLiteErr(err, "get shell session")
-	}
-	return shellSummaryFromRow(nodeID, row)
+	var summary domain.SessionSummary
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		row, err := q.GetShellSession(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "get shell session")
+		}
+		summary, err = shellSummaryFromRow(nodeID, row)
+		if err != nil {
+			return err
+		}
+		crqs, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if len(crqs) > 0 {
+			summary.ChangeRequests = crqs
+		}
+		return nil
+	})
+	return summary, err
 }
 
 func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
 	var snap domain.ShellSnapshot
 
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("get node meta: %w", err)
@@ -183,11 +198,19 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return fmt.Errorf("list shell sessions: %w", err)
 		}
 
+		crqsBySession, err := listAllSessionChangeRequestsQuery(ctx, tx)
+		if err != nil {
+			return err
+		}
+
 		items := make([]domain.SessionSummary, 0, len(rows))
 		for _, r := range rows {
 			summary, err := shellSummaryFromRow(meta.NodeID, r)
 			if err != nil {
 				return err
+			}
+			if crqs := crqsBySession[r.ID]; len(crqs) > 0 {
+				summary.ChangeRequests = crqs
 			}
 			items = append(items, summary)
 		}

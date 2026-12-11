@@ -83,6 +83,26 @@ func (s *stubTransportServer) UpdateHarnessLaunchConfig(context.Context, api.Upd
 	return api.UpdateHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }
 
+func (s *stubTransportServer) GetForgeStatus(context.Context, api.GetForgeStatusRequestObject) (api.GetForgeStatusResponseObject, error) {
+	return api.GetForgeStatus200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) UpdateForgeConfig(context.Context, api.UpdateForgeConfigRequestObject) (api.UpdateForgeConfigResponseObject, error) {
+	return api.UpdateForgeConfig200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) LoginForgeHost(context.Context, api.LoginForgeHostRequestObject) (api.LoginForgeHostResponseObject, error) {
+	return api.LoginForgeHost200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) LogoutForgeHost(context.Context, api.LogoutForgeHostRequestObject) (api.LogoutForgeHostResponseObject, error) {
+	return api.LogoutForgeHost200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) RefreshSessionChangeRequests(context.Context, api.RefreshSessionChangeRequestsRequestObject) (api.RefreshSessionChangeRequestsResponseObject, error) {
+	return api.RefreshSessionChangeRequests200JSONResponse{ChangeRequests: []api.ChangeRequest{}}, nil
+}
+
 func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
 	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }

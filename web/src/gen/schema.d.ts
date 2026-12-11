@@ -153,6 +153,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/forge/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node */
+        get: operations["getForgeStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node */
+        put: operations["updateForgeConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin */
+        post: operations["loginForgeHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Log out of a configured GitHub or GitLab host on a node */
+        post: operations["logoutForgeHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/crqs/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Force refresh GitHub PR / GitLab MR and CI status for a session */
+        post: operations["refreshSessionChangeRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/creation-receipts/{commandId}": {
         parameters: {
             query?: never;
@@ -782,6 +867,8 @@ export interface components {
              * @description Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
              */
             runningSubagentCount?: number;
+            /** @description Known GitHub pull requests and GitLab merge requests linked to this session. */
+            changeRequests?: components["schemas"]["ChangeRequest"][];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1389,6 +1476,8 @@ export interface components {
             sessionDir: string;
             projects: components["schemas"]["WorkspaceProjectStatus"][];
             sandboxRestartRequired: boolean;
+            changeRequests?: components["schemas"]["ChangeRequest"][];
+            forgeIssues?: components["schemas"]["WorkspaceForgeIssue"][];
         };
         /** @enum {string} */
         DiffFileStatus: "added" | "modified" | "deleted" | "renamed" | "untracked";
@@ -1866,6 +1955,92 @@ export interface components {
         NodeHarnessLaunchConfigResponse: {
             harnesses: components["schemas"]["HarnessLaunchEntry"][];
         };
+        /** @enum {string} */
+        ForgeProvider: "github" | "gitlab";
+        /** @enum {string} */
+        ChangeRequestState: "open" | "draft" | "merged" | "closed" | "unknown";
+        /** @enum {string} */
+        ChangeRequestCIState: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped" | "unknown";
+        /** @enum {string} */
+        ChangeRequestSource: "branch" | "event";
+        ChangeRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            repoPath: string;
+            /** Format: int32 */
+            number: number;
+            projectName?: string;
+            branch?: string;
+            title?: string;
+            url: string;
+            state: components["schemas"]["ChangeRequestState"];
+            ciState: components["schemas"]["ChangeRequestCIState"];
+            ciUrl?: string;
+            ciRunId?: string;
+            source: components["schemas"]["ChangeRequestSource"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @enum {string} */
+        ForgeHostStatusKind: "authenticated" | "unauthenticated" | "token_invalid" | "network_error" | "not_installed";
+        ForgeHostStatus: {
+            host: string;
+            status: components["schemas"]["ForgeHostStatusKind"];
+            username?: string;
+            protocol?: string;
+            detectedFromRepos?: boolean;
+            message?: string;
+            tokenUrl?: string;
+        };
+        ForgeProviderStatus: {
+            provider: components["schemas"]["ForgeProvider"];
+            binary: string;
+            installed: boolean;
+            resolvedPath?: string;
+            version?: string;
+            installHint?: string;
+            env?: {
+                [key: string]: string;
+            };
+            hosts: components["schemas"]["ForgeHostStatus"][];
+        };
+        NodeForgeStatusResponse: {
+            providers: components["schemas"]["ForgeProviderStatus"][];
+            /** Format: date-time */
+            checkedAt: string;
+        };
+        WorkspaceForgeIssue: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            projectName?: string;
+            status: components["schemas"]["ForgeHostStatusKind"];
+            message: string;
+        };
+        ForgeProviderConfig: {
+            binary?: string;
+            env?: {
+                [key: string]: string;
+            };
+        };
+        UpdateForgeConfigRequest: {
+            providers: {
+                [key: string]: components["schemas"]["ForgeProviderConfig"];
+            };
+        };
+        ForgeAuthLoginRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            token: string;
+            /** @enum {string} */
+            gitProtocol?: "ssh" | "https";
+        };
+        ForgeAuthLogoutRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+        };
+        RefreshSessionChangeRequestsResponse: {
+            changeRequests: components["schemas"]["ChangeRequest"][];
+        };
     };
     responses: {
         /** @description Durable command receipt. A pending external outcome is reported as accepted. */
@@ -2224,6 +2399,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeHarnessLaunchConfigResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getForgeStatus: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current GitHub and GitLab CLI status on the node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateForgeConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateForgeConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated forge CLI configuration and live probed status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    loginForgeHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgeAuthLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated live forge status after authentication */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    logoutForgeHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgeAuthLogoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated live forge status after logout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    refreshSessionChangeRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated list of change requests linked to the session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshSessionChangeRequestsResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

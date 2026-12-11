@@ -13,6 +13,11 @@
     isLegacyPinnedInMain,
   } from "../../lib/archivePolicy.js";
   import {
+    orderChangeRequestsForSummary,
+    summarizeChangeRequests,
+    type ChangeRequest,
+  } from "../../lib/crq.js";
+  import {
     classifySessionTone,
     computeActivityBars,
     describeSessionState,
@@ -29,7 +34,9 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
+  import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
+  import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ArchiveErrorAlert from "./ArchiveErrorAlert.svelte";
@@ -81,6 +88,7 @@
   }: Props = $props();
 
   let snoozeMenuOpen = $state(false);
+  let crqPopoverOpen = $state(false);
   let snoozeMenuNowMs = $state(Date.now());
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
@@ -216,6 +224,19 @@
   const activityBars = $derived(
     computeActivityBars(item, openSessionStreams, stale),
   );
+  const changeRequests = $derived<readonly ChangeRequest[]>(
+    item.changeRequests ?? [],
+  );
+  const crqSummary = $derived(summarizeChangeRequests(changeRequests, stale));
+  const orderedSummaryCRQs = $derived(
+    orderChangeRequestsForSummary(changeRequests),
+  );
+  const linkedSummaryCRQs = $derived(
+    orderedSummaryCRQs.filter((c) => Boolean(c.projectName?.trim())),
+  );
+  const unlinkedSummaryCRQs = $derived(
+    orderedSummaryCRQs.filter((c) => !c.projectName?.trim()),
+  );
 
   function sanitizeResultPreview(raw: string): string {
     return raw
@@ -347,7 +368,9 @@
               class="zavod-card-meta"
               data-has-preview={previewVisible ? "true" : "false"}
             >
-              <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <div
+                class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden {crqSummary ? 'zavod-card-meta-with-crq' : ''}"
+              >
                 <span
                   class="inline-flex shrink-0 {freshness === 'offline'
                     ? 'zavod-card-offline'
@@ -509,13 +532,44 @@
                     </span>
                   {/if}
                 </div>
-                {#if tooltipProjects.text}
+                {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
                   <div
                     data-testid="session-card-tooltip-projects"
                     class="zavod-card-tooltip-projects"
                   >
                     <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
                     <span class="min-w-0 break-words">{tooltipProjects.text}</span>
+                  </div>
+                {/if}
+                {#if linkedSummaryCRQs.length > 0}
+                  <div
+                    data-testid="session-card-tooltip-crqs"
+                    class="zavod-card-tooltip-crq-list"
+                  >
+                    {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                      <div class="zavod-card-tooltip-crq-row">
+                        <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                          <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+                          <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
+                        </span>
+                        <ChangeRequestBadgeRow {crq} />
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+                {#if unlinkedSummaryCRQs.length > 0}
+                  <div
+                    data-testid="session-card-tooltip-unlinked-crqs"
+                    class="zavod-card-tooltip-crq-unknown"
+                  >
+                    {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                      <div class="zavod-card-tooltip-crq-row">
+                        <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
+                          {crq.repoPath}
+                        </span>
+                        <ChangeRequestBadgeRow {crq} />
+                      </div>
+                    {/each}
                   </div>
                 {/if}
                 {#if sanitizedTooltipPreview}
@@ -543,6 +597,116 @@
       </BitsTooltip.Portal>
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
+
+  <!-- Compact CRQ (PR/MR + CI) badge button & pinned summary popover (matching 4Zh / 6.html) -->
+  {#if crqSummary}
+    <div
+      class="zavod-card-forge-slot {activityBars.kind !== 'none' ? 'has-pips' : ''}"
+      data-has-snooze-due={snoozeUntilLabel ? "true" : "false"}
+    >
+      <Popover.Root bind:open={crqPopoverOpen}>
+        <Popover.Trigger>
+          {#snippet child({ props })}
+            <button
+              {...props}
+              type="button"
+              data-testid="session-crq-btn-{item.nodeId}-{item.id}"
+              data-crq-state={crqSummary.state}
+              data-crq-ci={crqSummary.ciState ?? "none"}
+              aria-label={crqSummary.ariaLabel}
+              onclick={(e) => {
+                e.stopPropagation();
+                crqPopoverOpen = !crqPopoverOpen;
+              }}
+              class="zavod-card-forge-btn {stale ? 'is-stale' : ''}"
+            >
+              <ForgeMark
+                providers={crqSummary.providers}
+                state={crqSummary.state}
+                ciState={crqSummary.ciState}
+                size={15}
+                showCIBadge={true}
+              />
+              {#if crqSummary.count > 1}
+                <span class="tabular-nums text-[0.75rem] leading-none text-[#c0c4c7]">
+                  {crqSummary.count}
+                </span>
+              {/if}
+            </button>
+          {/snippet}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            side={isPhone ? "bottom" : "right"}
+            align="start"
+            sideOffset={6}
+            collisionPadding={10}
+            data-testid="session-crq-popover-{item.nodeId}-{item.id}"
+            style="z-index: var(--zavod-z-menu);"
+            class="zavod-card-tooltip focus:outline-none"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="zavod-card-tooltip-title">
+                {item.title || item.id}
+              </div>
+              <button
+                type="button"
+                aria-label="Закрыть сводку запросов"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  crqPopoverOpen = false;
+                }}
+                class="inline-flex h-7 w-7 shrink-0 -mr-1.5 -mt-1 items-center justify-center rounded-[0.375rem] text-[#ccc] hover:bg-[#ffffff0d] hover:text-white cursor-pointer"
+              >
+                <Icon name="x" size={15} />
+              </button>
+            </div>
+            <div class="zavod-card-tooltip-node">
+              <span class="inline-flex min-w-0 items-center gap-1.5">
+                <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
+                <span class="truncate">{node?.name ?? item.nodeId}</span>
+              </span>
+              {#if stale}
+                <span class="zavod-card-tooltip-sync zavod-card-offline">
+                  Данные устарели
+                </span>
+              {/if}
+            </div>
+            {#if linkedSummaryCRQs.length > 0}
+              <div class="zavod-card-tooltip-crq-list">
+                {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                  <div class="zavod-card-tooltip-crq-row">
+                    <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                      <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+                      <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
+                    </span>
+                    <ChangeRequestBadgeRow {crq} />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if unlinkedSummaryCRQs.length > 0}
+              <div class="zavod-card-tooltip-crq-unknown">
+                {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                  <div class="zavod-card-tooltip-crq-row">
+                    <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
+                      {crq.repoPath}
+                    </span>
+                    <ChangeRequestBadgeRow {crq} />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if sanitizedTooltipPreview}
+              <p class="zavod-card-tooltip-answer">
+                {sanitizedTooltipPreview}
+              </p>
+            {/if}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  {/if}
 
   <!-- Hover/focus/touch Snooze + Archive/Restore actions -->
   <div
@@ -1031,6 +1195,73 @@
 
   .zavod-card-pip-error {
     background: #ff766e;
+  }
+
+  .zavod-card-meta-with-crq {
+    padding-right: 2.25rem;
+  }
+
+  .zavod-card-forge-slot {
+    position: absolute;
+    right: 0.5625rem;
+    bottom: 0.375rem;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .zavod-card-forge-slot.has-pips {
+    right: 1.75rem;
+  }
+
+  .zavod-card-forge-slot[data-has-snooze-due="true"] {
+    bottom: 1.625rem;
+  }
+
+  .zavod-card-forge-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 1.625rem;
+    min-height: 1.5625rem;
+    padding: 0 0.25rem;
+    border: 0;
+    border-radius: 0.3125rem;
+    background: transparent;
+    color: #c0c4c7;
+    cursor: pointer;
+    --zavod-forge-badge-ring: #171817;
+  }
+
+  .zavod-card-forge-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .zavod-card-forge-btn.is-stale {
+    filter: grayscale(1);
+    opacity: 0.72;
+  }
+
+  .zavod-card-tooltip-crq-list {
+    border-top: 1px solid #383a37;
+    margin-top: 0.6875rem;
+    padding-top: 0.375rem;
+  }
+
+  .zavod-card-tooltip-crq-unknown {
+    border-top: 1px solid #383a37;
+    margin-top: 0.375rem;
+    padding-top: 0.4375rem;
+    font-size: 0.75rem;
+  }
+
+  .zavod-card-tooltip-crq-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 1.6875rem;
   }
 
   .zavod-card-action {

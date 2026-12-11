@@ -273,6 +273,7 @@ type SessionSummary struct {
 	FirstProjectName     *string               `json:",omitempty"`
 	Result               *SessionResultPreview `json:",omitempty"`
 	RunningSubagentCount *int                  `json:",omitempty"`
+	ChangeRequests       []ChangeRequest       `json:",omitempty"`
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 }
@@ -467,6 +468,8 @@ type WorkspaceView struct {
 	SessionDir             string
 	Projects               []WorkspaceProjectStatus
 	SandboxRestartRequired bool
+	ChangeRequests         []ChangeRequest
+	ForgeIssues            []WorkspaceForgeIssue
 }
 
 type DiffOpts struct {

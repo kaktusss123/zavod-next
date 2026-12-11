@@ -484,6 +484,63 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.SetHarnessLaunchConfig(ctx, cfg)
 
+	case MethodGetForgeStatus:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var req forgeStatusReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.GetForgeStatus(ctx, req.Force)
+
+	case MethodUpdateForgeConfig:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cfg domain.NodeForgeConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.UpdateForgeConfig(ctx, cfg)
+
+	case MethodLoginForgeHost:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cmd domain.ForgeAuthLoginCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.LoginForgeHost(ctx, cmd)
+
+	case MethodLogoutForgeHost:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cmd domain.ForgeAuthLogoutCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.LogoutForgeHost(ctx, cmd)
+
+	case MethodRefreshSessionCRQs:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.RefreshSessionChangeRequests(ctx, req.SessionID)
+
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)
 	}

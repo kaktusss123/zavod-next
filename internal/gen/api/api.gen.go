@@ -57,6 +57,84 @@ func (e AttachProjectCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for ChangeRequestCIState.
+const (
+	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
+	ChangeRequestCIStateFailed    ChangeRequestCIState = "failed"
+	ChangeRequestCIStatePassed    ChangeRequestCIState = "passed"
+	ChangeRequestCIStatePending   ChangeRequestCIState = "pending"
+	ChangeRequestCIStateRunning   ChangeRequestCIState = "running"
+	ChangeRequestCIStateSkipped   ChangeRequestCIState = "skipped"
+	ChangeRequestCIStateUnknown   ChangeRequestCIState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ChangeRequestCIState enum.
+func (e ChangeRequestCIState) Valid() bool {
+	switch e {
+	case ChangeRequestCIStateCancelled:
+		return true
+	case ChangeRequestCIStateFailed:
+		return true
+	case ChangeRequestCIStatePassed:
+		return true
+	case ChangeRequestCIStatePending:
+		return true
+	case ChangeRequestCIStateRunning:
+		return true
+	case ChangeRequestCIStateSkipped:
+		return true
+	case ChangeRequestCIStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChangeRequestSource.
+const (
+	ChangeRequestSourceBranch ChangeRequestSource = "branch"
+	ChangeRequestSourceEvent  ChangeRequestSource = "event"
+)
+
+// Valid indicates whether the value is a known member of the ChangeRequestSource enum.
+func (e ChangeRequestSource) Valid() bool {
+	switch e {
+	case ChangeRequestSourceBranch:
+		return true
+	case ChangeRequestSourceEvent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChangeRequestState.
+const (
+	ChangeRequestStateClosed  ChangeRequestState = "closed"
+	ChangeRequestStateDraft   ChangeRequestState = "draft"
+	ChangeRequestStateMerged  ChangeRequestState = "merged"
+	ChangeRequestStateOpen    ChangeRequestState = "open"
+	ChangeRequestStateUnknown ChangeRequestState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ChangeRequestState enum.
+func (e ChangeRequestState) Valid() bool {
+	switch e {
+	case ChangeRequestStateClosed:
+		return true
+	case ChangeRequestStateDraft:
+		return true
+	case ChangeRequestStateMerged:
+		return true
+	case ChangeRequestStateOpen:
+		return true
+	case ChangeRequestStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CommandIntakeReceiptState.
 const (
 	CommandIntakeReceiptStateAccepted  CommandIntakeReceiptState = "accepted"
@@ -438,6 +516,69 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodePeerOutcomeUncertain:
 		return true
 	case ErrorCodeUnauthorized:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForgeAuthLoginRequestGitProtocol.
+const (
+	ForgeAuthLoginRequestGitProtocolHttps ForgeAuthLoginRequestGitProtocol = "https"
+	ForgeAuthLoginRequestGitProtocolSsh   ForgeAuthLoginRequestGitProtocol = "ssh"
+)
+
+// Valid indicates whether the value is a known member of the ForgeAuthLoginRequestGitProtocol enum.
+func (e ForgeAuthLoginRequestGitProtocol) Valid() bool {
+	switch e {
+	case ForgeAuthLoginRequestGitProtocolHttps:
+		return true
+	case ForgeAuthLoginRequestGitProtocolSsh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForgeHostStatusKind.
+const (
+	ForgeHostStatusKindAuthenticated   ForgeHostStatusKind = "authenticated"
+	ForgeHostStatusKindNetworkError    ForgeHostStatusKind = "network_error"
+	ForgeHostStatusKindNotInstalled    ForgeHostStatusKind = "not_installed"
+	ForgeHostStatusKindTokenInvalid    ForgeHostStatusKind = "token_invalid"
+	ForgeHostStatusKindUnauthenticated ForgeHostStatusKind = "unauthenticated"
+)
+
+// Valid indicates whether the value is a known member of the ForgeHostStatusKind enum.
+func (e ForgeHostStatusKind) Valid() bool {
+	switch e {
+	case ForgeHostStatusKindAuthenticated:
+		return true
+	case ForgeHostStatusKindNetworkError:
+		return true
+	case ForgeHostStatusKindNotInstalled:
+		return true
+	case ForgeHostStatusKindTokenInvalid:
+		return true
+	case ForgeHostStatusKindUnauthenticated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForgeProvider.
+const (
+	ForgeProviderGithub ForgeProvider = "github"
+	ForgeProviderGitlab ForgeProvider = "gitlab"
+)
+
+// Valid indicates whether the value is a known member of the ForgeProvider enum.
+func (e ForgeProvider) Valid() bool {
+	switch e {
+	case ForgeProviderGithub:
+		return true
+	case ForgeProviderGitlab:
 		return true
 	default:
 		return false
@@ -1593,6 +1734,33 @@ type Capabilities struct {
 	SupportsThinking     bool                          `json:"supportsThinking"`
 }
 
+// ChangeRequest defines model for ChangeRequest.
+type ChangeRequest struct {
+	Branch      *string              `json:"branch,omitempty"`
+	CiRunId     *string              `json:"ciRunId,omitempty"`
+	CiState     ChangeRequestCIState `json:"ciState"`
+	CiUrl       *string              `json:"ciUrl,omitempty"`
+	Host        string               `json:"host"`
+	Number      int32                `json:"number"`
+	ProjectName *string              `json:"projectName,omitempty"`
+	Provider    ForgeProvider        `json:"provider"`
+	RepoPath    string               `json:"repoPath"`
+	Source      ChangeRequestSource  `json:"source"`
+	State       ChangeRequestState   `json:"state"`
+	Title       *string              `json:"title,omitempty"`
+	UpdatedAt   time.Time            `json:"updatedAt"`
+	Url         string               `json:"url"`
+}
+
+// ChangeRequestCIState defines model for ChangeRequestCIState.
+type ChangeRequestCIState string
+
+// ChangeRequestSource defines model for ChangeRequestSource.
+type ChangeRequestSource string
+
+// ChangeRequestState defines model for ChangeRequestState.
+type ChangeRequestState string
+
 // ChildOutcome Structured outcome reported for a specific child stream recipient.
 type ChildOutcome struct {
 	ChildStreamId string        `json:"childStreamId"`
@@ -1944,6 +2112,58 @@ type FileContent struct {
 	Truncated bool    `json:"truncated"`
 }
 
+// ForgeAuthLoginRequest defines model for ForgeAuthLoginRequest.
+type ForgeAuthLoginRequest struct {
+	GitProtocol *ForgeAuthLoginRequestGitProtocol `json:"gitProtocol,omitempty"`
+	Host        string                            `json:"host"`
+	Provider    ForgeProvider                     `json:"provider"`
+	Token       string                            `json:"token"`
+}
+
+// ForgeAuthLoginRequestGitProtocol defines model for ForgeAuthLoginRequest.GitProtocol.
+type ForgeAuthLoginRequestGitProtocol string
+
+// ForgeAuthLogoutRequest defines model for ForgeAuthLogoutRequest.
+type ForgeAuthLogoutRequest struct {
+	Host     string        `json:"host"`
+	Provider ForgeProvider `json:"provider"`
+}
+
+// ForgeHostStatus defines model for ForgeHostStatus.
+type ForgeHostStatus struct {
+	DetectedFromRepos *bool               `json:"detectedFromRepos,omitempty"`
+	Host              string              `json:"host"`
+	Message           *string             `json:"message,omitempty"`
+	Protocol          *string             `json:"protocol,omitempty"`
+	Status            ForgeHostStatusKind `json:"status"`
+	TokenUrl          *string             `json:"tokenUrl,omitempty"`
+	Username          *string             `json:"username,omitempty"`
+}
+
+// ForgeHostStatusKind defines model for ForgeHostStatusKind.
+type ForgeHostStatusKind string
+
+// ForgeProvider defines model for ForgeProvider.
+type ForgeProvider string
+
+// ForgeProviderConfig defines model for ForgeProviderConfig.
+type ForgeProviderConfig struct {
+	Binary *string           `json:"binary,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
+// ForgeProviderStatus defines model for ForgeProviderStatus.
+type ForgeProviderStatus struct {
+	Binary       string            `json:"binary"`
+	Env          map[string]string `json:"env,omitempty"`
+	Hosts        []ForgeHostStatus `json:"hosts"`
+	InstallHint  *string           `json:"installHint,omitempty"`
+	Installed    bool              `json:"installed"`
+	Provider     ForgeProvider     `json:"provider"`
+	ResolvedPath *string           `json:"resolvedPath,omitempty"`
+	Version      *string           `json:"version,omitempty"`
+}
+
 // GuardedArchive Conditional archive command verified against the owning node's latest committed session revision (`seq`).
 // Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
 // `confirm: true` is valid only when `action` is `hide`.
@@ -2056,6 +2276,12 @@ type ModelInfo struct {
 type NodeCursor struct {
 	NodeEpoch string `json:"nodeEpoch"`
 	Seq       int64  `json:"seq"`
+}
+
+// NodeForgeStatusResponse defines model for NodeForgeStatusResponse.
+type NodeForgeStatusResponse struct {
+	CheckedAt time.Time             `json:"checkedAt"`
+	Providers []ForgeProviderStatus `json:"providers"`
 }
 
 // NodeHarnessLaunchConfigResponse defines model for NodeHarnessLaunchConfigResponse.
@@ -2317,6 +2543,11 @@ type QueuedMessage struct {
 
 // QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
+
+// RefreshSessionChangeRequestsResponse defines model for RefreshSessionChangeRequestsResponse.
+type RefreshSessionChangeRequestsResponse struct {
+	ChangeRequests []ChangeRequest `json:"changeRequests"`
+}
 
 // RespondCommandDialog defines model for RespondCommandDialog.
 type RespondCommandDialog struct {
@@ -2604,7 +2835,10 @@ type SessionSummary struct {
 	// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
 	Archive    *ArchivePolicy `json:"archive,omitempty"`
 	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
-	CreatedAt  time.Time      `json:"createdAt"`
+
+	// ChangeRequests Known GitHub pull requests and GitLab merge requests linked to this session.
+	ChangeRequests []ChangeRequest `json:"changeRequests,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
 
 	// FirstProjectName Name of the first attached project, when present and known.
 	FirstProjectName    *string `json:"firstProjectName,omitempty"`
@@ -2908,6 +3142,11 @@ type UnsubscribeSessionFrame struct {
 // UnsubscribeSessionFrameType defines model for UnsubscribeSessionFrame.Type.
 type UnsubscribeSessionFrameType string
 
+// UpdateForgeConfigRequest defines model for UpdateForgeConfigRequest.
+type UpdateForgeConfigRequest struct {
+	Providers map[string]ForgeProviderConfig `json:"providers"`
+}
+
 // UpdateHarnessLaunchConfigRequest defines model for UpdateHarnessLaunchConfigRequest.
 type UpdateHarnessLaunchConfigRequest struct {
 	Harnesses map[string]HarnessLaunchSpec `json:"harnesses"`
@@ -2951,6 +3190,15 @@ type WorkspaceDiff struct {
 	Truncated  bool       `json:"truncated"`
 }
 
+// WorkspaceForgeIssue defines model for WorkspaceForgeIssue.
+type WorkspaceForgeIssue struct {
+	Host        string              `json:"host"`
+	Message     string              `json:"message"`
+	ProjectName *string             `json:"projectName,omitempty"`
+	Provider    ForgeProvider       `json:"provider"`
+	Status      ForgeHostStatusKind `json:"status"`
+}
+
 // WorkspaceProjectStatus defines model for WorkspaceProjectStatus.
 type WorkspaceProjectStatus struct {
 	AgentKitTaskRef *string                   `json:"agentKitTaskRef,omitempty"`
@@ -2967,6 +3215,8 @@ type WorkspaceProjectStatus struct {
 
 // WorkspaceView defines model for WorkspaceView.
 type WorkspaceView struct {
+	ChangeRequests         []ChangeRequest          `json:"changeRequests,omitempty"`
+	ForgeIssues            []WorkspaceForgeIssue    `json:"forgeIssues,omitempty"`
 	Projects               []WorkspaceProjectStatus `json:"projects"`
 	SandboxRestartRequired bool                     `json:"sandboxRestartRequired"`
 	SessionDir             string                   `json:"sessionDir"`
@@ -3057,6 +3307,11 @@ type AcceptCommandUploadMultipartBody struct {
 	File openapi_types.File `json:"file"`
 }
 
+// GetForgeStatusParams defines parameters for GetForgeStatus.
+type GetForgeStatusParams struct {
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+}
+
 // ListNodeDirectoriesParams defines parameters for ListNodeDirectories.
 type ListNodeDirectoriesParams struct {
 	// Path Target directory path on the owning node (defaults to node user home directory; supports leading `~`).
@@ -3129,6 +3384,15 @@ type AcceptCommandJSONRequestBody = CommandRequest
 
 // AcceptCommandUploadMultipartRequestBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
 type AcceptCommandUploadMultipartRequestBody AcceptCommandUploadMultipartBody
+
+// LoginForgeHostJSONRequestBody defines body for LoginForgeHost for application/json ContentType.
+type LoginForgeHostJSONRequestBody = ForgeAuthLoginRequest
+
+// LogoutForgeHostJSONRequestBody defines body for LogoutForgeHost for application/json ContentType.
+type LogoutForgeHostJSONRequestBody = ForgeAuthLogoutRequest
+
+// UpdateForgeConfigJSONRequestBody defines body for UpdateForgeConfig for application/json ContentType.
+type UpdateForgeConfigJSONRequestBody = UpdateForgeConfigRequest
 
 // UpdateHarnessLaunchConfigJSONRequestBody defines body for UpdateHarnessLaunchConfig for application/json ContentType.
 type UpdateHarnessLaunchConfigJSONRequestBody = UpdateHarnessLaunchConfigRequest
@@ -4775,6 +5039,18 @@ type ServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId)
+	// LoginForgeHost Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin
+	// (POST /api/nodes/{nodeId}/forge/auth/login)
+	LoginForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// LogoutForgeHost Log out of a configured GitHub or GitLab host on a node
+	// (POST /api/nodes/{nodeId}/forge/auth/logout)
+	LogoutForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// UpdateForgeConfig Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node
+	// (PUT /api/nodes/{nodeId}/forge/config)
+	UpdateForgeConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// GetForgeStatus Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node
+	// (GET /api/nodes/{nodeId}/forge/status)
+	GetForgeStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetForgeStatusParams)
 	// ListNodeDirectories List subdirectories of a single directory on the owning node
 	// (GET /api/nodes/{nodeId}/fs/dirs)
 	ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams)
@@ -4799,6 +5075,9 @@ type ServerInterface interface {
 	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// RefreshSessionChangeRequests Force refresh GitHub PR / GitLab MR and CI status for a session
+	// (POST /api/nodes/{nodeId}/sessions/{id}/crqs/refresh)
+	RefreshSessionChangeRequests(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// RespondDialog Submit an answer to a pending dialog (receipt-checked before state transition)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId})
 	RespondDialog(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, requestId RequestId, params RespondDialogParams)
@@ -4897,6 +5176,30 @@ func (_ Unimplemented) GetCreationReceipt(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// LoginForgeHost Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin
+// (POST /api/nodes/{nodeId}/forge/auth/login)
+func (_ Unimplemented) LoginForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// LogoutForgeHost Log out of a configured GitHub or GitLab host on a node
+// (POST /api/nodes/{nodeId}/forge/auth/logout)
+func (_ Unimplemented) LogoutForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateForgeConfig Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node
+// (PUT /api/nodes/{nodeId}/forge/config)
+func (_ Unimplemented) UpdateForgeConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetForgeStatus Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node
+// (GET /api/nodes/{nodeId}/forge/status)
+func (_ Unimplemented) GetForgeStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetForgeStatusParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListNodeDirectories List subdirectories of a single directory on the owning node
 // (GET /api/nodes/{nodeId}/fs/dirs)
 func (_ Unimplemented) ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams) {
@@ -4942,6 +5245,12 @@ func (_ Unimplemented) DeleteSession(w http.ResponseWriter, r *http.Request, nod
 // PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 // (PATCH /api/nodes/{nodeId}/sessions/{id})
 func (_ Unimplemented) PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RefreshSessionChangeRequests Force refresh GitHub PR / GitLab MR and CI status for a session
+// (POST /api/nodes/{nodeId}/sessions/{id}/crqs/refresh)
+func (_ Unimplemented) RefreshSessionChangeRequests(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5279,6 +5588,126 @@ func (siw *ServerInterfaceWrapper) GetCreationReceipt(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// LoginForgeHost operation middleware
+func (siw *ServerInterfaceWrapper) LoginForgeHost(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LoginForgeHost(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LogoutForgeHost operation middleware
+func (siw *ServerInterfaceWrapper) LogoutForgeHost(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LogoutForgeHost(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateForgeConfig operation middleware
+func (siw *ServerInterfaceWrapper) UpdateForgeConfig(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateForgeConfig(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetForgeStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetForgeStatus(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetForgeStatusParams
+
+	// ------------- Optional query parameter "force" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "force", r.URL.Query(), &params.Force, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "force"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "force", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetForgeStatus(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListNodeDirectories operation middleware
 func (siw *ServerInterfaceWrapper) ListNodeDirectories(w http.ResponseWriter, r *http.Request) {
 
@@ -5553,6 +5982,41 @@ func (siw *ServerInterfaceWrapper) PatchSession(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PatchSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RefreshSessionChangeRequests operation middleware
+func (siw *ServerInterfaceWrapper) RefreshSessionChangeRequests(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RefreshSessionChangeRequests(w, r, nodeId, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6687,6 +7151,21 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.UpdateHarnessLaunchConfig)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/forge/status", wrapper.GetForgeStatus)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/forge/config", wrapper.UpdateForgeConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/forge/auth/login", wrapper.LoginForgeHost)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/forge/auth/logout", wrapper.LogoutForgeHost)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", wrapper.RefreshSessionChangeRequests)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/creation-receipts/{commandId}", wrapper.GetCreationReceipt)
 	})
 	r.Group(func(r chi.Router) {
@@ -7143,6 +7622,386 @@ func (response GetCreationReceipt502JSONResponse) VisitGetCreationReceiptRespons
 type GetCreationReceipt503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetCreationReceipt503JSONResponse) VisitGetCreationReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHostRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *LoginForgeHostJSONRequestBody
+}
+
+type LoginForgeHostResponseObject interface {
+	VisitLoginForgeHostResponse(w http.ResponseWriter) error
+}
+
+type LoginForgeHost200JSONResponse NodeForgeStatusResponse
+
+func (response LoginForgeHost200JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHost400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response LoginForgeHost400JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHost401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response LoginForgeHost401JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHost404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response LoginForgeHost404JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHost502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response LoginForgeHost502JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LoginForgeHost503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response LoginForgeHost503JSONResponse) VisitLoginForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHostRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *LogoutForgeHostJSONRequestBody
+}
+
+type LogoutForgeHostResponseObject interface {
+	VisitLogoutForgeHostResponse(w http.ResponseWriter) error
+}
+
+type LogoutForgeHost200JSONResponse NodeForgeStatusResponse
+
+func (response LogoutForgeHost200JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHost400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response LogoutForgeHost400JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHost401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response LogoutForgeHost401JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHost404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response LogoutForgeHost404JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHost502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response LogoutForgeHost502JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutForgeHost503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response LogoutForgeHost503JSONResponse) VisitLogoutForgeHostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfigRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *UpdateForgeConfigJSONRequestBody
+}
+
+type UpdateForgeConfigResponseObject interface {
+	VisitUpdateForgeConfigResponse(w http.ResponseWriter) error
+}
+
+type UpdateForgeConfig200JSONResponse NodeForgeStatusResponse
+
+func (response UpdateForgeConfig200JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfig400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateForgeConfig400JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfig401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateForgeConfig401JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfig404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateForgeConfig404JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfig502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response UpdateForgeConfig502JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateForgeConfig503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response UpdateForgeConfig503JSONResponse) VisitUpdateForgeConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatusRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params GetForgeStatusParams
+}
+
+type GetForgeStatusResponseObject interface {
+	VisitGetForgeStatusResponse(w http.ResponseWriter) error
+}
+
+type GetForgeStatus200JSONResponse NodeForgeStatusResponse
+
+func (response GetForgeStatus200JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatus400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetForgeStatus400JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatus401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetForgeStatus401JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatus404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetForgeStatus404JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatus502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetForgeStatus502JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetForgeStatus503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetForgeStatus503JSONResponse) VisitGetForgeStatusResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -7944,6 +8803,101 @@ func (response PatchSession502JSONResponse) VisitPatchSessionResponse(w http.Res
 type PatchSession503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response PatchSession503JSONResponse) VisitPatchSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequestsRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type RefreshSessionChangeRequestsResponseObject interface {
+	VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error
+}
+
+type RefreshSessionChangeRequests200JSONResponse RefreshSessionChangeRequestsResponse
+
+func (response RefreshSessionChangeRequests200JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequests400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RefreshSessionChangeRequests400JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequests401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RefreshSessionChangeRequests401JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequests404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RefreshSessionChangeRequests404JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequests502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response RefreshSessionChangeRequests502JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RefreshSessionChangeRequests503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response RefreshSessionChangeRequests503JSONResponse) VisitRefreshSessionChangeRequestsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -10244,6 +11198,18 @@ type StrictServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(ctx context.Context, request GetCreationReceiptRequestObject) (GetCreationReceiptResponseObject, error)
+	// LoginForgeHost Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin
+	// (POST /api/nodes/{nodeId}/forge/auth/login)
+	LoginForgeHost(ctx context.Context, request LoginForgeHostRequestObject) (LoginForgeHostResponseObject, error)
+	// LogoutForgeHost Log out of a configured GitHub or GitLab host on a node
+	// (POST /api/nodes/{nodeId}/forge/auth/logout)
+	LogoutForgeHost(ctx context.Context, request LogoutForgeHostRequestObject) (LogoutForgeHostResponseObject, error)
+	// UpdateForgeConfig Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node
+	// (PUT /api/nodes/{nodeId}/forge/config)
+	UpdateForgeConfig(ctx context.Context, request UpdateForgeConfigRequestObject) (UpdateForgeConfigResponseObject, error)
+	// GetForgeStatus Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node
+	// (GET /api/nodes/{nodeId}/forge/status)
+	GetForgeStatus(ctx context.Context, request GetForgeStatusRequestObject) (GetForgeStatusResponseObject, error)
 	// ListNodeDirectories List subdirectories of a single directory on the owning node
 	// (GET /api/nodes/{nodeId}/fs/dirs)
 	ListNodeDirectories(ctx context.Context, request ListNodeDirectoriesRequestObject) (ListNodeDirectoriesResponseObject, error)
@@ -10268,6 +11234,9 @@ type StrictServerInterface interface {
 	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(ctx context.Context, request PatchSessionRequestObject) (PatchSessionResponseObject, error)
+	// RefreshSessionChangeRequests Force refresh GitHub PR / GitLab MR and CI status for a session
+	// (POST /api/nodes/{nodeId}/sessions/{id}/crqs/refresh)
+	RefreshSessionChangeRequests(ctx context.Context, request RefreshSessionChangeRequestsRequestObject) (RefreshSessionChangeRequestsResponseObject, error)
 	// RespondDialog Submit an answer to a pending dialog (receipt-checked before state transition)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId})
 	RespondDialog(ctx context.Context, request RespondDialogRequestObject) (RespondDialogResponseObject, error)
@@ -10526,6 +11495,132 @@ func (sh *strictHandler) GetCreationReceipt(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// LoginForgeHost operation middleware
+func (sh *strictHandler) LoginForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request LoginForgeHostRequestObject
+
+	request.NodeId = nodeId
+
+	var body LoginForgeHostJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.LoginForgeHost(ctx, request.(LoginForgeHostRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LoginForgeHost")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LoginForgeHostResponseObject); ok {
+		if err := validResponse.VisitLoginForgeHostResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LogoutForgeHost operation middleware
+func (sh *strictHandler) LogoutForgeHost(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request LogoutForgeHostRequestObject
+
+	request.NodeId = nodeId
+
+	var body LogoutForgeHostJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.LogoutForgeHost(ctx, request.(LogoutForgeHostRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LogoutForgeHost")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LogoutForgeHostResponseObject); ok {
+		if err := validResponse.VisitLogoutForgeHostResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateForgeConfig operation middleware
+func (sh *strictHandler) UpdateForgeConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request UpdateForgeConfigRequestObject
+
+	request.NodeId = nodeId
+
+	var body UpdateForgeConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateForgeConfig(ctx, request.(UpdateForgeConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateForgeConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateForgeConfigResponseObject); ok {
+		if err := validResponse.VisitUpdateForgeConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetForgeStatus operation middleware
+func (sh *strictHandler) GetForgeStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetForgeStatusParams) {
+	var request GetForgeStatusRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetForgeStatus(ctx, request.(GetForgeStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetForgeStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetForgeStatusResponseObject); ok {
+		if err := validResponse.VisitGetForgeStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListNodeDirectories operation middleware
 func (sh *strictHandler) ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams) {
 	var request ListNodeDirectoriesRequestObject
@@ -10752,6 +11847,33 @@ func (sh *strictHandler) PatchSession(w http.ResponseWriter, r *http.Request, no
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PatchSessionResponseObject); ok {
 		if err := validResponse.VisitPatchSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RefreshSessionChangeRequests operation middleware
+func (sh *strictHandler) RefreshSessionChangeRequests(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request RefreshSessionChangeRequestsRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RefreshSessionChangeRequests(ctx, request.(RefreshSessionChangeRequestsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RefreshSessionChangeRequests")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RefreshSessionChangeRequestsResponseObject); ok {
+		if err := validResponse.VisitRefreshSessionChangeRequestsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

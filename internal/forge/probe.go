@@ -1,0 +1,650 @@
+package forge
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func (c *Client) ProbeStatus(
+	ctx context.Context,
+	extraHosts map[domain.ForgeProvider][]string,
+	force bool,
+) (domain.NodeForgeStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+
+	if !force {
+		c.statusMu.RLock()
+		if c.cachedStatus != nil && c.now().Before(c.statusExpireAt) && statusCoversExtraHosts(*c.cachedStatus, extraHosts) {
+			snap := cloneNodeForgeStatus(*c.cachedStatus)
+			c.statusMu.RUnlock()
+			return snap, nil
+		}
+		c.statusMu.RUnlock()
+	}
+
+	res, err := c.doSingleflight("probe:status", func() (any, error) {
+		ghStatus := c.probeProvider(ctx, domain.ForgeProviderGitHub, extraHosts[domain.ForgeProviderGitHub])
+		glStatus := c.probeProvider(ctx, domain.ForgeProviderGitLab, extraHosts[domain.ForgeProviderGitLab])
+		status := domain.NodeForgeStatus{
+			Providers: []domain.ForgeProviderStatus{ghStatus, glStatus},
+			CheckedAt: c.now(),
+		}
+
+		c.statusMu.Lock()
+		c.cachedStatus = &status
+		c.statusExpireAt = c.now().Add(statusCacheTTL)
+		for _, h := range ghStatus.Hosts {
+			c.knownGitHub[h.Host] = struct{}{}
+		}
+		for _, h := range glStatus.Hosts {
+			c.knownGitLab[h.Host] = struct{}{}
+		}
+		c.statusMu.Unlock()
+		return cloneNodeForgeStatus(status), nil
+	})
+	if err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+	return res.(domain.NodeForgeStatus), nil
+}
+
+func (c *Client) LoginWithToken(
+	ctx context.Context,
+	cmd domain.ForgeAuthLoginCmd,
+	extraHosts map[domain.ForgeProvider][]string,
+) (domain.NodeForgeStatus, error) {
+	prov, err := domain.ParseForgeProvider(string(cmd.Provider))
+	if err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+	host, err := domain.NormalizeForgeHost(prov, cmd.Host)
+	if err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+	token := strings.TrimSpace(cmd.Token)
+	if token == "" {
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: token is required", domain.ErrBadRequest)
+	}
+	if strings.ContainsAny(token, "\r\n\x00") {
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: token must be a single line", domain.ErrBadRequest)
+	}
+
+	bin := c.providerBinary(prov)
+	resolved, lookErr := c.runner.LookPath(bin)
+	if lookErr != nil {
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s CLI not found (%s)", domain.ErrBadRequest, bin, c.installHint(prov))
+	}
+
+	proto := strings.ToLower(strings.TrimSpace(cmd.GitProtocol))
+	if proto != "https" {
+		proto = "ssh"
+	}
+
+	var args []string
+	switch prov {
+	case domain.ForgeProviderGitHub:
+		args = []string{"auth", "login", "--hostname", host, "--git-protocol", proto, "--with-token"}
+	case domain.ForgeProviderGitLab:
+		args = []string{"auth", "login", "--hostname", host, "--api-protocol", "https", "--git-protocol", proto, "--stdin"}
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, authCmdTimeout)
+	defer cancel()
+	res := c.runner.Run(runCtx, ExecRequest{
+		Binary: resolved,
+		Args:   args,
+		Env:    c.buildEnv(prov),
+		Stdin:  token + "\n",
+	})
+	if res.Err != nil {
+		msg := sanitizeAuthFailure(combinedOutput(res), token)
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s login failed: %s", domain.ErrBadRequest, bin, msg)
+	}
+
+	c.invalidateAllCaches()
+	mergedExtra := mergeExtraHost(extraHosts, prov, host)
+	return c.ProbeStatus(ctx, mergedExtra, true)
+}
+
+func (c *Client) LogoutHost(
+	ctx context.Context,
+	cmd domain.ForgeAuthLogoutCmd,
+	extraHosts map[domain.ForgeProvider][]string,
+) (domain.NodeForgeStatus, error) {
+	prov, err := domain.ParseForgeProvider(string(cmd.Provider))
+	if err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+	host, err := domain.NormalizeForgeHost(prov, cmd.Host)
+	if err != nil {
+		return domain.NodeForgeStatus{}, err
+	}
+	bin := c.providerBinary(prov)
+	resolved, lookErr := c.runner.LookPath(bin)
+	if lookErr != nil {
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s CLI not found", domain.ErrBadRequest, bin)
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, authCmdTimeout)
+	defer cancel()
+	var args []string
+	switch prov {
+	case domain.ForgeProviderGitHub:
+		args = []string{"auth", "logout", "--hostname", host}
+	case domain.ForgeProviderGitLab:
+		args = []string{"auth", "logout", "--hostname", host}
+	}
+	res := c.runner.Run(runCtx, ExecRequest{
+		Binary: resolved,
+		Args:   args,
+		Env:    c.buildEnv(prov),
+		Stdin:  "y\n",
+	})
+	if res.Err != nil {
+		msg := firstMeaningfulErrorLine(combinedOutput(res))
+		if msg == "" {
+			msg = res.Err.Error()
+		}
+		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s logout failed: %s", domain.ErrBadRequest, bin, msg)
+	}
+
+	c.invalidateAllCaches()
+	mergedExtra := mergeExtraHost(extraHosts, prov, host)
+	return c.ProbeStatus(ctx, mergedExtra, true)
+}
+
+func (c *Client) probeProvider(
+	ctx context.Context,
+	provider domain.ForgeProvider,
+	repoHosts []string,
+) domain.ForgeProviderStatus {
+	bin := c.providerBinary(provider)
+	out := domain.ForgeProviderStatus{
+		Provider:    provider,
+		Binary:      bin,
+		InstallHint: c.installHint(provider),
+		Env:         c.providerEnvOverrides(provider),
+		Hosts:       []domain.ForgeHostStatus{},
+	}
+
+	configHosts := c.readConfiguredHostsFromFiles(provider)
+	hosts, repoHostSet := mergeOrderedHosts(provider, configHosts, repoHosts)
+
+	resolved, err := c.runner.LookPath(bin)
+	if err != nil {
+		out.Installed = false
+		for _, host := range hosts {
+			out.Hosts = append(out.Hosts, domain.ForgeHostStatus{
+				Host:              host,
+				Status:            domain.ForgeHostStatusNotInstalled,
+				DetectedFromRepos: repoHostSet[host],
+				Message:           fmt.Sprintf("Утилита %s не найдена в PATH (%s)", bin, out.InstallHint),
+				TokenURL:          domain.ForgeTokenCreationURL(provider, host),
+			})
+		}
+		return out
+	}
+
+	out.Installed = true
+	out.ResolvedPath = resolved
+	env := c.buildEnv(provider)
+
+	verCtx, verCancel := context.WithTimeout(ctx, probeCmdTimeout)
+	verRes := c.runner.Run(verCtx, ExecRequest{
+		Binary: resolved,
+		Args:   []string{"--version"},
+		Env:    env,
+	})
+	verCancel()
+	if verRes.Err == nil {
+		out.Version = extractVersionLine(string(verRes.Stdout))
+	}
+
+	for _, host := range hosts {
+		hs := c.probeHostStatus(ctx, provider, resolved, env, host, repoHostSet[host])
+		out.Hosts = append(out.Hosts, hs)
+	}
+	return out
+}
+
+func (c *Client) probeHostStatus(
+	ctx context.Context,
+	provider domain.ForgeProvider,
+	resolvedBin string,
+	env []string,
+	host string,
+	detectedFromRepos bool,
+) domain.ForgeHostStatus {
+	runCtx, cancel := context.WithTimeout(ctx, probeCmdTimeout)
+	defer cancel()
+
+	res := c.runner.Run(runCtx, ExecRequest{
+		Binary: resolvedBin,
+		Args:   []string{"auth", "status", "--hostname", host},
+		Env:    env,
+	})
+	raw := combinedOutput(res)
+	hs := parseHostAuthStatus(provider, host, raw, res.ExitCode, res.Err)
+	hs.DetectedFromRepos = detectedFromRepos
+	hs.TokenURL = domain.ForgeTokenCreationURL(provider, host)
+	return hs
+}
+
+var (
+	ghLoggedInRe   = regexp.MustCompile(`(?i)logged in to\s+\S+\s+(?:account|as)\s+([^\s(]+)`)
+	glabLoggedInRe = regexp.MustCompile(`(?i)logged in to\s+\S+\s+as\s+([^\s(]+)`)
+	gitProtoRe     = regexp.MustCompile(`(?i)(?:git operations[^\n]*protocol|git protocol):\s*(ssh|https?)`)
+	glabProtoRe    = regexp.MustCompile(`(?i)configured to use\s+(ssh|https?)\s+protocol`)
+)
+
+func parseHostAuthStatus(
+	provider domain.ForgeProvider,
+	host string,
+	output string,
+	exitCode int,
+	runErr error,
+) domain.ForgeHostStatus {
+	hs := domain.ForgeHostStatus{
+		Host: host,
+	}
+	if m := gitProtoRe.FindStringSubmatch(output); len(m) > 1 {
+		hs.Protocol = strings.ToLower(m[1])
+	} else if m := glabProtoRe.FindStringSubmatch(output); len(m) > 1 {
+		hs.Protocol = strings.ToLower(m[1])
+	}
+
+	// Check for explicit success line first.
+	var userMatch []string
+	if provider == domain.ForgeProviderGitHub {
+		userMatch = ghLoggedInRe.FindStringSubmatch(output)
+	} else {
+		userMatch = glabLoggedInRe.FindStringSubmatch(output)
+	}
+
+	lower := strings.ToLower(output)
+	// Note: `gh auth status` prints "Failed to log in..." on failure, which does not match ghLoggedInRe.
+	if len(userMatch) > 1 && !strings.Contains(lower, "failed to log in") && !strings.Contains(lower, "api call failed") {
+		hs.Status = domain.ForgeHostStatusAuthenticated
+		hs.Username = strings.TrimSpace(userMatch[1])
+		return hs
+	}
+
+	// Classify failure reason accurately so the user gets an actionable hint.
+	switch {
+	case looksLikeNetworkOrProxyError(lower):
+		hs.Status = domain.ForgeHostStatusNetworkError
+		hs.Message = summarizeDiagnostic(output, "Ошибка сети или прокси при обращении к "+host)
+	case looksLikeMissingTokenError(lower):
+		hs.Status = domain.ForgeHostStatusUnauthenticated
+		hs.Message = fmt.Sprintf("Вход на %s не выполнен", host)
+	case looksLikeInvalidTokenError(lower):
+		hs.Status = domain.ForgeHostStatusTokenInvalid
+		hs.Message = summarizeDiagnostic(output, "Токен недействителен или истёк")
+	case exitCode == 0 && runErr == nil:
+		hs.Status = domain.ForgeHostStatusAuthenticated
+	default:
+		hs.Status = domain.ForgeHostStatusUnauthenticated
+		hs.Message = summarizeDiagnostic(output, fmt.Sprintf("Требуется авторизация на %s", host))
+	}
+	return hs
+}
+
+func looksLikeNetworkOrProxyError(lower string) bool {
+	needles := []string{
+		"proxyconnect",
+		"no such host",
+		"dial tcp",
+		"connection refused",
+		"i/o timeout",
+		"context deadline exceeded",
+		"tls:",
+		"x509:",
+		"network is unreachable",
+		"eof",
+		"connection reset",
+	}
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeMissingTokenError(lower string) bool {
+	needles := []string{
+		"not logged into",
+		"you are not logged in",
+		"no token found",
+		"no oauth token",
+		"not authenticated",
+	}
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeInvalidTokenError(lower string) bool {
+	needles := []string{
+		"token in keyring is invalid",
+		"token is invalid",
+		"bad credentials",
+		"401 unauthorized",
+		"invalid_token",
+		"failed to log in",
+		"authentication failed",
+		"gh auth refresh",
+	}
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeDiagnostic(raw, fallback string) string {
+	line := firstMeaningfulErrorLine(raw)
+	if line == "" {
+		return fallback
+	}
+	if len(line) > 220 {
+		return line[:220] + "…"
+	}
+	return line
+}
+
+func firstMeaningfulErrorLine(raw string) string {
+	lines := strings.Split(raw, "\n")
+	var best string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		trimmed = strings.TrimLeft(trimmed, "-!xX×✓•* ")
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "could not send telemetry") ||
+			strings.HasPrefix(lower, "to re-authenticate") ||
+			strings.HasPrefix(lower, "to forget about") ||
+			strings.HasPrefix(lower, "active account:") ||
+			strings.HasPrefix(lower, "git operations") ||
+			strings.HasPrefix(lower, "api calls") ||
+			strings.HasPrefix(lower, "rest api endpoint") ||
+			strings.HasPrefix(lower, "graphql endpoint") ||
+			lower == "error" {
+			continue
+		}
+		if strings.Contains(lower, "error:") || strings.Contains(lower, "proxyconnect") ||
+			strings.Contains(lower, "no such host") || strings.Contains(lower, "failed") ||
+			strings.Contains(lower, "invalid") || strings.Contains(lower, "unauthorized") ||
+			strings.Contains(lower, "401") || strings.Contains(lower, "403") {
+			return trimmed
+		}
+		if best == "" {
+			best = trimmed
+		}
+	}
+	return best
+}
+
+func sanitizeAuthFailure(raw, secret string) string {
+	cleaned := raw
+	if secret != "" {
+		cleaned = strings.ReplaceAll(cleaned, secret, "[REDACTED]")
+	}
+	msg := firstMeaningfulErrorLine(cleaned)
+	if msg == "" {
+		return "не удалось выполнить вход"
+	}
+	if len(msg) > 220 {
+		return msg[:220] + "…"
+	}
+	return msg
+}
+
+func combinedOutput(res ExecResult) string {
+	a := strings.TrimSpace(string(res.Stdout))
+	b := strings.TrimSpace(string(res.Stderr))
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	return a + "\n" + b
+}
+
+func extractVersionLine(stdout string) string {
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			if len(trimmed) > 80 {
+				return trimmed[:80]
+			}
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func (c *Client) installHint(provider domain.ForgeProvider) string {
+	if c.goos == "darwin" {
+		if provider == domain.ForgeProviderGitHub {
+			return "brew install gh"
+		}
+		return "brew install glab"
+	}
+	if provider == domain.ForgeProviderGitHub {
+		return "https://cli.github.com"
+	}
+	return "https://gitlab.com/gitlab-org/cli"
+}
+
+func (c *Client) seedKnownHostsFromConfigFiles() {
+	for _, h := range c.readConfiguredHostsFromFiles(domain.ForgeProviderGitHub) {
+		c.knownGitHub[h] = struct{}{}
+	}
+	for _, h := range c.readConfiguredHostsFromFiles(domain.ForgeProviderGitLab) {
+		c.knownGitLab[h] = struct{}{}
+	}
+}
+
+// readConfiguredHostsFromFiles parses host keys from standard gh/glab YAML config files
+// without pulling a YAML dependency into the binary.
+func (c *Client) readConfiguredHostsFromFiles(provider domain.ForgeProvider) []string {
+	home, err := c.homeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return nil
+	}
+
+	var paths []string
+	switch provider {
+	case domain.ForgeProviderGitHub:
+		if dir := strings.TrimSpace(os.Getenv("GH_CONFIG_DIR")); dir != "" {
+			paths = append(paths, filepath.Join(dir, "hosts.yml"))
+		}
+		paths = append(paths, filepath.Join(home, ".config", "gh", "hosts.yml"))
+	case domain.ForgeProviderGitLab:
+		if dir := strings.TrimSpace(os.Getenv("GLAB_CONFIG_DIR")); dir != "" {
+			paths = append(paths, filepath.Join(dir, "config.yml"))
+		}
+		paths = append(paths,
+			filepath.Join(home, "Library", "Application Support", "glab-cli", "config.yml"),
+			filepath.Join(home, ".config", "glab-cli", "config.yml"),
+		)
+	}
+
+	seen := make(map[string]struct{})
+	var out []string
+	for _, path := range paths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		var hosts []string
+		if provider == domain.ForgeProviderGitHub {
+			hosts = parseGHHostsYAML(string(raw))
+		} else {
+			hosts = parseGLabHostsYAML(string(raw))
+		}
+		for _, h := range hosts {
+			norm, normErr := domain.NormalizeForgeHost(provider, h)
+			if normErr != nil {
+				continue
+			}
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+	}
+	return out
+}
+
+func parseGHHostsYAML(content string) []string {
+	var hosts []string
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if key, _, ok := strings.Cut(trimmed, ":"); ok {
+			key = strings.Trim(strings.TrimSpace(key), `"'`)
+			if strings.Contains(key, ".") {
+				hosts = append(hosts, key)
+			}
+		}
+	}
+	return hosts
+}
+
+func parseGLabHostsYAML(content string) []string {
+	var hosts []string
+	inHosts := false
+	hostIndent := -1
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
+			inHosts = strings.HasPrefix(trimmed, "hosts:")
+			hostIndent = -1
+			continue
+		}
+		if !inHosts {
+			continue
+		}
+		if hostIndent < 0 {
+			hostIndent = indent
+		}
+		if indent == hostIndent {
+			if key, _, ok := strings.Cut(trimmed, ":"); ok {
+				key = strings.Trim(strings.TrimSpace(key), `"'`)
+				if strings.Contains(key, ".") {
+					hosts = append(hosts, key)
+				}
+			}
+		}
+	}
+	return hosts
+}
+
+func mergeOrderedHosts(provider domain.ForgeProvider, configured, fromRepos []string) ([]string, map[string]bool) {
+	seen := make(map[string]struct{})
+	repoSet := make(map[string]bool)
+	var hosts []string
+
+	add := func(raw string, fromRepo bool) {
+		norm, err := domain.NormalizeForgeHost(provider, raw)
+		if err != nil {
+			return
+		}
+		if fromRepo {
+			repoSet[norm] = true
+		}
+		if _, dup := seen[norm]; !dup {
+			seen[norm] = struct{}{}
+			hosts = append(hosts, norm)
+		}
+	}
+
+	for _, h := range fromRepos {
+		add(h, true)
+	}
+	for _, h := range configured {
+		add(h, false)
+	}
+	if len(hosts) == 0 {
+		if provider == domain.ForgeProviderGitHub {
+			add("github.com", false)
+		} else {
+			add("gitlab.com", false)
+		}
+	}
+
+	sort.SliceStable(hosts, func(i, j int) bool {
+		if repoSet[hosts[i]] != repoSet[hosts[j]] {
+			return repoSet[hosts[i]]
+		}
+		return hosts[i] < hosts[j]
+	})
+	return hosts, repoSet
+}
+
+func statusCoversExtraHosts(status domain.NodeForgeStatus, extra map[domain.ForgeProvider][]string) bool {
+	if len(extra) == 0 {
+		return true
+	}
+	byProvider := make(map[domain.ForgeProvider]map[string]struct{}, len(status.Providers))
+	for _, p := range status.Providers {
+		m := make(map[string]struct{}, len(p.Hosts))
+		for _, h := range p.Hosts {
+			m[h.Host] = struct{}{}
+		}
+		byProvider[p.Provider] = m
+	}
+	for prov, hosts := range extra {
+		known := byProvider[prov]
+		for _, raw := range hosts {
+			norm, err := domain.NormalizeForgeHost(prov, raw)
+			if err != nil {
+				continue
+			}
+			if _, ok := known[norm]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func mergeExtraHost(
+	extra map[domain.ForgeProvider][]string,
+	prov domain.ForgeProvider,
+	host string,
+) map[domain.ForgeProvider][]string {
+	out := make(map[domain.ForgeProvider][]string, len(extra)+1)
+	for k, v := range extra {
+		out[k] = append([]string(nil), v...)
+	}
+	out[prov] = append(out[prov], host)
+	return out
+}

@@ -758,6 +758,15 @@ export class SessionStore {
     return this.runActiveRequest((api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId));
   }
 
+  refreshChangeRequests(): Promise<Schemas["RefreshSessionChangeRequestsResponse"] | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) => {
+      if (!api.refreshSessionChangeRequests) {
+        return Promise.resolve({ changeRequests: [] });
+      }
+      return api.refreshSessionChangeRequests(nodeId, sessionId);
+    });
+  }
+
   getLocalDiff(opts?: {
     project?: string;
     cursor?: string;

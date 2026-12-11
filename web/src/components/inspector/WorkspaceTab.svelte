@@ -8,7 +8,7 @@
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import X from "lucide-svelte/icons/x";
   import { onDestroy, untrack } from "svelte";
-  import type { WorkspaceView } from "../../gen/client.js";
+  import type { Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
     extractLatestRunningToolRef,
@@ -28,6 +28,7 @@
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
@@ -55,6 +56,7 @@
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
+    onOpenForgeSettings?: (nodeId: string) => void;
   }
 
   let {
@@ -68,6 +70,7 @@
     onInspectSubagent,
     onOpenChanges,
     onJumpToPlanEntry,
+    onOpenForgeSettings,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
@@ -290,7 +293,63 @@
   let pickerOpenedFromEmpty = $state(false);
   let workspace = $state<WorkspaceView | null>(null);
   let loadError = $state<string | null>(null);
+  let crqRefreshing = $state(false);
   let workspaceReady = $derived(workspace !== null);
+  type ChangeRequest = Schemas["ChangeRequest"];
+  let workspaceCRQs = $derived<readonly ChangeRequest[]>(
+    workspace?.changeRequests ?? [],
+  );
+  let workspaceForgeIssues = $derived(workspace?.forgeIssues ?? []);
+  let hasGitProjectsOrCRQs = $derived(
+    Boolean(
+      workspaceCRQs.length > 0 ||
+        workspace?.projects.some((p) => isGitProject(p.project.kind)),
+    ),
+  );
+
+  function crqsForProjectOrBranch(
+    projectName: string,
+    branch?: string,
+  ): readonly ChangeRequest[] {
+    return workspaceCRQs.filter((c) => {
+      if (c.projectName && c.projectName === projectName) {
+        if (branch && c.branch && c.branch !== branch) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    });
+  }
+
+  let unmatchedWorkspaceCRQs = $derived.by(() => {
+    const knownNames: Record<string, true> = Object.create(null);
+    for (const item of workspace?.projects ?? []) {
+      knownNames[item.project.name] = true;
+      for (const wt of item.worktrees ?? []) {
+        knownNames[wt.name] = true;
+      }
+    }
+    return workspaceCRQs.filter(
+      (c) => !c.projectName || !knownNames[c.projectName],
+    );
+  });
+
+  async function refreshCRQs(): Promise<void> {
+    if (crqRefreshing) return;
+    crqRefreshing = true;
+    try {
+      const res = await session.refreshChangeRequests();
+      if (res && workspace) {
+        workspace = { ...workspace, changeRequests: res.changeRequests };
+      }
+      await refresh();
+    } catch {
+      // Keep last known CRQs visible; workspace refresh handles transport errors.
+    } finally {
+      crqRefreshing = false;
+    }
+  }
   let ignoredScrollTop: number | null = null;
   let workspaceState = $derived(
     inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
@@ -747,9 +806,25 @@
       >
       <div class="zavod-rl-sec-head">
         <span class="zavod-rl-sec-title">Проекты</span>
-        {#if !(pickerOpen && pickerOpenedFromEmpty)}
-          {@render workspaceProjectPicker(false)}
-        {/if}
+        <div class="flex items-center gap-1">
+          {#if hasGitProjectsOrCRQs}
+            <Tooltip text="Обновить PR/MR и CI" placement="left">
+              <button
+                type="button"
+                data-testid="workspace-crq-refresh-btn"
+                disabled={crqRefreshing || isStale}
+                aria-label="Обновить PR/MR и CI"
+                onclick={() => void refreshCRQs()}
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+              >
+                <RefreshCw class="h-3.5 w-3.5 {crqRefreshing ? 'animate-spin' : ''}" />
+              </button>
+            </Tooltip>
+          {/if}
+          {#if !(pickerOpen && pickerOpenedFromEmpty)}
+            {@render workspaceProjectPicker(false)}
+          {/if}
+        </div>
       </div>
       {#if session.sandboxRestartRequired || session.restarting}
         <div class="mb-2.5 rounded-[0.5rem] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[0.75rem] text-status-warning">
@@ -898,6 +973,17 @@
                 </div>
               {/if}
 
+              {#if crqsForProjectOrBranch(item.project.name, item.branch).length > 0}
+                <div
+                  data-testid="workspace-project-crqs-{item.project.name}"
+                  class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                >
+                  {#each crqsForProjectOrBranch(item.project.name, item.branch) as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                    <ChangeRequestBadgeRow {crq} compact={true} />
+                  {/each}
+                </div>
+              {/if}
+
               {#if item.worktrees && item.worktrees.length > 0}
                 {#each item.worktrees as wt (wt.path)}
                   {@const wtStats = diffStatsByProject[wt.name]}
@@ -961,6 +1047,16 @@
                         </div>
                       {/if}
                     </button>
+                    {#if crqsForProjectOrBranch(wt.name, wt.branch).length > 0}
+                      <div
+                        data-testid="workspace-worktree-crqs-{wt.name}"
+                        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                      >
+                        {#each crqsForProjectOrBranch(wt.name, wt.branch) as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                          <ChangeRequestBadgeRow {crq} compact={true} />
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/each}
               {/if}
@@ -971,6 +1067,46 @@
             </div>
           {/each}
         </div>
+        {#if unmatchedWorkspaceCRQs.length > 0}
+          <div
+            data-testid="workspace-unmatched-crqs"
+            class="mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2 space-y-1"
+          >
+            <div class="text-[0.6875rem] text-[#9b9e98]">Связанные PR / MR</div>
+            {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+              <div class="flex items-center justify-between gap-2 text-[0.75rem]">
+                <span class="truncate text-[#b7bab5]">{crq.repoPath}</span>
+                <ChangeRequestBadgeRow {crq} compact={true} />
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if workspaceForgeIssues.length > 0}
+          <div
+            data-testid="workspace-forge-issues"
+            class="mt-2.5 rounded-[0.5rem] border border-[rgba(255,198,88,0.22)] bg-[rgba(255,198,88,0.06)] px-2.5 py-2 text-[0.75rem] text-[#d9d5c8]"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1 space-y-1">
+                {#each workspaceForgeIssues as issue (`${issue.provider}:${issue.host}`)}
+                  <div class="leading-snug">
+                    <span class="font-mono text-[#f1c076]">{issue.host}</span>: {issue.message}
+                  </div>
+                {/each}
+              </div>
+              {#if onOpenForgeSettings && session.activeNodeId}
+                <button
+                  type="button"
+                  data-testid="workspace-open-forge-settings-btn"
+                  onclick={() => onOpenForgeSettings?.(session.activeNodeId!)}
+                  class="shrink-0 rounded-[0.375rem] border border-[rgba(255,198,88,0.3)] px-2 py-1 text-[0.71875rem] font-medium text-[#f1c076] hover:bg-[rgba(255,198,88,0.12)] cursor-pointer"
+                >
+                  Настроить
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
       {:else if session.projects.length > 0}
         <div>
           {#each session.projects as proj (proj.bindingId ?? proj.name)}

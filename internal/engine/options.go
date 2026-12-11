@@ -63,6 +63,7 @@ type Config struct {
 	NodeRole                domain.NodeRole
 	Store                   domain.Store
 	Workspace               domain.WorkspaceInspector
+	Forge                   domain.ForgeClient
 	Drivers                 map[string]domain.HarnessDriver
 	ProcessKiller           ProcessKiller
 	Failpoint               FailpointFunc

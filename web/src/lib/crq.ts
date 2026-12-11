@@ -1,0 +1,177 @@
+import type { Schemas } from "../gen/client.js";
+import type { IconName } from "./icons.js";
+
+export type ChangeRequest = Schemas["ChangeRequest"];
+export type ForgeProvider = Schemas["ForgeProvider"];
+export type ChangeRequestState = Schemas["ChangeRequestState"];
+export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
+
+export const CHANGE_REQUEST_STATE_PRIORITY: readonly ChangeRequestState[] = Object.freeze([
+  "open",
+  "draft",
+  "closed",
+  "merged",
+  "unknown",
+]);
+
+export const CHANGE_REQUEST_STATE_LABELS: Readonly<Record<ChangeRequestState, string>> = Object.freeze({
+  open: "Открыт",
+  draft: "Черновик",
+  merged: "Слит",
+  closed: "Закрыт",
+  unknown: "Нет сведений",
+});
+
+export const CHANGE_REQUEST_CI_LABELS: Readonly<Record<ChangeRequestCIState, string>> = Object.freeze({
+  passed: "Пройдены",
+  failed: "Ошибка",
+  running: "Выполняются",
+  pending: "В очереди",
+  cancelled: "Отменены",
+  skipped: "Пропущены",
+  unknown: "Нет данных",
+});
+
+export const CHANGE_REQUEST_CI_ICONS: Readonly<Record<ChangeRequestCIState, IconName>> = Object.freeze({
+  passed: "check",
+  failed: "x",
+  running: "loader-circle",
+  pending: "clock",
+  cancelled: "ban",
+  skipped: "minus",
+  unknown: "circle-help",
+});
+
+export interface ChangeRequestGroupSummary {
+  readonly count: number;
+  readonly providers: readonly ForgeProvider[];
+  readonly state: ChangeRequestState;
+  readonly ciState: ChangeRequestCIState | null;
+  readonly ariaLabel: string;
+}
+
+export function safeExternalHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatChangeRequestNumber(crq: Pick<ChangeRequest, "provider" | "number">): string {
+  return crq.provider === "gitlab" ? `!${crq.number}` : `#${crq.number}`;
+}
+
+export function formatProviderDisplayName(provider: ForgeProvider): string {
+  return provider === "gitlab" ? "GitLab" : "GitHub";
+}
+
+/**
+ * Aggregates a session's change requests for the compact sidebar badge following
+ * the approved 4Zh / 6.html precedence:
+ * - State color: open > draft > closed > merged > unknown
+ * - CI badge: passed only when every CRQ passed; otherwise first present in
+ *   [failed, running, pending, cancelled]; null when none apply.
+ */
+export function summarizeChangeRequests(
+  items: readonly ChangeRequest[] | null | undefined,
+  stale = false,
+): ChangeRequestGroupSummary | null {
+  if (!items || items.length === 0) return null;
+
+  const providerSet = new Set<ForgeProvider>();
+  for (const item of items) {
+    providerSet.add(item.provider);
+  }
+  const providers = Array.from(providerSet);
+
+  let state: ChangeRequestState = "unknown";
+  for (const candidate of CHANGE_REQUEST_STATE_PRIORITY) {
+    if (items.some((item) => item.state === candidate)) {
+      state = candidate;
+      break;
+    }
+  }
+
+  let ciState: ChangeRequestCIState | null = null;
+  if (items.every((item) => item.ciState === "passed")) {
+    ciState = "passed";
+  } else {
+    for (const candidate of ["failed", "running", "pending", "cancelled"] as const) {
+      if (items.some((item) => item.ciState === candidate)) {
+        ciState = candidate;
+        break;
+      }
+    }
+  }
+
+  const providerNames = providers.map(formatProviderDisplayName).join(" и ");
+  const parts = [
+    providerNames,
+    `запросов ${items.length}`,
+    CHANGE_REQUEST_STATE_LABELS[state],
+  ];
+  if (ciState) {
+    parts.push(`проверки · ${CHANGE_REQUEST_CI_LABELS[ciState]}`);
+  }
+  if (stale) {
+    parts.push("данные устарели");
+  }
+
+  return {
+    count: items.length,
+    providers,
+    state,
+    ciState,
+    ariaLabel: parts.join(", "),
+  };
+}
+
+/**
+ * Orders change requests for summary popovers: when more than 4 rows exist,
+ * failed CI items are surfaced first (matching 4Zh / 6.html).
+ */
+export function orderChangeRequestsForSummary(
+  items: readonly ChangeRequest[],
+): readonly ChangeRequest[] {
+  if (items.length <= 4) return items;
+  return [...items].sort(
+    (a, b) => Number(b.ciState === "failed") - Number(a.ciState === "failed"),
+  );
+}
+
+export function crqStateColorClass(state: ChangeRequestState): string {
+  switch (state) {
+    case "open":
+      return "text-[#70d79d]";
+    case "draft":
+      return "text-[#efb446]";
+    case "merged":
+      return "text-[#82bdff]";
+    case "closed":
+      return "text-[#ff9289]";
+    default:
+      return "text-[#c0c4c7]";
+  }
+}
+
+export function crqCIColorClass(ciState: ChangeRequestCIState): string {
+  switch (ciState) {
+    case "passed":
+      return "text-[#86d4a1]";
+    case "failed":
+      return "text-[#ff9289]";
+    case "running":
+    case "pending":
+      return "text-[#f1c076]";
+    default:
+      return "text-[#b6b9b3]";
+  }
+}

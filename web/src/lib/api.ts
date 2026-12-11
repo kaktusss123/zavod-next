@@ -142,6 +142,26 @@ export interface ZavodApi {
     nodeId: string,
     body: Schemas["UpdateHarnessLaunchConfigRequest"],
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+  getForgeStatus?(
+    nodeId: string,
+    force?: boolean,
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  updateForgeConfig?(
+    nodeId: string,
+    body: Schemas["UpdateForgeConfigRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  loginForgeHost?(
+    nodeId: string,
+    body: Schemas["ForgeAuthLoginRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  logoutForgeHost?(
+    nodeId: string,
+    body: Schemas["ForgeAuthLogoutRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  refreshSessionChangeRequests?(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Schemas["RefreshSessionChangeRequestsResponse"]>;
   getSessionUpload(
     nodeId: string,
     sessionId: string,
@@ -519,6 +539,62 @@ export function createZavodApi(
           await client.PUT("/api/nodes/{nodeId}/harness-launch-config", {
             params: { path: { nodeId } },
             body,
+          }),
+        ),
+      );
+    },
+
+    getForgeStatus(nodeId, force) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/forge/status", {
+            params: {
+              path: { nodeId },
+              query: force ? { force: true } : {},
+            },
+          }),
+        ),
+      );
+    },
+
+    updateForgeConfig(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/forge/config", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    loginForgeHost(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/forge/auth/login", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    logoutForgeHost(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/forge/auth/logout", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    refreshSessionChangeRequests(nodeId, sessionId) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", {
+            params: { path: { nodeId, id: sessionId } },
           }),
         ),
       );

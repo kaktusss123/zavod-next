@@ -1,0 +1,88 @@
+<script lang="ts">
+  import {
+    CHANGE_REQUEST_CI_ICONS,
+    crqCIColorClass,
+    crqStateColorClass,
+    type ChangeRequestCIState,
+    type ChangeRequestState,
+    type ForgeProvider,
+  } from "../../lib/crq.js";
+  import Icon from "./Icon.svelte";
+
+  interface Props {
+    providers: readonly ForgeProvider[];
+    state?: ChangeRequestState;
+    ciState?: ChangeRequestCIState | null;
+    size?: number;
+    showCIBadge?: boolean;
+  }
+
+  let {
+    providers,
+    state = "unknown",
+    ciState = null,
+    size = 15,
+    showCIBadge = false,
+  }: Props = $props();
+
+  const singleProvider = $derived(providers.length === 1 ? providers[0] : null);
+  const stateColor = $derived(crqStateColorClass(state));
+  const ciColor = $derived(ciState ? crqCIColorClass(ciState) : "");
+</script>
+
+<span class="zavod-forge-mark relative inline-flex shrink-0 items-center justify-center {stateColor}">
+  {#if singleProvider === "github"}
+    <svg
+      aria-hidden="true"
+      fill="currentColor"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      class="shrink-0"
+    >
+      <path
+        d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"
+      />
+    </svg>
+  {:else if singleProvider === "gitlab"}
+    <svg
+      aria-hidden="true"
+      fill="currentColor"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      class="shrink-0"
+    >
+      <path
+        d="m23.6004 9.5927-.0337-.0862L20.3.9814a.851.851 0 0 0-.3362-.405.8748.8748 0 0 0-.9997.0539.8748.8748 0 0 0-.29.4399l-2.2055 6.748H7.5375l-2.2057-6.748a.8573.8573 0 0 0-.29-.4412.8748.8748 0 0 0-.9997-.0537.8585.8585 0 0 0-.3362.4049L.4332 9.5015l-.0325.0862a6.0657 6.0657 0 0 0 2.0119 7.0105l.0113.0087.03.0213 4.976 3.7264 2.462 1.8633 1.4995 1.1321a1.0085 1.0085 0 0 0 1.2197 0l1.4995-1.1321 2.4619-1.8633 5.006-3.7489.0125-.01a6.0682 6.0682 0 0 0 2.0094-7.003z"
+      />
+    </svg>
+  {:else}
+    <Icon name="git-pull-request" {size} />
+  {/if}
+
+  {#if showCIBadge && ciState}
+    <b
+      class="zavod-forge-ci-badge {ciColor} {ciState === 'running' ? 'animate-spin' : ''}"
+      aria-hidden="true"
+    >
+      <Icon name={CHANGE_REQUEST_CI_ICONS[ciState]} size={9} strokeWidth={2.5} />
+    </b>
+  {/if}
+</span>
+
+<style>
+  .zavod-forge-ci-badge {
+    position: absolute;
+    bottom: -3px;
+    right: -4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #151716;
+    box-shadow: 0 0 0 1px var(--zavod-forge-badge-ring, #171817);
+  }
+</style>

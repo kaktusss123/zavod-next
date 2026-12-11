@@ -2054,6 +2054,7 @@
           }
           streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
         }}
+        onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
         bind:closeButtonEl={rightCloseBtn}
       />
     {/key}
@@ -2153,6 +2154,18 @@
     : undefined}
   onSaveHarnessLaunchConfig={app.api.updateHarnessLaunchConfig
     ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
+    : undefined}
+  onLoadForgeStatus={app.api.getForgeStatus
+    ? (nodeId, force) => app.api.getForgeStatus!(nodeId, force)
+    : undefined}
+  onSaveForgeConfig={app.api.updateForgeConfig
+    ? (nodeId, body) => app.api.updateForgeConfig!(nodeId, body)
+    : undefined}
+  onLoginForgeHost={app.api.loginForgeHost
+    ? (nodeId, body) => app.api.loginForgeHost!(nodeId, body)
+    : undefined}
+  onLogoutForgeHost={app.api.logoutForgeHost
+    ? (nodeId, body) => app.api.logoutForgeHost!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}

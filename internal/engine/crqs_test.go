@@ -1,0 +1,134 @@
+package engine
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type stubForgeClient struct {
+	status     domain.NodeForgeStatus
+	byBranch   map[string][]domain.ChangeRequest
+	byNumber   map[int]*domain.ChangeRequest
+	knownGH    map[string]struct{}
+	knownGL    map[string]struct{}
+	loginCalls []domain.ForgeAuthLoginCmd
+}
+
+func (s *stubForgeClient) ProbeStatus(_ context.Context, _ map[domain.ForgeProvider][]string, _ bool) (domain.NodeForgeStatus, error) {
+	return s.status, nil
+}
+
+func (s *stubForgeClient) CachedStatus() (domain.NodeForgeStatus, bool) {
+	if len(s.status.Providers) == 0 {
+		return domain.NodeForgeStatus{}, false
+	}
+	return s.status, true
+}
+
+func (s *stubForgeClient) LoginWithToken(_ context.Context, cmd domain.ForgeAuthLoginCmd, _ map[domain.ForgeProvider][]string) (domain.NodeForgeStatus, error) {
+	s.loginCalls = append(s.loginCalls, cmd)
+	return s.status, nil
+}
+
+func (s *stubForgeClient) LogoutHost(_ context.Context, _ domain.ForgeAuthLogoutCmd, _ map[domain.ForgeProvider][]string) (domain.NodeForgeStatus, error) {
+	return s.status, nil
+}
+
+func (s *stubForgeClient) GetConfig() domain.NodeForgeConfig {
+	return domain.NodeForgeConfig{}
+}
+
+func (s *stubForgeClient) SetConfig(_ context.Context, _ domain.NodeForgeConfig, _ map[domain.ForgeProvider][]string) (domain.NodeForgeStatus, error) {
+	return s.status, nil
+}
+
+func (s *stubForgeClient) QueryByBranch(_ context.Context, _ domain.ForgeProvider, _, _, branch string, _ bool) ([]domain.ChangeRequest, error) {
+	return s.byBranch[branch], nil
+}
+
+func (s *stubForgeClient) QueryByNumber(_ context.Context, _ domain.ForgeProvider, _, _ string, number int, _ bool) (*domain.ChangeRequest, error) {
+	return s.byNumber[number], nil
+}
+
+func (s *stubForgeClient) KnownHosts() (map[string]struct{}, map[string]struct{}) {
+	return s.knownGH, s.knownGL
+}
+
+func TestExtractCRQRefsFromEvents(t *testing.T) {
+	events := []domain.StreamEvent{
+		{
+			Kind:        domain.StreamEventKindToolCall,
+			PayloadJSON: []byte(`{"toolCallId":"tc-1","output":"https://github.com/kaktusss123/zavod-next/pull/47\n"}`),
+		},
+		{
+			Kind:        domain.StreamEventKindMessage,
+			PayloadJSON: []byte(`{"messageId":"m-1","role":"assistant","text":"Opened MR https://git.sbercloud.tech/dp/agent-kit/-/merge_requests/93"}`),
+		},
+	}
+	refs := extractCRQRefsFromEvents(events, map[string]struct{}{"github.com": {}}, map[string]struct{}{"git.sbercloud.tech": {}})
+	if len(refs) != 2 {
+		t.Fatalf("got %d refs, want 2: %+v", len(refs), refs)
+	}
+	if refs[0].Provider != domain.ForgeProviderGitHub || refs[0].Number != 47 {
+		t.Errorf("unexpected ref[0]: %+v", refs[0])
+	}
+	if refs[1].Provider != domain.ForgeProviderGitLab || refs[1].Number != 93 || refs[1].Host != "git.sbercloud.tech" {
+		t.Errorf("unexpected ref[1]: %+v", refs[1])
+	}
+}
+
+func TestComputeWorkspaceForgeIssuesFlagsUnauthenticatedRepoHost(t *testing.T) {
+	fc := &stubForgeClient{
+		knownGH: map[string]struct{}{"github.com": {}},
+		knownGL: map[string]struct{}{"git.sbercloud.tech": {}},
+		status: domain.NodeForgeStatus{
+			CheckedAt: time.Now().UTC(),
+			Providers: []domain.ForgeProviderStatus{
+				{
+					Provider:  domain.ForgeProviderGitHub,
+					Binary:    "gh",
+					Installed: true,
+					Hosts: []domain.ForgeHostStatus{
+						{
+							Host:    "github.com",
+							Status:  domain.ForgeHostStatusNetworkError,
+							Message: "proxyconnect tcp: lookup http: no such host",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	eng := &Engine{
+		forge: fc,
+		workspace: stubRemoteWorkspace{
+			remotes: []domain.GitRemoteRef{
+				{RemoteName: "origin", Host: "github.com", RepoPath: "kaktusss123/zavod-next"},
+			},
+		},
+	}
+
+	issues := eng.computeWorkspaceForgeIssues(context.Background(), []domain.ProjectRef{
+		{Name: "zavod-next", CanonicalPath: "/tmp/zavod-next", Kind: domain.ProjectKindRepo},
+	}, fc.status)
+
+	if len(issues) != 1 {
+		t.Fatalf("got %d issues, want 1: %+v", len(issues), issues)
+	}
+	if issues[0].Provider != domain.ForgeProviderGitHub || issues[0].Host != "github.com" || issues[0].Status != domain.ForgeHostStatusNetworkError {
+		t.Fatalf("unexpected issue: %+v", issues[0])
+	}
+}
+
+type stubRemoteWorkspace struct {
+	domain.WorkspaceInspector
+	remotes []domain.GitRemoteRef
+}
+
+func (s stubRemoteWorkspace) ListGitRemotes(_ context.Context, _ domain.ProjectRef) ([]domain.GitRemoteRef, error) {
+	return s.remotes, nil
+}

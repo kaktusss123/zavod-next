@@ -91,6 +91,9 @@ type Engine struct {
 	secretFiles        secretFileStore
 	secretFingerprints secretFingerprintStore
 	secretStorage      domain.SecretFileStorage
+	crqs               changeRequestStore
+	forge              domain.ForgeClient
+	crqSem             chan struct{}
 	workspace          domain.WorkspaceInspector
 	drivers            map[string]domain.HarnessDriver
 	killer             ProcessKiller
@@ -154,6 +157,7 @@ func New(cfg Config) (*Engine, error) {
 	secretFiles, _ := cfg.Store.(secretFileStore)
 	secretFingerprints, _ := cfg.Store.(secretFingerprintStore)
 	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
+	crqStore, _ := cfg.Store.(changeRequestStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
@@ -166,6 +170,9 @@ func New(cfg Config) (*Engine, error) {
 		secretFiles:        secretFiles,
 		secretFingerprints: secretFingerprints,
 		secretStorage:      secretStorage,
+		crqs:               crqStore,
+		forge:              cfg.Forge,
+		crqSem:             make(chan struct{}, 3),
 		workspace:          cfg.Workspace,
 		drivers:            drivers,
 		killer:             cfg.ProcessKiller,
@@ -528,6 +535,7 @@ func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
 	}
 	if last.SessionID != "" {
 		e.publishShellUpsert(last.SessionID, last.Seq)
+		e.scheduleEventChangeRequestScan(events)
 	}
 	return last.Seq
 }

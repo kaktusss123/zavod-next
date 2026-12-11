@@ -1,0 +1,322 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+type crqQueryRowScanner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *Store) ListSessionChangeRequests(ctx context.Context, sessionID string) ([]domain.ChangeRequest, error) {
+	return listSessionChangeRequestsQuery(ctx, s.readers, sessionID)
+}
+
+func listSessionChangeRequestsQuery(ctx context.Context, q crqQueryRowScanner, sessionID string) ([]domain.ChangeRequest, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT provider, host, repo_path, number, project_name, branch, title, url, state, ci_state, ci_url, ci_run_id, source, updated_at
+		FROM session_crqs
+		WHERE session_id = ?
+		ORDER BY provider ASC, host ASC, repo_path ASC, number ASC
+	`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list session crqs: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	var out []domain.ChangeRequest
+	for rows.Next() {
+		crq, err := scanChangeRequestRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, crq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate session crqs: %w", err)
+	}
+	return out, nil
+}
+
+func listAllSessionChangeRequestsQuery(ctx context.Context, q crqQueryRowScanner) (map[string][]domain.ChangeRequest, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT session_id, provider, host, repo_path, number, project_name, branch, title, url, state, ci_state, ci_url, ci_run_id, source, updated_at
+		FROM session_crqs
+		ORDER BY session_id ASC, provider ASC, host ASC, repo_path ASC, number ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list all session crqs: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	bySession := make(map[string][]domain.ChangeRequest)
+	for rows.Next() {
+		var (
+			sessionID     string
+			provider      string
+			state         string
+			ciState       string
+			source        string
+			updatedAtText string
+			crq           domain.ChangeRequest
+		)
+		if err := rows.Scan(
+			&sessionID,
+			&provider,
+			&crq.Host,
+			&crq.RepoPath,
+			&crq.Number,
+			&crq.ProjectName,
+			&crq.Branch,
+			&crq.Title,
+			&crq.URL,
+			&state,
+			&ciState,
+			&crq.CIURL,
+			&crq.CIRunID,
+			&source,
+			&updatedAtText,
+		); err != nil {
+			return nil, fmt.Errorf("scan all session crqs: %w", err)
+		}
+		updatedAt, err := parseTime(updatedAtText)
+		if err != nil {
+			return nil, fmt.Errorf("parse crq updated_at: %w", err)
+		}
+		crq.Provider = domain.ForgeProvider(provider)
+		crq.State = domain.ChangeRequestState(state)
+		crq.CIState = domain.ChangeRequestCIState(ciState)
+		crq.Source = domain.ChangeRequestSource(source)
+		crq.UpdatedAt = updatedAt
+		bySession[sessionID] = append(bySession[sessionID], crq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate all session crqs: %w", err)
+	}
+	return bySession, nil
+}
+
+func scanChangeRequestRow(rows *sql.Rows) (domain.ChangeRequest, error) {
+	var (
+		provider      string
+		state         string
+		ciState       string
+		source        string
+		updatedAtText string
+		crq           domain.ChangeRequest
+	)
+	if err := rows.Scan(
+		&provider,
+		&crq.Host,
+		&crq.RepoPath,
+		&crq.Number,
+		&crq.ProjectName,
+		&crq.Branch,
+		&crq.Title,
+		&crq.URL,
+		&state,
+		&ciState,
+		&crq.CIURL,
+		&crq.CIRunID,
+		&source,
+		&updatedAtText,
+	); err != nil {
+		return domain.ChangeRequest{}, fmt.Errorf("scan session crq: %w", err)
+	}
+	updatedAt, err := parseTime(updatedAtText)
+	if err != nil {
+		return domain.ChangeRequest{}, fmt.Errorf("parse crq updated_at: %w", err)
+	}
+	crq.Provider = domain.ForgeProvider(provider)
+	crq.State = domain.ChangeRequestState(state)
+	crq.CIState = domain.ChangeRequestCIState(ciState)
+	crq.Source = domain.ChangeRequestSource(source)
+	crq.UpdatedAt = updatedAt
+	return crq, nil
+}
+
+// UpsertSessionChangeRequests merges incoming CRQ observations into SQLite for a live session.
+// It returns (seq, true, nil) when at least one visible field changed and node_meta.last_seq was incremented.
+func (s *Store) UpsertSessionChangeRequests(
+	ctx context.Context,
+	sessionID string,
+	items []domain.ChangeRequest,
+) (int64, bool, error) {
+	if sessionID == "" || len(items) == 0 {
+		return 0, false, nil
+	}
+
+	var (
+		seq     int64
+		changed bool
+	)
+
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		if _, err := q.GetSessionByID(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "validate crq session")
+		}
+
+		existingRows, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		existingByKey := make(map[string]domain.ChangeRequest, len(existingRows))
+		for _, item := range existingRows {
+			existingByKey[crqCompositeKey(item)] = item
+		}
+
+		now := s.now()
+		for _, in := range items {
+			norm := normalizeStoredCRQ(in, now)
+			if norm.Provider == "" || norm.Host == "" || norm.RepoPath == "" || norm.Number <= 0 {
+				continue
+			}
+			key := crqCompositeKey(norm)
+			prev, exists := existingByKey[key]
+			merged := mergeChangeRequest(prev, norm, exists)
+			if exists && changeRequestEqual(prev, merged) {
+				continue
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO session_crqs (
+					session_id, provider, host, repo_path, number,
+					project_name, branch, title, url, state, ci_state, ci_url, ci_run_id, source, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(session_id, provider, host, repo_path, number) DO UPDATE SET
+					project_name = excluded.project_name,
+					branch       = excluded.branch,
+					title        = excluded.title,
+					url          = excluded.url,
+					state        = excluded.state,
+					ci_state     = excluded.ci_state,
+					ci_url       = excluded.ci_url,
+					ci_run_id    = excluded.ci_run_id,
+					source       = excluded.source,
+					updated_at   = excluded.updated_at
+			`,
+				sessionID,
+				string(merged.Provider),
+				merged.Host,
+				merged.RepoPath,
+				merged.Number,
+				merged.ProjectName,
+				merged.Branch,
+				merged.Title,
+				merged.URL,
+				string(merged.State),
+				string(merged.CIState),
+				merged.CIURL,
+				merged.CIRunID,
+				string(merged.Source),
+				formatTime(merged.UpdatedAt),
+			); err != nil {
+				return mapSQLiteErr(err, "upsert session crq")
+			}
+			existingByKey[key] = merged
+			changed = true
+		}
+
+		if changed {
+			nextSeq, err := q.IncrementLastSeq(ctx)
+			if err != nil {
+				return fmt.Errorf("increment last seq for crq update: %w", err)
+			}
+			seq = nextSeq
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return seq, changed, nil
+}
+
+func crqCompositeKey(c domain.ChangeRequest) string {
+	return fmt.Sprintf("%s|%s|%s|%d", c.Provider, strings.ToLower(c.Host), strings.ToLower(c.RepoPath), c.Number)
+}
+
+func normalizeStoredCRQ(in domain.ChangeRequest, now time.Time) domain.ChangeRequest {
+	out := in
+	out.Host = strings.ToLower(strings.TrimSpace(out.Host))
+	out.RepoPath = strings.Trim(strings.TrimSpace(out.RepoPath), "/")
+	out.ProjectName = strings.TrimSpace(out.ProjectName)
+	out.Branch = strings.TrimSpace(out.Branch)
+	out.Title = strings.TrimSpace(out.Title)
+	out.URL = strings.TrimSpace(out.URL)
+	out.CIURL = strings.TrimSpace(out.CIURL)
+	out.CIRunID = strings.TrimSpace(out.CIRunID)
+	if out.State == "" {
+		out.State = domain.ChangeRequestStateUnknown
+	}
+	if out.CIState == "" {
+		out.CIState = domain.ChangeRequestCIStateUnknown
+	}
+	if out.Source == "" {
+		out.Source = domain.ChangeRequestSourceEvent
+	}
+	if out.UpdatedAt.IsZero() {
+		out.UpdatedAt = now.UTC()
+	}
+	return out
+}
+
+func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain.ChangeRequest {
+	if !exists {
+		return incoming
+	}
+	merged := incoming
+	// Preserve already-known metadata if an event-only stub lacks details.
+	if merged.ProjectName == "" {
+		merged.ProjectName = prev.ProjectName
+	}
+	if merged.Branch == "" {
+		merged.Branch = prev.Branch
+	}
+	if merged.Title == "" {
+		merged.Title = prev.Title
+	}
+	if merged.URL == "" {
+		merged.URL = prev.URL
+	}
+	if merged.State == domain.ChangeRequestStateUnknown && prev.State != domain.ChangeRequestStateUnknown {
+		merged.State = prev.State
+	}
+	if merged.CIState == domain.ChangeRequestCIStateUnknown && prev.CIState != domain.ChangeRequestCIStateUnknown {
+		merged.CIState = prev.CIState
+		merged.CIURL = prev.CIURL
+		merged.CIRunID = prev.CIRunID
+	}
+	// Prefer branch provenance once verified against a local repository branch.
+	if prev.Source == domain.ChangeRequestSourceBranch && merged.Source == domain.ChangeRequestSourceEvent {
+		merged.Source = domain.ChangeRequestSourceBranch
+	}
+	return merged
+}
+
+func changeRequestEqual(a, b domain.ChangeRequest) bool {
+	return a.Provider == b.Provider &&
+		a.Host == b.Host &&
+		a.RepoPath == b.RepoPath &&
+		a.Number == b.Number &&
+		a.ProjectName == b.ProjectName &&
+		a.Branch == b.Branch &&
+		a.Title == b.Title &&
+		a.URL == b.URL &&
+		a.State == b.State &&
+		a.CIState == b.CIState &&
+		a.CIURL == b.CIURL &&
+		a.CIRunID == b.CIRunID &&
+		a.Source == b.Source
+}

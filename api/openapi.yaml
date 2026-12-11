@@ -257,6 +257,150 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/forge/status:
+    get:
+      operationId: getForgeStatus
+      summary: Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Current GitHub and GitLab CLI status on the node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/config:
+    put:
+      operationId: updateForgeConfig
+      summary: Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateForgeConfigRequest'
+      responses:
+        '200':
+          description: Updated forge CLI configuration and live probed status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/auth/login:
+    post:
+      operationId: loginForgeHost
+      summary: Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgeAuthLoginRequest'
+      responses:
+        '200':
+          description: Updated live forge status after authentication
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/auth/logout:
+    post:
+      operationId: logoutForgeHost
+      summary: Log out of a configured GitHub or GitLab host on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgeAuthLogoutRequest'
+      responses:
+        '200':
+          description: Updated live forge status after logout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/crqs/refresh:
+    post:
+      operationId: refreshSessionChangeRequests
+      summary: Force refresh GitHub PR / GitLab MR and CI status for a session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Updated list of change requests linked to the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshSessionChangeRequestsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/creation-receipts/{commandId}:
     get:
       operationId: getCreationReceipt
@@ -1718,6 +1862,11 @@ components:
           format: int32
           minimum: 0
           description: Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'
+          description: Known GitHub pull requests and GitLab merge requests linked to this session.
         createdAt:
           type: string
           format: date-time
@@ -2920,6 +3069,14 @@ components:
             $ref: '#/components/schemas/WorkspaceProjectStatus'
         sandboxRestartRequired:
           type: boolean
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'
+        forgeIssues:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceForgeIssue'
 
     DiffFileStatus:
       type: string
@@ -3781,3 +3938,180 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/HarnessLaunchEntry'
+
+    ForgeProvider:
+      type: string
+      enum: [github, gitlab]
+
+    ChangeRequestState:
+      type: string
+      enum: [open, draft, merged, closed, unknown]
+
+    ChangeRequestCIState:
+      type: string
+      enum: [passed, failed, running, pending, cancelled, skipped, unknown]
+
+    ChangeRequestSource:
+      type: string
+      enum: [branch, event]
+
+    ChangeRequest:
+      type: object
+      required: [provider, host, repoPath, number, url, state, ciState, source, updatedAt]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        repoPath:
+          type: string
+        number:
+          type: integer
+          format: int32
+        projectName:
+          type: string
+        branch:
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+        state:
+          $ref: '#/components/schemas/ChangeRequestState'
+        ciState:
+          $ref: '#/components/schemas/ChangeRequestCIState'
+        ciUrl:
+          type: string
+        ciRunId:
+          type: string
+        source:
+          $ref: '#/components/schemas/ChangeRequestSource'
+        updatedAt:
+          type: string
+          format: date-time
+
+    ForgeHostStatusKind:
+      type: string
+      enum: [authenticated, unauthenticated, token_invalid, network_error, not_installed]
+
+    ForgeHostStatus:
+      type: object
+      required: [host, status]
+      properties:
+        host:
+          type: string
+        status:
+          $ref: '#/components/schemas/ForgeHostStatusKind'
+        username:
+          type: string
+        protocol:
+          type: string
+        detectedFromRepos:
+          type: boolean
+        message:
+          type: string
+        tokenUrl:
+          type: string
+
+    ForgeProviderStatus:
+      type: object
+      required: [provider, binary, installed, hosts]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        binary:
+          type: string
+        installed:
+          type: boolean
+        resolvedPath:
+          type: string
+        version:
+          type: string
+        installHint:
+          type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        hosts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ForgeHostStatus'
+
+    NodeForgeStatusResponse:
+      type: object
+      required: [providers, checkedAt]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ForgeProviderStatus'
+        checkedAt:
+          type: string
+          format: date-time
+
+    WorkspaceForgeIssue:
+      type: object
+      required: [provider, host, status, message]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        projectName:
+          type: string
+        status:
+          $ref: '#/components/schemas/ForgeHostStatusKind'
+        message:
+          type: string
+
+    ForgeProviderConfig:
+      type: object
+      properties:
+        binary:
+          type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    UpdateForgeConfigRequest:
+      type: object
+      required: [providers]
+      properties:
+        providers:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ForgeProviderConfig'
+
+    ForgeAuthLoginRequest:
+      type: object
+      required: [provider, host, token]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        token:
+          type: string
+        gitProtocol:
+          type: string
+          enum: [ssh, https]
+
+    ForgeAuthLogoutRequest:
+      type: object
+      required: [provider, host]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+
+    RefreshSessionChangeRequestsResponse:
+      type: object
+      required: [changeRequests]
+      properties:
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'

@@ -259,6 +259,12 @@ func (s *Store) withWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Q
 }
 
 func (s *Store) withReaderTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.withReaderTxSQL(ctx, func(_ *sql.Tx, q *db.Queries) error {
+		return fn(q)
+	})
+}
+
+func (s *Store) withReaderTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
 	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("begin read tx: %w", err)
@@ -267,7 +273,7 @@ func (s *Store) withReaderTx(ctx context.Context, fn func(q *db.Queries) error) 
 		_ = tx.Rollback()
 	}()
 
-	return fn(db.New(tx))
+	return fn(tx, db.New(tx))
 }
 
 func (s *Store) appendEventTx(

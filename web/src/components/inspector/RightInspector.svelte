@@ -38,6 +38,7 @@
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
+    onOpenForgeSettings?: (nodeId: string) => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
 
@@ -56,6 +57,7 @@
     onTabChange,
     onClose,
     onJumpToPlanEntry,
+    onOpenForgeSettings,
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
@@ -239,6 +241,7 @@
           }}
           onOpenChanges={handleOpenChanges}
           {onJumpToPlanEntry}
+          {onOpenForgeSettings}
         />
       </Tabs.Content>
 

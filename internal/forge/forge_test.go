@@ -1,0 +1,227 @@
+package forge
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type fakeRunner struct {
+	mu      sync.Mutex
+	bins    map[string]string
+	calls   []ExecRequest
+	handler func(req ExecRequest) ExecResult
+}
+
+func (f *fakeRunner) LookPath(file string) (string, error) {
+	if p, ok := f.bins[file]; ok {
+		return p, nil
+	}
+	return "", errors.New("not found")
+}
+
+func (f *fakeRunner) Run(_ context.Context, req ExecRequest) ExecResult {
+	f.mu.Lock()
+	f.calls = append(f.calls, req)
+	f.mu.Unlock()
+	if f.handler != nil {
+		return f.handler(req)
+	}
+	return ExecResult{}
+}
+
+func TestProbeStatusMultiHostAndProxyClassification(t *testing.T) {
+	home := t.TempDir()
+	glabDir := filepath.Join(home, ".config", "glab-cli")
+	if err := os.MkdirAll(glabDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(glabDir, "config.yml"), []byte(`
+hosts:
+    gitlab.com:
+        api_protocol: https
+    git.sbercloud.tech:
+        api_protocol: https
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":   "/opt/homebrew/bin/gh",
+			"glab": "/opt/homebrew/bin/glab",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			switch {
+			case strings.HasSuffix(req.Binary, "/gh") && args == "--version":
+				return ExecResult{Stdout: []byte("gh version 2.67.0 (2026-01-01)\n")}
+			case strings.HasSuffix(req.Binary, "/gh") && strings.Contains(args, "auth status"):
+				return ExecResult{
+					ExitCode: 1,
+					Err:      errors.New("exit status 1"),
+					Stderr:   []byte(`github.com\n  X Failed to log in to github.com account kaktusss123\n  - Error: Get "https://api.github.com/": proxyconnect tcp: dial tcp: lookup http: no such host`),
+				}
+			case strings.HasSuffix(req.Binary, "/glab") && args == "--version":
+				return ExecResult{Stdout: []byte("glab version 1.53.0\n")}
+			case strings.HasSuffix(req.Binary, "/glab") && strings.Contains(args, "--hostname git.sbercloud.tech"):
+				return ExecResult{
+					Stdout: []byte("git.sbercloud.tech\n  ✓ Logged in to git.sbercloud.tech as vekomarnitskiy\n  ✓ Git operations for git.sbercloud.tech configured to use ssh protocol.\n"),
+				}
+			case strings.HasSuffix(req.Binary, "/glab") && strings.Contains(args, "--hostname gitlab.com"):
+				return ExecResult{
+					ExitCode: 1,
+					Err:      errors.New("exit status 1"),
+					Stderr:   []byte("gitlab.com\n  ! No token found (checked config file, keyring, and environment variables).\n"),
+				}
+			default:
+				return ExecResult{}
+			}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return home, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := client.ProbeStatus(context.Background(), map[domain.ForgeProvider][]string{
+		domain.ForgeProviderGitLab: {"git.sbercloud.tech"},
+	}, true)
+	if err != nil {
+		t.Fatalf("ProbeStatus: %v", err)
+	}
+	if len(status.Providers) != 2 {
+		t.Fatalf("expected 2 providers, got %d", len(status.Providers))
+	}
+
+	gh := status.Providers[0]
+	if !gh.Installed || len(gh.Hosts) != 1 || gh.Hosts[0].Status != domain.ForgeHostStatusNetworkError {
+		t.Fatalf("unexpected gh status: %+v", gh)
+	}
+
+	gl := status.Providers[1]
+	if !gl.Installed || len(gl.Hosts) != 2 {
+		t.Fatalf("unexpected glab status: %+v", gl)
+	}
+	// Repo-detected host sorts first and is authenticated independently of gitlab.com.
+	if gl.Hosts[0].Host != "git.sbercloud.tech" || gl.Hosts[0].Status != domain.ForgeHostStatusAuthenticated || gl.Hosts[0].Username != "vekomarnitskiy" || !gl.Hosts[0].DetectedFromRepos {
+		t.Fatalf("unexpected primary glab host: %+v", gl.Hosts[0])
+	}
+	if gl.Hosts[1].Host != "gitlab.com" || gl.Hosts[1].Status != domain.ForgeHostStatusUnauthenticated {
+		t.Fatalf("unexpected secondary glab host: %+v", gl.Hosts[1])
+	}
+}
+
+func TestLoginWithTokenPassesTokenOnlyViaStdin(t *testing.T) {
+	runner := &fakeRunner{
+		bins: map[string]string{"gh": "/usr/local/bin/gh"},
+		handler: func(req ExecRequest) ExecResult {
+			if len(req.Args) > 0 && req.Args[0] == "auth" && req.Args[1] == "login" {
+				for _, a := range req.Args {
+					if strings.Contains(a, "ghp_secret_token_123") {
+						t.Errorf("secret leaked into argv: %v", req.Args)
+					}
+				}
+				if strings.TrimSpace(req.Stdin) != "ghp_secret_token_123" {
+					t.Errorf("expected token on stdin, got %q", req.Stdin)
+				}
+				return ExecResult{}
+			}
+			if len(req.Args) > 0 && req.Args[0] == "auth" && req.Args[1] == "status" {
+				return ExecResult{Stdout: []byte("Logged in to github.com account octocat\n")}
+			}
+			return ExecResult{Stdout: []byte("gh version 2.67.0\n")}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := client.LoginWithToken(context.Background(), domain.ForgeAuthLoginCmd{
+		Provider: domain.ForgeProviderGitHub,
+		Host:     "github.com",
+		Token:    "ghp_secret_token_123",
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoginWithToken: %v", err)
+	}
+	if st.Providers[0].Hosts[0].Status != domain.ForgeHostStatusAuthenticated || st.Providers[0].Hosts[0].Username != "octocat" {
+		t.Fatalf("expected authenticated octocat, got %+v", st.Providers[0].Hosts[0])
+	}
+}
+
+func TestGitHubChecksPriorityAndExactFailingURL(t *testing.T) {
+	items := []ghCheckItemEntry{
+		{Typename: "CheckRun", Status: "COMPLETED", Conclusion: "SUCCESS", DetailsURL: "https://github.com/org/repo/actions/runs/1001"},
+		{Typename: "CheckRun", Status: "IN_PROGRESS", DetailsURL: "https://github.com/org/repo/actions/runs/1002"},
+		{Typename: "CheckRun", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: "https://github.com/org/repo/actions/runs/9241/job/1"},
+	}
+	st, u, id := summarizeGitHubChecks(items)
+	if st != domain.ChangeRequestCIStateFailed || u != "https://github.com/org/repo/actions/runs/9241/job/1" || id != "9241" {
+		t.Fatalf("got (%s, %q, %q)", st, u, id)
+	}
+
+	allGreen := []ghCheckItemEntry{
+		{Typename: "CheckRun", Status: "COMPLETED", Conclusion: "SUCCESS", DetailsURL: "https://github.com/org/repo/actions/runs/4718"},
+		{Typename: "CheckRun", Status: "COMPLETED", Conclusion: "SKIPPED"},
+	}
+	st2, u2, id2 := summarizeGitHubChecks(allGreen)
+	if st2 != domain.ChangeRequestCIStatePassed || u2 != "https://github.com/org/repo/actions/runs/4718" || id2 != "4718" {
+		t.Fatalf("allGreen got (%s, %q, %q)", st2, u2, id2)
+	}
+}
+
+func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	apiCalls := 0
+	runner := &fakeRunner{
+		bins: map[string]string{"glab": "/opt/homebrew/bin/glab"},
+		handler: func(req ExecRequest) ExecResult {
+			apiCalls++
+			joined := strings.Join(req.Args, " ")
+			if strings.Contains(joined, "source_branch=") {
+				return ExecResult{Stdout: []byte(`[{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/merge_requests/93","source_branch":"feat/recovery"}]`)}
+			}
+			if strings.Contains(joined, "merge_requests/93") {
+				return ExecResult{Stdout: []byte(`{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/merge_requests/93","source_branch":"feat/recovery","head_pipeline":{"id":9307,"status":"failed","web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/pipelines/9307"}}`)}
+			}
+			return ExecResult{}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithClock(func() time.Time { return now }), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.sbercloud.tech", "dp/platform/agent-kit", "feat/recovery", false)
+	if err != nil {
+		t.Fatalf("QueryByBranch: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want 1", len(items))
+	}
+	got := items[0]
+	if got.State != domain.ChangeRequestStateDraft || got.CIState != domain.ChangeRequestCIStateFailed || got.CIRunID != "9307" || got.CIURL != "https://git.sbercloud.tech/dp/platform/agent-kit/-/pipelines/9307" {
+		t.Fatalf("unexpected GitLab MR: %+v", got)
+	}
+
+	// Second call within TTL hits cache (no extra CLI invocations).
+	before := apiCalls
+	_, err = client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.sbercloud.tech", "dp/platform/agent-kit", "feat/recovery", false)
+	if err != nil {
+		t.Fatalf("cached QueryByBranch: %v", err)
+	}
+	if apiCalls != before {
+		t.Fatalf("expected cache hit, got %d -> %d CLI calls", before, apiCalls)
+	}
+}

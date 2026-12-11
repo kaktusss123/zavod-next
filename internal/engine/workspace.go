@@ -253,6 +253,7 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		view.SessionDir = currentSess.WorkspaceDir
 	}
 	view.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+	e.enrichWorkspaceWithChangeRequests(ctx, sessionID, &view, currentProjects, sessionWTs)
 	return view, nil
 }
 

@@ -35,6 +35,7 @@
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
 
   interface Props {
     open: boolean;
@@ -56,6 +57,22 @@
       nodeId: string,
       body: Schemas["UpdateHarnessLaunchConfigRequest"],
     ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+    onLoadForgeStatus?: (
+      nodeId: string,
+      force?: boolean,
+    ) => Promise<Schemas["NodeForgeStatusResponse"]>;
+    onSaveForgeConfig?: (
+      nodeId: string,
+      body: Schemas["UpdateForgeConfigRequest"],
+    ) => Promise<Schemas["NodeForgeStatusResponse"]>;
+    onLoginForgeHost?: (
+      nodeId: string,
+      body: Schemas["ForgeAuthLoginRequest"],
+    ) => Promise<Schemas["NodeForgeStatusResponse"]>;
+    onLogoutForgeHost?: (
+      nodeId: string,
+      body: Schemas["ForgeAuthLogoutRequest"],
+    ) => Promise<Schemas["NodeForgeStatusResponse"]>;
     onClose: () => void;
     onAfterClose?: () => void;
   }
@@ -75,6 +92,10 @@
     onRefreshNodes,
     onLoadHarnessLaunchConfig,
     onSaveHarnessLaunchConfig,
+    onLoadForgeStatus,
+    onSaveForgeConfig,
+    onLoginForgeHost,
+    onLogoutForgeHost,
     onClose,
     onAfterClose,
   }: Props = $props();
@@ -713,7 +734,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi",
+        "узлы узел машины подключения peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
       ]
         .join(" ")
         .toLowerCase();
@@ -2142,6 +2163,18 @@
                           </div>
                         {/if}
                       </div>
+                    {/if}
+
+                    {#if onLoadForgeStatus || onSaveForgeConfig || onLoginForgeHost || onLogoutForgeHost}
+                      <ForgeIntegrationsSection
+                        nodeId={selectedNode.nodeId}
+                        isOnline={isSelectedNodeOnline}
+                        highlighted={highlightedFieldId === "nodes.forgeIntegrations"}
+                        onLoadStatus={onLoadForgeStatus}
+                        onSaveConfig={onSaveForgeConfig}
+                        onLoginHost={onLoginForgeHost}
+                        onLogoutHost={onLogoutForgeHost}
+                      />
                     {/if}
                   {:else}
                     <div

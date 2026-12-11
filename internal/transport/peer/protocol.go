@@ -69,6 +69,11 @@ const (
 	MethodListSecretFiles            = "list_secret_files"
 	MethodGetHarnessLaunchConfig     = "get_harness_launch_config"
 	MethodSetHarnessLaunchConfig     = "set_harness_launch_config"
+	MethodGetForgeStatus             = "get_forge_status"
+	MethodUpdateForgeConfig          = "update_forge_config"
+	MethodLoginForgeHost             = "login_forge_host"
+	MethodLogoutForgeHost            = "logout_forge_host"
+	MethodRefreshSessionCRQs         = "refresh_session_crqs"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
