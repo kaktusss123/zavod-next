@@ -2166,15 +2166,17 @@
                     {/if}
 
                     {#if onLoadForgeStatus || onSaveForgeConfig || onLoginForgeHost || onLogoutForgeHost}
-                      <ForgeIntegrationsSection
-                        nodeId={selectedNode.nodeId}
-                        isOnline={isSelectedNodeOnline}
-                        highlighted={highlightedFieldId === "nodes.forgeIntegrations"}
-                        onLoadStatus={onLoadForgeStatus}
-                        onSaveConfig={onSaveForgeConfig}
-                        onLoginHost={onLoginForgeHost}
-                        onLogoutHost={onLogoutForgeHost}
-                      />
+                      {#key selectedNode.nodeId}
+                        <ForgeIntegrationsSection
+                          nodeId={selectedNode.nodeId}
+                          isOnline={isSelectedNodeOnline}
+                          highlighted={highlightedFieldId === "nodes.forgeIntegrations"}
+                          onLoadStatus={onLoadForgeStatus}
+                          onSaveConfig={onSaveForgeConfig}
+                          onLoginHost={onLoginForgeHost}
+                          onLogoutHost={onLogoutForgeHost}
+                        />
+                      {/key}
                     {/if}
                   {:else}
                     <div

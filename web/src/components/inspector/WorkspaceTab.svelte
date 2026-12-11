@@ -53,6 +53,7 @@
     isPhone?: boolean;
     writeDisabledReason: string | null;
     active?: boolean;
+    sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
@@ -67,6 +68,7 @@
     isPhone = false,
     writeDisabledReason,
     active = true,
+    sessionChangeRequests,
     onInspectSubagent,
     onOpenChanges,
     onJumpToPlanEntry,
@@ -296,9 +298,34 @@
   let crqRefreshing = $state(false);
   let workspaceReady = $derived(workspace !== null);
   type ChangeRequest = Schemas["ChangeRequest"];
-  let workspaceCRQs = $derived<readonly ChangeRequest[]>(
-    workspace?.changeRequests ?? [],
-  );
+
+  function crqKey(c: ChangeRequest): string {
+    return `${c.provider}:${c.host.toLowerCase()}:${c.repoPath.toLowerCase()}:${c.number}`;
+  }
+
+  // Merge live shell SessionSummary.changeRequests with workspace snapshot so background
+  // CRQ/CI updates pushed over WebSocket appear immediately without reopening the panel.
+  let workspaceCRQs = $derived.by<readonly ChangeRequest[]>(() => {
+    const byKey: Record<string, ChangeRequest> = Object.create(null);
+    const order: string[] = [];
+    for (const c of workspace?.changeRequests ?? []) {
+      const k = crqKey(c);
+      if (!byKey[k]) order.push(k);
+      byKey[k] = c;
+    }
+    for (const c of sessionChangeRequests ?? []) {
+      const k = crqKey(c);
+      const prev = byKey[k];
+      if (!prev) {
+        order.push(k);
+        byKey[k] = c;
+      } else if (c.updatedAt >= prev.updatedAt) {
+        byKey[k] = c;
+      }
+    }
+    return order.map((k) => byKey[k]!);
+  });
+
   let workspaceForgeIssues = $derived(workspace?.forgeIssues ?? []);
   let hasGitProjectsOrCRQs = $derived(
     Boolean(
@@ -307,33 +334,49 @@
     ),
   );
 
-  function crqsForProjectOrBranch(
-    projectName: string,
-    branch?: string,
-  ): readonly ChangeRequest[] {
-    return workspaceCRQs.filter((c) => {
-      if (c.projectName && c.projectName === projectName) {
-        if (branch && c.branch && c.branch !== branch) {
-          return false;
-        }
-        return true;
-      }
-      return false;
-    });
-  }
+  let crqBuckets = $derived.by(() => {
+    const byProject: Record<string, ChangeRequest[]> = Object.create(null);
+    const byWorktree: Record<string, ChangeRequest[]> = Object.create(null);
+    const matchedKeys: Record<string, true> = Object.create(null);
 
-  let unmatchedWorkspaceCRQs = $derived.by(() => {
-    const knownNames: Record<string, true> = Object.create(null);
     for (const item of workspace?.projects ?? []) {
-      knownNames[item.project.name] = true;
       for (const wt of item.worktrees ?? []) {
-        knownNames[wt.name] = true;
+        const wtList: ChangeRequest[] = [];
+        for (const c of workspaceCRQs) {
+          const k = crqKey(c);
+          if (matchedKeys[k]) continue;
+          const directMatch = c.projectName === wt.name && (!wt.branch || !c.branch || c.branch === wt.branch);
+          const parentBranchMatch =
+            c.projectName === item.project.name && Boolean(wt.branch) && c.branch === wt.branch;
+          if (directMatch || parentBranchMatch) {
+            wtList.push(c);
+            matchedKeys[k] = true;
+          }
+        }
+        if (wtList.length > 0) {
+          byWorktree[wt.path] = wtList;
+        }
+      }
+
+      const projList: ChangeRequest[] = [];
+      for (const c of workspaceCRQs) {
+        const k = crqKey(c);
+        if (matchedKeys[k]) continue;
+        if (c.projectName === item.project.name && (!item.branch || !c.branch || c.branch === item.branch)) {
+          projList.push(c);
+          matchedKeys[k] = true;
+        }
+      }
+      if (projList.length > 0) {
+        byProject[item.project.bindingId ?? item.project.name] = projList;
       }
     }
-    return workspaceCRQs.filter(
-      (c) => !c.projectName || !knownNames[c.projectName],
-    );
+
+    const unmatched = workspaceCRQs.filter((c) => !matchedKeys[crqKey(c)]);
+    return { byProject, byWorktree, unmatched };
   });
+
+  let unmatchedWorkspaceCRQs = $derived(crqBuckets.unmatched);
 
   async function refreshCRQs(): Promise<void> {
     if (crqRefreshing) return;
@@ -368,6 +411,8 @@
     Boolean(
       (workspace && workspace.projects.length > 0) ||
         session.projects.length > 0 ||
+        workspaceCRQs.length > 0 ||
+        workspaceForgeIssues.length > 0 ||
         Boolean(error) ||
         session.sandboxRestartRequired ||
         session.restarting,
@@ -973,12 +1018,12 @@
                 </div>
               {/if}
 
-              {#if crqsForProjectOrBranch(item.project.name, item.branch).length > 0}
+              {#if (crqBuckets.byProject[item.project.bindingId ?? item.project.name]?.length ?? 0) > 0}
                 <div
                   data-testid="workspace-project-crqs-{item.project.name}"
                   class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
                 >
-                  {#each crqsForProjectOrBranch(item.project.name, item.branch) as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                  {#each crqBuckets.byProject[item.project.bindingId ?? item.project.name] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
                     <ChangeRequestBadgeRow {crq} compact={true} />
                   {/each}
                 </div>
@@ -1047,12 +1092,12 @@
                         </div>
                       {/if}
                     </button>
-                    {#if crqsForProjectOrBranch(wt.name, wt.branch).length > 0}
+                    {#if (crqBuckets.byWorktree[wt.path]?.length ?? 0) > 0}
                       <div
                         data-testid="workspace-worktree-crqs-{wt.name}"
                         class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
                       >
-                        {#each crqsForProjectOrBranch(wt.name, wt.branch) as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                        {#each crqBuckets.byWorktree[wt.path] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
                           <ChangeRequestBadgeRow {crq} compact={true} />
                         {/each}
                       </div>
@@ -1067,46 +1112,6 @@
             </div>
           {/each}
         </div>
-        {#if unmatchedWorkspaceCRQs.length > 0}
-          <div
-            data-testid="workspace-unmatched-crqs"
-            class="mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2 space-y-1"
-          >
-            <div class="text-[0.6875rem] text-[#9b9e98]">Связанные PR / MR</div>
-            {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-              <div class="flex items-center justify-between gap-2 text-[0.75rem]">
-                <span class="truncate text-[#b7bab5]">{crq.repoPath}</span>
-                <ChangeRequestBadgeRow {crq} compact={true} />
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if workspaceForgeIssues.length > 0}
-          <div
-            data-testid="workspace-forge-issues"
-            class="mt-2.5 rounded-[0.5rem] border border-[rgba(255,198,88,0.22)] bg-[rgba(255,198,88,0.06)] px-2.5 py-2 text-[0.75rem] text-[#d9d5c8]"
-          >
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1 space-y-1">
-                {#each workspaceForgeIssues as issue (`${issue.provider}:${issue.host}`)}
-                  <div class="leading-snug">
-                    <span class="font-mono text-[#f1c076]">{issue.host}</span>: {issue.message}
-                  </div>
-                {/each}
-              </div>
-              {#if onOpenForgeSettings && session.activeNodeId}
-                <button
-                  type="button"
-                  data-testid="workspace-open-forge-settings-btn"
-                  onclick={() => onOpenForgeSettings?.(session.activeNodeId!)}
-                  class="shrink-0 rounded-[0.375rem] border border-[rgba(255,198,88,0.3)] px-2 py-1 text-[0.71875rem] font-medium text-[#f1c076] hover:bg-[rgba(255,198,88,0.12)] cursor-pointer"
-                >
-                  Настроить
-                </button>
-              {/if}
-            </div>
-          </div>
-        {/if}
       {:else if session.projects.length > 0}
         <div>
           {#each session.projects as proj (proj.bindingId ?? proj.name)}
@@ -1154,6 +1159,52 @@
               </div>
             </div>
           {/each}
+        </div>
+      {/if}
+
+      {#if unmatchedWorkspaceCRQs.length > 0}
+        <div
+          data-testid="workspace-unmatched-crqs"
+          class="{(workspace && workspace.projects.length > 0) || session.projects.length > 0
+            ? 'mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2'
+            : ''} space-y-1"
+        >
+          <div class="text-[0.6875rem] text-[#9b9e98]">Связанные PR / MR</div>
+          {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+            <div class="flex items-center justify-between gap-2 text-[0.75rem]">
+              <span class="truncate text-[#b7bab5]">
+                {crq.projectName || crq.repoPath}
+              </span>
+              <ChangeRequestBadgeRow {crq} compact={true} />
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if workspaceForgeIssues.length > 0}
+        <div
+          data-testid="workspace-forge-issues"
+          class="mt-2.5 rounded-[0.5rem] border border-[rgba(255,198,88,0.22)] bg-[rgba(255,198,88,0.06)] px-2.5 py-2 text-[0.75rem] text-[#d9d5c8]"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1 space-y-1">
+              {#each workspaceForgeIssues as issue (`${issue.provider}:${issue.host}`)}
+                <div class="leading-snug">
+                  <span class="font-mono text-[#f1c076]">{issue.host}</span>: {issue.message}
+                </div>
+              {/each}
+            </div>
+            {#if onOpenForgeSettings && session.activeNodeId}
+              <button
+                type="button"
+                data-testid="workspace-open-forge-settings-btn"
+                onclick={() => onOpenForgeSettings?.(session.activeNodeId!)}
+                class="shrink-0 rounded-[0.375rem] border border-[rgba(255,198,88,0.3)] px-2 py-1 text-[0.71875rem] font-medium text-[#f1c076] hover:bg-[rgba(255,198,88,0.12)] cursor-pointer"
+              >
+                Настроить
+              </button>
+            {/if}
+          </div>
         </div>
       {/if}
     </section>

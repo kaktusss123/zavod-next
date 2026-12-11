@@ -202,6 +202,7 @@ func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.knownGitLab["git.sbercloud.tech"] = struct{}{}
 
 	items, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.sbercloud.tech", "dp/platform/agent-kit", "feat/recovery", false)
 	if err != nil {
@@ -223,5 +224,67 @@ func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
 	}
 	if apiCalls != before {
 		t.Fatalf("expected cache hit, got %d -> %d CLI calls", before, apiCalls)
+	}
+}
+
+func TestUntrustedHostRefusesAuthenticatedCLIQuery(t *testing.T) {
+	called := 0
+	runner := &fakeRunner{
+		bins: map[string]string{"gh": "/opt/homebrew/bin/gh"},
+		handler: func(_ ExecRequest) ExecResult {
+			called++
+			return ExecResult{Stdout: []byte(`{"number":1,"state":"OPEN"}`)}
+		},
+	}
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "evil.example.com", "org/repo", 1, true)
+	if err != nil || item != nil {
+		t.Fatalf("expected nil result for untrusted host, got (%+v, %v)", item, err)
+	}
+	if called != 0 {
+		t.Fatalf("expected 0 CLI calls for untrusted host, got %d", called)
+	}
+}
+
+func TestQueryByNumberSingleflightClonesPerCaller(t *testing.T) {
+	gate := make(chan struct{})
+	runner := &fakeRunner{
+		bins: map[string]string{"gh": "/opt/homebrew/bin/gh"},
+		handler: func(_ ExecRequest) ExecResult {
+			<-gate
+			return ExecResult{Stdout: []byte(`{"number":26,"title":"Shared PR","state":"OPEN","url":"https://github.com/org/repo/pull/26"}`)}
+		},
+	}
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([]*domain.ChangeRequest, 2)
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			got, qErr := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", 26, true)
+			if qErr != nil {
+				t.Errorf("caller %d error: %v", idx, qErr)
+				return
+			}
+			got.ProjectName = "proj-" + string(rune('A'+idx))
+			results[idx] = got
+		}(i)
+	}
+	close(gate)
+	wg.Wait()
+
+	if results[0] == nil || results[1] == nil || results[0] == results[1] {
+		t.Fatalf("expected distinct cloned structs for concurrent callers: %p vs %p", results[0], results[1])
+	}
+	if results[0].ProjectName == results[1].ProjectName {
+		t.Fatalf("caller mutation leaked across singleflight: %q vs %q", results[0].ProjectName, results[1].ProjectName)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -31,22 +32,55 @@ func (c *Client) ProbeStatus(
 		c.statusMu.RUnlock()
 	}
 
-	res, err := c.doSingleflight("probe:status", func() (any, error) {
-		ghStatus := c.probeProvider(ctx, domain.ForgeProviderGitHub, extraHosts[domain.ForgeProviderGitHub])
-		glStatus := c.probeProvider(ctx, domain.ForgeProviderGitLab, extraHosts[domain.ForgeProviderGitLab])
+	probeKey := buildProbeSingleflightKey(extraHosts)
+	res, err := c.doSingleflight(ctx, probeKey, func() (any, error) {
+		// Run probe on an independent bounded context so a single caller's cancellation
+		// cannot abort concurrent waiters or poison the shared status cache.
+		probeCtx, cancel := context.WithTimeout(context.Background(), probeCmdTimeout*2)
+		defer cancel()
+
+		var (
+			ghStatus domain.ForgeProviderStatus
+			glStatus domain.ForgeProviderStatus
+			wg       sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ghStatus = c.probeProvider(probeCtx, domain.ForgeProviderGitHub, extraHosts[domain.ForgeProviderGitHub])
+		}()
+		go func() {
+			defer wg.Done()
+			glStatus = c.probeProvider(probeCtx, domain.ForgeProviderGitLab, extraHosts[domain.ForgeProviderGitLab])
+		}()
+		wg.Wait()
+
+		if probeCtx.Err() != nil {
+			return nil, probeCtx.Err()
+		}
+
 		status := domain.NodeForgeStatus{
 			Providers: []domain.ForgeProviderStatus{ghStatus, glStatus},
 			CheckedAt: c.now(),
 		}
 
+		// Only mark explicitly configured or authenticated hosts as trusted for future CLI queries.
+		// Repo-discovered unauthenticated hosts stay visible in UI without auto-trusting arbitrary domains.
+		configuredGH := hostSetFromSlice(c.readConfiguredHostsFromFiles(domain.ForgeProviderGitHub))
+		configuredGL := hostSetFromSlice(c.readConfiguredHostsFromFiles(domain.ForgeProviderGitLab))
+
 		c.statusMu.Lock()
 		c.cachedStatus = &status
 		c.statusExpireAt = c.now().Add(statusCacheTTL)
 		for _, h := range ghStatus.Hosts {
-			c.knownGitHub[h.Host] = struct{}{}
+			if h.Status == domain.ForgeHostStatusAuthenticated || configuredGH[h.Host] {
+				c.knownGitHub[h.Host] = struct{}{}
+			}
 		}
 		for _, h := range glStatus.Hosts {
-			c.knownGitLab[h.Host] = struct{}{}
+			if h.Status == domain.ForgeHostStatusAuthenticated || configuredGL[h.Host] {
+				c.knownGitLab[h.Host] = struct{}{}
+			}
 		}
 		c.statusMu.Unlock()
 		return cloneNodeForgeStatus(status), nil
@@ -54,7 +88,7 @@ func (c *Client) ProbeStatus(
 	if err != nil {
 		return domain.NodeForgeStatus{}, err
 	}
-	return res.(domain.NodeForgeStatus), nil
+	return cloneNodeForgeStatus(res.(domain.NodeForgeStatus)), nil
 }
 
 func (c *Client) LoginWithToken(
@@ -111,6 +145,13 @@ func (c *Client) LoginWithToken(
 	}
 
 	c.invalidateAllCaches()
+	c.statusMu.Lock()
+	if prov == domain.ForgeProviderGitHub {
+		c.knownGitHub[host] = struct{}{}
+	} else {
+		c.knownGitLab[host] = struct{}{}
+	}
+	c.statusMu.Unlock()
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
 	return c.ProbeStatus(ctx, mergedExtra, true)
 }
@@ -140,6 +181,9 @@ func (c *Client) LogoutHost(
 	switch prov {
 	case domain.ForgeProviderGitHub:
 		args = []string{"auth", "logout", "--hostname", host}
+		if user := c.cachedHostUsername(prov, host); user != "" {
+			args = append(args, "--user", user)
+		}
 	case domain.ForgeProviderGitLab:
 		args = []string{"auth", "logout", "--hostname", host}
 	}
@@ -158,6 +202,13 @@ func (c *Client) LogoutHost(
 	}
 
 	c.invalidateAllCaches()
+	c.statusMu.Lock()
+	if prov == domain.ForgeProviderGitHub {
+		c.knownGitHub[host] = struct{}{}
+	} else {
+		c.knownGitLab[host] = struct{}{}
+	}
+	c.statusMu.Unlock()
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
 	return c.ProbeStatus(ctx, mergedExtra, true)
 }
@@ -209,10 +260,17 @@ func (c *Client) probeProvider(
 		out.Version = extractVersionLine(string(verRes.Stdout))
 	}
 
-	for _, host := range hosts {
-		hs := c.probeHostStatus(ctx, provider, resolved, env, host, repoHostSet[host])
-		out.Hosts = append(out.Hosts, hs)
+	hostStatuses := make([]domain.ForgeHostStatus, len(hosts))
+	var hostWG sync.WaitGroup
+	for idx, host := range hosts {
+		hostWG.Add(1)
+		go func(i int, h string) {
+			defer hostWG.Done()
+			hostStatuses[i] = c.probeHostStatus(ctx, provider, resolved, env, h, repoHostSet[h])
+		}(idx, host)
 	}
+	hostWG.Wait()
+	out.Hosts = hostStatuses
 	return out
 }
 
@@ -309,7 +367,8 @@ func looksLikeNetworkOrProxyError(lower string) bool {
 		"tls:",
 		"x509:",
 		"network is unreachable",
-		"eof",
+		"unexpected eof",
+		": eof",
 		"connection reset",
 	}
 	for _, n := range needles {
@@ -470,15 +529,20 @@ func (c *Client) readConfiguredHostsFromFiles(provider domain.ForgeProvider) []s
 		return nil
 	}
 
+	overrides := c.providerEnvOverrides(provider)
 	var paths []string
 	switch provider {
 	case domain.ForgeProviderGitHub:
-		if dir := strings.TrimSpace(os.Getenv("GH_CONFIG_DIR")); dir != "" {
+		if dir := strings.TrimSpace(overrides["GH_CONFIG_DIR"]); dir != "" {
+			paths = append(paths, filepath.Join(dir, "hosts.yml"))
+		} else if dir := strings.TrimSpace(os.Getenv("GH_CONFIG_DIR")); dir != "" {
 			paths = append(paths, filepath.Join(dir, "hosts.yml"))
 		}
 		paths = append(paths, filepath.Join(home, ".config", "gh", "hosts.yml"))
 	case domain.ForgeProviderGitLab:
-		if dir := strings.TrimSpace(os.Getenv("GLAB_CONFIG_DIR")); dir != "" {
+		if dir := strings.TrimSpace(overrides["GLAB_CONFIG_DIR"]); dir != "" {
+			paths = append(paths, filepath.Join(dir, "config.yml"))
+		} else if dir := strings.TrimSpace(os.Getenv("GLAB_CONFIG_DIR")); dir != "" {
 			paths = append(paths, filepath.Join(dir, "config.yml"))
 		}
 		paths = append(paths,
@@ -647,4 +711,56 @@ func mergeExtraHost(
 	}
 	out[prov] = append(out[prov], host)
 	return out
+}
+
+func buildProbeSingleflightKey(extra map[domain.ForgeProvider][]string) string {
+	if len(extra) == 0 {
+		return "probe:status"
+	}
+	var parts []string
+	for _, prov := range []domain.ForgeProvider{domain.ForgeProviderGitHub, domain.ForgeProviderGitLab} {
+		hosts := extra[prov]
+		if len(hosts) == 0 {
+			continue
+		}
+		normed := make([]string, 0, len(hosts))
+		for _, h := range hosts {
+			if n, err := domain.NormalizeForgeHost(prov, h); err == nil {
+				normed = append(normed, n)
+			}
+		}
+		sort.Strings(normed)
+		parts = append(parts, string(prov)+"="+strings.Join(normed, ","))
+	}
+	if len(parts) == 0 {
+		return "probe:status"
+	}
+	return "probe:status:" + strings.Join(parts, ";")
+}
+
+func hostSetFromSlice(hosts []string) map[string]bool {
+	m := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		m[h] = true
+	}
+	return m
+}
+
+func (c *Client) cachedHostUsername(provider domain.ForgeProvider, host string) string {
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
+	if c.cachedStatus == nil {
+		return ""
+	}
+	for _, p := range c.cachedStatus.Providers {
+		if p.Provider != provider {
+			continue
+		}
+		for _, h := range p.Hosts {
+			if strings.EqualFold(h.Host, host) && h.Username != "" {
+				return h.Username
+			}
+		}
+	}
+	return ""
 }

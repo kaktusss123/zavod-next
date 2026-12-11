@@ -2046,6 +2046,7 @@
         asSheet={layout.detailsAsSheet}
         rightOpen={layout.rightOpen}
         {hasActiveSession}
+        sessionChangeRequests={activeSessionSummary?.changeRequests}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}
         onJumpToPlanEntry={(entryId, stepTitle) => {

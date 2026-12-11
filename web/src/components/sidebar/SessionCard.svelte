@@ -237,6 +237,33 @@
   const unlinkedSummaryCRQs = $derived(
     orderedSummaryCRQs.filter((c) => !c.projectName?.trim()),
   );
+  const extraProjectsWithoutCRQ = $derived.by(() => {
+    if (linkedSummaryCRQs.length === 0) return [];
+    const linkedNames: Record<string, true> = Object.create(null);
+    for (const c of linkedSummaryCRQs) {
+      if (c.projectName) linkedNames[c.projectName] = true;
+    }
+    const rawNames =
+      openSessionProjects && openSessionProjects.length > 0
+        ? openSessionProjects.map((p) => p.name)
+        : item.firstProjectName
+          ? [item.firstProjectName]
+          : [];
+    return rawNames.filter((name) => name && !linkedNames[name]);
+  });
+  const forgeSlotRightPx = $derived.by(() => {
+    if (activityBars.kind === "active") {
+      // Each pip is 3px + 2.5px gap, plus card right padding (9px) + 6px breathing room.
+      return 15 + activityBars.count * 6;
+    }
+    if (activityBars.kind === "error") {
+      return 22;
+    }
+    return 9;
+  });
+  const metaCrqPaddingPx = $derived(
+    crqSummary ? (crqSummary.count > 9 ? 46 : crqSummary.count > 1 ? 38 : 28) : 0,
+  );
 
   function sanitizeResultPreview(raw: string): string {
     return raw
@@ -316,6 +343,127 @@
   }
 </script>
 
+{#snippet summaryCardBody(pinned: boolean)}
+  <div class="flex items-start justify-between gap-2">
+    <div class="zavod-card-tooltip-title">
+      {item.title || item.id}
+    </div>
+    {#if pinned}
+      <button
+        type="button"
+        aria-label="Закрыть сводку запросов"
+        onclick={(e) => {
+          e.stopPropagation();
+          crqPopoverOpen = false;
+        }}
+        class="inline-flex h-7 w-7 shrink-0 -mr-1.5 -mt-1 items-center justify-center rounded-[0.375rem] text-[#ccc] hover:bg-[#ffffff0d] hover:text-white cursor-pointer"
+      >
+        <Icon name="x" size={15} />
+      </button>
+    {/if}
+  </div>
+  <div class="zavod-card-tooltip-node">
+    <span class="inline-flex min-w-0 items-center gap-1.5">
+      <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
+      <span class="truncate">{node?.name ?? item.nodeId}</span>
+    </span>
+    {#if lastSyncAge}
+      <span
+        data-testid={pinned ? undefined : "session-card-sync-age"}
+        class="zavod-card-tooltip-sync {freshness === 'offline' ? 'zavod-card-offline' : ''}"
+      >
+        {freshness === "offline"
+          ? `Нет связи · ${lastSyncAge}`
+          : `Ожидание сверки · ${lastSyncAge}`}
+      </span>
+    {:else if pinned && stale}
+      <span class="zavod-card-tooltip-sync zavod-card-offline">Данные устарели</span>
+    {/if}
+    {#if activityBars.kind === "active"}
+      <span class="zavod-card-tooltip-agents">
+        <span class="zavod-card-tooltip-bars" aria-hidden="true">
+          {#each barIndices as barIndex (barIndex)}
+            <span></span>
+          {/each}
+        </span>
+        <span>{activityBars.label}</span>
+      </span>
+    {:else if activityBars.kind === "error"}
+      <span class="zavod-card-tooltip-agents zavod-card-offline">
+        {activityBars.label}
+      </span>
+    {/if}
+  </div>
+  {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-projects"}
+      class="zavod-card-tooltip-projects"
+    >
+      <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
+      <span class="min-w-0 break-words">{tooltipProjects.text}</span>
+    </div>
+  {/if}
+  {#if linkedSummaryCRQs.length > 0 || extraProjectsWithoutCRQ.length > 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-crqs"}
+      class="zavod-card-tooltip-crq-list"
+    >
+      {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+            <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+            <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
+          </span>
+          <ChangeRequestBadgeRow {crq} />
+        </div>
+      {/each}
+      {#each extraProjectsWithoutCRQ as projectName (projectName)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+            <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+            <span class="truncate text-[#e4e6e2]">{projectName}</span>
+          </span>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if unlinkedSummaryCRQs.length > 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-unlinked-crqs"}
+      class="zavod-card-tooltip-crq-unknown"
+    >
+      {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
+            {crq.repoPath}
+          </span>
+          <ChangeRequestBadgeRow {crq} />
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if sanitizedTooltipPreview}
+    <p class="zavod-card-tooltip-answer">
+      {sanitizedTooltipPreview}
+    </p>
+  {/if}
+  {#if !pinned}
+    {#if legacyPinnedByQueue}
+      <div class="zavod-card-tooltip-legacy">
+        Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
+      </div>
+    {:else if legacyPinned}
+      <div class="zavod-card-tooltip-legacy">
+        Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
+      </div>
+    {:else if legacyNode}
+      <div class="zavod-card-tooltip-legacy">
+        Узел старой версии без проверки политики архива.
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
 <div
   data-testid="session-card-{item.nodeId}-{item.id}"
   data-session-card-key={addressKey}
@@ -331,7 +479,7 @@
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
-    <BitsTooltip.Root disabled={isPhone}>
+    <BitsTooltip.Root disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}>
       <BitsTooltip.Trigger>
         {#snippet child({ props })}
           <button
@@ -369,7 +517,8 @@
               data-has-preview={previewVisible ? "true" : "false"}
             >
               <div
-                class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden {crqSummary ? 'zavod-card-meta-with-crq' : ''}"
+                class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+                style={metaCrqPaddingPx > 0 ? `padding-right: ${metaCrqPaddingPx}px;` : undefined}
               >
                 <span
                   class="inline-flex shrink-0 {freshness === 'offline'
@@ -487,7 +636,7 @@
           sideOffset={6}
           collisionPadding={10}
           avoidCollisions={true}
-          role="tooltip"
+          role={changeRequests.length > 0 ? "group" : "tooltip"}
           style="z-index: var(--zavod-z-tooltip);"
         >
           {#snippet child({ wrapperProps, props })}
@@ -497,99 +646,7 @@
                 data-testid="session-card-summary-tooltip"
                 class="zavod-card-tooltip"
               >
-                <div class="zavod-card-tooltip-title">
-                  {item.title || item.id}
-                </div>
-                <div class="zavod-card-tooltip-node">
-                  <span class="inline-flex min-w-0 items-center gap-1.5">
-                    <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
-                    <span class="truncate">{node?.name ?? item.nodeId}</span>
-                  </span>
-                  {#if lastSyncAge}
-                    <span
-                      data-testid="session-card-sync-age"
-                      class="zavod-card-tooltip-sync {freshness === 'offline'
-                        ? 'zavod-card-offline'
-                        : ''}"
-                    >
-                      {freshness === "offline"
-                        ? `Нет связи · ${lastSyncAge}`
-                        : `Ожидание сверки · ${lastSyncAge}`}
-                    </span>
-                  {/if}
-                  {#if activityBars.kind === "active"}
-                    <span class="zavod-card-tooltip-agents">
-                      <span class="zavod-card-tooltip-bars" aria-hidden="true">
-                        {#each barIndices as barIndex (barIndex)}
-                          <span></span>
-                        {/each}
-                      </span>
-                      <span>{activityBars.label}</span>
-                    </span>
-                  {:else if activityBars.kind === "error"}
-                    <span class="zavod-card-tooltip-agents zavod-card-offline">
-                      {activityBars.label}
-                    </span>
-                  {/if}
-                </div>
-                {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
-                  <div
-                    data-testid="session-card-tooltip-projects"
-                    class="zavod-card-tooltip-projects"
-                  >
-                    <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
-                    <span class="min-w-0 break-words">{tooltipProjects.text}</span>
-                  </div>
-                {/if}
-                {#if linkedSummaryCRQs.length > 0}
-                  <div
-                    data-testid="session-card-tooltip-crqs"
-                    class="zavod-card-tooltip-crq-list"
-                  >
-                    {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                      <div class="zavod-card-tooltip-crq-row">
-                        <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
-                          <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
-                          <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
-                        </span>
-                        <ChangeRequestBadgeRow {crq} />
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-                {#if unlinkedSummaryCRQs.length > 0}
-                  <div
-                    data-testid="session-card-tooltip-unlinked-crqs"
-                    class="zavod-card-tooltip-crq-unknown"
-                  >
-                    {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                      <div class="zavod-card-tooltip-crq-row">
-                        <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
-                          {crq.repoPath}
-                        </span>
-                        <ChangeRequestBadgeRow {crq} />
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-                {#if sanitizedTooltipPreview}
-                  <p class="zavod-card-tooltip-answer">
-                    {sanitizedTooltipPreview}
-                  </p>
-                {/if}
-                {#if legacyPinnedByQueue}
-                  <div class="zavod-card-tooltip-legacy">
-                    Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
-                  </div>
-                {:else if legacyPinned}
-                  <div class="zavod-card-tooltip-legacy">
-                    Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
-                  </div>
-                {:else if legacyNode}
-                  <div class="zavod-card-tooltip-legacy">
-                    Узел старой версии без проверки политики архива.
-                  </div>
-                {/if}
+                {@render summaryCardBody(false)}
               </div>
             </div>
           {/snippet}
@@ -601,7 +658,8 @@
   <!-- Compact CRQ (PR/MR + CI) badge button & pinned summary popover (matching 4Zh / 6.html) -->
   {#if crqSummary}
     <div
-      class="zavod-card-forge-slot {activityBars.kind !== 'none' ? 'has-pips' : ''}"
+      class="zavod-card-forge-slot"
+      style="right: {forgeSlotRightPx}px;"
       data-has-snooze-due={snoozeUntilLabel ? "true" : "false"}
     >
       <Popover.Root bind:open={crqPopoverOpen}>
@@ -645,63 +703,7 @@
             style="z-index: var(--zavod-z-menu);"
             class="zavod-card-tooltip focus:outline-none"
           >
-            <div class="flex items-start justify-between gap-2">
-              <div class="zavod-card-tooltip-title">
-                {item.title || item.id}
-              </div>
-              <button
-                type="button"
-                aria-label="Закрыть сводку запросов"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  crqPopoverOpen = false;
-                }}
-                class="inline-flex h-7 w-7 shrink-0 -mr-1.5 -mt-1 items-center justify-center rounded-[0.375rem] text-[#ccc] hover:bg-[#ffffff0d] hover:text-white cursor-pointer"
-              >
-                <Icon name="x" size={15} />
-              </button>
-            </div>
-            <div class="zavod-card-tooltip-node">
-              <span class="inline-flex min-w-0 items-center gap-1.5">
-                <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
-                <span class="truncate">{node?.name ?? item.nodeId}</span>
-              </span>
-              {#if stale}
-                <span class="zavod-card-tooltip-sync zavod-card-offline">
-                  Данные устарели
-                </span>
-              {/if}
-            </div>
-            {#if linkedSummaryCRQs.length > 0}
-              <div class="zavod-card-tooltip-crq-list">
-                {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                  <div class="zavod-card-tooltip-crq-row">
-                    <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
-                      <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
-                      <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
-                    </span>
-                    <ChangeRequestBadgeRow {crq} />
-                  </div>
-                {/each}
-              </div>
-            {/if}
-            {#if unlinkedSummaryCRQs.length > 0}
-              <div class="zavod-card-tooltip-crq-unknown">
-                {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                  <div class="zavod-card-tooltip-crq-row">
-                    <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
-                      {crq.repoPath}
-                    </span>
-                    <ChangeRequestBadgeRow {crq} />
-                  </div>
-                {/each}
-              </div>
-            {/if}
-            {#if sanitizedTooltipPreview}
-              <p class="zavod-card-tooltip-answer">
-                {sanitizedTooltipPreview}
-              </p>
-            {/if}
+            {@render summaryCardBody(true)}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -1197,10 +1199,6 @@
     background: #ff766e;
   }
 
-  .zavod-card-meta-with-crq {
-    padding-right: 2.25rem;
-  }
-
   .zavod-card-forge-slot {
     position: absolute;
     right: 0.5625rem;
@@ -1208,10 +1206,6 @@
     z-index: 2;
     display: inline-flex;
     align-items: center;
-  }
-
-  .zavod-card-forge-slot.has-pips {
-    right: 1.75rem;
   }
 
   .zavod-card-forge-slot[data-has-snooze-due="true"] {

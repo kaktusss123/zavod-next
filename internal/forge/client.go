@@ -30,6 +30,7 @@ const (
 	settledOpenQueryTTL = 90 * time.Second
 	closedQueryTTL      = 5 * time.Minute
 	negativeQueryTTL    = 45 * time.Second
+	maxQueryCacheSize   = 512
 )
 
 var _ domain.ForgeClient = (*Client)(nil)
@@ -270,10 +271,35 @@ func (c *Client) SetConfig(
 func (c *Client) CachedStatus() (domain.NodeForgeStatus, bool) {
 	c.statusMu.RLock()
 	defer c.statusMu.RUnlock()
-	if c.cachedStatus == nil {
+	if c.cachedStatus == nil || c.now().After(c.statusExpireAt) {
 		return domain.NodeForgeStatus{}, false
 	}
 	return cloneNodeForgeStatus(*c.cachedStatus), true
+}
+
+func (c *Client) IsTrustedHost(provider domain.ForgeProvider, host string) bool {
+	norm, err := domain.NormalizeForgeHost(provider, host)
+	if err != nil {
+		return false
+	}
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
+	switch provider {
+	case domain.ForgeProviderGitHub:
+		if norm == "github.com" {
+			return true
+		}
+		_, ok := c.knownGitHub[norm]
+		return ok
+	case domain.ForgeProviderGitLab:
+		if norm == "gitlab.com" {
+			return true
+		}
+		_, ok := c.knownGitLab[norm]
+		return ok
+	default:
+		return false
+	}
 }
 
 func (c *Client) KnownHosts() (githubHosts, gitlabHosts map[string]struct{}) {
@@ -343,15 +369,15 @@ func (c *Client) buildEnv(provider domain.ForgeProvider) []string {
 	envMap["GLAB_SEND_TELEMETRY"] = "false"
 
 	for k, v := range overrides {
+		upper := strings.ToUpper(k)
+		if isProxyEnvVar(upper) {
+			// Clear both cases first so an inherited lowercase proxy var cannot shadow
+			// an explicit uppercase override (or unset).
+			delete(envMap, strings.ToLower(k))
+			delete(envMap, upper)
+		}
 		if v == "" {
 			delete(envMap, k)
-			// Also clear lowercase counterpart for proxy vars when unsetting uppercase (or vice versa).
-			lower := strings.ToLower(k)
-			upper := strings.ToUpper(k)
-			if isProxyEnvVar(upper) {
-				delete(envMap, lower)
-				delete(envMap, upper)
-			}
 			continue
 		}
 		envMap[k] = v
@@ -373,24 +399,40 @@ func isProxyEnvVar(upper string) bool {
 	}
 }
 
-func (c *Client) doSingleflight(key string, fn func() (any, error)) (any, error) {
+func (c *Client) doSingleflight(ctx context.Context, key string, fn func() (any, error)) (any, error) {
 	c.flightMu.Lock()
 	if call, ok := c.inflight[key]; ok {
 		c.flightMu.Unlock()
-		<-call.done
-		return call.res, call.err
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	call := &inflightCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.flightMu.Unlock()
 
-	call.res, call.err = fn()
-	close(call.done)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				call.err = fmt.Errorf("forge singleflight panic: %v", r)
+			}
+			c.flightMu.Lock()
+			delete(c.inflight, key)
+			c.flightMu.Unlock()
+			close(call.done)
+		}()
+		call.res, call.err = fn()
+	}()
 
-	c.flightMu.Lock()
-	delete(c.inflight, key)
-	c.flightMu.Unlock()
-	return call.res, call.err
+	select {
+	case <-call.done:
+		return call.res, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func persistForgeConfig(dataDir string, cfg domain.NodeForgeConfig) error {

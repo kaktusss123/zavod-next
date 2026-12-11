@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -94,6 +95,10 @@ type Engine struct {
 	crqs               changeRequestStore
 	forge              domain.ForgeClient
 	crqSem             chan struct{}
+	crqRefreshMu       sync.Mutex
+	crqRefreshing      map[string]bool
+	crqLastRefresh     map[string]time.Time
+	crqHistoryScanned  map[string]bool
 	workspace          domain.WorkspaceInspector
 	drivers            map[string]domain.HarnessDriver
 	killer             ProcessKiller
@@ -173,6 +178,9 @@ func New(cfg Config) (*Engine, error) {
 		crqs:               crqStore,
 		forge:              cfg.Forge,
 		crqSem:             make(chan struct{}, 3),
+		crqRefreshing:      make(map[string]bool),
+		crqLastRefresh:     make(map[string]time.Time),
+		crqHistoryScanned:  make(map[string]bool),
 		workspace:          cfg.Workspace,
 		drivers:            drivers,
 		killer:             cfg.ProcessKiller,

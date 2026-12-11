@@ -60,20 +60,21 @@ const (
 // ChangeRequest represents a tracked GitHub Pull Request or GitLab Merge Request
 // linked to a session (either matched to an attached project/worktree or detected from events).
 type ChangeRequest struct {
-	Provider    ForgeProvider        `json:"provider"`
-	Host        string               `json:"host"`
-	RepoPath    string               `json:"repoPath"`
-	Number      int                  `json:"number"`
-	ProjectName string               `json:"projectName,omitempty"`
-	Branch      string               `json:"branch,omitempty"`
-	Title       string               `json:"title,omitempty"`
-	URL         string               `json:"url"`
-	State       ChangeRequestState   `json:"state"`
-	CIState     ChangeRequestCIState `json:"ciState"`
-	CIURL       string               `json:"ciUrl,omitempty"`
-	CIRunID     string               `json:"ciRunId,omitempty"`
-	Source      ChangeRequestSource  `json:"source"`
-	UpdatedAt   time.Time            `json:"updatedAt"`
+	Provider      ForgeProvider        `json:"provider"`
+	Host          string               `json:"host"`
+	RepoPath      string               `json:"repoPath"`
+	Number        int                  `json:"number"`
+	ProjectName   string               `json:"projectName,omitempty"`
+	Branch        string               `json:"branch,omitempty"`
+	Title         string               `json:"title,omitempty"`
+	URL           string               `json:"url"`
+	State         ChangeRequestState   `json:"state"`
+	CIState       ChangeRequestCIState `json:"ciState"`
+	CIURL         string               `json:"ciUrl,omitempty"`
+	CIRunID       string               `json:"ciRunId,omitempty"`
+	Source        ChangeRequestSource  `json:"source"`
+	UpdatedAt     time.Time            `json:"updatedAt"`
+	Authoritative bool                 `json:"-"`
 }
 
 // ChangeRequestRef is a normalized reference parsed from text or git metadata.
@@ -171,6 +172,7 @@ type ForgeClient interface {
 	QueryByBranch(ctx context.Context, provider ForgeProvider, host, repoPath, branch string, force bool) ([]ChangeRequest, error)
 	QueryByNumber(ctx context.Context, provider ForgeProvider, host, repoPath string, number int, force bool) (*ChangeRequest, error)
 	KnownHosts() (githubHosts, gitlabHosts map[string]struct{})
+	IsTrustedHost(provider ForgeProvider, host string) bool
 }
 
 // ForgeService is the engine-level service exposed via HTTP and Peer RPC.
@@ -299,7 +301,13 @@ func ParseGitRemoteURL(raw string) (host, repoPath string, ok bool) {
 		if err != nil || u.Host == "" {
 			return "", "", false
 		}
-		parsedHost = u.Host
+		if strings.EqualFold(u.Scheme, "ssh") {
+			// Corporate GitLab/GitHub SSH remotes often use non-standard ports (e.g. :2222),
+			// whereas the forge HTTPS API runs on the bare hostname.
+			parsedHost = u.Hostname()
+		} else {
+			parsedHost = u.Host
+		}
 		parsedPath = u.Path
 	} else if atIdx := strings.IndexByte(s, '@'); atIdx >= 0 {
 		// SCP-like syntax: git@github.com:owner/repo.git
@@ -349,6 +357,30 @@ func InferForgeProvider(host string, knownGitHub, knownGitLab map[string]struct{
 	return ""
 }
 
+// InferForgeProviderForRepo infers the forge provider for a repository remote host,
+// treating enterprise git.* hosts as GitLab candidates when not otherwise registered.
+func InferForgeProviderForRepo(host string, knownGitHub, knownGitLab map[string]struct{}) ForgeProvider {
+	if prov := InferForgeProvider(host, knownGitHub, knownGitLab); prov != "" {
+		return prov
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if strings.HasPrefix(h, "git.") {
+		return ForgeProviderGitLab
+	}
+	return ""
+}
+
+// ChangeRequestKey returns a canonical case-insensitive deduplication key for a CRQ.
+func ChangeRequestKey(provider ForgeProvider, host, repoPath string, number int) string {
+	return fmt.Sprintf(
+		"%s|%s|%s|%d",
+		provider,
+		strings.ToLower(strings.TrimSpace(host)),
+		strings.ToLower(strings.Trim(strings.TrimSpace(repoPath), "/")),
+		number,
+	)
+}
+
 // IsDefaultBaseBranch reports whether a branch is a standard base branch that should
 // not be queried as a PR/MR head branch.
 func IsDefaultBaseBranch(branch string) bool {
@@ -379,7 +411,7 @@ func ExtractChangeRequestRefs(text string, knownGitHub, knownGitLab map[string]s
 	var out []ChangeRequestRef
 
 	add := func(ref ChangeRequestRef) {
-		key := fmt.Sprintf("%s|%s|%s|%d", ref.Provider, strings.ToLower(ref.Host), strings.ToLower(ref.RepoPath), ref.Number)
+		key := ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
 		if _, dup := seen[key]; dup {
 			return
 		}

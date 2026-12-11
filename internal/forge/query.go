@@ -3,6 +3,7 @@ package forge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -71,6 +72,9 @@ func (c *Client) QueryByBranch(
 	if err != nil {
 		return nil, err
 	}
+	if !c.IsTrustedHost(provider, normHost) {
+		return nil, nil
+	}
 	repoPath = strings.Trim(strings.TrimSpace(repoPath), "/")
 	cacheKey := fmt.Sprintf("branch|%s|%s|%s|%s", provider, normHost, strings.ToLower(repoPath), branch)
 
@@ -80,34 +84,39 @@ func (c *Client) QueryByBranch(
 		}
 	}
 
-	res, err := c.doSingleflight(cacheKey, func() (any, error) {
+	res, err := c.doSingleflight(ctx, cacheKey, func() (any, error) {
+		queryCtx, cancel := context.WithTimeout(context.Background(), queryCmdTimeout*2)
+		defer cancel()
 		var (
 			items []domain.ChangeRequest
 			qErr  error
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			items, qErr = c.queryGitHubByBranch(ctx, normHost, repoPath, branch)
+			items, qErr = c.queryGitHubByBranch(queryCtx, normHost, repoPath, branch)
 		case domain.ForgeProviderGitLab:
-			items, qErr = c.queryGitLabByBranch(ctx, normHost, repoPath, branch)
+			items, qErr = c.queryGitLabByBranch(queryCtx, normHost, repoPath, branch)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
 		if qErr != nil {
-			c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+			if !errors.Is(qErr, context.Canceled) && !errors.Is(qErr, context.DeadlineExceeded) {
+				c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+			}
 			return nil, qErr
 		}
 		ttl := ttlForChangeRequests(items)
 		c.setQueryCache(cacheKey, queryCacheEntry{
-			crqs:      items,
+			crqs:      append([]domain.ChangeRequest(nil), items...),
 			expiresAt: c.now().Add(ttl),
 		})
-		return append([]domain.ChangeRequest(nil), items...), nil
+		return items, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return res.([]domain.ChangeRequest), nil
+	// Clone per caller outside singleflight so concurrent callers never share backing arrays.
+	return append([]domain.ChangeRequest(nil), res.([]domain.ChangeRequest)...), nil
 }
 
 func (c *Client) QueryByNumber(
@@ -127,6 +136,9 @@ func (c *Client) QueryByNumber(
 	if err != nil {
 		return nil, err
 	}
+	if !c.IsTrustedHost(provider, normHost) {
+		return nil, nil
+	}
 	repoPath = strings.Trim(strings.TrimSpace(repoPath), "/")
 	cacheKey := fmt.Sprintf("num|%s|%s|%s|%d", provider, normHost, strings.ToLower(repoPath), number)
 
@@ -140,43 +152,52 @@ func (c *Client) QueryByNumber(
 		}
 	}
 
-	res, err := c.doSingleflight(cacheKey, func() (any, error) {
+	res, err := c.doSingleflight(ctx, cacheKey, func() (any, error) {
+		queryCtx, cancel := context.WithTimeout(context.Background(), queryCmdTimeout*2)
+		defer cancel()
 		var (
 			item *domain.ChangeRequest
 			qErr error
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			item, qErr = c.queryGitHubByNumber(ctx, normHost, repoPath, number)
+			item, qErr = c.queryGitHubByNumber(queryCtx, normHost, repoPath, number)
 		case domain.ForgeProviderGitLab:
-			item, qErr = c.queryGitLabByNumber(ctx, normHost, repoPath, number)
+			item, qErr = c.queryGitLabByNumber(queryCtx, normHost, repoPath, number)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
 		if qErr != nil {
-			c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+			if !errors.Is(qErr, context.Canceled) && !errors.Is(qErr, context.DeadlineExceeded) {
+				c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+			}
 			return nil, qErr
 		}
 		var ttl time.Duration
+		var cachedCopy *domain.ChangeRequest
 		if item == nil {
 			ttl = negativeQueryTTL
 		} else {
 			ttl = ttlForChangeRequests([]domain.ChangeRequest{*item})
+			cp := *item
+			cachedCopy = &cp
 		}
 		c.setQueryCache(cacheKey, queryCacheEntry{
-			single:    item,
+			single:    cachedCopy,
 			expiresAt: c.now().Add(ttl),
 		})
-		if item == nil {
-			return (*domain.ChangeRequest)(nil), nil
-		}
-		cp := *item
-		return &cp, nil
+		return cachedCopy, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return res.(*domain.ChangeRequest), nil
+	// Clone per caller outside singleflight so concurrent sessions mutating ProjectName never race.
+	shared := res.(*domain.ChangeRequest)
+	if shared == nil {
+		return nil, nil
+	}
+	cp := *shared
+	return &cp, nil
 }
 
 func (c *Client) queryGitHubByBranch(
@@ -360,19 +381,20 @@ func ghPRToDomain(
 		crqURL = fmt.Sprintf("https://%s/%s/pull/%d", host, repoPath, pr.Number)
 	}
 	return domain.ChangeRequest{
-		Provider:  domain.ForgeProviderGitHub,
-		Host:      host,
-		RepoPath:  repoPath,
-		Number:    pr.Number,
-		Branch:    strings.TrimSpace(pr.HeadRefName),
-		Title:     strings.TrimSpace(pr.Title),
-		URL:       crqURL,
-		State:     state,
-		CIState:   ciState,
-		CIURL:     ciURL,
-		CIRunID:   ciRunID,
-		Source:    source,
-		UpdatedAt: now,
+		Provider:      domain.ForgeProviderGitHub,
+		Host:          host,
+		RepoPath:      repoPath,
+		Number:        pr.Number,
+		Branch:        strings.TrimSpace(pr.HeadRefName),
+		Title:         strings.TrimSpace(pr.Title),
+		URL:           crqURL,
+		State:         state,
+		CIState:       ciState,
+		CIURL:         ciURL,
+		CIRunID:       ciRunID,
+		Source:        source,
+		UpdatedAt:     now,
+		Authoritative: true,
 	}
 }
 
@@ -534,19 +556,20 @@ func gitlabMRToDomain(
 		crqURL = fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, repoPath, mr.IID)
 	}
 	return domain.ChangeRequest{
-		Provider:  domain.ForgeProviderGitLab,
-		Host:      host,
-		RepoPath:  repoPath,
-		Number:    mr.IID,
-		Branch:    strings.TrimSpace(mr.SourceBranch),
-		Title:     strings.TrimSpace(mr.Title),
-		URL:       crqURL,
-		State:     state,
-		CIState:   ciState,
-		CIURL:     ciURL,
-		CIRunID:   ciRunID,
-		Source:    source,
-		UpdatedAt: now,
+		Provider:      domain.ForgeProviderGitLab,
+		Host:          host,
+		RepoPath:      repoPath,
+		Number:        mr.IID,
+		Branch:        strings.TrimSpace(mr.SourceBranch),
+		Title:         strings.TrimSpace(mr.Title),
+		URL:           crqURL,
+		State:         state,
+		CIState:       ciState,
+		CIURL:         ciURL,
+		CIRunID:       ciRunID,
+		Source:        source,
+		UpdatedAt:     now,
+		Authoritative: true,
 	}
 }
 
@@ -616,6 +639,28 @@ func (c *Client) getQueryCache(key string) (queryCacheEntry, bool) {
 
 func (c *Client) setQueryCache(key string, entry queryCacheEntry) {
 	c.queryMu.Lock()
+	defer c.queryMu.Unlock()
+	if len(c.queryCache) >= maxQueryCacheSize {
+		now := c.now()
+		for k, v := range c.queryCache {
+			if now.After(v.expiresAt) {
+				delete(c.queryCache, k)
+			}
+		}
+		if len(c.queryCache) >= maxQueryCacheSize {
+			// Evict oldest expiring entry if still at capacity.
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range c.queryCache {
+				if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(c.queryCache, oldestKey)
+			}
+		}
+	}
 	c.queryCache[key] = entry
-	c.queryMu.Unlock()
 }

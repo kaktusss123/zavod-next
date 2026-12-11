@@ -126,6 +126,7 @@
 
   async function load(force = false): Promise<void> {
     if (!onLoadStatus || !isOnline) return;
+    const targetNode = nodeId;
     const seq = ++reqSeq;
     loading = true;
     loadError = null;
@@ -134,18 +135,18 @@
       actionError = null;
     }
     try {
-      const res = await onLoadStatus(nodeId, force);
-      if (seq !== reqSeq) return;
+      const res = await onLoadStatus(targetNode, force);
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       status = res;
       syncDrafts(res);
     } catch (err) {
-      if (seq !== reqSeq) return;
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       loadError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось проверить статус gh и glab.";
     } finally {
-      if (seq === reqSeq) {
+      if (seq === reqSeq && targetNode === nodeId) {
         loading = false;
       }
     }
@@ -154,16 +155,20 @@
   $effect(() => {
     const targetNode = nodeId;
     const online = isOnline;
-    if (!targetNode || !online) {
+    untrack(() => {
+      reqSeq += 1;
       status = null;
       loadError = null;
-      return;
-    }
-    untrack(() => {
+      busyProvider = null;
       loginOpenFor = null;
       loginToken = "";
       actionMessage = null;
       actionError = null;
+    });
+    if (!targetNode || !online) {
+      return;
+    }
+    untrack(() => {
       void load(false);
     });
   });
@@ -189,48 +194,60 @@
 
   async function submitLogin(provider: ForgeProvider): Promise<void> {
     if (!onLoginHost || !isOnline || !loginToken.trim()) return;
+    const targetNode = nodeId;
+    const seq = ++reqSeq;
     busyProvider = provider;
     actionError = null;
     actionMessage = null;
     try {
-      const res = await onLoginHost(nodeId, {
+      const res = await onLoginHost(targetNode, {
         provider,
         host: loginHost.trim() || (provider === "github" ? "github.com" : "gitlab.com"),
         token: loginToken.trim(),
         gitProtocol: loginProtocol,
       });
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       status = res;
       syncDrafts(res);
       loginToken = "";
       loginOpenFor = null;
       actionMessage = `Подключение ${formatProviderDisplayName(provider)} обновлено.`;
     } catch (err) {
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       actionError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось выполнить вход.";
     } finally {
-      busyProvider = null;
+      if (seq === reqSeq && targetNode === nodeId) {
+        busyProvider = null;
+      }
     }
   }
 
   async function handleLogout(provider: ForgeProvider, host: string): Promise<void> {
     if (!onLogoutHost || !isOnline) return;
+    const targetNode = nodeId;
+    const seq = ++reqSeq;
     busyProvider = provider;
     actionError = null;
     actionMessage = null;
     try {
-      const res = await onLogoutHost(nodeId, { provider, host });
+      const res = await onLogoutHost(targetNode, { provider, host });
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       status = res;
       syncDrafts(res);
       actionMessage = `Учётная запись ${host} отключена.`;
     } catch (err) {
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       actionError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось отключить хост.";
     } finally {
-      busyProvider = null;
+      if (seq === reqSeq && targetNode === nodeId) {
+        busyProvider = null;
+      }
     }
   }
 
@@ -249,21 +266,27 @@
       };
     }
 
+    const targetNode = nodeId;
+    const seq = ++reqSeq;
     busyProvider = provider;
     actionError = null;
     actionMessage = null;
     try {
-      const res = await onSaveConfig(nodeId, { providers: providersPayload });
+      const res = await onSaveConfig(targetNode, { providers: providersPayload });
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       status = res;
       syncDrafts(res);
       actionMessage = `Параметры ${formatProviderDisplayName(provider)} сохранены и проверены.`;
     } catch (err) {
+      if (seq !== reqSeq || targetNode !== nodeId) return;
       actionError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось сохранить настройки CLI.";
     } finally {
-      busyProvider = null;
+      if (seq === reqSeq && targetNode === nodeId) {
+        busyProvider = null;
+      }
     }
   }
 

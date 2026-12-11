@@ -57,6 +57,15 @@ func (s *stubForgeClient) KnownHosts() (map[string]struct{}, map[string]struct{}
 	return s.knownGH, s.knownGL
 }
 
+func (s *stubForgeClient) IsTrustedHost(provider domain.ForgeProvider, host string) bool {
+	if provider == domain.ForgeProviderGitHub {
+		_, ok := s.knownGH[host]
+		return ok || host == "github.com"
+	}
+	_, ok := s.knownGL[host]
+	return ok || host == "gitlab.com"
+}
+
 func TestExtractCRQRefsFromEvents(t *testing.T) {
 	events := []domain.StreamEvent{
 		{

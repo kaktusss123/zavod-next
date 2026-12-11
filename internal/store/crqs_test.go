@@ -105,4 +105,32 @@ func TestStoreSessionChangeRequestsLifecycle(t *testing.T) {
 	if got.State != domain.ChangeRequestStateOpen || got.CIState != domain.ChangeRequestCIStateFailed || got.CIRunID != "9241" || got.ProjectName != "zavod-next" {
 		t.Fatalf("unexpected crq in snapshot: %+v", got)
 	}
+
+	// Case-insensitive repo_path deduplication + authoritative API response clearing CI back to unknown.
+	_, changedCleared, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "GitHub.com",
+			RepoPath:      "Kaktusss123/Zavod-Next",
+			Number:        26,
+			URL:           "https://github.com/kaktusss123/zavod-next/pull/26",
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStateUnknown,
+			Source:        domain.ChangeRequestSourceBranch,
+			Authoritative: true,
+		},
+	})
+	if err != nil || !changedCleared {
+		t.Fatalf("authoritative CI clear = (%v, %v), want changed=true", changedCleared, err)
+	}
+	list, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil {
+		t.Fatalf("ListSessionChangeRequests: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 deduplicated row, got %d: %+v", len(list), list)
+	}
+	if list[0].CIState != domain.ChangeRequestCIStateUnknown || list[0].CIURL != "" || list[0].CIRunID != "" {
+		t.Fatalf("expected cleared CI fields after authoritative poll, got %+v", list[0])
+	}
 }

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,12 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+const (
+	crqBackgroundRefreshCooldown = 15 * time.Second
+	crqHistoryScanEventLimit     = 500
+	crqMaxEventRefsPerSession    = 20
 )
 
 var _ domain.ForgeService = (*Engine)(nil)
@@ -108,15 +115,9 @@ func (e *Engine) collectKnownRepoHosts(ctx context.Context) map[domain.ForgeProv
 			continue
 		}
 		for _, rem := range remotes {
-			prov := domain.InferForgeProvider(rem.Host, knownGH, knownGL)
+			prov := domain.InferForgeProviderForRepo(rem.Host, knownGH, knownGL)
 			if prov == "" {
-				// Non-GitHub custom hosts in enterprise setups default to GitLab candidates when
-				// their hostname resembles a git forge (git.* or gitlab.*).
-				if strings.HasPrefix(rem.Host, "git.") {
-					prov = domain.ForgeProviderGitLab
-				} else {
-					continue
-				}
+				continue
 			}
 			key := string(prov) + "|" + rem.Host
 			if _, dup := seen[key]; dup {
@@ -148,12 +149,12 @@ func (e *Engine) enrichWorkspaceWithChangeRequests(
 		return
 	}
 
-	// Build non-blocking forge issues for attached repos from cached probe state.
+	// Build non-blocking forge issues for attached repos from fresh cached probe state.
 	if cached, ok := e.forge.CachedStatus(); ok {
 		view.ForgeIssues = e.computeWorkspaceForgeIssues(ctx, projects, cached)
 	}
 
-	// Trigger a non-blocking background refresh (respecting cache TTL).
+	// Trigger a deduplicated, non-blocking background refresh (respecting cooldown & cache TTL).
 	if len(projects) > 0 || len(view.ChangeRequests) > 0 || len(sessionWTs.allRefs) > 0 {
 		e.scheduleSessionCRQRefresh(sessionID)
 	}
@@ -190,10 +191,7 @@ func (e *Engine) computeWorkspaceForgeIssues(
 			continue
 		}
 		rem := remotes[0]
-		prov := domain.InferForgeProvider(rem.Host, knownGH, knownGL)
-		if prov == "" && strings.HasPrefix(rem.Host, "git.") {
-			prov = domain.ForgeProviderGitLab
-		}
+		prov := domain.InferForgeProviderForRepo(rem.Host, knownGH, knownGL)
 		if prov == "" {
 			continue
 		}
@@ -256,10 +254,14 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 		if ev.SessionID == "" || len(ev.PayloadJSON) == 0 {
 			continue
 		}
+		// Cheap byte-level pre-filter on hot publish path before JSON unmarshal.
+		if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
+			continue
+		}
 		switch ev.Kind {
 		case domain.StreamEventKindToolCall:
 			var p domain.ToolCallEventPayload
-			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
 				for _, s := range []string{p.RawArguments, p.Output, p.Summary} {
 					if strings.Contains(s, "http://") || strings.Contains(s, "https://") {
 						texts = append(texts, s)
@@ -283,8 +285,22 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 
 	knownGH, knownGL := e.forge.KnownHosts()
 	var refs []domain.ChangeRequestRef
+	seen := make(map[string]struct{})
 	for _, t := range texts {
-		refs = append(refs, domain.ExtractChangeRequestRefs(t, knownGH, knownGL)...)
+		for _, ref := range domain.ExtractChangeRequestRefs(t, knownGH, knownGL) {
+			k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			refs = append(refs, ref)
+			if len(refs) >= crqMaxEventRefsPerSession {
+				break
+			}
+		}
+		if len(refs) >= crqMaxEventRefsPerSession {
+			break
+		}
 	}
 	if len(refs) == 0 {
 		return
@@ -300,19 +316,61 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 
 	go func() {
 		defer e.wg.Done()
+		select {
+		case e.crqSem <- struct{}{}:
+			defer func() { <-e.crqSem }()
+		case <-e.baseCtx.Done():
+			return
+		}
 		ctx, cancel := context.WithTimeout(e.baseCtx, 25*time.Second)
 		defer cancel()
 		e.ingestDetectedChangeRequestRefs(ctx, sessionID, refs)
 	}()
 }
 
+// isChangeRequestRelevantTool filters out read-only file/search/grep tools whose outputs
+// frequently contain unrelated historical PR links (changelogs, docs, git log).
+func isChangeRequestRelevantTool(p domain.ToolCallEventPayload) bool {
+	tool := strings.ToLower(strings.TrimSpace(p.Name))
+	switch tool {
+	case "read", "read_file", "view_file", "grep", "grep_search", "rg", "find", "find_by_name", "list_dir", "list_files", "search_web", "web_search":
+		return false
+	}
+	// If the command explicitly mentions gh/glab or PR/MR creation/viewing, always allow.
+	combined := strings.ToLower(p.RawArguments + " " + p.Summary)
+	if strings.Contains(combined, "gh ") || strings.Contains(combined, "glab ") ||
+		strings.Contains(combined, "/pull/") || strings.Contains(combined, "/merge_requests/") {
+		return true
+	}
+	// Allow shell/exec/bash outputs when reasonably bounded (avoiding huge log dumps).
+	if len(p.Output) > 32*1024 {
+		return false
+	}
+	return tool == "" || tool == "bash" || tool == "shell" || tool == "exec" || tool == "run_command" || tool == "terminal"
+}
+
 func (e *Engine) scheduleSessionCRQRefresh(sessionID string) {
 	if e.forge == nil || e.crqs == nil || sessionID == "" {
 		return
 	}
+	e.crqRefreshMu.Lock()
+	if e.crqRefreshing[sessionID] {
+		e.crqRefreshMu.Unlock()
+		return
+	}
+	if last, ok := e.crqLastRefresh[sessionID]; ok && time.Since(last) < crqBackgroundRefreshCooldown {
+		e.crqRefreshMu.Unlock()
+		return
+	}
+	e.crqRefreshing[sessionID] = true
+	e.crqRefreshMu.Unlock()
+
 	e.stateMu.RLock()
 	if e.shuttingDown {
 		e.stateMu.RUnlock()
+		e.crqRefreshMu.Lock()
+		delete(e.crqRefreshing, sessionID)
+		e.crqRefreshMu.Unlock()
 		return
 	}
 	e.wg.Add(1)
@@ -320,6 +378,12 @@ func (e *Engine) scheduleSessionCRQRefresh(sessionID string) {
 
 	go func() {
 		defer e.wg.Done()
+		defer func() {
+			e.crqRefreshMu.Lock()
+			delete(e.crqRefreshing, sessionID)
+			e.crqLastRefresh[sessionID] = time.Now()
+			e.crqRefreshMu.Unlock()
+		}()
 		select {
 		case e.crqSem <- struct{}{}:
 			defer func() { <-e.crqSem }()
@@ -340,11 +404,20 @@ func (e *Engine) ingestDetectedChangeRequestRefs(
 	if e.crqs == nil || len(refs) == 0 {
 		return
 	}
+	existing, _ := e.crqs.ListSessionChangeRequests(ctx, sessionID)
+	if len(existing) >= crqMaxEventRefsPerSession {
+		return
+	}
 	remoteToProject := e.mapSessionRemotesToProjects(ctx, sessionID)
 
 	now := time.Now().UTC()
-	stubs := make([]domain.ChangeRequest, 0, len(refs))
+	remaining := crqMaxEventRefsPerSession - len(existing)
+	stubs := make([]domain.ChangeRequest, 0, min(len(refs), remaining))
+	var pollRefs []domain.ChangeRequestRef
 	for _, ref := range refs {
+		if len(stubs) >= remaining {
+			break
+		}
 		projName := remoteToProject[remoteRepoKey(ref.Host, ref.RepoPath)]
 		stubs = append(stubs, domain.ChangeRequest{
 			Provider:    ref.Provider,
@@ -358,14 +431,18 @@ func (e *Engine) ingestDetectedChangeRequestRefs(
 			Source:      domain.ChangeRequestSourceEvent,
 			UpdatedAt:   now,
 		})
+		// Security boundary: only send authenticated CLI queries to explicitly trusted hosts.
+		if e.forge != nil && e.forge.IsTrustedHost(ref.Provider, ref.Host) {
+			pollRefs = append(pollRefs, ref)
+		}
 	}
 	e.commitChangeRequestsAndPublish(ctx, sessionID, stubs)
 
-	if e.forge == nil {
+	if e.forge == nil || len(pollRefs) == 0 {
 		return
 	}
 	var enriched []domain.ChangeRequest
-	for _, ref := range refs {
+	for _, ref := range pollRefs {
 		if ctx.Err() != nil {
 			break
 		}
@@ -395,6 +472,7 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 	knownGH, knownGL := e.forge.KnownHosts()
 
 	remoteToProject := make(map[string]string)
+	extraProbeHosts := make(map[domain.ForgeProvider][]string)
 	type branchTarget struct {
 		projectName string
 		provider    domain.ForgeProvider
@@ -420,15 +498,15 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 					if _, exists := remoteToProject[key]; !exists {
 						remoteToProject[key] = ps.Project.Name
 					}
+					if prov := domain.InferForgeProviderForRepo(rem.Host, knownGH, knownGL); prov != "" {
+						extraProbeHosts[prov] = append(extraProbeHosts[prov], rem.Host)
+					}
 				}
 				if domain.IsDefaultBaseBranch(ps.Branch) {
 					continue
 				}
 				primary := remotes[0]
-				prov := domain.InferForgeProvider(primary.Host, knownGH, knownGL)
-				if prov == "" && strings.HasPrefix(primary.Host, "git.") {
-					prov = domain.ForgeProviderGitLab
-				}
+				prov := domain.InferForgeProviderForRepo(primary.Host, knownGH, knownGL)
 				if prov == "" {
 					continue
 				}
@@ -443,22 +521,19 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 		}
 	}
 
-	// Ensure probe status cache is warmed once so workspace issues are accurate.
-	if _, hasCached := e.forge.CachedStatus(); !hasCached {
-		extra := make(map[domain.ForgeProvider][]string)
-		for _, bt := range branchTargets {
-			extra[bt.provider] = append(extra[bt.provider], bt.host)
-		}
-		_, _ = e.forge.ProbeStatus(ctx, extra, false)
-	}
+	// Always delegate to ProbeStatus so TTL expiration and repo hosts on default branches stay fresh.
+	_, _ = e.forge.ProbeStatus(ctx, extraProbeHosts, force)
 
 	var updates []domain.ChangeRequest
 	seenKeys := make(map[string]struct{})
 
-	// 1. Query PR/MRs by branch for attached repos and linked worktrees.
+	// 1. Query PR/MRs by branch for attached repos and linked worktrees on trusted hosts.
 	for _, bt := range branchTargets {
 		if ctx.Err() != nil {
 			break
+		}
+		if !e.forge.IsTrustedHost(bt.provider, bt.host) {
+			continue
 		}
 		items, qErr := e.forge.QueryByBranch(ctx, bt.provider, bt.host, bt.repoPath, bt.branch, force)
 		if qErr != nil {
@@ -466,57 +541,70 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 		}
 		for _, item := range items {
 			item.ProjectName = bt.projectName
-			k := fmt.Sprintf("%s|%s|%s|%d", item.Provider, strings.ToLower(item.Host), strings.ToLower(item.RepoPath), item.Number)
+			k := domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)
 			seenKeys[k] = struct{}{}
 			updates = append(updates, item)
 		}
 	}
 
-	// 2. Scan historical session events for PR/MR URLs on explicit refresh or when store has none yet.
+	// 2. Scan bounded session history for PR/MR URLs once per session (or on explicit force refresh).
 	existing, _ := e.crqs.ListSessionChangeRequests(ctx, sessionID)
-	if force || len(existing) == 0 {
-		events, _, evErr := e.store.ReadEventsAfter(ctx, sessionID, 0, 0)
+	e.crqRefreshMu.Lock()
+	alreadyScanned := e.crqHistoryScanned[sessionID]
+	e.crqRefreshMu.Unlock()
+
+	if force || (!alreadyScanned && len(existing) == 0) {
+		events, _, evErr := e.store.ReadEventsAfter(ctx, sessionID, 0, crqHistoryScanEventLimit)
 		if evErr == nil {
+			e.crqRefreshMu.Lock()
+			e.crqHistoryScanned[sessionID] = true
+			e.crqRefreshMu.Unlock()
+
 			refs := extractCRQRefsFromEvents(events, knownGH, knownGL)
 			now := time.Now().UTC()
 			for _, ref := range refs {
-				k := fmt.Sprintf("%s|%s|%s|%d", ref.Provider, strings.ToLower(ref.Host), strings.ToLower(ref.RepoPath), ref.Number)
+				k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
 				if _, already := seenKeys[k]; already {
 					continue
 				}
 				seenKeys[k] = struct{}{}
 				projName := remoteToProject[remoteRepoKey(ref.Host, ref.RepoPath)]
-				if polled, pErr := e.forge.QueryByNumber(ctx, ref.Provider, ref.Host, ref.RepoPath, ref.Number, force); pErr == nil && polled != nil {
-					polled.ProjectName = projName
-					updates = append(updates, *polled)
-				} else {
-					updates = append(updates, domain.ChangeRequest{
-						Provider:    ref.Provider,
-						Host:        ref.Host,
-						RepoPath:    ref.RepoPath,
-						Number:      ref.Number,
-						ProjectName: projName,
-						URL:         ref.URL,
-						State:       domain.ChangeRequestStateUnknown,
-						CIState:     domain.ChangeRequestCIStateUnknown,
-						Source:      domain.ChangeRequestSourceEvent,
-						UpdatedAt:   now,
-					})
+				if e.forge.IsTrustedHost(ref.Provider, ref.Host) {
+					if polled, pErr := e.forge.QueryByNumber(ctx, ref.Provider, ref.Host, ref.RepoPath, ref.Number, force); pErr == nil && polled != nil {
+						polled.ProjectName = projName
+						updates = append(updates, *polled)
+						continue
+					}
 				}
+				updates = append(updates, domain.ChangeRequest{
+					Provider:    ref.Provider,
+					Host:        ref.Host,
+					RepoPath:    ref.RepoPath,
+					Number:      ref.Number,
+					ProjectName: projName,
+					URL:         ref.URL,
+					State:       domain.ChangeRequestStateUnknown,
+					CIState:     domain.ChangeRequestCIStateUnknown,
+					Source:      domain.ChangeRequestSourceEvent,
+					UpdatedAt:   now,
+				})
 			}
 		}
 	}
 
-	// 3. Re-poll already tracked event-sourced CRQs that weren't covered by branch lookup.
+	// 3. Re-poll already tracked event-sourced CRQs on trusted hosts that weren't covered by branch lookup.
 	for _, ex := range existing {
 		if ctx.Err() != nil {
 			break
 		}
-		k := fmt.Sprintf("%s|%s|%s|%d", ex.Provider, strings.ToLower(ex.Host), strings.ToLower(ex.RepoPath), ex.Number)
+		k := domain.ChangeRequestKey(ex.Provider, ex.Host, ex.RepoPath, ex.Number)
 		if _, already := seenKeys[k]; already {
 			continue
 		}
 		seenKeys[k] = struct{}{}
+		if !e.forge.IsTrustedHost(ex.Provider, ex.Host) {
+			continue
+		}
 		polled, pErr := e.forge.QueryByNumber(ctx, ex.Provider, ex.Host, ex.RepoPath, ex.Number, force)
 		if pErr != nil || polled == nil {
 			continue
@@ -585,23 +673,32 @@ func extractCRQRefsFromEvents(
 	seen := make(map[string]struct{})
 	var out []domain.ChangeRequestRef
 	add := func(text string) {
+		if len(out) >= crqMaxEventRefsPerSession {
+			return
+		}
 		for _, ref := range domain.ExtractChangeRequestRefs(text, knownGH, knownGL) {
-			k := fmt.Sprintf("%s|%s|%s|%d", ref.Provider, strings.ToLower(ref.Host), strings.ToLower(ref.RepoPath), ref.Number)
+			k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
 			if _, dup := seen[k]; dup {
 				continue
 			}
 			seen[k] = struct{}{}
 			out = append(out, ref)
+			if len(out) >= crqMaxEventRefsPerSession {
+				return
+			}
 		}
 	}
 	for _, ev := range events {
 		if len(ev.PayloadJSON) == 0 {
 			continue
 		}
+		if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
+			continue
+		}
 		switch ev.Kind {
 		case domain.StreamEventKindToolCall:
 			var p domain.ToolCallEventPayload
-			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
 				add(p.RawArguments)
 				add(p.Output)
 				add(p.Summary)

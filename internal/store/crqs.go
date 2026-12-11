@@ -244,13 +244,13 @@ func (s *Store) UpsertSessionChangeRequests(
 }
 
 func crqCompositeKey(c domain.ChangeRequest) string {
-	return fmt.Sprintf("%s|%s|%s|%d", c.Provider, strings.ToLower(c.Host), strings.ToLower(c.RepoPath), c.Number)
+	return domain.ChangeRequestKey(c.Provider, c.Host, c.RepoPath, c.Number)
 }
 
 func normalizeStoredCRQ(in domain.ChangeRequest, now time.Time) domain.ChangeRequest {
 	out := in
 	out.Host = strings.ToLower(strings.TrimSpace(out.Host))
-	out.RepoPath = strings.Trim(strings.TrimSpace(out.RepoPath), "/")
+	out.RepoPath = strings.ToLower(strings.Trim(strings.TrimSpace(out.RepoPath), "/"))
 	out.ProjectName = strings.TrimSpace(out.ProjectName)
 	out.Branch = strings.TrimSpace(out.Branch)
 	out.Title = strings.TrimSpace(out.Title)
@@ -277,7 +277,7 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 		return incoming
 	}
 	merged := incoming
-	// Preserve already-known metadata if an event-only stub lacks details.
+	// Preserve already-known metadata if an unpolled event stub lacks details.
 	if merged.ProjectName == "" {
 		merged.ProjectName = prev.ProjectName
 	}
@@ -290,13 +290,20 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	if merged.URL == "" {
 		merged.URL = prev.URL
 	}
-	if merged.State == domain.ChangeRequestStateUnknown && prev.State != domain.ChangeRequestStateUnknown {
-		merged.State = prev.State
-	}
-	if merged.CIState == domain.ChangeRequestCIStateUnknown && prev.CIState != domain.ChangeRequestCIStateUnknown {
-		merged.CIState = prev.CIState
-		merged.CIURL = prev.CIURL
-		merged.CIRunID = prev.CIRunID
+	// An authoritative API poll is allowed to transition CIState back to unknown (e.g. checks cleared
+	// or no head_pipeline). Only unpolled event-only stubs preserve prior state/CI fields.
+	isUnpolledStub := !incoming.Authoritative &&
+		incoming.State == domain.ChangeRequestStateUnknown &&
+		incoming.CIState == domain.ChangeRequestCIStateUnknown
+	if isUnpolledStub {
+		if prev.State != domain.ChangeRequestStateUnknown {
+			merged.State = prev.State
+		}
+		if prev.CIState != domain.ChangeRequestCIStateUnknown {
+			merged.CIState = prev.CIState
+			merged.CIURL = prev.CIURL
+			merged.CIRunID = prev.CIRunID
+		}
 	}
 	// Prefer branch provenance once verified against a local repository branch.
 	if prev.Source == domain.ChangeRequestSourceBranch && merged.Source == domain.ChangeRequestSourceEvent {

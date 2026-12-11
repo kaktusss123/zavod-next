@@ -11,6 +11,7 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
+  import type { Schemas } from "../../gen/client.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
@@ -35,6 +36,7 @@
     asSheet?: boolean;
     rightOpen?: boolean;
     hasActiveSession: boolean;
+    sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
@@ -54,6 +56,7 @@
     asSheet = false,
     rightOpen = true,
     hasActiveSession,
+    sessionChangeRequests,
     onTabChange,
     onClose,
     onJumpToPlanEntry,
@@ -235,6 +238,7 @@
           {isPhone}
           {writeDisabledReason}
           active={activeTab === "workspace"}
+          {sessionChangeRequests}
           onInspectSubagent={(id) => {
             session.selectSubagent(id);
             onTabChange("subagent");
