@@ -126,6 +126,7 @@
     ),
   );
   let autoSwitchedKey = $state<string | null>(null);
+  let autoSwitchedRevision = $state<number | null>(null);
   let navViewMode = $derived<"tree" | "list">(
     storeViewMode === "tree"
       ? "tree"
@@ -617,14 +618,29 @@
 
   // When opening Changes on a clean working tree whose branch has commits ahead of base,
   // switch once to "commits" unless the user already picked a mode explicitly.
+  // If workspaceRevision later advances while still auto-switched, return to "working"
+  // so fresh uncommitted edits become visible immediately.
   $effect(() => {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
+    const revision = session.workspaceRevision;
+    if (!active || !nodeId || !sessionId || userChoseDiffMode) {
+      return;
+    }
     if (
-      !active ||
-      !nodeId ||
-      !sessionId ||
-      userChoseDiffMode ||
+      diffMode === "commits" &&
+      autoSwitchedRevision !== null &&
+      revision !== autoSwitchedRevision
+    ) {
+      autoSwitchedRevision = null;
+      untrack(() => {
+        inspector.changes.setDiffMode(nodeId, sessionId, "working", {
+          userInitiated: false,
+        });
+      });
+      return;
+    }
+    if (
       diffMode !== "working" ||
       !currentDiff ||
       diffView.loading ||
@@ -637,6 +653,7 @@
     const key = `${nodeId}\u0000${sessionId}\u0000${projectFilter}\u0000${session.openGeneration}`;
     if (autoSwitchedKey === key) return;
     autoSwitchedKey = key;
+    autoSwitchedRevision = revision;
     untrack(() => {
       inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
         userInitiated: false,

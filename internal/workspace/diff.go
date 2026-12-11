@@ -218,6 +218,20 @@ func (i *Inspector) LocalDiff(
 				return domain.WorkspaceDiff{}, err
 			}
 			if pag.done() {
+				if gitTargets > 1 && aheadTargets <= 1 && p.Kind != domain.ProjectKindDir {
+					if vp, vpErr := verifyProjectDir(p); vpErr == nil {
+						if vp.kind != domain.ProjectKindDir {
+							if meta, metaErr := i.resolveBranchMeta(ctx, vp, baseRef); metaErr == nil && meta.aheadCount > 0 {
+								aheadTargets++
+								if aheadTargets == 1 {
+									aheadMeta = meta
+								}
+							}
+						}
+						vp.close()
+					}
+					continue
+				}
 				break
 			}
 			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, &pag)

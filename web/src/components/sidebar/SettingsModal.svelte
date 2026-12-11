@@ -228,8 +228,7 @@
     };
   });
 
-  const FORGE_SEARCH_RE =
-    /(github|gitlab|\bgh\b|\bglab\b|crq|интеграц|токен|token|\bpr\b|\bmr\b|\bci\b)/i;
+  const FORGE_SEARCH_RE = /(github|gitlab|\bgh\b|\bglab\b|crq|forge|интеграц)/i;
 
   // When searching in the settings rail for Forge keywords (GitHub/GitLab/gh/glab/CRQ/CI),
   // highlight and scroll directly to the Forge section on the active node.
