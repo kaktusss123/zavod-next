@@ -140,7 +140,7 @@ func TestPromptDeliveryEvidenceBothSettlementOrders(t *testing.T) {
 		steerDoneIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
 			return item.attemptID == "att-steer" && item.evidence == domain.DeliveryEvidenceCompleted
 		})
-		if !(primaryDoneIdx >= 0 && primaryDoneIdx < steerRegIdx && steerRegIdx < steerDoneIdx) {
+		if primaryDoneIdx < 0 || primaryDoneIdx >= steerRegIdx || steerRegIdx >= steerDoneIdx {
 			t.Fatalf("unexpected handoff order (primaryDone=%d steerReg=%d steerDone=%d): %+v", primaryDoneIdx, steerRegIdx, steerDoneIdx, ev)
 		}
 	})
@@ -398,7 +398,7 @@ func TestSteerSequentialHandoffsRegisterInOrder(t *testing.T) {
 	s1Done := idx("att-steer-1", domain.DeliveryEvidenceCompleted)
 	s2Reg := idx("att-steer-2", domain.DeliveryEvidenceRegistered)
 	s2Done := idx("att-steer-2", domain.DeliveryEvidenceCompleted)
-	if !(pDone >= 0 && pDone < s1Reg && s1Reg < s1Done && s1Done < s2Reg && s2Reg < s2Done) {
+	if pDone < 0 || pDone >= s1Reg || s1Reg >= s1Done || s1Done >= s2Reg || s2Reg >= s2Done {
 		t.Fatalf("unexpected sequential handoff order (pDone=%d s1Reg=%d s1Done=%d s2Reg=%d s2Done=%d): %+v",
 			pDone, s1Reg, s1Done, s2Reg, s2Done, ev)
 	}
