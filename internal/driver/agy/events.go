@@ -180,6 +180,10 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		return
 	}
 	turnID := turn.id
+	if update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" ||
+		update.Type == "tool_call" || update.Type == "tool_call_update" {
+		s.syncParentJournalSteersLocked(turn, nativeID)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -256,7 +260,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, tool.payload.Summary)
+				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, subagentTitle(tool.payload))
 			}
 		}
 		emitPlan := tool.payload.Name == "update_steps" &&
@@ -272,7 +276,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			startChild(emitErr == nil)
 		} else if emitErr == nil && tool.payload.Category == domain.ToolCallCategorySubagent &&
 			tool.payload.ChildStreamID == "" && tool.payload.Status == domain.ToolCallStatusCompleted {
-			s.triggerParentJournalDiscovery(nativeID)
+			s.triggerParentJournalDiscovery(nativeID, turn, update.ID)
 		}
 		if emitErr == nil && emitPlan {
 			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindPlan, domain.PlanEventPayload{

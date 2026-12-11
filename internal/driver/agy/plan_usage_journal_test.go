@@ -226,3 +226,98 @@ func TestAgyChildJournalConfidenceMultiTurnCancellationAndParentDiscovery(t *tes
 		t.Fatalf("unexpected journal tool events: %+v", tools)
 	}
 }
+
+func TestAgyParentDiscoveryParallelMixedToolsAndRoleLinking(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	parentDir := filepath.Join(appDir, "brain", "parent-conv", ".system_generated", "logs")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentLog := filepath.Join(parentDir, "transcript.jsonl")
+	parentContent := "" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[` +
+		`{"name":"run_command","args":{"CommandLine":"\"go test\""}},` +
+		`{"name":"invoke_subagent","args":{"Role":"\"Visual Approver Stage 1-2\"","Prompt":"\"Verify stages 1 and 2\""}},` +
+		`{"name":"invoke_subagent","args":{"Role":"Code Reviewer","Prompt":"Review backend changes"}}` +
+		`]}` + "\n" +
+		// Unrelated run_command result must NOT consume pending invoke_subagent calls.
+		`{"type":"GENERIC","content":"Command exited with code 0."}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-11\nCreated the following subagent: {\"conversationId\":\"child-visual\"}"}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-11\nCreated the following subagent: {\"conversationId\":\"child-review\"}"}` + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := discoverParentJournalChildSpecs(appDir, "parent-conv")
+	if len(specs) != 2 {
+		t.Fatalf("discoverParentJournalChildSpecs len = %d, want 2: %+v", len(specs), specs)
+	}
+	if specs[0].id != "child-visual" || specs[0].role != "Visual Approver Stage 1-2" || specs[0].prompt != "Verify stages 1 and 2" {
+		t.Fatalf("specs[0] = %+v", specs[0])
+	}
+	if specs[1].id != "child-review" || specs[1].role != "Code Reviewer" || specs[1].prompt != "Review backend changes" {
+		t.Fatalf("specs[1] = %+v", specs[1])
+	}
+
+	// Verify linkAndStartDiscoveredChild links ChildStreamID back onto the completed
+	// invoke_subagent tool call and emits the updated parent tool_call BEFORE OnStreamUpsert.
+	childDir := filepath.Join(appDir, "brain", "child-visual", ".system_generated", "logs")
+	if err := os.MkdirAll(childDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childDir, "transcript.jsonl"), []byte(`{"type":"USER_INPUT","content":"Verify stages 1 and 2"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-link"}, sink, appDir)
+	turn := &activeTurn{
+		id: "turn-1",
+		tools: map[string]toolSnapshot{
+			"call-visual": {
+				payload: domain.ToolCallEventPayload{
+					Kind:         domain.StreamEventKindToolCall,
+					ToolCallID:   "call-visual",
+					Name:         "invoke_subagent",
+					Category:     domain.ToolCallCategorySubagent,
+					Status:       domain.ToolCallStatusCompleted,
+					Summary:      "Run invoke_subagent",
+					RawArguments: `{"Role":"Visual Approver Stage 1-2","Prompt":"Verify stages 1 and 2"}`,
+				},
+			},
+		},
+	}
+	s.turn = turn
+	s.nativeID = "parent-conv"
+
+	s.linkAndStartDiscoveredChild(turn, "call-visual", specs[0])
+	defer func() {
+		s.journalCancel()
+		s.journalWG.Wait()
+	}()
+
+	// Expect parent tool_call event updated with ChildStreamID="agy-child-visual".
+	var linkedTool domain.ToolCallEventPayload
+	ev := receive(t, sink.events)
+	if ev.StreamID != "root" || ev.Kind != domain.StreamEventKindToolCall {
+		t.Fatalf("first event = %+v, want root tool_call", ev)
+	}
+	if err := json.Unmarshal(ev.PayloadJSON, &linkedTool); err != nil {
+		t.Fatal(err)
+	}
+	if linkedTool.ToolCallID != "call-visual" || linkedTool.ChildStreamID != "agy-child-visual" {
+		t.Fatalf("linkedTool = %+v, want ChildStreamID=agy-child-visual", linkedTool)
+	}
+
+	// Expect child stream upserted with real role title and ParentToolCallID.
+	stream := receive(t, sink.streams)
+	if stream.ID != "agy-child-visual" || stream.ParentToolCallID != "call-visual" || stream.Title != "Visual Approver Stage 1-2" {
+		t.Fatalf("child stream = %+v, want Title='Visual Approver Stage 1-2' and ParentToolCallID='call-visual'", stream)
+	}
+
+	// Verify subagentTitle prefers Role over generic summary.
+	if got := subagentTitle(linkedTool); got != "Visual Approver Stage 1-2" {
+		t.Fatalf("subagentTitle = %q, want 'Visual Approver Stage 1-2'", got)
+	}
+}

@@ -26,6 +26,7 @@
     extractToolEditDiff,
     formatToolOutputText,
     formatToolStation,
+    parseDefineSubagentArgs,
     parsePlanToolSteps,
     type StationChip,
   } from "../../lib/toolPresentation.js";
@@ -120,6 +121,11 @@
   let planSteps = $derived(
     tool.category === "plan" ? parsePlanToolSteps(tool.rawArguments) : null,
   );
+  let defineSubagentSpec = $derived(
+    tool.name.toLowerCase() === "define_subagent"
+      ? parseDefineSubagentArgs(tool.rawArguments)
+      : null,
+  );
   let editDiff = $derived(extractToolEditDiff(tool));
   let diffExpandedFull = $state(false);
   const COMPACT_DIFF_LINE_LIMIT = 24;
@@ -143,6 +149,7 @@
       showRawFormattedOutput ||
         editDiff ||
         planSteps ||
+        defineSubagentSpec ||
         tool.error ||
         tool.rawArguments ||
         station.scriptLines.length > 0 ||
@@ -327,6 +334,30 @@
       {#if tool.error}
         <div class="rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.71875rem] text-[#ef6b60]">
           {tool.error}
+        </div>
+      {/if}
+
+      {#if defineSubagentSpec}
+        <div
+          data-testid="tool-define-subagent"
+          class="space-y-1.5 rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2 text-[0.75rem] leading-[1.45]"
+        >
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-mono font-medium text-[#ecebe6]">
+              {defineSubagentSpec.name}
+            </span>
+            {#each defineSubagentSpec.capabilities as cap (cap)}
+              <span class="rounded-[0.25rem] border border-[#ffffff18] bg-[#ffffff08] px-1.5 py-[1px] font-mono text-[0.65625rem] text-[#b4b2aa]">
+                {cap}
+              </span>
+            {/each}
+          </div>
+          {#if defineSubagentSpec.description}
+            <p class="text-[#bdbeb8]">{defineSubagentSpec.description}</p>
+          {/if}
+          {#if defineSubagentSpec.systemPrompt}
+            <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-[0.25rem] bg-[#141413] px-2 py-1.5 font-mono text-[0.6875rem] leading-[1.5] text-[#9a9992]">{defineSubagentSpec.systemPrompt}</pre>
+          {/if}
         </div>
       {/if}
 

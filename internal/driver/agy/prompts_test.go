@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -579,4 +581,172 @@ func TestClassifyPromptResultSafeErrorCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T) {
+	writeJournal := func(t *testing.T, appDir, content string) string {
+		t.Helper()
+		dir := filepath.Join(appDir, "brain", "native-1", ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "transcript.jsonl")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	appendJournal := func(t *testing.T, path, line string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(line); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("steer_settles_early_stays_pending_until_journal_user_input", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		// Pre-create empty parent transcript so baseline activates journal tracking on turn start.
+		journalPath := writeJournal(t, cfg.AppDataDir, "")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-j1", "steer-primary", "att-primary")
+		appendJournal(t, journalPath, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n")
+
+		steerWithAttempt(t, session, "turn-j1", "steer-settle-self", "att-steer")
+
+		// Wait for steer's early RPC settlement to emit Acknowledged (NOT Registered/Completed).
+		var preEvents []domain.NewStreamEvent
+		deadline := time.Now().Add(3 * time.Second)
+		gotAck := false
+		for !gotAck && time.Now().Before(deadline) {
+			select {
+			case ev := <-sink.events:
+				preEvents = append(preEvents, ev)
+				if ev.Kind == domain.StreamEventKindTurn {
+					var p domain.TurnEventPayload
+					if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+						t.Fatal(err)
+					}
+					if p.DeliveryAttemptID == "att-steer" {
+						if p.DeliveryEvidence == domain.DeliveryEvidenceRegistered || p.DeliveryEvidence == domain.DeliveryEvidenceCompleted {
+							t.Fatalf("steer registered/completed prematurely before USER_INPUT: %+v", p)
+						}
+						if p.DeliveryEvidence == domain.DeliveryEvidenceAcknowledged {
+							gotAck = true
+						}
+					}
+				}
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if !gotAck {
+			t.Fatalf("expected DeliveryEvidenceAcknowledged on early steer settlement, got %+v", extractEvidence(t, preEvents))
+		}
+
+		// Stream Answer 1 while steer is still queued -> must NOT register steer yet.
+		answer1Frame := json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Answer 1"}}}`)
+		session.handleNotification("session/update", answer1Frame)
+
+		// Now agy finishes Answer 1 and appends steer USER_INPUT to transcript.jsonl.
+		appendJournal(t, journalPath,
+			`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"Answer 1"}`+"\n"+
+				`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer text"}`+"\n",
+		)
+
+		// First chunk of Answer 2 arrives -> syncParentJournalSteersLocked MUST emit
+		// DeliveryEvidenceRegistered strictly BEFORE emitting Answer 2's chunk.
+		answer2Frame := json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Answer 2"}}}`)
+		session.handleNotification("session/update", answer2Frame)
+
+		if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		end, postEvents := terminal(t, sink, "turn-j1")
+		if end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal status = %+v, want completed", end)
+		}
+		all := append(preEvents, postEvents...)
+		ev := extractEvidence(t, all)
+		assertEvidenceSequence(t, ev, "turn-j1", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceAcknowledged},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+
+		// Verify strict event ordering: Answer 1 < Registered(att-steer) < Answer 2.
+		var idxAns1, idxReg, idxAns2 = -1, -1, -1
+		for i, item := range all {
+			switch item.Kind {
+			case domain.StreamEventKindMessage:
+				var mp domain.MessageEventPayload
+				if json.Unmarshal(item.PayloadJSON, &mp) == nil {
+					if mp.Text == "Answer 1" && idxAns1 < 0 {
+						idxAns1 = i
+					}
+					if mp.Text == "Answer 2" && idxAns2 < 0 {
+						idxAns2 = i
+					}
+				}
+			case domain.StreamEventKindTurn:
+				var tp domain.TurnEventPayload
+				if json.Unmarshal(item.PayloadJSON, &tp) == nil &&
+					tp.DeliveryAttemptID == "att-steer" &&
+					tp.DeliveryEvidence == domain.DeliveryEvidenceRegistered && idxReg < 0 {
+					idxReg = i
+				}
+			}
+		}
+		if idxAns1 < 0 || idxReg < 0 || idxAns2 < 0 || !(idxAns1 < idxReg && idxReg < idxAns2) {
+			t.Fatalf("expected Answer1 (%d) < Registered (%d) < Answer2 (%d)", idxAns1, idxReg, idxAns2)
+		}
+	})
+
+	t.Run("stop_after_early_steer_ack_marks_uncertain_not_completed", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		journalPath := writeJournal(t, cfg.AppDataDir, "")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-j2", "steer-primary", "att-primary")
+		appendJournal(t, journalPath, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n")
+		steerWithAttempt(t, session, "turn-j2", "steer-settle-self", "att-steer")
+
+		var preEvents []domain.NewStreamEvent
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			ev := receive(t, sink.events)
+			preEvents = append(preEvents, ev)
+			if ev.Kind == domain.StreamEventKindTurn {
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil &&
+					p.DeliveryAttemptID == "att-steer" &&
+					p.DeliveryEvidence == domain.DeliveryEvidenceAcknowledged {
+					break
+				}
+			}
+		}
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		end, postEvents := terminal(t, sink, "turn-j2")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		ev := extractEvidence(t, append(preEvents, postEvents...))
+		assertEvidenceSequence(t, ev, "turn-j2", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceAcknowledged},
+			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+		)
+	})
 }

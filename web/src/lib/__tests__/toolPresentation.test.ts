@@ -225,6 +225,36 @@ describe("toolPresentation", () => {
     );
     expect(bareSubStation.subjectParts.map((p) => p.text).join("")).toBe("Субагент");
     expect(bareSubStation.fullTooltip).toBe("");
+
+    // define_subagent formats name, description, and capability chips cleanly instead of raw "TOOL Run define_subagent"
+    const defStation = formatToolStation(
+      makeTool({
+        category: "other",
+        name: "define_subagent",
+        summary: "Run define_subagent",
+        rawArguments: JSON.stringify({
+          Name: "visual-approver",
+          Description: "Boots an isolated zavod server and checks UI",
+          EnableWriteTools: true,
+          SystemPrompt: "You are an independent Visual & UX Approver.",
+        }),
+      }),
+    );
+    expect(defStation.verb).toBe("AGENT");
+    expect(defStation.subjectParts.map((p) => p.text).join("")).toBe(
+      "visual-approver · Boots an isolated zavod server and checks UI",
+    );
+    expect(defStation.chips.map((c) => c.text)).toContain("write");
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "other",
+          name: "define_subagent",
+          summary: "Run define_subagent",
+          rawArguments: JSON.stringify({ Name: "visual-approver" }),
+        }),
+      ),
+    ).toEqual({ verb: "Настраиваю", detail: "visual-approver" });
   });
 
   it("groups consecutive completed read calls while preserving failed, running, and non-read items", () => {
