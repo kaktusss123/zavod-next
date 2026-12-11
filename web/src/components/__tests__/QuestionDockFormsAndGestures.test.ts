@@ -1163,7 +1163,7 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
   it("persists final-step selection in draft when final submit fails", async () => {
     const respondDialog = vi
       .fn<ZavodApi["respondDialog"]>()
-      .mockRejectedValueOnce(new ApiError(500, "internal", "Backend failed"));
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "Validation failed"));
     const stores = createTestStores({ respondDialog });
     activateSession(stores, [], { status: "waiting_input" });
     stores.session.dialogs = [
@@ -1203,7 +1203,7 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       expect(
         host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')?.getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(stores.dialogs.getEdit(NODE_ID, SESSION_ID, "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
+      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
     } finally {
       unmount(component);
     }
