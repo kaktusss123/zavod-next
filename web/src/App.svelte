@@ -6,6 +6,7 @@
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
+  import StartupChecklist from "./components/feed/StartupChecklist.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import UserMessageBubble from "./components/feed/UserMessageBubble.svelte";
@@ -38,6 +39,7 @@
     hasVisibleDialogSurface,
   } from "./lib/dialogReconciliation.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
+  import type { FirstSendHandoff } from "./lib/firstSendState.js";
   import {
     hasConfirmedNodeCatalog,
     pickInitialDraftNodeId,
@@ -72,6 +74,10 @@
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
   import type { SettingsSectionId } from "./lib/settingsCatalog.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
+  import {
+    buildDraftStartupChecklist,
+    buildLiveSessionStartupChecklist,
+  } from "./lib/startupChecklist.js";
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
@@ -161,9 +167,11 @@
   } | null>(null);
   let composerGliding = $state(false);
   let visualViewportHeight = $state<number | null>(null);
-  let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
-    null,
-  );
+  let justSubmittedSession = $state<{
+    nodeId: string;
+    sessionId: string;
+    handoff?: FirstSendHandoff;
+  } | null>(null);
   let lastReconciledSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
@@ -1157,6 +1165,59 @@
       (app.firstSend.draft.text.trim().length > 0 ||
         app.firstSend.files.length > 0),
   );
+  const showFirstSendTransitionFeed = $derived(
+    isOptimisticFirstSend ||
+      (isJustSubmitted &&
+        isSessionRoute &&
+        !loadError &&
+        !activeNodeOffline &&
+        (!app.session.session || !hasHistory) &&
+        Boolean(justSubmittedSession?.handoff)),
+  );
+  const transitionStartupSteps = $derived.by(() => {
+    if (isOptimisticFirstSend) {
+      return buildDraftStartupChecklist(
+        app.firstSend.attempt,
+        app.firstSend.draft.harness,
+        app.firstSend.draft.projectPaths.length,
+        app.firstSend.files,
+      );
+    }
+    if (showFirstSendTransitionFeed && justSubmittedSession?.handoff) {
+      const h = justSubmittedSession.handoff;
+      return buildLiveSessionStartupChecklist(
+        app.session.session,
+        rootTurns,
+        app.session.projects.length,
+        app.session.openDialogs.length,
+        {
+          harness: h.harness,
+          projectCount: h.projectPaths.length,
+          uploadedCount: h.uploadedCount,
+        },
+      );
+    }
+    return null;
+  });
+  const liveSessionStartupSteps = $derived.by(() => {
+    if (!isSessionRoute || !app.session.session || activeNodeOffline || app.ws.status !== "connected") {
+      return null;
+    }
+    const h = isJustSubmitted ? justSubmittedSession?.handoff : undefined;
+    return buildLiveSessionStartupChecklist(
+      app.session.session,
+      rootTurns,
+      app.session.projects.length,
+      app.session.openDialogs.length,
+      h
+        ? {
+            harness: h.harness,
+            projectCount: h.projectPaths.length,
+            uploadedCount: h.uploadedCount,
+          }
+        : null,
+    );
+  });
   const composerAtBottom = $derived(
     isOptimisticFirstSend ||
       (isSessionRoute &&
@@ -1241,10 +1302,11 @@
   function handleFirstSendCompleted(
     target: { nodeId: string; sessionId: string },
     shouldNavigate: boolean,
+    handoff?: FirstSendHandoff,
   ): void {
     if (!shouldNavigate || isSessionRoute) return;
     const returnFocus = shouldReturnFocusToComposer();
-    justSubmittedSession = target;
+    justSubmittedSession = { ...target, handoff };
     handleSelectSession(target.nodeId, target.sessionId);
     if (!returnFocus) return;
     void tick().then(() => {
@@ -1803,6 +1865,7 @@
                 sessionStatus={app.session.session.status}
                 queueFeed={feedQueue}
                 optimisticPending={activeOptimisticPending}
+                startupSteps={liveSessionStartupSteps}
                 hidePlanStrip={hasDialogSurface}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 isPhone={layout.isPhone}
@@ -1816,7 +1879,7 @@
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
             </div>
-          {:else if composerAtBottom && !hasVisiblePermission}
+          {:else if composerAtBottom && !hasVisiblePermission && !showFirstSendTransitionFeed}
             <div class="min-h-0 flex-1"></div>
           {/if}
         {/key}
@@ -1840,7 +1903,7 @@
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
           />
         </div>
-      {:else}
+      {:else if !showFirstSendTransitionFeed}
         <div
           data-testid="session-open-state"
           class="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-text-muted"
@@ -1898,7 +1961,20 @@
       {/if}
     {/if}
 
-    {#if isOptimisticFirstSend}
+    {#if showFirstSendTransitionFeed}
+      {@const transitionText = isOptimisticFirstSend
+        ? app.firstSend.draft.text
+        : (justSubmittedSession?.handoff?.text ?? "")}
+      {@const transitionAttachments = isOptimisticFirstSend
+        ? app.firstSend.files.map((item, idx) => ({
+            id: item.ref?.id ?? `draft-file-${idx}`,
+            name: item.ref?.name ?? item.file?.name ?? `Файл ${idx + 1}`,
+            relativePath: item.ref?.relativePath ?? "",
+            mimeType: item.ref?.mimeType ?? item.file?.type ?? "application/octet-stream",
+            sizeBytes: item.ref?.sizeBytes ?? item.file?.size ?? 0,
+            createdAt: "",
+          }))
+        : [...(justSubmittedSession?.handoff?.attachments ?? [])]}
       <div
         data-testid="optimistic-first-send-feed"
         class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[1.25rem] pb-[1.125rem]"
@@ -1911,20 +1987,16 @@
               seq: 0,
               role: "user",
               createdAt: "",
-              text: app.firstSend.draft.text,
-              attachments: app.firstSend.files.map((item, idx) => ({
-                id: item.ref?.id ?? `draft-file-${idx}`,
-                name: item.ref?.name ?? item.file?.name ?? `Файл ${idx + 1}`,
-                relativePath: item.ref?.relativePath ?? "",
-                mimeType: item.ref?.mimeType ?? item.file?.type ?? "application/octet-stream",
-                sizeBytes: item.ref?.sizeBytes ?? item.file?.size ?? 0,
-                createdAt: "",
-              })),
+              text: transitionText,
+              attachments: transitionAttachments,
               deliveryState: "dispatching",
               inputMode: "send",
               streaming: false,
             }}
           />
+          {#if transitionStartupSteps}
+            <StartupChecklist steps={transitionStartupSteps} />
+          {/if}
         </div>
       </div>
     {/if}
@@ -1986,7 +2058,7 @@
           stopDisabledReason={writeDisabledReason}
           wsConnected={app.ws.status === "connected"}
           centered={!composerAtBottom}
-          animateFirstSendGlide={isJustSubmitted}
+          animateFirstSendGlide={isOptimisticFirstSend || isJustSubmitted}
           isPhone={layout.isPhone}
           bind:textareaEl={composerTextareaEl}
           onGlideStateChange={(gliding) => (composerGliding = gliding)}

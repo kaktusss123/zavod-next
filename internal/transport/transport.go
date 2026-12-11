@@ -124,6 +124,18 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	localHubInfoFn := func(ctx context.Context) (auth.HubInfo, error) {
+		if identityProvider, ok := cfg.Engine.(interface {
+			NodeIdentity(context.Context) (domain.NodeInfo, error)
+		}); ok {
+			info, err := identityProvider.NodeIdentity(ctx)
+			if err != nil {
+				return auth.HubInfo{}, err
+			}
+			return auth.HubInfo{
+				NodeID: info.NodeID,
+				Name:   info.Name,
+			}, nil
+		}
 		info, err := cfg.Engine.NodeInfo(ctx)
 		if err != nil {
 			return auth.HubInfo{}, err

@@ -18,6 +18,7 @@ import {
   type FirstSendAttempt,
   type FirstSendDraft,
   type FirstSendFile,
+  type FirstSendHandoff,
   type TextSelection,
 } from "../lib/firstSendState.js";
 import {
@@ -172,6 +173,7 @@ export class FirstSendStore {
   activity = $state<"idle" | "submitting">("idle");
   onHomeView = $state(true);
   lastCompletedSession = $state<CompletedSessionNotice | null>(null);
+  lastCompletedHandoff = $state.raw<FirstSendHandoff | null>(null);
   recoveryNotice = $state<string | null>(null);
   readonly knownProjects: KnownProjectsCatalog;
 
@@ -834,6 +836,16 @@ export class FirstSendStore {
 
     if (deliveryState === "delivered" || deliveryState === "dispatching") {
       const shouldNavigate = this.onHomeView;
+      const attachments = this.acceptedAttachments.map((att) => ({ ...att }));
+      this.lastCompletedHandoff = {
+        text: confirmedText,
+        attachments,
+        harness: cur?.createRequest.harness ?? this.draft.harness,
+        projectPaths: [
+          ...(cur?.createRequest.projectPaths ?? this.draft.projectPaths),
+        ],
+        uploadedCount: attachments.length,
+      };
       this.resetAttemptState(true, nodeId);
       this.clearPersistedDraft();
       if (!shouldNavigate) {

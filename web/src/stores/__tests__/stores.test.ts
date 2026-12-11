@@ -7,6 +7,7 @@ import type {
   SessionSummary,
   Stream,
   StreamEvent,
+  WorkspaceView,
   WSClientFrame,
 } from "../../gen/client.js";
 import { createApiClient } from "../../gen/client.js";
@@ -1975,5 +1976,120 @@ describe("Pilot session recovery", () => {
 
     expect(offlineSession.loading).toBe(false);
     expect(offlineSession.subscriptionError).toBe("connection_unavailable");
+  });
+
+  it("resumes cached session incrementally on A -> B -> A switch while keeping session null until confirmed", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+
+    const subA1 = session.open("home", "sess-A");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subA1,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      state: {
+        ...makeSnapshotState("sess-A"),
+        events: [
+          {
+            seq: 10,
+            sessionId: "sess-A",
+            streamId: "sess-A:root",
+            createdAt: "2026-12-11T10:00:00Z",
+            payload: { kind: "message", role: "user", text: "cached msg" },
+          },
+        ],
+      },
+    });
+
+    const subB = session.open("home", "sess-B");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subB,
+      nodeId: "home",
+      sessionId: "sess-B",
+      nodeEpoch: "epoch-1",
+      seq: 11,
+      state: makeSnapshotState("sess-B"),
+    });
+
+    transport.sent.length = 0;
+    const subA2 = session.open("home", "sess-A");
+    expect(session.session).toBeNull();
+    expect(session.loading).toBe(true);
+    expect(transport.sent).toContainEqual({
+      type: "subscribe.session",
+      subId: subA2,
+      nodeId: "home",
+      sessionId: "sess-A",
+      historyPages: true,
+      afterEpoch: "epoch-1",
+      afterSeq: 10,
+    });
+
+    session.handleFrame({
+      type: "session.history",
+      subId: subA2,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      baseSeq: 10,
+      seq: 12,
+      index: 0,
+      done: false,
+      session: makeSession("sess-A"),
+    });
+    session.handleFrame({
+      type: "session.history",
+      subId: subA2,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      baseSeq: 10,
+      seq: 12,
+      index: 1,
+      done: true,
+      events: [
+        {
+          seq: 12,
+          sessionId: "sess-A",
+          streamId: "sess-A:root",
+          createdAt: "2026-12-11T10:01:00Z",
+          payload: { kind: "message", role: "assistant", text: "delta msg" },
+        },
+      ],
+    });
+
+    expect(session.loading).toBe(false);
+    expect(session.session?.id).toBe("sess-A");
+    expect(session.events.map((e) => e.seq)).toEqual([10, 12]);
+  });
+
+  it("aborts in-flight workspace inspection requests when switching to another session", async () => {
+    const signals: AbortSignal[] = [];
+    const inspectWorkspaceWithSignal = vi.fn(
+      (_nodeId: string, _sessionId: string, signal?: AbortSignal) =>
+        new Promise<WorkspaceView>((_resolve, reject) => {
+          if (signal) {
+            signals.push(signal);
+            signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+          }
+        }),
+    );
+    const session = new SessionStore(
+      createFakeTransport(),
+      createMockApi({ inspectWorkspaceWithSignal }),
+    );
+    session.open("home", "sess-A");
+    const pending = session.inspectWorkspace();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    session.open("home", "sess-B");
+    expect(signals[0]!.aborted).toBe(true);
+    await expect(pending).resolves.toBeNull();
   });
 });

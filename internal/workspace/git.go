@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -49,18 +50,35 @@ func (i *Inspector) InspectWorkspace(ctx context.Context, projects []domain.Proj
 	if err := ctx.Err(); err != nil {
 		return domain.WorkspaceView{}, err
 	}
-
-	statuses := make([]domain.WorkspaceProjectStatus, 0, len(projects))
-	for _, p := range projects {
-		if err := ctx.Err(); err != nil {
-			return domain.WorkspaceView{}, err
+	if len(projects) <= 1 {
+		statuses := make([]domain.WorkspaceProjectStatus, 0, len(projects))
+		for _, p := range projects {
+			if err := ctx.Err(); err != nil {
+				return domain.WorkspaceView{}, err
+			}
+			statuses = append(statuses, i.inspectSingleProject(ctx, p))
 		}
-		statuses = append(statuses, i.inspectSingleProject(ctx, p))
+		return domain.WorkspaceView{Projects: statuses}, nil
 	}
 
-	return domain.WorkspaceView{
-		Projects: statuses,
-	}, nil
+	const maxConcurrentProjects = 8
+	statuses := make([]domain.WorkspaceProjectStatus, len(projects))
+	sem := make(chan struct{}, min(len(projects), maxConcurrentProjects))
+	var wg sync.WaitGroup
+	for idx, p := range projects {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(pos int, ref domain.ProjectRef) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			statuses[pos] = i.inspectSingleProject(ctx, ref)
+		}(idx, p)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	return domain.WorkspaceView{Projects: statuses}, nil
 }
 
 func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRef) domain.WorkspaceProjectStatus {
@@ -86,8 +104,36 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 		return status
 	}
 
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
+	)
+
+	var (
+		branchRes gitRunResult
+		branchErr error
+		shaRes    gitRunResult
+		shaErr    error
+		statusRes gitRunResult
+		statusErr error
+		gitWG     sync.WaitGroup
+	)
+	gitWG.Add(3)
+	go func() {
+		defer gitWG.Done()
+		branchRes, branchErr = i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD")
+	}()
+	go func() {
+		defer gitWG.Done()
+		shaRes, shaErr = i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD")
+	}()
+	go func() {
+		defer gitWG.Done()
+		statusRes, statusErr = i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
+	}()
+	gitWG.Wait()
+
 	// Branch name (works for both committed and unborn branches; returns exit 1 on detached HEAD).
-	branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if branchErr == nil {
 		status.Branch = strings.TrimSpace(string(branchRes.stdout))
 	} else if errors.Is(branchErr, domain.ErrForbidden) || (branchRes.exitCode == 0 && ctx.Err() != nil) {
@@ -96,7 +142,6 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	}
 
 	// HEAD SHA (returns non-zero on unborn repository with no commits yet).
-	shaRes, shaErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD")
 	if shaErr == nil {
 		status.HeadSHA = strings.TrimSpace(string(shaRes.stdout))
 	} else if errors.Is(shaErr, domain.ErrForbidden) || (shaRes.exitCode == 0 && ctx.Err() != nil) {
@@ -108,11 +153,6 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 	}
 
 	// Working tree / index status.
-	statusArgs := i.appendProtectedExcludePathspec(
-		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
-		vp.canonicalPath,
-	)
-	statusRes, statusErr := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
 	if statusErr != nil {
 		if errors.Is(statusErr, domain.ErrForbidden) {
 			status.Branch = ""

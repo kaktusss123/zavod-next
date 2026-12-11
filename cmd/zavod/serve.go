@@ -321,6 +321,11 @@ func serve(
 		onReady(ln.Addr().String())
 	}
 
+	// Warm driver model catalogs asynchronously so initial /api/nodes does not wait on cold CLI probes.
+	go func() {
+		_, _ = eng.NodeInfo(runCtx)
+	}()
+
 	serveErrCh := make(chan error, 1)
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

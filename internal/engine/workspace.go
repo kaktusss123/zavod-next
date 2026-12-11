@@ -217,17 +217,46 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, err
 	}
 	if lwi, ok := e.workspace.(linkedWorktreeInspector); ok && len(sessionWTs.byParentKey) > 0 {
+		type wtTask struct {
+			projIdx    int
+			wtIdx      int
+			wt         domain.ProjectRef
+			baseBranch string
+		}
+		var tasks []wtTask
 		for idx := range view.Projects {
 			ps := &view.Projects[idx]
 			matched := sessionWTs.byParentKey[projectBindingKey(ps.Project)]
 			if len(matched) == 0 {
 				continue
 			}
-			statuses := make([]domain.WorkspaceWorktreeStatus, 0, len(matched))
-			for _, wt := range matched {
-				statuses = append(statuses, lwi.InspectWorktree(ctx, wt.ref, ps.Branch))
+			ps.Worktrees = make([]domain.WorkspaceWorktreeStatus, len(matched))
+			for wtIdx, wt := range matched {
+				tasks = append(tasks, wtTask{
+					projIdx:    idx,
+					wtIdx:      wtIdx,
+					wt:         wt.ref,
+					baseBranch: ps.Branch,
+				})
 			}
-			ps.Worktrees = statuses
+		}
+		if len(tasks) == 1 {
+			t := tasks[0]
+			view.Projects[t.projIdx].Worktrees[t.wtIdx] = lwi.InspectWorktree(ctx, t.wt, t.baseBranch)
+		} else if len(tasks) > 1 {
+			const maxConcurrentWorktrees = 8
+			sem := make(chan struct{}, min(len(tasks), maxConcurrentWorktrees))
+			var wg sync.WaitGroup
+			for _, task := range tasks {
+				sem <- struct{}{}
+				wg.Add(1)
+				go func(t wtTask) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					view.Projects[t.projIdx].Worktrees[t.wtIdx] = lwi.InspectWorktree(ctx, t.wt, t.baseBranch)
+				}(task)
+			}
+			wg.Wait()
 		}
 	}
 

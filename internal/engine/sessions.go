@@ -396,6 +396,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Unlock()
+	e.forgetWorktreeScanCache(sessionID)
 	e.unlinkSessionSecretFiles(res.SecretStorageNames)
 	return nil
 }

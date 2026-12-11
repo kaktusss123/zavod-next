@@ -91,12 +91,12 @@ export class SessionStore {
 
   sessionCursor = $state<Record<string, Record<string, NodeCursor>>>({});
 
-  session = $state<Session | null>(null);
-  streams = $state<Stream[]>([]);
-  events = $state<StreamEvent[]>([]);
-  queue = $state<QueuedMessage[]>([]);
-  dialogs = $state<Dialog[]>([]);
-  projects = $state<ProjectRef[]>([]);
+  session = $state.raw<Session | null>(null);
+  streams = $state.raw<Stream[]>([]);
+  events = $state.raw<StreamEvent[]>([]);
+  queue = $state.raw<QueuedMessage[]>([]);
+  dialogs = $state.raw<Dialog[]>([]);
+  projects = $state.raw<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
 
   loading = $state(false);
@@ -125,6 +125,8 @@ export class SessionStore {
   private readonly now: () => number;
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
   private history: SessionHistoryAssembly | null = null;
+  private pendingResumeSnapshot: ReadOnlyOfflineSnapshot | null = null;
+  private activeRequestAbort: AbortController | null = null;
 
   constructor(
     transport: SessionTransport,
@@ -279,10 +281,22 @@ export class SessionStore {
     this.resyncing = false;
     this.subscriptionError = null;
 
-    const existingCursor =
-      isSameSession && this.session?.id === sessionId
-        ? this.getCursor(nodeId, sessionId)
-        : undefined;
+    let existingCursor: NodeCursor | undefined;
+    if (isSameSession && this.session?.id === sessionId) {
+      existingCursor = this.getCursor(nodeId, sessionId);
+    } else if (!isSameSession) {
+      const cached = this.offlineSnapshots.get(sessionAddressKey(nodeId, sessionId));
+      const cursor = this.getCursor(nodeId, sessionId);
+      if (
+        cached &&
+        cursor &&
+        cursor.nodeEpoch === cached.nodeEpoch &&
+        cursor.seq === cached.seq
+      ) {
+        this.pendingResumeSnapshot = cached;
+        existingCursor = cursor;
+      }
+    }
 
     this.sendSubscribe(nextSubId, nodeId, sessionId, existingCursor);
     return nextSubId;
@@ -324,10 +338,19 @@ export class SessionStore {
     this.resyncing = this.session !== null || forceFullSnapshot;
 
     if (forceFullSnapshot) {
+      this.pendingResumeSnapshot = null;
       this.sendSubscribe(nextSubId, nodeId, sessionId, undefined);
     } else {
+      const resumeMatch =
+        this.pendingResumeSnapshot &&
+        this.pendingResumeSnapshot.nodeId === nodeId &&
+        this.pendingResumeSnapshot.sessionId === sessionId
+          ? this.pendingResumeSnapshot
+          : null;
       const cursor =
-        this.session?.id === sessionId ? this.getCursor(nodeId, sessionId) : undefined;
+        this.session?.id === sessionId || resumeMatch !== null
+          ? this.getCursor(nodeId, sessionId)
+          : undefined;
       this.sendSubscribe(nextSubId, nodeId, sessionId, cursor);
     }
 
@@ -421,6 +444,30 @@ export class SessionStore {
           return;
         }
 
+        const pendingResume =
+          this.session === null &&
+          this.pendingResumeSnapshot &&
+          this.pendingResumeSnapshot.nodeId === frame.nodeId &&
+          this.pendingResumeSnapshot.sessionId === frame.sessionId &&
+          this.pendingResumeSnapshot.nodeEpoch === frame.nodeEpoch
+            ? this.pendingResumeSnapshot
+            : null;
+        if (pendingResume) {
+          this.commitLoadedState({
+            nodeId: pendingResume.nodeId,
+            sessionId: pendingResume.sessionId,
+            nodeEpoch: pendingResume.nodeEpoch,
+            seq: pendingResume.seq,
+            session: { ...pendingResume.session },
+            streams: [...pendingResume.streams],
+            events: [...pendingResume.events],
+            queue: [...pendingResume.queue],
+            dialogs: [...pendingResume.dialogs],
+            projects: [...pendingResume.projects],
+            sandboxRestartRequired: pendingResume.sandboxRestartRequired,
+          });
+        }
+
         const minSeq = cursor?.seq ?? 0;
         const incoming = [...frame.events]
           .filter((ev) => ev.seq > minSeq)
@@ -484,8 +531,15 @@ export class SessionStore {
         !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
       this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
       const cursor = this.getCursor(frame.nodeId, frame.sessionId);
+      const hasResumeBase =
+        this.session?.id === frame.sessionId ||
+        (this.pendingResumeSnapshot !== null &&
+          this.pendingResumeSnapshot.nodeId === frame.nodeId &&
+          this.pendingResumeSnapshot.sessionId === frame.sessionId &&
+          this.pendingResumeSnapshot.nodeEpoch === frame.nodeEpoch &&
+          this.pendingResumeSnapshot.seq === frame.baseSeq);
       if (frame.baseSeq > 0 &&
-          (this.session?.id !== frame.sessionId || cursor?.nodeEpoch !== frame.nodeEpoch ||
+          (!hasResumeBase || cursor?.nodeEpoch !== frame.nodeEpoch ||
            cursor.seq !== frame.baseSeq)) {
         this.resubscribe(true);
         return;
@@ -530,8 +584,12 @@ export class SessionStore {
     history.nextIndex += 1;
 
     if (frame.done) {
+      const baseEvents =
+        this.session?.id === frame.sessionId
+          ? this.events
+          : (this.pendingResumeSnapshot?.events ?? []);
       const nextEvents =
-        history.baseSeq > 0 ? this.events.concat(history.events) : history.events;
+        history.baseSeq > 0 ? baseEvents.concat(history.events) : history.events;
       this.commitLoadedState({
         nodeId: frame.nodeId,
         sessionId: frame.sessionId,
@@ -572,6 +630,7 @@ export class SessionStore {
       this.controlOps.getRestartState(input.nodeId, input.sessionId).phase === "requesting",
     );
     this.history = null;
+    this.pendingResumeSnapshot = null;
     this.session = input.session;
     this.streams = input.streams;
     this.events = input.events;
@@ -637,6 +696,13 @@ export class SessionStore {
       for (const sessionId of sessionIds) {
         this.offlineSnapshots.delete(sessionAddressKey(nodeId, sessionId));
         if (
+          this.pendingResumeSnapshot &&
+          this.pendingResumeSnapshot.nodeId === nodeId &&
+          this.pendingResumeSnapshot.sessionId === sessionId
+        ) {
+          this.pendingResumeSnapshot = null;
+        }
+        if (
           this.isOfflineSnapshot &&
           this.activeNodeId === nodeId &&
           this.activeSessionId === sessionId
@@ -650,6 +716,9 @@ export class SessionStore {
       if (entry.nodeId === nodeId) {
         this.offlineSnapshots.delete(key);
       }
+    }
+    if (this.pendingResumeSnapshot && this.pendingResumeSnapshot.nodeId === nodeId) {
+      this.pendingResumeSnapshot = null;
     }
     if (this.isOfflineSnapshot && this.activeNodeId === nodeId) {
       this.clearActiveOfflineView();
@@ -755,7 +824,11 @@ export class SessionStore {
   }
 
   inspectWorkspace(): Promise<WorkspaceView | null> {
-    return this.runActiveRequest((api, nodeId, sessionId) => api.inspectWorkspace(nodeId, sessionId));
+    return this.runActiveRequest((api, nodeId, sessionId, signal) =>
+      api.inspectWorkspaceWithSignal
+        ? api.inspectWorkspaceWithSignal(nodeId, sessionId, signal)
+        : api.inspectWorkspace(nodeId, sessionId),
+    );
   }
 
   getLocalDiff(opts?: {
@@ -763,11 +836,34 @@ export class SessionStore {
     cursor?: string;
     limit?: number;
   }): Promise<WorkspaceDiff | null> {
-    return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
+    return this.runActiveRequest((api, nodeId, sessionId, signal) =>
+      api.getLocalDiffWithSignal
+        ? api.getLocalDiffWithSignal(nodeId, sessionId, opts, signal)
+        : api.getLocalDiff(nodeId, sessionId, opts),
+    );
+  }
+
+  private ensureActiveRequestSignal(): AbortSignal {
+    if (!this.activeRequestAbort || this.activeRequestAbort.signal.aborted) {
+      this.activeRequestAbort = new AbortController();
+    }
+    return this.activeRequestAbort.signal;
+  }
+
+  private abortActiveRequests(): void {
+    if (this.activeRequestAbort) {
+      this.activeRequestAbort.abort();
+      this.activeRequestAbort = null;
+    }
   }
 
   private async runActiveRequest<T>(
-    request: (api: ZavodApi, nodeId: string, sessionId: string) => Promise<T>,
+    request: (
+      api: ZavodApi,
+      nodeId: string,
+      sessionId: string,
+      signal: AbortSignal,
+    ) => Promise<T>,
     apply?: (result: T) => void,
   ): Promise<T | null> {
     const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
@@ -779,9 +875,10 @@ export class SessionStore {
       generation === this.generation &&
       nodeId === this.activeNodeId &&
       sessionId === this.activeSessionId;
+    const signal = this.ensureActiveRequestSignal();
     let result: T;
     try {
-      result = await request(api, nodeId, sessionId);
+      result = await request(api, nodeId, sessionId, signal);
     } catch (error) {
       if (!isCurrent()) return null;
       throw error;
@@ -817,6 +914,7 @@ export class SessionStore {
 
   private setSubscriptionError(code: NonNullable<SessionStore["subscriptionError"]>): void {
     this.history = null;
+    this.pendingResumeSnapshot = null;
     this.subscriptionError = code;
     this.loading = false;
     this.resyncing = false;
@@ -902,6 +1000,13 @@ export class SessionStore {
       if (entry.nodeId === nodeId && entry.nodeEpoch !== nextEpoch) {
         this.offlineSnapshots.delete(key);
         if (
+          this.pendingResumeSnapshot &&
+          this.pendingResumeSnapshot.nodeId === entry.nodeId &&
+          this.pendingResumeSnapshot.sessionId === entry.sessionId
+        ) {
+          this.pendingResumeSnapshot = null;
+        }
+        if (
           this.offlineSnapshot &&
           this.offlineSnapshot.nodeId === entry.nodeId &&
           this.offlineSnapshot.sessionId === entry.sessionId
@@ -928,6 +1033,7 @@ export class SessionStore {
   }
 
   private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
+    this.pendingResumeSnapshot = null;
     this.events = [];
     this.dialogs = [];
     this.streams = [];
@@ -945,7 +1051,9 @@ export class SessionStore {
   }
 
   private resetActiveView(): void {
+    this.abortActiveRequests();
     this.history = null;
+    this.pendingResumeSnapshot = null;
     this.session = null;
     this.streams = [];
     this.events = [];

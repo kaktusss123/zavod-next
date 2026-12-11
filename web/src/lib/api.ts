@@ -245,10 +245,21 @@ export interface ZavodApi {
     bindingId?: string,
   ): Promise<Schemas["DetachProjectResponse"] | IntakeReceipt>;
   inspectWorkspace(nodeId: string, sessionId: string): Promise<WorkspaceView>;
+  inspectWorkspaceWithSignal?(
+    nodeId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceView>;
   getLocalDiff(
     nodeId: string,
     sessionId: string,
     opts?: { project?: string; cursor?: string; limit?: number },
+  ): Promise<WorkspaceDiff>;
+  getLocalDiffWithSignal?(
+    nodeId: string,
+    sessionId: string,
+    opts?: { project?: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
   ): Promise<WorkspaceDiff>;
   readSessionFile(
     nodeId: string,
@@ -686,11 +697,33 @@ export function createZavodApi(
       );
     },
 
+    inspectWorkspaceWithSignal(nodeId, sessionId, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/workspace", {
+            params: { path: { nodeId, id: sessionId } },
+            signal,
+          }),
+        ),
+      );
+    },
+
     getLocalDiff(nodeId, sessionId, opts) {
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
             params: { path: { nodeId, id: sessionId }, query: opts },
+          }),
+        ),
+      );
+    },
+
+    getLocalDiffWithSignal(nodeId, sessionId, opts, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
+            params: { path: { nodeId, id: sessionId }, query: opts },
+            signal,
           }),
         ),
       );

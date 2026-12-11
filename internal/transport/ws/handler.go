@@ -46,9 +46,10 @@ type Handler struct {
 	writeTimeout   time.Duration
 	logger         *slog.Logger
 
-	mu      sync.Mutex
-	clients map[*client]struct{}
-	closed  bool
+	mu            sync.Mutex
+	clients       map[*client]struct{}
+	closed        bool
+	cachedLocalID string
 }
 
 // NewHandler constructs a multiplexed browser WebSocket handler.
@@ -125,13 +126,42 @@ func (h *Handler) Close() error {
 	return nil
 }
 
+type nodeMetaProvider interface {
+	NodeMeta(ctx context.Context) (domain.NodeMeta, error)
+}
+
 func (h *Handler) localNodeID(ctx context.Context) string {
 	if h.engine == nil {
 		return ""
 	}
-	info, err := h.engine.NodeInfo(ctx)
-	if err != nil {
-		return ""
+	h.mu.Lock()
+	cached := h.cachedLocalID
+	h.mu.Unlock()
+	if cached != "" {
+		return cached
 	}
-	return info.NodeID
+
+	var id string
+	if metaProvider, ok := h.engine.(nodeMetaProvider); ok {
+		meta, err := metaProvider.NodeMeta(ctx)
+		if err != nil {
+			return ""
+		}
+		id = meta.NodeID
+	} else {
+		info, err := h.engine.NodeInfo(ctx)
+		if err != nil {
+			return ""
+		}
+		id = info.NodeID
+	}
+
+	if id != "" {
+		h.mu.Lock()
+		if h.cachedLocalID == "" {
+			h.cachedLocalID = id
+		}
+		h.mu.Unlock()
+	}
+	return id
 }

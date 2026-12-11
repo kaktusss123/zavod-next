@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -151,13 +152,26 @@ func (i *Inspector) LocalDiff(
 		return domain.WorkspaceDiff{}, err
 	}
 
+	// When inspecting multiple repos/worktrees, quickly check in parallel which ones
+	// have any dirty entries so clean worktrees skip the 3 sequential git commands.
+	var skipClean []bool
+	if len(targets) > 1 {
+		skipClean = i.probeCleanDiffTargets(ctx, targets)
+		if err := ctx.Err(); err != nil {
+			return domain.WorkspaceDiff{}, err
+		}
+	}
+
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
-	for _, p := range targets {
+	for idx, p := range targets {
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
 		}
 		if pag.done() {
 			break
+		}
+		if skipClean != nil && skipClean[idx] {
+			continue
 		}
 		if err := i.collectProjectDiffStreaming(ctx, p, &pag); err != nil {
 			return domain.WorkspaceDiff{}, err
@@ -165,6 +179,47 @@ func (i *Inspector) LocalDiff(
 	}
 
 	return pag.result(), nil
+}
+
+func (i *Inspector) probeCleanDiffTargets(ctx context.Context, targets []domain.ProjectRef) []bool {
+	const maxConcurrentProbes = 8
+	clean := make([]bool, len(targets))
+	sem := make(chan struct{}, min(len(targets), maxConcurrentProbes))
+	var wg sync.WaitGroup
+	for idx, p := range targets {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(pos int, ref domain.ProjectRef) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			clean[pos] = i.isDefinitelyCleanRepo(ctx, ref)
+		}(idx, p)
+	}
+	wg.Wait()
+	return clean
+}
+
+func (i *Inspector) isDefinitelyCleanRepo(ctx context.Context, p domain.ProjectRef) bool {
+	vp, err := verifyProjectDir(p)
+	if err != nil {
+		return false
+	}
+	defer vp.close()
+	if vp.kind == domain.ProjectKindDir {
+		return true
+	}
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
+	)
+	res, err := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
+	if err != nil || res.truncated {
+		return false
+	}
+	counts := parsePorcelainV1ZFiltered(res.stdout, func(entryPath string) bool {
+		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
+	})
+	return counts.staged == 0 && counts.unstaged == 0 && len(counts.untracked) == 0
 }
 
 func parseDiffCursor(cursor string) (int, error) {

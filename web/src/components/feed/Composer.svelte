@@ -48,7 +48,11 @@
     buildSessionComposerView,
     resolvePopupFooterNote,
   } from "./composerViewModel.js";
-  import type { FirstSendActionResult, FirstSendFile } from "../../lib/firstSendState.js";
+  import type {
+    FirstSendActionResult,
+    FirstSendFile,
+    FirstSendHandoff,
+  } from "../../lib/firstSendState.js";
   import {
     isFocusableElement,
     isUsableFocusTarget,
@@ -114,6 +118,7 @@
     onFirstSendCompleted?: (
       target: { nodeId: string; sessionId: string },
       shouldNavigate: boolean,
+      handoff?: FirstSendHandoff,
     ) => void;
     onOpenSession?: (nodeId: string, sessionId: string) => void;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
@@ -871,7 +876,11 @@
   function handleFirstSendResult(result: FirstSendActionResult): void {
     if (result.kind === "completed") {
       validationError = null;
-      onFirstSendCompleted?.(result.target, result.shouldNavigate);
+      onFirstSendCompleted?.(
+        result.target,
+        result.shouldNavigate,
+        firstSend.lastCompletedHandoff ?? undefined,
+      );
     } else if (result.kind === "invalid") {
       validationError = result.reason;
     }
@@ -1335,7 +1344,7 @@
       </div>
     </div>
 
-    {#if mode === "draft"}
+    {#if mode === "draft" && !animateFirstSendGlide}
       <DraftLaunchBar
         {firstSend}
         {nodes}
