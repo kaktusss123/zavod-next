@@ -1597,6 +1597,64 @@ export function extractSubagentDescriptor(
   return { role: collapseWs(redactSecretsInSummary(role)), task };
 }
 
+export interface DefineSubagentSpec {
+  readonly name: string;
+  readonly description: string | null;
+  readonly systemPrompt: string | null;
+  readonly capabilities: readonly string[];
+}
+
+export function parseDefineSubagentArgs(
+  rawArguments?: string,
+): DefineSubagentSpec | null {
+  if (!rawArguments) return null;
+  const trimmed = rawArguments.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const rec = parsed as Record<string, unknown>;
+    const rawName =
+      (typeof rec.Name === "string" && rec.Name.trim()) ||
+      (typeof rec.name === "string" && rec.name.trim()) ||
+      "";
+    const rawDesc =
+      (typeof rec.Description === "string" && rec.Description.trim()) ||
+      (typeof rec.description === "string" && rec.description.trim()) ||
+      "";
+    const rawPrompt =
+      (typeof rec.SystemPrompt === "string" && rec.SystemPrompt.trim()) ||
+      (typeof rec.systemPrompt === "string" && rec.systemPrompt.trim()) ||
+      (typeof rec.system_prompt === "string" && rec.system_prompt.trim()) ||
+      "";
+    if (!rawName && !rawDesc && !rawPrompt) return null;
+
+    const capabilities: string[] = [];
+    if (rec.EnableWriteTools === true || rec.enableWriteTools === true) {
+      capabilities.push("write");
+    }
+    if (rec.EnableMCPTools === true || rec.enableMCPTools === true) {
+      capabilities.push("mcp");
+    }
+    if (rec.EnableSubagentTools === true || rec.enableSubagentTools === true) {
+      capabilities.push("subagents");
+    }
+
+    return {
+      name: collapseWs(redactSecretsInSummary(rawName || "subagent")),
+      description: rawDesc
+        ? collapseWs(redactSecretsInSummary(rawDesc))
+        : null,
+      systemPrompt: rawPrompt ? redactSecretsInSummary(rawPrompt) : null,
+      capabilities,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function formatToolStation(
   tool: XRayToolCall,
   childStreamTitle?: string | null,
@@ -1648,6 +1706,20 @@ export function formatToolStation(
           { text: ` · ${truncateText(sub.task, 72)}`, tone: "dim" },
         ]
       : [{ text: sub.role, tone: "bright" }];
+  } else if (tool.name.toLowerCase() === "define_subagent") {
+    const spec = parseDefineSubagentArgs(tool.rawArguments);
+    if (spec) {
+      verb = "AGENT";
+      subjectParts = spec.description
+        ? [
+            { text: spec.name, tone: "bright" },
+            { text: ` · ${truncateText(spec.description, 72)}`, tone: "dim" },
+          ]
+        : [{ text: spec.name, tone: "bright" }];
+      for (const cap of spec.capabilities) {
+        addChip({ text: cap, tone: "plain" });
+      }
+    }
   } else if (tool.category === "plan") {
     const steps = parsePlanToolSteps(tool.rawArguments);
     if (steps && steps.length > 0) {
@@ -1696,7 +1768,9 @@ export function formatToolStation(
   const rawTooltip =
     tool.category === "subagent"
       ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
-      : safeSummary;
+      : tool.name.toLowerCase() === "define_subagent"
+        ? (parseDefineSubagentArgs(tool.rawArguments)?.description ?? "")
+        : safeSummary;
   const fullTooltip =
     rawTooltip &&
     rawTooltip.trim() !== visibleSubject &&
@@ -1726,6 +1800,14 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
   const safeSummary = tool.summary?.trim()
     ? formatToolSummary(tool)
     : formatToolSummary({ ...tool, summary: rawInput });
+
+  if (tool.name.toLowerCase() === "define_subagent") {
+    const spec = parseDefineSubagentArgs(tool.rawArguments);
+    return {
+      verb: "Настраиваю",
+      detail: truncateText(spec ? spec.name : "субагента", 48),
+    };
+  }
 
   switch (tool.category) {
     case "read": {

@@ -32,31 +32,37 @@ type promptWrite struct {
 }
 
 type steerEntry struct {
-	attemptID      string
-	writtenEmitted bool
-	registered     bool
-	settled        bool
+	attemptID        string
+	writtenEmitted   bool
+	ackedEmitted     bool
+	registered       bool
+	rpcCompleted     bool
+	completedEmitted bool
+	failedOrRejected bool
+	settled          bool
 }
 
 type activeTurn struct {
-	id                string
-	promptsInFlight   int
-	writes            map[*promptWrite]struct{}
-	steers            []*steerEntry
-	waitCtx           context.Context
-	cancelWait        context.CancelFunc
-	primaryWritten    bool
-	primarySettled    bool
-	primaryStopReason string
-	primaryFailed     bool
-	result            domain.TurnEventPayload
-	stopping          bool
-	thinking          bool
-	usage             *domain.TokenUsage
-	snapshotUsage     *domain.TokenUsage
-	contextUsed       *int64
-	contextLimit      *int64
-	tools             map[string]toolSnapshot // protected by Session.eventMu
+	id                  string
+	promptsInFlight     int
+	writes              map[*promptWrite]struct{}
+	steers              []*steerEntry
+	waitCtx             context.Context
+	cancelWait          context.CancelFunc
+	primaryWritten      bool
+	primarySettled      bool
+	primaryStopReason   string
+	primaryFailed       bool
+	primaryJournalSeen  bool
+	steerWatcherStarted bool
+	result              domain.TurnEventPayload
+	stopping            bool
+	thinking            bool
+	usage               *domain.TokenUsage
+	snapshotUsage       *domain.TokenUsage
+	contextUsed         *int64
+	contextLimit        *int64
+	tools               map[string]toolSnapshot // protected by Session.eventMu
 }
 
 type promptOutcome struct {
@@ -93,8 +99,15 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		writes: make(map[*promptWrite]struct{}), tools: make(map[string]toolSnapshot),
 	}
 	s.turn = turn
+	nativeID := s.nativeID
 	writer := s.registerPromptLocked(ctx, turn)
 	s.mu.Unlock()
+
+	if s.parentJournalEnabled() && nativeID != "" {
+		s.eventMu.Lock()
+		s.parentJournal.baseline(s.journalDir, nativeID)
+		s.eventMu.Unlock()
+	}
 
 	return s.sendPrompt(tr, turn, writer, params, guard, true)
 }
@@ -238,6 +251,9 @@ func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTu
 		// the uncertain delivery while the engine still owns the turn.
 		go s.finishPrompt(turn, nil, primary, "", nil, transport.CallResult{Written: true, Err: err})
 	default:
+		if !primary && steer != nil && s.parentJournalEnabled() {
+			s.startSteerJournalWatcher(turn)
+		}
 		go func() {
 			s.emitPromptWritten(turn.id, attemptID, primary, steer)
 			// The caller's context ends at delivery. ACP responses belong to
@@ -248,10 +264,147 @@ func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTu
 	return writeOutcome(written, err)
 }
 
+func (s *Session) parentJournalEnabled() bool {
+	return s.sink != nil && s.journalDir != "" &&
+		(s.cfg.EnableJournalObserver == nil || *s.cfg.EnableJournalObserver)
+}
+
+func (turn *activeTurn) hasPendingSteerLocked() bool {
+	for _, entry := range turn.steers {
+		if !entry.registered && !entry.failedOrRejected {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
+	s.mu.Lock()
+	if s.closed || s.turn != turn || turn.steerWatcherStarted {
+		s.mu.Unlock()
+		return
+	}
+	nativeID := s.nativeID
+	if !validChildID(nativeID) {
+		s.mu.Unlock()
+		return
+	}
+	turn.steerWatcherStarted = true
+	s.journalWG.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.journalWG.Done()
+		cleared := false
+		defer func() {
+			if !cleared {
+				s.mu.Lock()
+				turn.steerWatcherStarted = false
+				s.mu.Unlock()
+			}
+		}()
+		ticker := time.NewTicker(journalPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.journalCtx.Done():
+				return
+			case <-turn.waitCtx.Done():
+				return
+			case <-ticker.C:
+				s.eventMu.Lock()
+				s.syncParentJournalSteersLocked(turn, nativeID)
+				s.eventMu.Unlock()
+				s.mu.Lock()
+				hasPending := s.turn == turn && !s.closed && turn.hasPendingSteerLocked()
+				if !hasPending {
+					turn.steerWatcherStarted = false
+					cleared = true
+				}
+				s.mu.Unlock()
+				if !hasPending {
+					return
+				}
+			}
+		}
+	}()
+}
+
+// syncParentJournalSteersLocked advances the parent transcript.jsonl reader and
+// emits DeliveryEvidenceRegistered for each steered prompt only once agy
+// actually appends its USER_INPUT record after the previous planner response.
+// Caller must hold Session.eventMu.
+func (s *Session) syncParentJournalSteersLocked(turn *activeTurn, nativeID string) bool {
+	if !s.parentJournalEnabled() || turn == nil || !validChildID(nativeID) {
+		return false
+	}
+	userInputs, active := s.parentJournal.advance(s.journalDir, nativeID)
+	if userInputs == 0 {
+		return active
+	}
+	type steerEmit struct {
+		attemptID    string
+		needsWritten bool
+	}
+	var toEmit []steerEmit
+	s.mu.Lock()
+	if s.turn == turn {
+		for userInputs > 0 {
+			if !turn.primaryJournalSeen {
+				turn.primaryJournalSeen = true
+				userInputs--
+				continue
+			}
+			var next *steerEntry
+			for _, entry := range turn.steers {
+				if !entry.registered && !entry.failedOrRejected {
+					next = entry
+					break
+				}
+			}
+			if next == nil {
+				break
+			}
+			next.registered = true
+			needsWritten := false
+			if !next.writtenEmitted {
+				next.writtenEmitted = true
+				needsWritten = true
+			}
+			toEmit = append(toEmit, steerEmit{
+				attemptID:    next.attemptID,
+				needsWritten: needsWritten,
+			})
+			userInputs--
+		}
+	}
+	s.mu.Unlock()
+
+	for _, item := range toEmit {
+		if item.needsWritten {
+			s.emitDeliveryEvidence(turn.id, item.attemptID, domain.DeliveryEvidenceWritten, "", nil)
+		}
+		s.emitDeliveryEvidence(turn.id, item.attemptID, domain.DeliveryEvidenceRegistered, "", nil)
+	}
+	return active
+}
+
+type pendingEvidence struct {
+	attemptID string
+	evidence  domain.DeliveryEvidence
+	errorCode string
+}
+
 func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary bool, attemptID string, steer *steerEntry, result transport.CallResult) {
 	defer s.turnWG.Done()
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
+
+	s.mu.Lock()
+	nativeID := s.nativeID
+	s.mu.Unlock()
+	journalActive := s.syncParentJournalSteersLocked(turn, nativeID)
+
 	s.mu.Lock()
 	if unwritten != nil {
 		delete(turn.writes, unwritten)
@@ -274,47 +427,130 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 		turn.recordOutcome(primary, outcome)
 	}
 	terminal := turn.promptsInFlight == 0
-	var registerSelf string
+
+	var toEmit []pendingEvidence
 	if steer != nil {
 		steer.settled = true
-		if outcome.evidence == domain.DeliveryEvidenceCompleted && !steer.registered {
-			steer.registered = true
-			registerSelf = attemptID
+		if outcome.evidence != domain.DeliveryEvidenceCompleted {
+			steer.failedOrRejected = true
+			steer.completedEmitted = true
+			if attemptID != "" && outcome.evidence != "" {
+				toEmit = append(toEmit, pendingEvidence{
+					attemptID: attemptID,
+					evidence:  outcome.evidence,
+					errorCode: outcome.evidenceErrorCode,
+				})
+			}
+		} else {
+			steer.rpcCompleted = true
+			if journalActive && (!steer.registered || !turn.primarySettled || turn.stopping || turn.result.Status != domain.TurnStatusCompleted) {
+				// agy settled the steer RPC before the journal recorded USER_INPUT,
+				// while the primary prompt is still in flight, or after the turn
+				// already failed/was cancelled. Defer Completed until the terminal
+				// block below resolves the actual turn outcome; if not yet registered
+				// and still in flight, emit Acknowledged and wait for the journal.
+				if !terminal && !steer.registered && !steer.ackedEmitted && attemptID != "" {
+					steer.ackedEmitted = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: attemptID,
+						evidence:  domain.DeliveryEvidenceAcknowledged,
+					})
+				}
+			} else {
+				if !steer.registered && attemptID != "" {
+					steer.registered = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: attemptID,
+						evidence:  domain.DeliveryEvidenceRegistered,
+					})
+				}
+				if !steer.completedEmitted && attemptID != "" {
+					steer.completedEmitted = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: attemptID,
+						evidence:  domain.DeliveryEvidenceCompleted,
+					})
+				}
+			}
 		}
+	} else if attemptID != "" && outcome.evidence != "" {
+		toEmit = append(toEmit, pendingEvidence{
+			attemptID: attemptID,
+			evidence:  outcome.evidence,
+			errorCode: outcome.evidenceErrorCode,
+		})
 	}
-	var registerNext string
-	var registerNextNeedsWritten bool
-	if outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal && turn.primarySettled {
+
+	if !journalActive && outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal && turn.primarySettled {
 		for _, entry := range turn.steers {
-			if !entry.settled && !entry.registered {
+			if !entry.settled && !entry.registered && !entry.failedOrRejected {
 				entry.registered = true
-				registerNext = entry.attemptID
 				if !entry.writtenEmitted {
 					entry.writtenEmitted = true
-					registerNextNeedsWritten = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: entry.attemptID,
+						evidence:  domain.DeliveryEvidenceWritten,
+					})
 				}
+				toEmit = append(toEmit, pendingEvidence{
+					attemptID: entry.attemptID,
+					evidence:  domain.DeliveryEvidenceRegistered,
+				})
 				break
 			}
 		}
 	}
+
 	var payload domain.TurnEventPayload
 	var dialogs []*pendingDialog
 	if terminal {
+		turnCompleted := !turn.stopping && turn.result.Status == domain.TurnStatusCompleted
+		for _, entry := range turn.steers {
+			if !entry.rpcCompleted || entry.completedEmitted || entry.attemptID == "" {
+				continue
+			}
+			entry.completedEmitted = true
+			if turnCompleted {
+				if !entry.writtenEmitted {
+					entry.writtenEmitted = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: entry.attemptID,
+						evidence:  domain.DeliveryEvidenceWritten,
+					})
+				}
+				if !entry.registered {
+					entry.registered = true
+					toEmit = append(toEmit, pendingEvidence{
+						attemptID: entry.attemptID,
+						evidence:  domain.DeliveryEvidenceRegistered,
+					})
+				}
+				toEmit = append(toEmit, pendingEvidence{
+					attemptID: entry.attemptID,
+					evidence:  domain.DeliveryEvidenceCompleted,
+				})
+			} else {
+				errCode := outcome.evidenceErrorCode
+				if errCode == "" {
+					if turn.stopping || turn.result.Status == domain.TurnStatusInterrupted {
+						errCode = deliveryErrPromptCancelled
+					} else {
+						errCode = deliveryErrPromptRPC
+					}
+				}
+				toEmit = append(toEmit, pendingEvidence{
+					attemptID: entry.attemptID,
+					evidence:  domain.DeliveryEvidenceUncertain,
+					errorCode: errCode,
+				})
+			}
+		}
 		payload, dialogs = s.detachTurnLocked(turn)
 	}
 	s.mu.Unlock()
 
-	if registerSelf != "" {
-		s.emitDeliveryEvidence(turn.id, registerSelf, domain.DeliveryEvidenceRegistered, "", nil)
-	}
-	if attemptID != "" && outcome.evidence != "" {
-		s.emitDeliveryEvidence(turn.id, attemptID, outcome.evidence, outcome.evidenceErrorCode, nil)
-	}
-	if registerNext != "" {
-		if registerNextNeedsWritten {
-			s.emitDeliveryEvidence(turn.id, registerNext, domain.DeliveryEvidenceWritten, "", nil)
-		}
-		s.emitDeliveryEvidence(turn.id, registerNext, domain.DeliveryEvidenceRegistered, "", nil)
+	for _, item := range toEmit {
+		s.emitDeliveryEvidence(turn.id, item.attemptID, item.evidence, item.errorCode, nil)
 	}
 	if terminal {
 		s.emitTerminal(turn, payload, dialogs)

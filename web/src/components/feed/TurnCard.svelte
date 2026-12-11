@@ -1003,9 +1003,11 @@
             {#each collapsedSubagents as subTool (subTool.id)}
               {@const child = findStream(subTool.childStreamId)}
               {@const desc = extractSubagentDescriptor(subTool, child?.title)}
-              {@const rawRunning =
-                subTool.status === "running" || child?.status === "running"}
-              {@const subRunning = rawRunning && isActiveTurn && !isOffline}
+              {@const childRunning = child?.status === "running"}
+              {@const rawRunning = subTool.status === "running" || childRunning}
+              {@const subRunning =
+                !isOffline &&
+                (childRunning || (subTool.status === "running" && isActiveTurn))}
               {@const subFailed =
                 subTool.status === "failed" || child?.status === "failed"}
               {@const subInterrupted = child?.status === "interrupted"}

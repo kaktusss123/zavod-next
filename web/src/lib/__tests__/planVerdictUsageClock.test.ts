@@ -339,6 +339,31 @@ describe("Child verdict matrix, multi-turn child, missing target, and cycle guar
     expect(summary.latestOutcome.verdict).toBe("FAIL");
     expect(summary.latestOutcome.fullReport).toContain("**FAIL — regression found**");
   });
+
+  it("sanitizes markdown snippets in linear time even on pathological unclosed syntax", () => {
+    const child = makeStream({ id: "sess-1:sub-redos", role: "subagent", status: "completed", title: "scanner" });
+    const streams = [makeStream(), child];
+    const adversarialInputs = [
+      "[".repeat(40_000),
+      "[a](".repeat(20_000),
+      `${" \n".repeat(20_000)}done`,
+    ];
+    for (const payload of adversarialInputs) {
+      const start = performance.now();
+      const summary = resolveChildRunSummary(
+        child,
+        [
+          ev(1, { kind: "turn", status: "started" }, { streamId: child.id, turnId: "ct-1" }),
+          ev(2, { kind: "message", role: "assistant", text: payload, phase: "final_answer" }, { streamId: child.id, turnId: "ct-1" }),
+          ev(3, { kind: "turn", status: "completed", outcomeConfidence: "confirmed" }, { streamId: child.id, turnId: "ct-1" }),
+        ],
+        streams,
+        { sessionId: "sess-1" },
+      );
+      expect(performance.now() - start).toBeLessThan(250);
+      expect(summary.latestOutcome.snippet).toBeTruthy();
+    }
+  });
 });
 
 describe("Usage metrics and context occupancy thresholds", () => {
