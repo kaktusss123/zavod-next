@@ -29,6 +29,7 @@
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
+    rightOpen?: boolean;
     hasActiveSession: boolean;
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
@@ -43,6 +44,7 @@
     writeDisabledReason,
     activeTab,
     asSheet = false,
+    rightOpen = true,
     hasActiveSession,
     onTabChange,
     onClose,
@@ -50,11 +52,26 @@
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
+  let subagentTabRef = $state<{ openSearch(): Promise<void> } | null>(null);
   let subagentCount = $derived(session.subagentStreams.length);
   let visibleTab = $derived<Exclude<InspectorTab, "changes">>(
     activeTab === "changes" ? "workspace" : activeTab,
   );
-  const primaryTaskRef = $derived(extractPrimaryTaskRef(session.projects));
+  const workspaceTaskRef = $derived(
+    inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId)
+      .primaryTaskRef ?? null,
+  );
+  const primaryTaskRef = $derived(
+    extractPrimaryTaskRef(session.projects) ?? workspaceTaskRef,
+  );
+
+  export function openSubagentSearch(): boolean {
+    if (visibleTab !== "subagent" || !session.selectedSubagentStreamId || !subagentTabRef) {
+      return false;
+    }
+    void subagentTabRef.openSearch();
+    return true;
+  }
 
   const isStale = $derived(
     session.isOfflineSnapshot ||
@@ -121,7 +138,7 @@
     </h2>
 
     <div class="flex shrink-0 items-center gap-1.5">
-      {#if hasActiveSession && primaryTaskRef}
+      {#if rightOpen && hasActiveSession && primaryTaskRef}
         <span
           data-testid="inspector-task-badge"
           in:receiveTaskBadge={{ key: "session-task-badge" }}
@@ -213,7 +230,12 @@
       </Tabs.Content>
 
       <Tabs.Content value="subagent" class="min-h-0 flex-1 overflow-hidden">
-        <SubagentTab {session} {readingState} active={activeTab === "subagent"} />
+        <SubagentTab
+          bind:this={subagentTabRef}
+          {session}
+          {readingState}
+          active={activeTab === "subagent"}
+        />
       </Tabs.Content>
 
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">

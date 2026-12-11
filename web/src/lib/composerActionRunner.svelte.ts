@@ -3,6 +3,7 @@ import type { ComposerStore, InputMode } from "../stores/composer.svelte.js";
 import type { FirstSendStore } from "../stores/firstSend.svelte.js";
 import type { SessionStore } from "../stores/session.svelte.js";
 import {
+  isMacPlatform,
   isTouchPhoneInput,
   type ComposerActionDescriptor,
   type ComposerActionKind,
@@ -123,7 +124,10 @@ export class ComposerActionRunner {
       return true;
     }
 
-    if (event.metaKey && !event.ctrlKey) {
+    const isAltShortcut = isMacPlatform()
+      ? event.metaKey && !event.ctrlKey
+      : (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+    if (isAltShortcut) {
       event.preventDefault();
       this.triggerFromKeyboard(ctx.actions.alternative, ctx);
       return true;

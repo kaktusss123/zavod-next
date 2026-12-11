@@ -212,7 +212,13 @@
       : "0 / 0",
   );
 
-  async function openSearch(): Promise<void> {
+  let preSearchFocusEl: HTMLElement | null = null;
+
+  export async function openSearch(): Promise<void> {
+    if (!searchOpen && typeof document !== "undefined") {
+      const active = document.activeElement;
+      preSearchFocusEl = active instanceof HTMLElement ? active : null;
+    }
     searchOpen = true;
     await tick();
     if (searchInputEl?.isConnected) {
@@ -222,13 +228,19 @@
   }
 
   function closeSearch(restoreFocus = true): void {
+    const target = preSearchFocusEl;
+    preSearchFocusEl = null;
     searchOpen = false;
     searchQuery = "";
     searchActiveMatchKey = null;
     searchActiveMatchIndex = 0;
     if (restoreFocus) {
       void tick().then(() => {
-        restoreFocusWithoutTooltip(searchToggleBtnEl);
+        if (target && target.isConnected && target !== document.body) {
+          restoreFocusWithoutTooltip(target);
+        } else {
+          restoreFocusWithoutTooltip(searchToggleBtnEl);
+        }
       });
     }
   }

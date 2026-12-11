@@ -321,10 +321,15 @@
         workspace = result;
         if (result) {
           const branches: Record<string, string> = Object.create(null);
+          let primaryTaskRef: string | null = null;
           for (const item of result.projects) {
             if (item.branch) branches[item.project.name] = item.branch;
+            if (!primaryTaskRef) {
+              const ref = (item.agentKitTaskRef ?? item.project.agentKitTaskRef)?.trim();
+              if (ref) primaryTaskRef = ref;
+            }
           }
-          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches);
+          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches, primaryTaskRef);
         }
       }
     } catch (err) {

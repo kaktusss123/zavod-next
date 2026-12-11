@@ -36,6 +36,7 @@
     openGeneration: number;
     node?: NodeInfo;
     nodeDisplayName?: string | null;
+    fallbackTaskRef?: string | null;
     writeEnabled: boolean;
     hasActiveSession: boolean;
     isSessionRoute?: boolean;
@@ -60,6 +61,7 @@
     openGeneration,
     node,
     nodeDisplayName = null,
+    fallbackTaskRef = null,
     writeEnabled,
     hasActiveSession,
     isSessionRoute = false,
@@ -165,7 +167,9 @@
       : null,
   );
   const primaryTaskRef = $derived(
-    hasActiveSession ? extractPrimaryTaskRef(sessionStore.projects) : null,
+    hasActiveSession
+      ? (extractPrimaryTaskRef(sessionStore.projects) ?? fallbackTaskRef)
+      : null,
   );
   const showHeaderTaskBadge = $derived(
     hasActiveSession && !layout.rightOpen && Boolean(primaryTaskRef),
@@ -188,7 +192,7 @@
   );
   let minRightClearance = $derived(
     showRightToggle
-      ? (layout.isPhone ? 56 : 42) + (showHeaderTaskBadge ? 116 : 0)
+      ? (layout.isPhone ? 56 : 42) + (showHeaderTaskBadge ? 190 : 0)
       : 0,
   );
   let headerPadLeft = $derived(
@@ -212,7 +216,7 @@
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
       <Tooltip
-        text="Open sessions sidebar"
+        text="Открыть список сессий"
         detail={leftToggleDetail}
         placement="bottom"
       >
@@ -220,7 +224,7 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label="Open sessions sidebar"
+          aria-label="Открыть список сессий"
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -398,7 +402,7 @@
       {/if}
       {#if showRightToggle}
         <Tooltip
-          text={layout.rightOpen ? "Hide session details" : "Open session details"}
+          text={layout.rightOpen ? "Скрыть детали сессии" : "Открыть детали сессии"}
           placement="left"
         >
           <button
@@ -406,8 +410,8 @@
             type="button"
             onclick={onToggleRight}
             aria-label={layout.rightOpen
-              ? "Hide session details"
-              : "Open session details"}
+              ? "Скрыть детали сессии"
+              : "Открыть детали сессии"}
             aria-expanded={layout.rightOpen}
             aria-controls="zavod-details"
             data-testid="details-toggle-btn"

@@ -36,6 +36,7 @@ export interface WorkspaceSessionState {
   readonly mutating: boolean;
   readonly mutationError: string | null;
   readonly projectBranches?: Readonly<Record<string, string>>;
+  readonly primaryTaskRef?: string | null;
 }
 
 export interface FileRootIdentity {
@@ -291,10 +292,15 @@ export class InspectorStore {
     nodeId: string,
     sessionId: string,
     branches: Readonly<Record<string, string>>,
+    primaryTaskRef?: string | null,
   ): void {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
-    this.workspaceBySession[key] = { ...current, projectBranches: branches };
+    this.workspaceBySession[key] = {
+      ...current,
+      projectBranches: branches,
+      ...(primaryTaskRef !== undefined ? { primaryTaskRef } : {}),
+    };
   }
 
   attachProject(nodeId: string, sessionId: string): Promise<boolean> {

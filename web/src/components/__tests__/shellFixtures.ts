@@ -4,6 +4,7 @@ import type { Session, Stream, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { sessionAddressKey } from "../../lib/sessionList.js";
 import { createAppStores, type AppStores } from "../../stores/app.svelte.js";
+import type { FirstSendStorage } from "../../stores/firstSend.svelte.js";
 import type { PreferencesStorage } from "../../stores/preferences.svelte.js";
 
 export function createMemoryStorage(): PreferencesStorage & {
@@ -137,12 +138,16 @@ export function makeRootStream(overrides: Partial<Stream> = {}): Stream {
 
 export function createTestStores(
   apiOverrides: Partial<ZavodApi> = {},
+  options: { firstSendStorage?: FirstSendStorage | null } = {},
 ): AppStores {
   const api = createMockApi(apiOverrides);
   const stores = createAppStores({
     api,
     preferencesStorage: createMemoryStorage(),
-    firstSendStorage: createMemoryStorage(),
+    firstSendStorage:
+      "firstSendStorage" in options
+        ? options.firstSendStorage
+        : createMemoryStorage(),
   });
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";

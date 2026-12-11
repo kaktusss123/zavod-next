@@ -139,6 +139,7 @@
   } | null>(null);
 
   let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
+  let rightInspectorRef = $state<{ openSubagentSearch(): boolean } | null>(null);
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
@@ -376,14 +377,37 @@
       return;
     }
 
-    // Cmd/Ctrl+F (and Cmd/Ctrl+Shift+F alias) opens local search unless CommandPalette or SettingsModal is open.
+    // Cmd/Ctrl+F (and Cmd/Ctrl+Shift+F alias) opens local search for file viewer,
+    // subagent history, or open conversation unless a blocking modal/overlay is open.
     if (key === "f" || event.code === "KeyF") {
       if (event.repeat) return;
-      if (paletteOpen || settingsModalOpen) return;
+      if (
+        paletteOpen ||
+        settingsModalOpen ||
+        peersModalOpen ||
+        Boolean(feedPreviewTarget) ||
+        Boolean(app.archive.pendingConfirm)
+      ) {
+        return;
+      }
       if (app.inspector.viewer.open) {
         event.preventDefault();
         void fileViewerRef?.openInFileSearch();
-      } else if (hasActiveSession) {
+        return;
+      }
+      if (hasActiveSession && inspectorTab === "changes" && layout.rightOpen) {
+        return;
+      }
+      if (
+        hasActiveSession &&
+        layout.rightOpen &&
+        inspectorTab === "subagent" &&
+        rightInspectorRef?.openSubagentSearch()
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (hasActiveSession) {
         event.preventDefault();
         openLocalSearch();
       }
@@ -1634,6 +1658,10 @@
       openGeneration={app.session.openGeneration}
       node={activeNode}
       nodeDisplayName={activeNodeName}
+      fallbackTaskRef={app.inspector.getWorkspaceState(
+        app.session.activeNodeId,
+        app.session.activeSessionId,
+      ).primaryTaskRef ?? null}
       writeEnabled={sessionWritable}
       {hasActiveSession}
       {isSessionRoute}
@@ -2005,12 +2033,14 @@
   >
     {#key app.session.openGeneration}
       <RightInspector
+        bind:this={rightInspectorRef}
         session={app.session}
         inspector={app.inspector}
         readingState={app.readingState}
         {writeDisabledReason}
         activeTab={inspectorTab}
         asSheet={layout.detailsAsSheet}
+        rightOpen={layout.rightOpen}
         {hasActiveSession}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}

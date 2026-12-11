@@ -1333,6 +1333,23 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(winDesc).toContain("Ctrl+↵ — Уточнить сейчас");
       expect(winDesc).toContain("Ctrl+. — остановить ход");
       expect(winDesc).not.toContain("⌘");
+
+      // Pressing Ctrl+Enter on Windows triggers the advertised alternative action (Steer)
+      const steerSpy = vi.spyOn(stores.api, "steerSession").mockResolvedValue({
+        commandId: "cmd-win-steer",
+        mode: "steer",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-win-steer",
+        deliveryState: "dispatching",
+      });
+      const winTa = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      winTa.focus();
+      winTa.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(steerSpy).toHaveBeenCalledTimes(1);
     } finally {
       unmount(winComponent);
       if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);

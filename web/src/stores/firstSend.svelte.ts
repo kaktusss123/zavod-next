@@ -264,6 +264,13 @@ export class FirstSendStore {
 
   setNodeId(nodeId: string | null): void {
     if (this.isLaunchLocked || this.draft.nodeId === nodeId) return;
+    const isInitialAutoSelect =
+      this.draft.nodeId === null &&
+      this.draft.text.length === 0 &&
+      this.draft.title.length === 0 &&
+      this.draft.projectPaths.length === 0 &&
+      this.files.length === 0 &&
+      this.pendingAttachmentNames.length === 0;
     this.knownProjects.cancel(this.draft.nodeId);
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
@@ -288,7 +295,9 @@ export class FirstSendStore {
           : { ...item, status: "needs_node_confirmation", issue: null },
       );
     }
-    this.persistDraft();
+    if (!isInitialAutoSelect) {
+      this.persistDraft();
+    }
   }
 
   setProjectPaths(paths: readonly string[]): void {

@@ -243,4 +243,89 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       unmount(closedComp);
     }
   });
+
+  it("avoids duplicate task badges during right panel close and routes Cmd+F into subagent history with focus restore", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-sub-1",
+        turnId: "turn-sub-1",
+        createdAt: "2026-12-06T00:00:00Z",
+        payload: { kind: "message", role: "assistant", text: "Subagent needle match" },
+      },
+    ]);
+    stores.session.projects = [
+      {
+        bindingId: "b-1",
+        name: "zavod",
+        canonicalPath: "/srv/zavod",
+        kind: "worktree",
+        agentKitTaskRef: "WEB-47",
+      },
+    ];
+    stores.session.streams = [
+      ...stores.session.streams,
+      {
+        id: "stream-sub-1",
+        sessionId: "sess-1",
+        role: "subagent",
+        title: "Investigator",
+        harness: "codex",
+        status: "running",
+        startedAt: "2026-12-06T00:00:00Z",
+      },
+    ];
+
+    const layout = new LayoutStore({ viewportWidth: 1400, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="inspector-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+
+      // Closing right panel immediately drops inspector-task-badge even while SidePanel stays mounted for exit animation
+      layout.closeRight();
+      await flushAll();
+      expect(host.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
+
+      // Reopen right panel, open subagent detail, focus back button, press Cmd+F -> opens subagent search, Esc restores prior focus
+      layout.openRight();
+      await flushAll();
+      const agentsTab = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (el) => el.textContent?.includes("Агенты"),
+      )!;
+      agentsTab.click();
+      await flushAll();
+      stores.session.selectSubagent("stream-sub-1");
+      await flushAll();
+
+      const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="subagent-back-btn"]')!;
+      backBtn.focus();
+      expect(document.activeElement).toBe(backBtn);
+
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      const subSearch = host.querySelector<HTMLInputElement>('[data-testid="subagent-search-input"]');
+      expect(subSearch).not.toBeNull();
+      expect(document.activeElement).toBe(subSearch);
+      expect(host.querySelector('[data-testid="session-search-bar"]')).toBeNull();
+
+      subSearch!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="subagent-search-input"]')).toBeNull();
+      expect(document.activeElement).toBe(backBtn);
+    } finally {
+      unmount(component);
+    }
+  });
 });

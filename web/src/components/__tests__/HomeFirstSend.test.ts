@@ -1711,7 +1711,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       deliveryState: "delivered" as const,
     }));
 
-    const stores1 = createTestStores({ createSession, submitInput });
+    const stores1 = createTestStores(
+      { createSession, submitInput },
+      { firstSendStorage: window.sessionStorage },
+    );
     const remoteNode = makeRemoteNode(stores1.shell.nodes["node-local"], "node-remote", "Build VM");
     stores1.shell.nodes = { ...stores1.shell.nodes, "node-remote": remoteNode };
     vi.spyOn(stores1.ws, "send").mockReturnValue(true);
@@ -1734,7 +1737,10 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     // Simulate browser reload (unmount + construct fresh AppStores sharing window.sessionStorage)
     unmount(mounted.pop()!);
-    const stores2 = createTestStores({ createSession, submitInput });
+    const stores2 = createTestStores(
+      { createSession, submitInput },
+      { firstSendStorage: window.sessionStorage },
+    );
     stores2.shell.nodes = { ...stores2.shell.nodes, "node-remote": remoteNode };
     vi.spyOn(stores2.ws, "send").mockReturnValue(true);
     await mountApp(stores2);
@@ -1776,7 +1782,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(window.sessionStorage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeNull();
 
     unmount(mounted.pop()!);
-    const stores3 = createTestStores();
+    const stores3 = createTestStores({}, { firstSendStorage: window.sessionStorage });
     await mountApp(stores3);
     expect(stores3.firstSend.draft.text).toBe("");
     expect(stores3.firstSend.draft.title).toBe("");
