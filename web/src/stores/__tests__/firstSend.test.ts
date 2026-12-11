@@ -870,6 +870,7 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
   it("requires both status 409 and code conflict in readConflictReason and stays cautious on contradictory responses", async () => {
     expect(readConflictReason(new ApiError(409, "conflict", "busy", { reason: "session_busy" }))).toBe("session_busy");
     expect(readConflictReason(new ApiError(409, "conflict", "clash", { reason: "idempotency_key_conflict" }))).toBe("idempotency_key_conflict");
+    expect(readConflictReason(new ApiError(409, "conflict", "branch busy", { reason: "worktree_branch_busy" }))).toBe("worktree_branch_busy");
     for (const contradictory of [
       new ApiError(500, "conflict", "bad", { reason: "session_busy" }),
       new ApiError(409, "internal_error", "bad", { reason: "session_busy" }),
@@ -1039,5 +1040,32 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     store.setWorktreeBranch("feat/temp");
     store.setProjectPaths([]);
     expect(store.draft.worktreeBranch).toBe("");
+  });
+
+  it("unlocks the draft and branch input on 409 worktree_branch_busy without locking into key-conflict recovery", async () => {
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", "branch already checked out", {
+          reason: "worktree_branch_busy",
+        }),
+      );
+    const { store } = createStore({ api: { createSession } });
+    store.setNodeId("work-mac");
+    store.setProjectPaths(["/srv/repo-a"]);
+    store.setWorktreeBranch("feat/busy");
+    store.setText("Run in worktree");
+
+    const res = await store.submit();
+    expect(res.kind).toBe("rejected");
+    expect(res.kind === "rejected" ? res.reason : "").toContain("Ветка уже открыта");
+    expect(store.attempt).toBeNull();
+    expect(store.isLaunchLocked).toBe(false);
+    expect(store.draft.worktreeBranch).toBe("feat/busy");
+    expect(store.draft.text).toBe("Run in worktree");
+
+    // User can immediately change the branch name because launch is unlocked.
+    store.setWorktreeBranch("feat/free");
+    expect(store.draft.worktreeBranch).toBe("feat/free");
   });
 });

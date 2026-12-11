@@ -89,4 +89,65 @@ func TestResolveWorktreeCommonGitDir(t *testing.T) {
 	if got := ResolveWorktreeCommonGitDir(crossForged); got != "" {
 		t.Fatalf("ResolveWorktreeCommonGitDir(cross-forged) = %q, want empty", got)
 	}
+
+	// Self-referential forgery inside <parent>/worktrees/<name> must be rejected
+	// even if the parent directory mimics Git structure.
+	escapeParent := filepath.Join(tmp, "escape-home")
+	selfWorktree := filepath.Join(escapeParent, "worktrees", "repo")
+	if err := os.MkdirAll(selfWorktree, 0o755); err != nil {
+		t.Fatalf("mkdir selfWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(selfWorktree, ".git"), []byte("gitdir: .\n"), 0o600); err != nil {
+		t.Fatalf("write self .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(selfWorktree, "gitdir"), []byte(".git\n"), 0o600); err != nil {
+		t.Fatalf("write self gitdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(selfWorktree, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatalf("write self commondir: %v", err)
+	}
+	if got := ResolveWorktreeCommonGitDir(selfWorktree); got != "" {
+		t.Fatalf("ResolveWorktreeCommonGitDir(self-referential worktrees/<name>) = %q, want empty", got)
+	}
+
+	// Subdirectory forgery inside <parent>/worktrees must also be rejected.
+	worktreesRoot := filepath.Join(tmp, "escape-root", "worktrees")
+	nestedAdmin := filepath.Join(worktreesRoot, "x")
+	if err := os.MkdirAll(nestedAdmin, 0o755); err != nil {
+		t.Fatalf("mkdir nestedAdmin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(worktreesRoot, ".git"), []byte("gitdir: x\n"), 0o600); err != nil {
+		t.Fatalf("write root .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedAdmin, "gitdir"), []byte("../.git\n"), 0o600); err != nil {
+		t.Fatalf("write nested gitdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedAdmin, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatalf("write nested commondir: %v", err)
+	}
+	if got := ResolveWorktreeCommonGitDir(worktreesRoot); got != "" {
+		t.Fatalf("ResolveWorktreeCommonGitDir(in-root worktrees/x) = %q, want empty", got)
+	}
+
+	// Non-Git common directory (even outside projectPath) must be rejected.
+	notGitParent := filepath.Join(tmp, "not-a-git-dir")
+	notGitAdmin := filepath.Join(notGitParent, "worktrees", "wt1")
+	notGitProject := filepath.Join(tmp, "outside-wt")
+	for _, d := range []string{notGitAdmin, notGitProject} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(notGitProject, ".git"), []byte("gitdir: "+notGitAdmin+"\n"), 0o600); err != nil {
+		t.Fatalf("write notGitProject .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(notGitAdmin, "gitdir"), []byte(filepath.Join(notGitProject, ".git")+"\n"), 0o600); err != nil {
+		t.Fatalf("write notGitAdmin gitdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(notGitAdmin, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatalf("write notGitAdmin commondir: %v", err)
+	}
+	if got := ResolveWorktreeCommonGitDir(notGitProject); got != "" {
+		t.Fatalf("ResolveWorktreeCommonGitDir(non-git common dir) = %q, want empty", got)
+	}
 }

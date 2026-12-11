@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -139,6 +140,10 @@ func (i *Inspector) inspectSingleProject(ctx context.Context, p domain.ProjectRe
 }
 
 func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes int, args ...string) (gitRunResult, error) {
+	return i.runGitWithTimeout(ctx, vp, i.gitTimeout, maxOutBytes, args...)
+}
+
+func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, args ...string) (gitRunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return gitRunResult{}, err
 	}
@@ -146,7 +151,10 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 		return gitRunResult{}, err
 	}
 
-	cmdCtx, cancel := context.WithTimeout(ctx, i.gitTimeout)
+	if timeout <= 0 {
+		timeout = i.gitTimeout
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd, err := i.prepareGitCommand(cmdCtx, vp, args)

@@ -21,7 +21,12 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 		return ""
 	}
 	cleanProject := filepath.Clean(trimmed)
-	projRoot, err := os.OpenRoot(cleanProject)
+	evalProject, err := filepath.EvalSymlinks(cleanProject)
+	if err != nil {
+		return ""
+	}
+	evalProject = filepath.Clean(evalProject)
+	projRoot, err := os.OpenRoot(evalProject)
 	if err != nil {
 		return ""
 	}
@@ -45,7 +50,7 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 		return ""
 	}
 	if !filepath.IsAbs(rawGitDir) {
-		rawGitDir = filepath.Join(cleanProject, rawGitDir)
+		rawGitDir = filepath.Join(evalProject, rawGitDir)
 	}
 	rawGitDir = filepath.Clean(rawGitDir)
 
@@ -59,12 +64,22 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 	}
 	evalGitDir = filepath.Clean(evalGitDir)
 
+	// The linked worktree admin directory must live outside the project root;
+	// otherwise a writable project directory could forge .git/gitdir/commondir
+	// inside itself and escape to a parent directory (e.g. ~/worktrees/<repo>).
+	if isSameOrWithinPath(evalProject, evalGitDir) {
+		return ""
+	}
+
 	// A real Git linked worktree admin directory lives under <commondir>/worktrees/<name>.
 	worktreesDir := filepath.Dir(evalGitDir)
 	if filepath.Base(worktreesDir) != "worktrees" {
 		return ""
 	}
 	expectedCommonDir := filepath.Dir(worktreesDir)
+	if isSameOrWithinPath(expectedCommonDir, evalProject) {
+		return ""
+	}
 
 	gitRoot, err := os.OpenRoot(evalGitDir)
 	if err != nil {
@@ -119,8 +134,8 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 	}
 	commonTarget = filepath.Clean(commonTarget)
 
-	commonStat, err := os.Stat(commonTarget)
-	if err != nil || !commonStat.IsDir() {
+	commonLstatDir, err := os.Lstat(commonTarget)
+	if err != nil || commonLstatDir.Mode()&os.ModeSymlink != 0 || !commonLstatDir.IsDir() {
 		return ""
 	}
 	evalCommonDir, err := filepath.EvalSymlinks(commonTarget)
@@ -131,7 +146,44 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 	if evalCommonDir != expectedCommonDir {
 		return ""
 	}
+	if !isVerifiedCommonGitDir(evalCommonDir, commonLstatDir) {
+		return ""
+	}
 	return evalCommonDir
+}
+
+func isSameOrWithinPath(parent, target string) bool {
+	rel, err := filepath.Rel(parent, target)
+	if err != nil {
+		return true
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isVerifiedCommonGitDir(commonDir string, expected os.FileInfo) bool {
+	root, err := os.OpenRoot(commonDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	rootStat, err := root.Stat(".")
+	if err != nil || !os.SameFile(expected, rootStat) {
+		return false
+	}
+	headInfo, err := root.Lstat("HEAD")
+	if err != nil || headInfo.Mode()&os.ModeSymlink != 0 || !headInfo.Mode().IsRegular() {
+		return false
+	}
+	for _, sub := range []string{"objects", "refs"} {
+		info, err := root.Lstat(sub)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func readRegularFileFromRoot(root *os.Root, name string, expected os.FileInfo) ([]byte, os.FileInfo, bool) {

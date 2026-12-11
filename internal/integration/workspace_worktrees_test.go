@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -467,21 +468,40 @@ func TestCreateSessionMultiRepoWorktreesAndAtomicRollback(t *testing.T) {
 		ProjectPaths:   []string{repoA, repoB},
 		WorktreeBranch: "feat/busy",
 	})
-	if !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("expected ErrConflict for busy branch, got %v", err)
+	if !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonWorktreeBranchBusy {
+		t.Fatalf("expected ErrConflict(worktree_branch_busy) for busy branch, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
 	}
 	if checkBranch := exec.Command("git", "-C", repoA, "show-ref", "--verify", "--quiet", "refs/heads/feat/busy").Run(); checkBranch == nil {
 		t.Fatalf("expected rollback to delete newly created branch feat/busy in repo-a")
 	}
 
-	// Protected branch and non-git-only sessions must be rejected with ErrBadRequest.
-	if _, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
-		CommandID:      "cmd-protected",
+	// Rollback must preserve a pre-existing local branch in repoA when repoB fails.
+	runGitWT(t, repoA, "branch", "feat/preexisting")
+	busyWT2 := filepath.Join(tmp, "other-wt-preexisting")
+	runGitWT(t, repoB, "worktree", "add", "-b", "feat/preexisting", busyWT2)
+	_, err = eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID:      "cmd-rollback-preserve",
 		Harness:        "agy",
-		ProjectPaths:   []string{repoA},
-		WorktreeBranch: "main",
-	}); !errors.Is(err, domain.ErrBadRequest) {
-		t.Fatalf("expected ErrBadRequest for protected branch main, got %v", err)
+		ProjectPaths:   []string{repoA, repoB},
+		WorktreeBranch: "feat/preexisting",
+	})
+	if !errors.Is(err, domain.ErrConflict) || domain.ConflictReasonOf(err) != domain.ConflictReasonWorktreeBranchBusy {
+		t.Fatalf("expected ErrConflict(worktree_branch_busy) for preexisting branch conflict, got %v (reason=%q)", err, domain.ConflictReasonOf(err))
+	}
+	if checkBranch := exec.Command("git", "-C", repoA, "show-ref", "--verify", "--quiet", "refs/heads/feat/preexisting").Run(); checkBranch != nil {
+		t.Fatalf("expected rollback to preserve pre-existing branch feat/preexisting in repo-a")
+	}
+
+	// Protected branch, revision shorthands, and non-git-only sessions must be rejected with ErrBadRequest.
+	for idx, badBranch := range []string{"main", "@{-1}", "@"} {
+		if _, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			CommandID:      fmt.Sprintf("cmd-bad-branch-%d", idx),
+			Harness:        "agy",
+			ProjectPaths:   []string{repoA},
+			WorktreeBranch: badBranch,
+		}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("expected ErrBadRequest for branch %q, got %v", badBranch, err)
+		}
 	}
 	if _, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		CommandID:      "cmd-non-git",

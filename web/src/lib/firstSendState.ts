@@ -21,7 +21,10 @@ export interface TextSelection {
   readonly end: number;
 }
 
-export type ConflictReason = "session_busy" | "idempotency_key_conflict";
+export type ConflictReason =
+  | "session_busy"
+  | "idempotency_key_conflict"
+  | "worktree_branch_busy";
 
 export interface FirstSendIssue {
   readonly code: ApiErrorCode | "validation" | "policy";
