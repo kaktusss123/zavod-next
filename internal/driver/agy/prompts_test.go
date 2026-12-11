@@ -749,4 +749,80 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
 		)
 	})
+
+	t.Run("terminal_early_steer_after_primary_cancel_marks_uncertain_not_completed", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		writeJournal(t, cfg.AppDataDir, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n")
+		sink := recordingSink()
+		s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-f5"}, sink, cfg.AppDataDir)
+		s.nativeID = "native-1"
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		defer cancelWait()
+		steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
+		turn := &activeTurn{
+			id:                 "turn-f5",
+			promptsInFlight:    1,
+			writes:             make(map[*promptWrite]struct{}),
+			steers:             []*steerEntry{steer},
+			waitCtx:            waitCtx,
+			cancelWait:         cancelWait,
+			primaryWritten:     true,
+			primarySettled:     true,
+			primaryJournalSeen: false,
+			stopping:           true,
+			result:             domain.TurnEventPayload{Status: domain.TurnStatusInterrupted},
+			tools:              make(map[string]toolSnapshot),
+		}
+		s.turn = turn
+		s.turnWG.Add(1)
+
+		// Steer RPC returns end_turn as the final in-flight prompt AFTER primary was cancelled
+		// and without any steer USER_INPUT in transcript.jsonl -> must emit Uncertain, NOT Completed.
+		s.finishPrompt(turn, nil, false, "att-steer", steer, transport.CallResult{
+			Written: true,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+		end, events := terminal(t, sink, "turn-f5")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		ev := extractEvidence(t, events)
+		assertEvidenceSequence(t, ev, "turn-f5", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+		)
+	})
+
+	t.Run("oversized_line_advances_and_huge_journal_falls_back", func(t *testing.T) {
+		appDir := t.TempDir()
+		journalPath := writeJournal(t, appDir, "")
+		var tracker parentJournalTracker
+		tracker.baseline(appDir, "native-1")
+
+		// Write a >1 MiB non-user record followed by a steer USER_INPUT record (F6).
+		bigPad := make([]byte, maxJournalRecord+4096)
+		for i := range bigPad {
+			bigPad[i] = 'a'
+		}
+		bigLine := `{"type":"GENERIC","content":"` + string(bigPad) + `"}` + "\n"
+		appendJournal(t, journalPath, bigLine+`{"type":"USER_INPUT","content":"after huge tool"}`+"\n")
+
+		count, active := tracker.advance(appDir, "native-1")
+		if !active || count != 1 {
+			t.Fatalf("advance after >1MiB line = (%d, %v), want (1, true)", count, active)
+		}
+		// Subsequent call with no new bytes must not re-read or wedge.
+		count2, active2 := tracker.advance(appDir, "native-1")
+		if !active2 || count2 != 0 {
+			t.Fatalf("second advance = (%d, %v), want (0, true)", count2, active2)
+		}
+
+		// Exceed maxJournalBytes (16 MiB) -> active must flip to false so fallback triggers.
+		if err := os.Truncate(journalPath, maxJournalBytes+1); err != nil {
+			t.Fatal(err)
+		}
+		count3, active3 := tracker.advance(appDir, "native-1")
+		if active3 || count3 != 0 {
+			t.Fatalf("advance over 16MiB = (%d, %v), want (0, false)", count3, active3)
+		}
+	})
 }

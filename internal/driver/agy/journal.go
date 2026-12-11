@@ -233,6 +233,9 @@ func extractSubagentArgs(raw json.RawMessage) (role, prompt string) {
 			return "", ""
 		}
 		trimmed = bytes.TrimSpace([]byte(unwrapped))
+		if len(trimmed) == 0 || domain.HasSecretMarkerJSON(trimmed) {
+			return "", ""
+		}
 	}
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return "", ""
@@ -256,6 +259,8 @@ func extractSubagentArgs(raw json.RawMessage) (role, prompt string) {
 	return role, prompt
 }
 
+// subagentTitle returns a non-generic role/title for a subagent tool call, or
+// "" when only generic placeholders are present so callers can fall back cleanly.
 func subagentTitle(payload domain.ToolCallEventPayload) string {
 	role, _ := extractSubagentArgs(json.RawMessage(payload.RawArguments))
 	if !isGenericSubagentTitle(role) {
@@ -264,7 +269,7 @@ func subagentTitle(payload domain.ToolCallEventPayload) string {
 	if !isGenericSubagentTitle(payload.Summary) {
 		return strings.TrimSpace(payload.Summary)
 	}
-	return "Subagent"
+	return ""
 }
 
 func (s *Session) hasTrackedChild(id string) bool {
@@ -274,9 +279,25 @@ func (s *Session) hasTrackedChild(id string) bool {
 	return ok
 }
 
-func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCallID string, child discoveredChild) {
+func (s *Session) toolCallLinked(turn *activeTurn, toolCallID string) bool {
+	if turn == nil || toolCallID == "" {
+		return true
+	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.mu.Lock()
+	stillActive := s.turn == turn && !s.closed
+	s.mu.Unlock()
+	if !stillActive {
+		return true
+	}
+	t, ok := turn.tools[toolCallID]
+	return !ok || t.payload.ChildStreamID != ""
+}
+
+func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCallID string, child discoveredChild) bool {
 	if s.hasTrackedChild(child.id) {
-		return
+		return false
 	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
@@ -296,7 +317,7 @@ func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCal
 		title := firstText(subagentTitle(matchedTool.payload), child.role, "Subagent")
 		streamID, startChild := s.prepareChild(child.id, matchedID, title)
 		if startChild == nil {
-			return
+			return false
 		}
 		matchedTool.payload.ChildStreamID = streamID
 		turn.tools[matchedID] = matchedTool
@@ -304,13 +325,15 @@ func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCal
 		defer cancel()
 		emitErr := s.emit(ctx, "root", turn.id, domain.StreamEventKindToolCall, matchedTool.payload)
 		startChild(emitErr == nil)
-		return
+		return true
 	}
 
 	title := firstText(child.role, "Subagent")
 	if _, startChild := s.prepareChild(child.id, "", title); startChild != nil {
 		startChild(true)
+		return true
 	}
+	return false
 }
 
 func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string, child discoveredChild) (string, toolSnapshot) {
@@ -318,7 +341,7 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 		return !t.secret &&
 			t.payload.Category == domain.ToolCallCategorySubagent &&
 			t.payload.ChildStreamID == "" &&
-			t.payload.Status == domain.ToolCallStatusCompleted
+			(t.payload.Status == domain.ToolCallStatusRunning || t.payload.Status == domain.ToolCallStatusCompleted)
 	}
 	if child.callID != "" {
 		if t, ok := tools[child.callID]; ok && isCandidate(t) {
@@ -337,7 +360,7 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 	}
 
 	// Score by explicit role/prompt match against rawArguments.
-	var exactBoth, exactRole []string
+	var exactBoth, exactRole, exactPrompt []string
 	for _, id := range candidates {
 		role, prompt := extractSubagentArgs(json.RawMessage(tools[id].payload.RawArguments))
 		roleMatch := child.role != "" && role != "" && strings.EqualFold(role, child.role)
@@ -346,19 +369,17 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 			exactBoth = append(exactBoth, id)
 		} else if roleMatch {
 			exactRole = append(exactRole, id)
+		} else if promptMatch {
+			exactPrompt = append(exactPrompt, id)
 		}
 	}
-	if len(exactBoth) == 1 {
-		return exactBoth[0], tools[exactBoth[0]]
-	}
-	if len(exactBoth) > 1 && slices.Contains(exactBoth, preferredID) {
-		return preferredID, tools[preferredID]
-	}
-	if len(exactRole) == 1 {
-		return exactRole[0], tools[exactRole[0]]
-	}
-	if len(exactRole) > 1 && slices.Contains(exactRole, preferredID) {
-		return preferredID, tools[preferredID]
+	for _, bucket := range [][]string{exactBoth, exactRole, exactPrompt} {
+		if len(bucket) == 1 {
+			return bucket[0], tools[bucket[0]]
+		}
+		if len(bucket) > 1 && slices.Contains(bucket, preferredID) {
+			return preferredID, tools[preferredID]
+		}
 	}
 	if child.role == "" && child.prompt == "" && len(candidates) == 1 {
 		return candidates[0], tools[candidates[0]]
@@ -382,14 +403,10 @@ func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *act
 		defer s.journalWG.Done()
 		for attempt := 0; attempt < parentDiscoveryMaxAttempts; attempt++ {
 			children := discoverParentJournalChildSpecs(s.journalDir, parentNativeID)
-			foundNew := false
 			for _, child := range children {
-				if !s.hasTrackedChild(child.id) {
-					foundNew = true
-					s.linkAndStartDiscoveredChild(turn, completedToolCallID, child)
-				}
+				s.linkAndStartDiscoveredChild(turn, completedToolCallID, child)
 			}
-			if foundNew {
+			if s.toolCallLinked(turn, completedToolCallID) {
 				return
 			}
 			if attempt+1 < parentDiscoveryMaxAttempts {
@@ -438,58 +455,62 @@ func discoverParentJournalChildSpecs(appDir, parentNativeID string) []discovered
 			break
 		}
 		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 && trimmed[0] == '{' && !domain.HasSecretMarkerJSON(trimmed) {
-			var row journalRecord
-			if json.Unmarshal(trimmed, &row) == nil {
-				entryType := strings.ToUpper(row.Type)
-				source := strings.ToUpper(row.Source)
-				switch {
-				case entryType == "PLANNER_RESPONSE" || source == "MODEL" && len(row.ToolCalls) > 0:
-					pendingCalls = pendingCalls[:0]
-					for _, tc := range row.ToolCalls {
-						if toolCategory(tc.Name, "") == domain.ToolCallCategorySubagent {
-							args := tc.Args
-							if len(args) == 0 {
-								args = tc.Arguments
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			if domain.HasSecretMarkerJSON(trimmed) {
+				pendingCalls = pendingCalls[:0]
+			} else {
+				var row journalRecord
+				if json.Unmarshal(trimmed, &row) == nil {
+					entryType := strings.ToUpper(row.Type)
+					source := strings.ToUpper(row.Source)
+					switch {
+					case entryType == "PLANNER_RESPONSE" || source == "MODEL" && len(row.ToolCalls) > 0:
+						pendingCalls = pendingCalls[:0]
+						for _, tc := range row.ToolCalls {
+							if toolCategory(tc.Name, "") == domain.ToolCallCategorySubagent {
+								args := tc.Args
+								if len(args) == 0 {
+									args = tc.Arguments
+								}
+								if len(args) == 0 {
+									args = tc.Input
+								}
+								role, prompt := extractSubagentArgs(args)
+								pendingCalls = append(pendingCalls, pendingSubagentCall{
+									role:   role,
+									prompt: prompt,
+									callID: firstText(tc.ID, tc.CallID, tc.ToolCallID),
+								})
 							}
-							if len(args) == 0 {
-								args = tc.Input
-							}
-							role, prompt := extractSubagentArgs(args)
-							pendingCalls = append(pendingCalls, pendingSubagentCall{
-								role:   role,
-								prompt: prompt,
-								callID: firstText(tc.ID, tc.CallID, tc.ToolCallID),
-							})
 						}
-					}
-				case len(pendingCalls) > 0 && (entryType == "GENERIC" || entryType == "TOOL_RESULT"):
-					if id := extractCreatedSubagentID(row.Content); id != "" && id != parentNativeID {
-						resCallID := firstText(row.CallID, row.ToolCallID, row.ACPCallID)
-						idx := 0
-						if resCallID != "" {
-							for i, call := range pendingCalls {
-								if call.callID == resCallID {
-									idx = i
-									break
+					case len(pendingCalls) > 0 && (entryType == "GENERIC" || entryType == "TOOL_RESULT"):
+						if id := extractCreatedSubagentID(row.Content); id != "" && id != parentNativeID {
+							resCallID := firstText(row.CallID, row.ToolCallID, row.ACPCallID)
+							idx := 0
+							if resCallID != "" {
+								for i, call := range pendingCalls {
+									if call.callID == resCallID {
+										idx = i
+										break
+									}
 								}
 							}
+							call := pendingCalls[idx]
+							pendingCalls = slices.Delete(pendingCalls, idx, idx+1)
+							if _, dup := seen[id]; !dup {
+								seen[id] = struct{}{}
+								out = append(out, discoveredChild{
+									id:     id,
+									role:   call.role,
+									prompt: call.prompt,
+									callID: firstText(resCallID, call.callID),
+								})
+							}
 						}
-						call := pendingCalls[idx]
-						pendingCalls = slices.Delete(pendingCalls, idx, idx+1)
-						if _, dup := seen[id]; !dup {
-							seen[id] = struct{}{}
-							out = append(out, discoveredChild{
-								id:     id,
-								role:   call.role,
-								prompt: call.prompt,
-								callID: firstText(resCallID, call.callID),
-							})
+					default:
+						if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
+							pendingCalls = pendingCalls[:0]
 						}
-					}
-				default:
-					if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
-						pendingCalls = pendingCalls[:0]
 					}
 				}
 			}
@@ -543,6 +564,10 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 	}
 	f, err := openChildJournal(appDir, nativeID)
 	if err != nil {
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			t.active = false
+			return 0, false
+		}
 		return 0, t.active
 	}
 	defer func() { _ = f.Close() }()
@@ -550,45 +575,66 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 	if err != nil {
 		return 0, t.active
 	}
+	if stat.Size() > maxJournalBytes {
+		t.active = false
+		return 0, false
+	}
 	t.active = true
 	if stat.Size() < t.offset {
 		t.offset = stat.Size()
 		return 0, true
 	}
-	if stat.Size() <= t.offset || stat.Size() > maxJournalBytes {
+	if stat.Size() <= t.offset {
 		return 0, true
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
 		return 0, true
 	}
 	reader := bufio.NewReaderSize(io.LimitReader(f, maxJournalBytes-t.offset), 64<<10)
+	var (
+		lineBuf   []byte
+		lineBytes int64
+		oversized bool
+	)
 	for {
-		line, readErr := reader.ReadBytes('\n')
-		if len(line) > maxJournalRecord {
-			break
-		}
-		if len(line) == 0 || line[len(line)-1] != '\n' {
-			// Incomplete trailing line: keep offset before it until flushed.
-			break
-		}
-		t.offset += int64(len(line))
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 && trimmed[0] == '{' {
-			var header struct {
-				Type string `json:"type"`
+		chunk, readErr := reader.ReadSlice('\n')
+		lineBytes += int64(len(chunk))
+		if !oversized {
+			if len(lineBuf)+len(chunk) > maxJournalRecord {
+				oversized = true
+				lineBuf = lineBuf[:0]
+			} else {
+				lineBuf = append(lineBuf, chunk...)
 			}
-			if json.Unmarshal(trimmed, &header) == nil {
-				entryType := strings.ToUpper(header.Type)
-				if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
-					userInputs++
+		}
+		switch {
+		case readErr == nil:
+			// Complete newline-terminated line: always advance offset even if oversized.
+			t.offset += lineBytes
+			if !oversized {
+				trimmed := bytes.TrimSpace(lineBuf)
+				if len(trimmed) > 0 && trimmed[0] == '{' {
+					var header struct {
+						Type string `json:"type"`
+					}
+					if json.Unmarshal(trimmed, &header) == nil {
+						entryType := strings.ToUpper(header.Type)
+						if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
+							userInputs++
+						}
+					}
 				}
 			}
-		}
-		if readErr != nil {
-			break
+			lineBuf = lineBuf[:0]
+			lineBytes = 0
+			oversized = false
+		case errors.Is(readErr, bufio.ErrBufferFull):
+			continue
+		default:
+			// EOF or read error before newline: keep offset before the incomplete line.
+			return userInputs, true
 		}
 	}
-	return userInputs, true
 }
 
 func extractCreatedSubagentID(raw json.RawMessage) string {

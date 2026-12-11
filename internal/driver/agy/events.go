@@ -170,6 +170,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	s.mu.Lock()
 	turn := s.turn
 	nativeID := s.nativeID
+	hasPendingSteer := turn != nil && turn.hasPendingSteerLocked()
 	s.mu.Unlock()
 	if params.SessionID != nativeID {
 		return
@@ -180,8 +181,8 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		return
 	}
 	turnID := turn.id
-	if update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" ||
-		update.Type == "tool_call" || update.Type == "tool_call_update" {
+	if hasPendingSteer && (update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" ||
+		update.Type == "tool_call" || update.Type == "tool_call_update") {
 		s.syncParentJournalSteersLocked(turn, nativeID)
 	}
 
@@ -260,7 +261,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, subagentTitle(tool.payload))
+				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, firstText(subagentTitle(tool.payload), "Subagent"))
 			}
 		}
 		emitPlan := tool.payload.Name == "update_steps" &&

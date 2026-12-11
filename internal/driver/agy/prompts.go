@@ -269,6 +269,15 @@ func (s *Session) parentJournalEnabled() bool {
 		(s.cfg.EnableJournalObserver == nil || *s.cfg.EnableJournalObserver)
 }
 
+func (turn *activeTurn) hasPendingSteerLocked() bool {
+	for _, entry := range turn.steers {
+		if !entry.registered && !entry.failedOrRejected {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
 	s.mu.Lock()
 	if s.closed || s.turn != turn || turn.steerWatcherStarted {
@@ -286,10 +295,13 @@ func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
 
 	go func() {
 		defer s.journalWG.Done()
+		cleared := false
 		defer func() {
-			s.mu.Lock()
-			turn.steerWatcherStarted = false
-			s.mu.Unlock()
+			if !cleared {
+				s.mu.Lock()
+				turn.steerWatcherStarted = false
+				s.mu.Unlock()
+			}
 		}()
 		ticker := time.NewTicker(journalPollInterval)
 		defer ticker.Stop()
@@ -304,14 +316,10 @@ func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
 				s.syncParentJournalSteersLocked(turn, nativeID)
 				s.eventMu.Unlock()
 				s.mu.Lock()
-				hasPending := false
-				if s.turn == turn && !s.closed {
-					for _, entry := range turn.steers {
-						if !entry.registered && !entry.failedOrRejected {
-							hasPending = true
-							break
-						}
-					}
+				hasPending := s.turn == turn && !s.closed && turn.hasPendingSteerLocked()
+				if !hasPending {
+					turn.steerWatcherStarted = false
+					cleared = true
 				}
 				s.mu.Unlock()
 				if !hasPending {
@@ -435,11 +443,12 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			}
 		} else {
 			steer.rpcCompleted = true
-			if !terminal && journalActive && !steer.registered {
-				// agy settled the steer RPC early while the previous response is
-				// still running; keep the steer dashed until USER_INPUT appears in
-				// the parent transcript.jsonl.
-				if !steer.ackedEmitted && attemptID != "" {
+			if journalActive && !steer.registered {
+				// agy settled the steer RPC without a journal USER_INPUT yet.
+				// If still in flight, emit Acknowledged and wait for the journal;
+				// if terminal, let the terminal block below emit Completed only
+				// when the turn actually succeeded (or Uncertain if cancelled/failed).
+				if !terminal && !steer.ackedEmitted && attemptID != "" {
 					steer.ackedEmitted = true
 					toEmit = append(toEmit, pendingEvidence{
 						attemptID: attemptID,

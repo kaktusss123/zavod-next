@@ -255,6 +255,21 @@ describe("toolPresentation", () => {
         }),
       ),
     ).toEqual({ verb: "Настраиваю", detail: "visual-approver" });
+
+    // Secret redaction applies to define_subagent description and systemPrompt
+    const redactedDef = formatToolStation(
+      makeTool({
+        category: "other",
+        name: "define_subagent",
+        summary: "Run define_subagent",
+        rawArguments: JSON.stringify({
+          Name: "auditor",
+          Description: "Use Bearer ghp_123456789012345678901234567890123456",
+          SystemPrompt: "Authorization: Bearer sk-secret-value-1234567890",
+        }),
+      }),
+    );
+    expect(redactedDef.subjectParts.map((p) => p.text).join("")).not.toContain("ghp_1234567890");
   });
 
   it("groups consecutive completed read calls while preserving failed, running, and non-read items", () => {
