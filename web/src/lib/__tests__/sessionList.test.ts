@@ -626,7 +626,12 @@ describe("sessionList domain rules", () => {
     sanitizeSessionPreview("[".repeat(5000));
     sanitizeSessionPreview(" \n".repeat(5000) + "x");
     sanitizeSessionPreview("```" + "x".repeat(5000));
+    sanitizeSessionPreview("```x```".repeat(5000));
     expect(performance.now() - start).toBeLessThan(200);
+
+    // Single-line fences followed by newlines do not cross the closing fence
+    expect(sanitizeSessionPreview("```foo``` bar\n```baz```")).toBe("foo bar baz");
+    expect(sanitizeSessionPreview("```ts\nconst x = 1;\n```")).toBe("const x = 1;");
 
     // Preserves newlines when requested for hover tooltip preview
     expect(

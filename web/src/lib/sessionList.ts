@@ -550,12 +550,17 @@ function stripFencedCodeBlocks(raw: string): string {
       out += raw.slice(i);
       break;
     }
-    const nl = raw.indexOf("\n", open + 3);
-    const bodyStart = nl === -1 ? open + 3 : nl + 1;
-    const close = raw.indexOf("```", bodyStart);
+    const close = raw.indexOf("```", open + 3);
     if (close === -1) {
       out += raw.slice(i);
       break;
+    }
+    let bodyStart = open + 3;
+    for (let k = open + 3; k < close; k += 1) {
+      if (raw[k] === "\n") {
+        bodyStart = k + 1;
+        break;
+      }
     }
     out += raw.slice(i, open);
     out += raw.slice(bodyStart, close);
