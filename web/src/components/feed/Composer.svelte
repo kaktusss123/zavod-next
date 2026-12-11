@@ -627,6 +627,29 @@
     setMenuOpen(menu, true);
   }
 
+  export function hasOpenOverlay(): boolean {
+    return (
+      activeMenu !== null ||
+      activePopupOpen ||
+      previewTarget !== null ||
+      applyRestartSnapshot !== null ||
+      secretPanelOpen
+    );
+  }
+
+  export function handleStopSession(): boolean {
+    if (
+      mode !== "session" ||
+      !canStop ||
+      sessionStore.stopPending ||
+      sessionStore.stopPhase === "uncertain"
+    ) {
+      return false;
+    }
+    void actionRunner.stop(getActionContext());
+    return true;
+  }
+
   function openApplyRestartModal(triggerEl?: HTMLElement | null): void {
     if (mode !== "session" || !nodeId || !session) return;
     activeMenu = null;
@@ -910,6 +933,25 @@
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
         {onRetryNodes}
       />
+      {#if firstSend.pendingAttachmentNames.length > 0 && !firstSend.showRecoveryPanel}
+        <div
+          role="status"
+          data-testid="draft-restored-attachments-notice"
+          class="flex items-start justify-between gap-2 rounded-xl border border-[rgba(240,236,224,0.12)] bg-[#171816] px-3 py-2 text-xs text-[#bdbeb8]"
+        >
+          <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+            Файлы до перезагрузки нужно прикрепить заново: {firstSend.pendingAttachmentNames.join(", ")}
+          </span>
+          <button
+            type="button"
+            aria-label="Скрыть напоминание о файлах"
+            onclick={() => firstSend.clearPendingAttachmentNames()}
+            class="shrink-0 rounded p-0.5 text-[#8e8e88] hover:bg-bg-hover hover:text-[#ecebe6] cursor-pointer"
+          >
+            <Icon name="x" size={12} />
+          </button>
+        </div>
+      {/if}
     {:else if nodeId && activeSessionId}
       <SessionSubmissionAlerts
         {commandNotice}

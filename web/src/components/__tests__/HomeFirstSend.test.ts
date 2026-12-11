@@ -4,6 +4,10 @@ import App from "../../App.svelte";
 import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { AppStores } from "../../stores/app.svelte.js";
+import {
+  FIRST_SEND_DRAFT_STORAGE_KEY,
+  FirstSendStore,
+} from "../../stores/firstSend.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import {
@@ -124,6 +128,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
   }
 
   beforeEach(() => {
+    window.sessionStorage.clear();
     host = document.createElement("div");
     document.body.appendChild(host);
     window.history.replaceState(null, "", "/");
@@ -133,6 +138,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
   afterEach(() => {
     while (mounted.length > 0) unmount(mounted.pop()!);
     host.remove();
+    window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -1687,5 +1693,134 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')?.getAttribute("aria-label"),
     ).toContain("full-readonly");
+  });
+
+  it("persists home draft across simulated reload in sessionStorage and clears it on first send and reset", async () => {
+    const created = makeSession({ id: "sess-reloaded", title: "Reloaded draft" });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_n, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId) => ({
+      commandId,
+      mode: "send" as const,
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "del-reload",
+      deliveryState: "delivered" as const,
+    }));
+
+    const stores1 = createTestStores({ createSession, submitInput });
+    const remoteNode = makeRemoteNode(stores1.shell.nodes["node-local"], "node-remote", "Build VM");
+    stores1.shell.nodes = { ...stores1.shell.nodes, "node-remote": remoteNode };
+    vi.spyOn(stores1.ws, "send").mockReturnValue(true);
+    await mountApp(stores1);
+
+    stores1.firstSend.setNodeId("node-remote");
+    stores1.firstSend.setProjectPaths(["/srv/zavod-next", "/srv/docs"]);
+    stores1.firstSend.setThinkingLevel("high");
+    stores1.firstSend.setPermissionMode("full-access");
+    stores1.firstSend.setTitle("Persist me");
+    const ta1 = textareaEl(host);
+    ta1.focus();
+    setInputValue(ta1, "Draft text surviving Cmd+R reload");
+    ta1.setSelectionRange(6, 10);
+    ta1.dispatchEvent(new Event("select", { bubbles: true }));
+    stores1.firstSend.addFiles([new File(["hello"], "spec.md", { type: "text/markdown" })]);
+    await flushAll();
+
+    expect(window.sessionStorage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeTruthy();
+
+    // Simulate browser reload (unmount + construct fresh AppStores sharing window.sessionStorage)
+    unmount(mounted.pop()!);
+    const stores2 = createTestStores({ createSession, submitInput });
+    stores2.shell.nodes = { ...stores2.shell.nodes, "node-remote": remoteNode };
+    vi.spyOn(stores2.ws, "send").mockReturnValue(true);
+    await mountApp(stores2);
+
+    const ta2 = textareaEl(host);
+    expect(stores2.firstSend.draft).toMatchObject({
+      text: "Draft text surviving Cmd+R reload",
+      selection: { start: 6, end: 10 },
+      nodeId: "node-remote",
+      projectPaths: ["/srv/zavod-next", "/srv/docs"],
+      harness: "codex",
+      modelId: "gpt-5.4",
+      thinkingLevel: "high",
+      permissionMode: "full-access",
+      permissionModeKind: "unrestricted",
+      title: "Persist me",
+    });
+    expect(ta2.value).toBe("Draft text surviving Cmd+R reload");
+    expect(ta2.selectionStart).toBe(6);
+    expect(ta2.selectionEnd).toBe(10);
+    expect(
+      host.querySelector('[data-testid="new-session-title"]')?.textContent?.trim(),
+    ).toBe("Persist me");
+
+    // Non-intrusive reminder lists non-serializable files selected before reload and dismisses cleanly
+    const attachmentNotice = host.querySelector<HTMLElement>(
+      '[data-testid="draft-restored-attachments-notice"]',
+    )!;
+    expect(attachmentNotice).not.toBeNull();
+    expect(attachmentNotice.textContent).toContain("spec.md");
+    attachmentNotice.querySelector<HTMLButtonElement>("button")!.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-restored-attachments-notice"]')).toBeNull();
+
+    // Successful first send clears sessionStorage immediately so subsequent reload opens a clean form
+    sendButton(host).click();
+    await flushAll();
+    expect(stores2.session.activeSessionId).toBe("sess-reloaded");
+    expect(window.sessionStorage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeNull();
+
+    unmount(mounted.pop()!);
+    const stores3 = createTestStores();
+    await mountApp(stores3);
+    expect(stores3.firstSend.draft.text).toBe("");
+    expect(stores3.firstSend.draft.title).toBe("");
+    expect(stores3.firstSend.draft.projectPaths).toEqual([]);
+
+    // Explicit reset() / startNewDraft() also clears sessionStorage immediately
+    stores3.firstSend.setText("Temporary draft");
+    expect(window.sessionStorage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeTruthy();
+    stores3.firstSend.startNewDraft();
+    expect(stores3.firstSend.draft.text).toBe("");
+    expect(window.sessionStorage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeNull();
+
+    // Restricted / throwing storage and corrupt JSON degrade safely without throwing
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+    const resilient = new FirstSendStore({
+      api: stores3.api,
+      getNode: (id) => stores3.shell.getNode(id),
+      storage: throwingStorage,
+    });
+    resilient.setText("Still works in memory");
+    expect(resilient.draft.text).toBe("Still works in memory");
+    resilient.reset();
+    expect(resilient.draft.text).toBe("");
+
+    const corruptStorage = {
+      getItem: () => "{not valid json",
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    };
+    const fromCorrupt = new FirstSendStore({
+      api: stores3.api,
+      getNode: (id) => stores3.shell.getNode(id),
+      storage: corruptStorage,
+    });
+    expect(fromCorrupt.draft.text).toBe("");
   });
 });

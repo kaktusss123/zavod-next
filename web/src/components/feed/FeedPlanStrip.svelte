@@ -22,12 +22,22 @@
     idle: "text-[#a5a5a0]",
   };
 
+  const inProgressEntries = $derived(
+    plan.entries.filter((e) => e.status === "in_progress"),
+  );
+  const extraInProgressCount = $derived(
+    inProgressEntries.length > 1 ? inProgressEntries.length - 1 : 0,
+  );
+  const blockedCount = $derived(
+    plan.entries.filter((e) => (e.status as string) === "blocked").length,
+  );
+
   const stripState = $derived.by<PlanStripState | null>(() => {
     if (plan.entries.length === 0) return null;
 
     const inProgress =
       plan.inProgressEntry ??
-      plan.entries.find((e) => e.status === "in_progress") ??
+      inProgressEntries[0] ??
       null;
     const firstPending =
       plan.entries.find((e) => e.status === "pending") ?? null;
@@ -78,11 +88,11 @@
       data-testid="feed-plan-strip"
       data-tone={stripState.tone}
       data-previous-turn={plan.isFromPreviousTurn ? "true" : "false"}
-      class="zavod-column-shell flex flex-col gap-0.5 text-[0.8125rem] leading-[1.1875rem]"
+      class="zavod-column-shell flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[0.8125rem] leading-[1.1875rem] sm:flex-nowrap"
     >
-      <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <div class="flex shrink-0 items-baseline gap-x-1.5">
         {#if plan.explanation}
-          <span class="min-w-0 truncate font-semibold text-[#ecebe6]">
+          <span class="shrink-0 font-semibold text-[#ecebe6]">
             {plan.explanation}
           </span>
         {/if}
@@ -92,6 +102,14 @@
         >
           {plan.closedCount}/{plan.totalCount}
         </span>
+        {#if blockedCount > 0}
+          <span
+            data-testid="feed-plan-blocked-count"
+            class="shrink-0 tabular-nums text-[0.75rem] text-[#e59a73]"
+          >
+            · Заблокировано {blockedCount}
+          </span>
+        {/if}
         {#if plan.isFromPreviousTurn}
           <span
             data-testid="feed-plan-stale-turn"
@@ -102,7 +120,7 @@
         {/if}
       </div>
 
-      <div class="flex min-w-0 items-baseline gap-2">
+      <div class="flex min-w-0 flex-1 items-baseline gap-1.5">
         {#if stripState.label}
           <span
             data-testid="feed-plan-label"
@@ -118,6 +136,14 @@
         >
           {stripState.text}
         </span>
+        {#if extraInProgressCount > 0}
+          <span
+            data-testid="feed-plan-extra-active"
+            class="shrink-0 rounded-full border border-[#4fd69c]/30 bg-[#4fd69c]/10 px-1.5 text-[0.6875rem] font-medium tabular-nums text-[#4fd69c]"
+          >
+            +{extraInProgressCount}
+          </span>
+        {/if}
       </div>
     </div>
   </div>

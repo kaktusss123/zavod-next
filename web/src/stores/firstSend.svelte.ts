@@ -32,8 +32,15 @@ import {
   INTEGRITY_CONFLICT_MESSAGE,
 } from "../lib/firstSendTransitions.js";
 import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
-import { getPermissionModeKind } from "../lib/permissionModes.js";
+import {
+  getPermissionModeKind,
+  type PermissionModeKind,
+} from "../lib/permissionModes.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+
+export const FIRST_SEND_DRAFT_STORAGE_KEY = "zavod.firstSendDraft.v1";
+
+export type FirstSendStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export interface FirstSendStoreOptions {
   readonly api: ZavodApi;
@@ -41,6 +48,101 @@ export interface FirstSendStoreOptions {
   readonly isConnected?: () => boolean;
   readonly generateId?: () => string;
   readonly getPreferredPermissionModes?: () => Readonly<Record<string, string>>;
+  readonly storage?: FirstSendStorage | null;
+}
+
+const VALID_PERMISSION_MODE_KINDS = new Set<PermissionModeKind>([
+  "manual",
+  "automatic",
+  "plan",
+  "workspace_on_request",
+  "workspace_untrusted",
+  "unrestricted",
+]);
+
+function getDefaultStorage(): FirstSendStorage | null {
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch {
+    // Restricted environments may block sessionStorage access.
+  }
+  return null;
+}
+
+interface PersistedFirstSendPayload {
+  readonly draft: FirstSendDraft;
+  readonly pendingAttachmentNames: string[];
+}
+
+function loadPersistedDraft(
+  storage: FirstSendStorage | null,
+): PersistedFirstSendPayload | null {
+  if (!storage) return null;
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    const rawDraft =
+      parsed.draft && typeof parsed.draft === "object"
+        ? (parsed.draft as Record<string, unknown>)
+        : parsed;
+    const text = typeof rawDraft.text === "string" ? rawDraft.text : "";
+    let selection: TextSelection | null = null;
+    if (rawDraft.selection && typeof rawDraft.selection === "object") {
+      const sel = rawDraft.selection as Record<string, unknown>;
+      if (
+        typeof sel.start === "number" &&
+        typeof sel.end === "number" &&
+        Number.isFinite(sel.start) &&
+        Number.isFinite(sel.end)
+      ) {
+        const start = Math.max(0, Math.min(text.length, Math.trunc(sel.start)));
+        const end = Math.max(start, Math.min(text.length, Math.trunc(sel.end)));
+        selection = { start, end };
+      }
+    }
+    const readOptionalString = (value: unknown): string | null =>
+      typeof value === "string" && value.length > 0 ? value : null;
+    const rawKind = rawDraft.permissionModeKind;
+    const permissionModeKind: PermissionModeKind | null =
+      typeof rawKind === "string" &&
+      VALID_PERMISSION_MODE_KINDS.has(rawKind as PermissionModeKind)
+        ? (rawKind as PermissionModeKind)
+        : null;
+    const projectPaths = Array.isArray(rawDraft.projectPaths)
+      ? deduplicatePaths(
+          rawDraft.projectPaths.filter((p): p is string => typeof p === "string"),
+        )
+      : [];
+    const draft: FirstSendDraft = {
+      text,
+      selection,
+      nodeId: readOptionalString(rawDraft.nodeId),
+      projectPaths,
+      harness: readOptionalString(rawDraft.harness),
+      modelId: readOptionalString(rawDraft.modelId),
+      thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
+      permissionMode: readOptionalString(rawDraft.permissionMode),
+      permissionModeKind,
+      title: typeof rawDraft.title === "string" ? rawDraft.title : "",
+    };
+    const pendingAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
+      ? parsed.pendingAttachmentNames.filter(
+          (name): name is string => typeof name === "string" && name.trim().length > 0,
+        )
+      : [];
+    return { draft, pendingAttachmentNames };
+  } catch {
+    return null;
+  }
 }
 
 const DISCONNECTED_REASON =
@@ -61,6 +163,7 @@ const REPLACEABLE_STATUSES = new Set<FirstSendFile["status"]>([
 export class FirstSendStore {
   draft = $state<FirstSendDraft>(createEmptyFirstSendDraft());
   files = $state<FirstSendFile[]>([]);
+  pendingAttachmentNames = $state<string[]>([]);
   attempt = $state<FirstSendAttempt | null>(null);
   activity = $state<"idle" | "submitting">("idle");
   onHomeView = $state(true);
@@ -74,6 +177,7 @@ export class FirstSendStore {
   private readonly isConnected: () => boolean;
   private readonly generateId: () => string;
   private readonly getPreferredPermissionModes: () => Readonly<Record<string, string>>;
+  private readonly storage: FirstSendStorage | null;
   private attemptEpoch = 0;
 
   constructor(options: FirstSendStoreOptions) {
@@ -82,6 +186,13 @@ export class FirstSendStore {
     this.isConnected = options.isConnected ?? (() => true);
     this.generateId = options.generateId ?? uuidv7;
     this.getPreferredPermissionModes = options.getPreferredPermissionModes ?? (() => ({}));
+    this.storage =
+      options.storage === undefined ? getDefaultStorage() : options.storage;
+    const restored = loadPersistedDraft(this.storage);
+    if (restored) {
+      this.draft = restored.draft;
+      this.pendingAttachmentNames = restored.pendingAttachmentNames;
+    }
     this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
   }
 
@@ -133,15 +244,22 @@ export class FirstSendStore {
   }
 
   setText(text: string): void {
-    if (!this.isTextLocked) this.draft = { ...this.draft, text };
+    if (!this.isTextLocked) {
+      this.draft = { ...this.draft, text };
+      this.persistDraft();
+    }
   }
 
   setSelection(selection: TextSelection | null): void {
     this.draft = { ...this.draft, selection };
+    this.persistDraft();
   }
 
   setTitle(title: string): void {
-    if (!this.isLaunchLocked) this.draft = { ...this.draft, title };
+    if (!this.isLaunchLocked) {
+      this.draft = { ...this.draft, title };
+      this.persistDraft();
+    }
   }
 
   setNodeId(nodeId: string | null): void {
@@ -170,11 +288,13 @@ export class FirstSendStore {
           : { ...item, status: "needs_node_confirmation", issue: null },
       );
     }
+    this.persistDraft();
   }
 
   setProjectPaths(paths: readonly string[]): void {
     if (!this.isLaunchLocked) {
       this.draft = { ...this.draft, projectPaths: deduplicatePaths(paths) };
+      this.persistDraft();
     }
   }
 
@@ -196,12 +316,14 @@ export class FirstSendStore {
             permissionMode: null,
             permissionModeKind: null,
           };
+    this.persistDraft();
   }
 
   setModelId(modelId: string | null): void {
     if (this.isLaunchLocked) return;
     if (modelId === null) {
       this.draft = { ...this.draft, modelId: null, thinkingLevel: null };
+      this.persistDraft();
       return;
     }
     const cap = this.selectedCapability();
@@ -212,6 +334,7 @@ export class FirstSendStore {
       modelId: model.id,
       thinkingLevel: resolveThinkingLevelForModel(cap, model, this.draft.thinkingLevel),
     };
+    this.persistDraft();
   }
 
   setThinkingLevel(thinkingLevel: string | null): void {
@@ -225,6 +348,7 @@ export class FirstSendStore {
       return;
     }
     this.draft = { ...this.draft, thinkingLevel };
+    this.persistDraft();
   }
 
   setPermissionMode(permissionMode: string | null): void {
@@ -235,6 +359,7 @@ export class FirstSendStore {
         permissionMode: null,
         permissionModeKind: null,
       };
+      this.persistDraft();
       return;
     }
     const cap = this.selectedCapability();
@@ -244,6 +369,7 @@ export class FirstSendStore {
       permissionMode,
       permissionModeKind: getPermissionModeKind(cap.permissionModeKinds, permissionMode),
     };
+    this.persistDraft();
   }
 
   syncCapabilities(nodeId: string, capabilities: readonly Capabilities[]): void {
@@ -253,15 +379,26 @@ export class FirstSendStore {
       capabilities,
       this.getPreferredPermissionModes(),
     );
-    if (next !== this.draft) this.draft = next;
+    if (next !== this.draft) {
+      this.draft = next;
+      this.persistDraft();
+    }
   }
 
   addFiles(newFiles: readonly File[]): void {
     if (this.busy || newFiles.length === 0 || this.isInputFrozen) return;
+    this.pendingAttachmentNames = [];
     this.files = [
       ...this.files,
       ...newFiles.map((file) => createPendingFile(this.generateId(), file)),
     ];
+    this.persistDraft();
+  }
+
+  clearPendingAttachmentNames(): void {
+    if (this.pendingAttachmentNames.length === 0) return;
+    this.pendingAttachmentNames = [];
+    this.persistDraft();
   }
 
   confirmFileForCurrentNode(attachmentId: string): boolean {
@@ -287,9 +424,11 @@ export class FirstSendStore {
     if (!item || requiresExplicitRemoval(item)) return false;
     if (this.attempt) {
       this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
+      this.persistDraft();
       return true;
     }
     this.files = this.files.filter((f) => f.attachmentId !== attachmentId);
+    this.persistDraft();
     return true;
   }
 
@@ -303,6 +442,7 @@ export class FirstSendStore {
       ref: null,
       issue: null,
     });
+    this.persistDraft();
     return true;
   }
 
@@ -312,6 +452,7 @@ export class FirstSendStore {
     if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
     const replacement = createPendingFile(this.generateId(), newFile);
     this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
+    this.persistDraft();
     return true;
   }
 
@@ -364,8 +505,25 @@ export class FirstSendStore {
   abandonAttempt(options?: { readonly clearDraft?: boolean }): boolean {
     if (this.busy) return false;
     this.attemptEpoch++;
-    this.resetAttemptState(Boolean(options?.clearDraft));
+    const clearDraft = Boolean(options?.clearDraft);
+    this.resetAttemptState(clearDraft);
+    if (clearDraft) {
+      this.clearPersistedDraft();
+    } else {
+      this.persistDraft();
+    }
     return true;
+  }
+
+  reset(): void {
+    if (this.busy) return;
+    this.attemptEpoch++;
+    this.resetAttemptState(true);
+    this.clearPersistedDraft();
+  }
+
+  startNewDraft(): void {
+    this.reset();
   }
 
   /** Clears only completed-session notices when rows are hidden/removed from the shell list. */
@@ -419,6 +577,36 @@ export class FirstSendStore {
       : "Исходная машина не в сети. Текст остался в этой вкладке.";
   }
 
+  private persistDraft(): void {
+    if (!this.storage) return;
+    const activeFileNames = this.files
+      .filter((f) => f.status !== "removed")
+      .map((f) => f.ref?.name ?? f.file?.name ?? "")
+      .filter((name) => name.length > 0);
+    const pendingAttachmentNames =
+      activeFileNames.length > 0 ? activeFileNames : this.pendingAttachmentNames;
+    try {
+      this.storage.setItem(
+        FIRST_SEND_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          draft: this.draft,
+          pendingAttachmentNames,
+        }),
+      );
+    } catch {
+      // Ignore storage quota or security restrictions.
+    }
+  }
+
+  private clearPersistedDraft(): void {
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(FIRST_SEND_DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors in restricted environments.
+    }
+  }
+
   private resetAttemptState(
     clearDraft: boolean,
     preservedNodeId?: string | null,
@@ -439,6 +627,7 @@ export class FirstSendStore {
           )
         : base;
       this.files = [];
+      this.pendingAttachmentNames = [];
     } else {
       this.files = this.files.flatMap((item) =>
         item.status !== "removed" && item.file !== null
@@ -611,6 +800,7 @@ export class FirstSendStore {
     if (deliveryState === "delivered" || deliveryState === "dispatching") {
       const shouldNavigate = this.onHomeView;
       this.resetAttemptState(true, nodeId);
+      this.clearPersistedDraft();
       if (!shouldNavigate) {
         this.lastCompletedSession = {
           nodeId,

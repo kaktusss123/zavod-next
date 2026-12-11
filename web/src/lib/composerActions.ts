@@ -44,6 +44,19 @@ export interface ResolveComposerActionsInput {
   readonly stopDisabledReason?: string;
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return true;
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  const platform = nav.userAgentData?.platform ?? nav.platform ?? "";
+  const ua = nav.userAgent ?? "";
+  const combined = `${platform} ${ua}`;
+  if (/mac|iphone|ipad|ipod|darwin/i.test(combined)) return true;
+  if (/win|linux|android|cros/i.test(combined)) return false;
+  return true;
+}
+
 /**
  * Distinguishes a touch-primary phone from a narrow desktop window with a mouse.
  * Both Enter handlers (popup selection and textarea submit) and shortcut labels

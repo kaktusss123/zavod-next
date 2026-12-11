@@ -85,6 +85,7 @@
     nested?: boolean;
     hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
+    isPhone?: boolean;
     defaultActionGroupExpanded?: boolean;
     searchQuery?: string;
     activeSearchMatch?: SessionSearchMatch | null;
@@ -117,6 +118,7 @@
     nested = false,
     hidePlanStrip = false,
     reserveScrollbarGutter = false,
+    isPhone = false,
     defaultActionGroupExpanded = false,
     searchQuery = "",
     activeSearchMatch = null,
@@ -916,6 +918,7 @@
         overscan={5}
         followBottom={true}
         {initialPinnedToBottom}
+        {isPhone}
         onPinnedChange={(pinned) => controller.onPinnedChange(pinned)}
         onScrollElementChange={(el) => (scrollEl = el)}
         onVisibleItemsChange={() => {

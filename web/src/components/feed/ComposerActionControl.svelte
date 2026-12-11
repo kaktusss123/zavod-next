@@ -2,6 +2,7 @@
   import { Popover } from "bits-ui";
   import { onDestroy, tick } from "svelte";
   import {
+    isMacPlatform,
     isTouchPhoneInput,
     type ComposerActionKind,
     type ComposerActionsState,
@@ -417,6 +418,10 @@
     return !isTouchPhoneInput(isPhone);
   });
   const primaryShortcut = $derived(enterSubmits ? "Enter" : "Ctrl+Enter");
+  const macPlatform = $derived(isMacPlatform());
+  const altShortcut = $derived(macPlatform ? "⌘↵" : "Ctrl+↵");
+  const altMenuShortcut = $derived(macPlatform ? "⌘ ↵" : "Ctrl+↵");
+  const stopShortcut = $derived(macPlatform ? "⌘." : "Ctrl+.");
   const hasAvailableAlternative = $derived(
     Boolean(
       actions.alternative &&
@@ -424,23 +429,44 @@
         !actions.alternative.busy,
     ),
   );
-  const tooltipShortcut = $derived(
-    hasAvailableAlternative ? `${primaryShortcut} · ⌘↵` : primaryShortcut,
+  const hasAvailableStopInMenu = $derived(
+    actions.menuItems.some(
+      (item) => item.kind === "stop" && !item.disabled && !item.busy,
+    ),
   );
+  const primaryStopAvailable = $derived(
+    actions.primary.kind === "stop" &&
+      !actions.primary.disabled &&
+      !actions.primary.busy,
+  );
+  const tooltipShortcut = $derived.by(() => {
+    if (hasAvailableAlternative) return `${primaryShortcut} · ${altShortcut}`;
+    if (primaryStopAvailable) return `${primaryShortcut} · ${stopShortcut}`;
+    return primaryShortcut;
+  });
   const tooltipDetail = $derived.by<string | undefined>(() => {
     if (actions.primary.disabled && actions.primary.disabledReason) {
-      return hasEnabledMenuItem
-        ? `${actions.primary.disabledReason} · ПКМ, удержание или Shift+F10 — другие действия`
-        : actions.primary.disabledReason;
+      const parts = [actions.primary.disabledReason];
+      if (hasAvailableStopInMenu) {
+        parts.push(`${stopShortcut} — остановить ход`);
+      }
+      if (hasEnabledMenuItem) {
+        parts.push("ПКМ, удержание или Shift+F10 — другие действия");
+      }
+      return parts.join(" · ");
     }
     if (actions.primary.detail) return actions.primary.detail;
+    const parts: string[] = [];
     if (hasAvailableAlternative && actions.alternative) {
-      return `⌘↵ — ${actions.alternative.label} · ПКМ, удержание или Shift+F10 — другие действия`;
+      parts.push(`${altShortcut} — ${actions.alternative.label}`);
+    }
+    if (hasAvailableStopInMenu) {
+      parts.push(`${stopShortcut} — остановить ход`);
     }
     if (actions.canOpenMenu) {
-      return "ПКМ, удержание или Shift+F10 — другие действия";
+      parts.push("ПКМ, удержание или Shift+F10 — другие действия");
     }
-    return undefined;
+    return parts.length > 0 ? parts.join(" · ") : undefined;
   });
 </script>
 
@@ -563,7 +589,7 @@
               </span>
               {#if showShortcut}
                 <kbd class="shrink-0 font-sans text-[0.8125rem] text-[#aaaaaa]">
-                  ⌘ ↵
+                  {altMenuShortcut}
                 </kbd>
               {/if}
             </span>

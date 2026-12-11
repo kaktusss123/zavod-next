@@ -1,0 +1,246 @@
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import type { XRayPlan } from "../../lib/xray.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import FeedPlanStrip from "../feed/FeedPlanStrip.svelte";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+} from "./shellFixtures.js";
+
+describe("Header context transfer and single-line FeedPlanStrip polish", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("transfers node and task badges into the center header only when their owning side panels are closed", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    stores.session.projects = [
+      {
+        name: "zavod-next",
+        canonicalPath: "/work/zavod-next",
+        kind: "repo",
+        addedAt: "2026-12-06T00:00:00Z",
+        agentKitTaskRef: "FEAT-42",
+      },
+    ];
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Both panels open: center header stays completely clean (no node badge, no task badge).
+      expect(layout.leftOpen).toBe(true);
+      expect(layout.rightOpen).toBe(true);
+      expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+
+      // Close left panel: compact muted node pill appears beside session title trigger.
+      layout.closeLeft();
+      await flushAll();
+      const nodeBadge = host.querySelector<HTMLElement>('[data-testid="header-node-badge"]');
+      expect(nodeBadge).not.toBeNull();
+      expect(nodeBadge?.textContent?.trim()).toBe("work-mac");
+      expect(nodeBadge?.getAttribute("title")).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+
+      // Close right panel: task badge appears immediately to the left of details-toggle-btn.
+      layout.closeRight();
+      await flushAll();
+      const taskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
+      const detailsBtn = host.querySelector<HTMLElement>('[data-testid="details-toggle-btn"]');
+      expect(taskBadge).not.toBeNull();
+      expect(taskBadge?.textContent?.trim()).toBe("FEAT-42");
+      expect(taskBadge?.getAttribute("title")).toBeNull();
+      expect(detailsBtn).not.toBeNull();
+      expect(
+        Boolean(
+          taskBadge!.compareDocumentPosition(detailsBtn!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ).toBe(true);
+
+      // No native title attributes anywhere in center header.
+      const header = host.querySelector<HTMLElement>('[data-testid="center-header"]')!;
+      expect(header.querySelectorAll("[title]").length).toBe(0);
+
+      // Reopen both panels: both badges disappear cleanly.
+      layout.openLeft();
+      layout.openRight();
+      await flushAll();
+      expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+
+      // On Home draft (no active session) with both panels closed: neither badge renders.
+      layout.closeLeft();
+      layout.closeRight();
+      stores.session.close();
+      await flushAll();
+      expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders FeedPlanStrip on a single desktop line with non-truncating counter, blocked count, and +M parallel active pill", () => {
+    const plan: XRayPlan = {
+      streamId: "stream-root",
+      explanation: "Release plan",
+      turnId: "turn-1",
+      seq: 5,
+      updatedAt: "2026-12-06T00:00:00Z",
+      isFromPreviousTurn: false,
+      totalCount: 6,
+      completedCount: 1,
+      cancelledCount: 1,
+      closedCount: 2,
+      inProgressEntry: {
+        index: 2,
+        stepId: "p2",
+        text: "Very long active step description that should be the only truncating element",
+        status: "in_progress",
+      },
+      entries: [
+        { index: 0, stepId: "p1", text: "Done", status: "completed" },
+        { index: 1, stepId: "p0", text: "Skipped", status: "cancelled" },
+        {
+          index: 2,
+          stepId: "p2",
+          text: "Very long active step description that should be the only truncating element",
+          status: "in_progress",
+        },
+        { index: 3, stepId: "p3", text: "Parallel active A", status: "in_progress" },
+        { index: 4, stepId: "p4", text: "Parallel active B", status: "in_progress" },
+        { index: 5, stepId: "p5", text: "Blocked step", status: "blocked" as never },
+      ],
+    };
+
+    const comp = mount(FeedPlanStrip, {
+      target: host,
+      props: { plan },
+    });
+
+    try {
+      flushSync();
+      const strip = host.querySelector<HTMLElement>('[data-testid="feed-plan-strip"]')!;
+      expect(strip).not.toBeNull();
+      expect(strip.className).toContain("sm:flex-nowrap");
+
+      const counter = host.querySelector<HTMLElement>('[data-testid="feed-plan-counter"]')!;
+      expect(counter.textContent?.trim()).toBe("2/6");
+      expect(counter.className).toContain("shrink-0");
+
+      const blocked = host.querySelector<HTMLElement>('[data-testid="feed-plan-blocked-count"]')!;
+      expect(blocked.textContent?.trim()).toBe("· Заблокировано 1");
+      expect(blocked.className).toContain("shrink-0");
+
+      const current = host.querySelector<HTMLElement>('[data-testid="feed-plan-current"]')!;
+      expect(current.className).toContain("min-w-0");
+      expect(current.className).toContain("truncate");
+
+      const extra = host.querySelector<HTMLElement>('[data-testid="feed-plan-extra-active"]')!;
+      expect(extra.textContent?.trim()).toBe("+2");
+      expect(extra.className).toContain("shrink-0");
+    } finally {
+      unmount(comp);
+    }
+
+    // Priority fallback: pending before blocked, then blocked, then hidden when all closed.
+    const pendingComp = mount(FeedPlanStrip, {
+      target: host,
+      props: {
+        plan: {
+          ...plan,
+          inProgressEntry: null,
+          entries: [
+            { index: 0, stepId: "p1", text: "Done", status: "completed" },
+            { index: 1, stepId: "p2", text: "Next pending step", status: "pending" },
+            { index: 2, stepId: "p3", text: "Blocked step", status: "blocked" as never },
+          ],
+          totalCount: 3,
+          completedCount: 1,
+          cancelledCount: 0,
+          closedCount: 1,
+        },
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Далее");
+      expect(host.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Next pending step");
+      expect(host.querySelector('[data-testid="feed-plan-extra-active"]')).toBeNull();
+      expect(host.querySelector('[data-testid="feed-plan-blocked-count"]')?.textContent?.trim()).toBe("· Заблокировано 1");
+    } finally {
+      unmount(pendingComp);
+    }
+
+    const blockedOnlyComp = mount(FeedPlanStrip, {
+      target: host,
+      props: {
+        plan: {
+          ...plan,
+          inProgressEntry: null,
+          entries: [
+            { index: 0, stepId: "p1", text: "Done", status: "completed" },
+            { index: 1, stepId: "p2", text: "Blocked step only", status: "blocked" as never },
+          ],
+          totalCount: 2,
+          completedCount: 1,
+          cancelledCount: 0,
+          closedCount: 1,
+        },
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Заблокировано");
+      expect(host.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Blocked step only");
+    } finally {
+      unmount(blockedOnlyComp);
+    }
+
+    const closedComp = mount(FeedPlanStrip, {
+      target: host,
+      props: {
+        plan: {
+          ...plan,
+          inProgressEntry: null,
+          entries: [
+            { index: 0, stepId: "p1", text: "Done", status: "completed" },
+            { index: 1, stepId: "p2", text: "Cancelled", status: "cancelled" },
+          ],
+          totalCount: 2,
+          completedCount: 1,
+          cancelledCount: 1,
+          closedCount: 2,
+        },
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
+    } finally {
+      unmount(closedComp);
+    }
+  });
+});

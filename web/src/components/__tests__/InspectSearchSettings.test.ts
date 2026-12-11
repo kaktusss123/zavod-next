@@ -68,7 +68,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     vi.restoreAllMocks();
   });
 
-  it("opens Cmd/Ctrl+K palette with sidebar closed, leaves plain Cmd/Ctrl+F untouched, and opens Cmd/Ctrl+Shift+F local search expanding hidden tool groups", async () => {
+  it("opens Cmd/Ctrl+K palette with sidebar closed, intercepts plain Cmd/Ctrl+F with Esc focus restore, skips modal search hijack, and keeps Cmd/Ctrl+Shift+F expanding hidden tool groups", async () => {
     const stores = createTestStores();
     const layout = new LayoutStore({ viewportWidth: 1280, storage: null });
     layout.closeLeft();
@@ -192,17 +192,56 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     try {
       await flushAll();
 
-      // Plain Cmd/Ctrl+F MUST NOT be intercepted (reserved for browser native find).
+      // Plain Cmd/Ctrl+F intercepts and opens local in-session search, remembering focus for Esc restore.
+      const detailsToggle = document.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      );
+      const focusOrigin =
+        detailsToggle ??
+        document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      focusOrigin.focus();
+      expect(document.activeElement).toBe(focusOrigin);
+
       const plainFind = new KeyboardEvent("keydown", {
         key: "f",
         metaKey: true,
         cancelable: true,
       });
       window.dispatchEvent(plainFind);
-      expect(plainFind.defaultPrevented).toBe(false);
+      await flushAll();
+      expect(plainFind.defaultPrevented).toBe(true);
+      const plainSearchInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="session-search-input"]',
+      )!;
+      expect(plainSearchInput).not.toBeNull();
+      expect(document.activeElement).toBe(plainSearchInput);
+
+      // Escape closes local search and restores focus to the element focused before Cmd+F.
+      plainSearchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(document.querySelector('[data-testid="session-search-bar"]')).toBeNull();
+      expect(document.activeElement).toBe(focusOrigin);
+
+      // Ctrl+F also opens local search on non-macOS keyboards.
+      const ctrlFind = new KeyboardEvent("keydown", {
+        key: "f",
+        ctrlKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(ctrlFind);
+      await flushAll();
+      expect(ctrlFind.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-testid="session-search-bar"]')).not.toBeNull();
+      document
+        .querySelector<HTMLInputElement>('[data-testid="session-search-input"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushAll();
       expect(document.querySelector('[data-testid="session-search-bar"]')).toBeNull();
 
-      // Cmd/Ctrl+K opens global command palette even though sidebar is closed.
+      // Cmd/Ctrl+K opens global command palette even though sidebar is closed;
+      // plain Cmd+F must NOT hijack search while CommandPalette is open.
       const cmdK = new KeyboardEvent("keydown", {
         key: "k",
         metaKey: true,
@@ -214,6 +253,16 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       const palette = document.querySelector('[data-testid="command-palette"]');
       expect(palette).not.toBeNull();
       expect(palette?.textContent).toContain("Archived Bravo");
+
+      const findInPalette = new KeyboardEvent("keydown", {
+        key: "f",
+        metaKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(findInPalette);
+      await flushAll();
+      expect(findInPalette.defaultPrevented).toBe(false);
+      expect(document.querySelector('[data-testid="session-search-bar"]')).toBeNull();
 
       // Close palette via Cmd+K toggle.
       window.dispatchEvent(
@@ -339,6 +388,30 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]')!;
       const scrollContainer = modal.querySelector<HTMLDivElement>(".overflow-auto")!;
       expect(scrollContainer.scrollTop).toBe(340);
+
+      // Plain Cmd+F inside FileViewerModal opens in-file search and Esc restores focus inside modal.
+      const searchBtn = modal.querySelector<HTMLButtonElement>('[data-testid="file-viewer-search-btn"]')!;
+      searchBtn.focus();
+      expect(document.activeElement).toBe(searchBtn);
+      const findEv = new KeyboardEvent("keydown", {
+        key: "f",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      modal.dispatchEvent(findEv);
+      await flushAll();
+      expect(findEv.defaultPrevented).toBe(true);
+      const inFileInput = modal.querySelector<HTMLInputElement>('[data-testid="file-viewer-search-input"]')!;
+      expect(inFileInput).not.toBeNull();
+      expect(document.activeElement).toBe(inFileInput);
+
+      inFileInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(modal.querySelector('[data-testid="file-viewer-search-bar"]')).toBeNull();
+      expect(document.activeElement).toBe(searchBtn);
     } finally {
       await unmount(mounted);
     }

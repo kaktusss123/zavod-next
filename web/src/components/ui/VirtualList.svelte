@@ -6,9 +6,10 @@
     Virtualizer,
     type VirtualItem,
   } from "@tanstack/virtual-core";
-  import ArrowDown from "lucide-svelte/icons/arrow-down";
   import { untrack, type Snippet } from "svelte";
   import { computeSmoothScrollDurationMs } from "../../lib/minimap.js";
+  import Icon from "./Icon.svelte";
+  import Tooltip from "./Tooltip.svelte";
 
   interface Props {
     items: readonly T[];
@@ -17,6 +18,7 @@
     overscan?: number;
     followBottom?: boolean;
     initialPinnedToBottom?: boolean;
+    isPhone?: boolean;
     class?: string;
     contentClass?: string;
     onPinnedChange?: (pinned: boolean) => void;
@@ -34,6 +36,7 @@
     overscan = 6,
     followBottom = false,
     initialPinnedToBottom = true,
+    isPhone = false,
     class: className = "",
     contentClass = "",
     onPinnedChange,
@@ -675,15 +678,21 @@
   </div>
 
   {#if followBottom && !pinnedToBottom && items.length > 0}
-    <button
-      type="button"
-      onclick={handleJumpToBottom}
-      aria-label="К свежему тексту"
-      class="zavod-latest-pill inline-flex items-center gap-[0.3125rem] text-[0.875rem] leading-[1.3125rem] font-normal whitespace-nowrap transition-colors cursor-pointer"
-    >
-      <ArrowDown class="h-3.5 w-3.5 shrink-0" />
-      <span>К свежему тексту</span>
-    </button>
+    <div class="zavod-jump-bottom-wrap">
+      <Tooltip text="К свежему тексту" placement="top">
+        <button
+          type="button"
+          data-testid="jump-to-bottom-btn"
+          onclick={handleJumpToBottom}
+          aria-label="К свежему тексту"
+          class="zavod-latest-pill inline-flex items-center justify-center rounded-full border border-[rgba(240,236,224,0.14)] bg-[#1c1c1a]/95 text-[#ecebe6] hover:bg-[#272724] shadow-[0_4px_16px_rgba(0,0,0,0.45)] transition-colors cursor-pointer {isPhone
+            ? 'h-11 w-11'
+            : 'h-9 w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+        >
+          <Icon name="arrow-down" size={16} />
+        </button>
+      </Tooltip>
+    </div>
   {/if}
 </div>
 
@@ -693,23 +702,12 @@
     outline-offset: -1px;
   }
 
-  .zavod-latest-pill {
+  .zavod-jump-bottom-wrap {
     position: absolute;
-    bottom: 0.75rem;
+    bottom: 0.625rem;
     left: 50%;
     transform: translateX(-50%);
     z-index: 9;
-    border: 1px solid #535952;
-    border-radius: 1.375rem;
-    background: #232722;
-    color: #ffffff;
-    padding: 0.625rem 0.9375rem;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.53);
-  }
-
-  .zavod-latest-pill:hover {
-    background: #2c312b;
-    border-color: #656c64;
   }
 
   .zavod-latest-pill:focus-visible {

@@ -11,7 +11,7 @@
   import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
   import type { LineResolution } from "../../lib/diffFiles.js";
-  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { isFocusableElement, restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     detectSyntaxLanguage,
     splitTokensWithMatches,
@@ -124,6 +124,7 @@
   let searchOpen = $state(false);
   let localQuery = $state("");
   let localMatchIndex = $state(0);
+  let preSearchFocusEl: HTMLElement | null = null;
   let appliedScrollFile: FileContent | null = null;
 
   let lines = $derived(file?.content ? file.content.split("\n") : []);
@@ -176,6 +177,7 @@
       searchOpen = false;
       localQuery = "";
       localMatchIndex = 0;
+      preSearchFocusEl = null;
       return;
     }
     if (inFileQuery !== localQuery) {
@@ -263,6 +265,11 @@
 
   export async function openInFileSearch(): Promise<void> {
     if (!open || !file || file.binary) return;
+    if (!searchOpen) {
+      const active = document.activeElement;
+      preSearchFocusEl =
+        active instanceof HTMLElement && dialogEl?.contains(active) ? active : null;
+    }
     searchOpen = true;
     await tick();
     searchInputEl?.focus();
@@ -270,9 +277,17 @@
   }
 
   function closeInFileSearch(): void {
+    const returnTarget = preSearchFocusEl;
+    preSearchFocusEl = null;
     searchOpen = false;
     updateSearch("", 0);
-    void tick().then(() => restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl));
+    void tick().then(() => {
+      const target =
+        isFocusableElement(returnTarget) && dialogEl?.contains(returnTarget)
+          ? returnTarget
+          : (closeButtonEl ?? dialogEl);
+      restoreFocusWithoutTooltip(target);
+    });
   }
 
   // Restore saved scrollTop once file content renders when no explicit line or
@@ -333,10 +348,10 @@
     if (event.isComposing || event.keyCode === 229) return;
     if (
       (event.metaKey || event.ctrlKey) &&
-      event.shiftKey &&
       !event.altKey &&
-      event.key.toLowerCase() === "f"
+      (event.key.toLowerCase() === "f" || event.code === "KeyF")
     ) {
+      if (event.repeat) return;
       event.preventDefault();
       event.stopPropagation();
       void openInFileSearch();
