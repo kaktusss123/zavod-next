@@ -3,6 +3,7 @@ import { normalizeScopedEvents } from "./deliveryProjection.js";
 import {
   estimateModelCostUsd,
   formatPricingRatesSummary,
+  lookupModelPricing,
   type ModelPricingEntry,
 } from "./modelPricing.js";
 import type { TokenUsage } from "./xray.js";
@@ -255,7 +256,24 @@ function aggregateStreamUsage(
     !hasSessionScope && totalTurnCount > entries.length;
   const hasRequestScope = scopes.has("request");
   const mixedScopes = scopes.size > 1;
-  const costPartial = costKnownCount > 0 && costKnownCount < count;
+
+  // When cumulative session-scoped usage is estimated after a mid-session model
+  // switch, earlier tokens are priced with the latest model's tariff — flag the
+  // estimate as partial so the UI does not overstate its precision.
+  let sessionMixedEstimatedModels = false;
+  if (latest.usage.usageScope === "session" && costEstimated && entries.length > 1) {
+    const distinctPricingIds = new Set<string>();
+    for (const entry of entries) {
+      const p = lookupModelPricing(entry.modelId || streamModelId);
+      if (p) distinctPricingIds.add(p.id);
+    }
+    if (distinctPricingIds.size > 1) {
+      sessionMixedEstimatedModels = true;
+      matchedPricingIds = 2;
+    }
+  }
+  const costPartial =
+    (costKnownCount > 0 && costKnownCount < count) || sessionMixedEstimatedModels;
 
   let scope: StreamUsageTotals["scope"];
   if (latest.usage.usageScope === "session" && !mixedScopes) {

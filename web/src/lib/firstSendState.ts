@@ -174,15 +174,33 @@ export function createPendingFile(
 const MAX_AUTO_TITLE_CHARS = 58;
 
 const FILLER_PREFIX_PATTERNS: readonly RegExp[] = [
-  /^(?:привет|здравствуй(?:те)?|добрый\s+(?:день|вечер)|доброе\s+утро|хай|йоу|hi|hello|hey)(?:[\s,!.:;—-]+|$)/i,
-  /^(?:пожалуйста|плиз|please|pls)(?:[\s,!.:;—-]+|$)/i,
-  /^(?:можешь(?:\s+ли)?(?:\s+ты)?|сможешь(?:\s+ли)?|помоги(?:\s+мне)?|подскажи|давай(?:\s+сделаем)?|нужно(?:\s+чтобы\s+ты)?|надо(?:\s+чтобы\s+ты)?|хочу(?:\s+чтобы\s+ты)?|can\s+you|could\s+you|would\s+you|help\s+me(?:\s+to)?|i\s+need\s+you\s+to|i\s+want\s+you\s+to|let'?s)(?:\s+пожалуйста|\s+please)?(?:[\s,:;—-]+|$)/i,
+  /^(?:привет|здравствуй(?:те)?|добрый\s+(?:день|вечер)|доброе\s+утро|хай|йоу|hi|hello|hey)(?:[\s,!.:;—]+|$)/i,
+  /^(?:пожалуйста|плиз|please|pls)(?:[\s,!.:;—]+|$)/i,
+  /^(?:можешь(?:\s+ли)?(?:\s+ты)?|сможешь(?:\s+ли)?|помоги(?:\s+мне)?|подскажи|давай(?:\s+сделаем)?|нужно(?:\s+чтобы\s+ты)?|надо(?:\s+чтобы\s+ты)?|хочу(?:\s+чтобы\s+ты)?|can\s+you|could\s+you|would\s+you|help\s+me(?:\s+to)?|i\s+need\s+you\s+to|i\s+want\s+you\s+to|let'?s)(?:\s+пожалуйста|\s+please)?(?:[\s,:;—]+|$)/i,
 ];
+
+const PURE_GREETING_OR_COMMAND_RE =
+  /^(?:\/[a-zA-Z0-9._:-]+|\$[a-zA-Z0-9._:-]+|(?:привет|здравствуй(?:те)?|добрый\s+(?:день|вечер)|доброе\s+утро|хай|йоу|hi|hello|hey)[!.,\s]*)$/i;
+
+function isCompactablePathToken(value: string): boolean {
+  if (!value || /\s/.test(value) || !value.includes("/")) return false;
+  if (value.includes("://")) return false;
+  const clean = value.replace(/\/+$/, "");
+  if (!clean || clean.endsWith("...") || clean.endsWith("/*")) return false;
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length < 2) return false;
+  const last = parts[parts.length - 1];
+  // Avoid mangling short ratios like `A/B` or `I/O`.
+  if (parts.length === 2 && parts[0].length <= 2 && last.length <= 2 && !last.includes(".")) {
+    return false;
+  }
+  return Boolean(last && last !== "." && last !== "..");
+}
 
 function compactInlineReference(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (trimmed.includes("/")) {
+  if (isCompactablePathToken(trimmed)) {
     const clean = trimmed.replace(/\/+$/, "");
     const idx = clean.lastIndexOf("/");
     const base = idx >= 0 ? clean.slice(idx + 1) : clean;
@@ -192,19 +210,23 @@ function compactInlineReference(raw: string): string {
 }
 
 function compactUrlForTitle(rawUrl: string): string {
-  const prMatch = /\/pull\/(\d+)(?:[/?#]|$)/i.exec(rawUrl);
-  if (prMatch) return `PR #${prMatch[1]}`;
-  const mrMatch = /\/merge_requests\/(\d+)(?:[/?#]|$)/i.exec(rawUrl);
-  if (mrMatch) return `MR !${mrMatch[1]}`;
-  const issueMatch = /\/issues\/(\d+)(?:[/?#]|$)/i.exec(rawUrl);
-  if (issueMatch) return `#${issueMatch[1]}`;
+  const trailingMatch = /([.,;:!?]+)$/.exec(rawUrl);
+  const trailing = trailingMatch ? trailingMatch[1] : "";
+  const cleanUrl = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+
+  const prMatch = /\/pull\/(\d+)(?:[/?#]|$)/i.exec(cleanUrl);
+  if (prMatch) return `PR #${prMatch[1]}${trailing}`;
+  const mrMatch = /\/merge_requests\/(\d+)(?:[/?#]|$)/i.exec(cleanUrl);
+  if (mrMatch) return `MR !${mrMatch[1]}${trailing}`;
+  const issueMatch = /\/issues\/(\d+)(?:[/?#]|$)/i.exec(cleanUrl);
+  if (issueMatch) return `#${issueMatch[1]}${trailing}`;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(cleanUrl);
     const segs = parsed.pathname.split("/").filter(Boolean);
     if (segs.length >= 2) {
-      return `${parsed.host}/${segs[0]}/${segs[1]}`;
+      return `${parsed.host}/${segs[0]}/${segs[1]}${trailing}`;
     }
-    return parsed.host;
+    return `${parsed.host}${trailing}`;
   } catch {
     return rawUrl;
   }
@@ -218,17 +240,23 @@ function cleanPromptLineForTitle(rawLine: string): string {
 
   // Convert markdown links [label](url) -> label.
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
-  // Shorten bare http(s) URLs.
-  s = s.replace(/https?:\/\/[^\s)>]+/gi, (m) => compactUrlForTitle(m));
+  // Simplify inline code spans `a/b/file.go` -> file.go (preserving URLs and multi-word commands).
+  s = s.replace(/`([^`]+)`/g, (_m, code: string) => {
+    const trimmedCode = code.trim();
+    if (/^https?:\/\//i.test(trimmedCode)) {
+      return compactUrlForTitle(trimmedCode);
+    }
+    return compactInlineReference(trimmedCode);
+  });
+  // Shorten bare http(s) URLs outside inline code.
+  s = s.replace(/https?:\/\/[^\s)>`]+/gi, (m) => compactUrlForTitle(m));
   // Shorten @path/to/file mentions to basename when nested.
-  s = s.replace(/(^|\s)@([^\s,;:!?()[\]{}]+)/g, (_m, lead: string, ref: string) => {
+  s = s.replace(/(^|\s)@([^\s,;:!?()[\]{}`]+)/g, (_m, lead: string, ref: string) => {
     const compact = compactInlineReference(ref);
     return `${lead}${compact}`;
   });
-  // Simplify inline code spans `a/b/file.go` -> file.go.
-  s = s.replace(/`([^`]+)`/g, (_m, code: string) => compactInlineReference(code));
-  // Strip bold/italic markdown markers.
-  s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1");
+  // Strip markdown **bold** markers without touching dunder identifiers like __init__.py.
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
   s = s.replace(/\s+/g, " ").trim();
   if (!s) return "";
 
@@ -274,11 +302,11 @@ function capitalizeInitialTitleWord(text: string): string {
 }
 
 function pickMeaningfulFirstSentence(text: string): string {
-  if (text.length <= MAX_AUTO_TITLE_CHARS) {
-    return text.replace(/\.$/, "");
+  if (Array.from(text).length <= MAX_AUTO_TITLE_CHARS) {
+    return text.endsWith("...") ? text : text.replace(/\.$/, "");
   }
   const match = /^(.{14,}?)([.!?])(?:\s+|$)/.exec(text);
-  if (match && match[1].length + 1 <= MAX_AUTO_TITLE_CHARS) {
+  if (match && Array.from(match[1]).length + 1 <= MAX_AUTO_TITLE_CHARS) {
     return match[2] === "." ? match[1].trimEnd() : `${match[1].trimEnd()}${match[2]}`;
   }
   return text;
@@ -296,6 +324,7 @@ export function deriveInitialSessionTitle(
   const rawLines = text.split(/\r?\n/);
   let inFence = false;
   let proseCandidate = "";
+  let weakFallback = "";
   let codeFallback = "";
 
   for (const rawLine of rawLines) {
@@ -316,22 +345,27 @@ export function deriveInitialSessionTitle(
       continue;
     }
     const cleaned = cleanPromptLineForTitle(trimmed);
-    if (cleaned) {
-      proseCandidate = cleaned;
-      break;
+    if (!cleaned) continue;
+    if (PURE_GREETING_OR_COMMAND_RE.test(cleaned)) {
+      if (!weakFallback) weakFallback = cleaned;
+      continue;
     }
+    proseCandidate = cleaned;
+    break;
   }
 
   const attachmentFallback =
     attachmentNames.map((n) => n.trim()).find((n) => n.length > 0) || "";
-  const chosen = proseCandidate || codeFallback || attachmentFallback;
+  const chosen = proseCandidate || weakFallback || codeFallback || attachmentFallback;
   if (!chosen) return "";
 
-  const sentence = proseCandidate ? pickMeaningfulFirstSentence(chosen) : chosen;
-  const formatted = proseCandidate ? capitalizeInitialTitleWord(sentence) : sentence;
+  const isProse = Boolean(proseCandidate || weakFallback);
+  const sentence = isProse ? pickMeaningfulFirstSentence(chosen) : chosen;
+  const formatted = isProse ? capitalizeInitialTitleWord(sentence) : sentence;
 
-  if (formatted.length <= MAX_AUTO_TITLE_CHARS) return formatted;
-  const slice = formatted.slice(0, MAX_AUTO_TITLE_CHARS - 1);
+  const chars = Array.from(formatted);
+  if (chars.length <= MAX_AUTO_TITLE_CHARS) return formatted;
+  const slice = chars.slice(0, MAX_AUTO_TITLE_CHARS - 1).join("");
   const lastSpace = slice.lastIndexOf(" ");
   const cut =
     lastSpace >= Math.floor(MAX_AUTO_TITLE_CHARS * 0.55)

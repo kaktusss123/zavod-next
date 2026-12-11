@@ -25,7 +25,10 @@ interface PricingRule {
 const PRICING_RULES: readonly PricingRule[] = [
   // Anthropic Claude (most specific variants first)
   {
-    match: (m) => /claude[-_.]?opus[-_.]?(?:4[-_.][5-9]|[5-9])/.test(m) || /\bopus[-_.]?(?:4[-_.][5-9]|[5-9])/.test(m),
+    match: (m) =>
+      /(?:claude[-_.]?)?(?:(?:4[-_.][5-9]|[5-9](?:[-_.]\d+)?)[-_.]?opus|opus[-_.]?(?:4[-_.][5-9]|[5-9]))/.test(
+        m,
+      ),
     entry: {
       id: "claude-opus-4.5+",
       label: "Claude Opus",
@@ -36,7 +39,8 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
   {
-    match: (m) => /claude[-_.]?opus/.test(m) || /\bopus[-_.]?[34]\b/.test(m),
+    match: (m) =>
+      /(?:claude[-_.]?(?:\d+(?:[-_.]\d+)?[-_.]?)?opus|\bopus[-_.]?[34]\b)/.test(m),
     entry: {
       id: "claude-opus",
       label: "Claude Opus",
@@ -47,7 +51,8 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
   {
-    match: (m) => /claude[-_.]?(?:[345][-_.]?)?sonnet/.test(m) || /\bsonnet[-_.]?[345]/.test(m),
+    match: (m) =>
+      /(?:claude[-_.]?(?:\d+(?:[-_.]\d+)?[-_.]?)?sonnet|\bsonnet[-_.]?[345])/.test(m),
     entry: {
       id: "claude-sonnet",
       label: "Claude Sonnet",
@@ -69,7 +74,8 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
   {
-    match: (m) => /claude[-_.]?(?:[345][-_.]?)?haiku/.test(m) || /\bhaiku[-_.]?[345]/.test(m),
+    match: (m) =>
+      /(?:claude[-_.]?(?:\d+(?:[-_.]\d+)?[-_.]?)?haiku|\bhaiku[-_.]?[345])/.test(m),
     entry: {
       id: "claude-haiku",
       label: "Claude Haiku",
@@ -115,9 +121,11 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
 
-  // OpenAI / Codex
+  // OpenAI / Codex (match nano/mini variants BEFORE base/codex variants)
   {
-    match: (m) => /^gpt-[56](?:\.\d+)?[-_.]?nano\b/.test(m) || /^gpt-4\.1[-_.]?nano\b/.test(m),
+    match: (m) =>
+      /^gpt-[56](?:\.\d+)?(?:[-_.]?codex)?[-_.]?nano\b/.test(m) ||
+      /^gpt-4\.1[-_.]?nano\b/.test(m),
     entry: {
       id: "gpt-nano",
       label: "GPT Nano",
@@ -127,7 +135,7 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
   {
-    match: (m) => /^gpt-[56](?:\.\d+)?[-_.]?mini\b/.test(m),
+    match: (m) => /^gpt-[56](?:\.\d+)?(?:[-_.]?codex)?[-_.]?mini\b/.test(m),
     entry: {
       id: "gpt-5-mini",
       label: "GPT-5 Mini",
@@ -141,6 +149,16 @@ const PRICING_RULES: readonly PricingRule[] = [
     entry: {
       id: "gpt-6",
       label: "GPT-6",
+      inputPerMillion: 2.5,
+      outputPerMillion: 15.0,
+      cacheReadPerMillion: 0.25,
+    },
+  },
+  {
+    match: (m) => /^gpt-5\.4\b/.test(m),
+    entry: {
+      id: "gpt-5.4",
+      label: "GPT-5.4",
       inputPerMillion: 2.5,
       outputPerMillion: 15.0,
       cacheReadPerMillion: 0.25,
@@ -167,10 +185,20 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
   {
-    match: (m) => /^gpt-4\.1[-_.]?mini\b/.test(m) || /^gpt-4o[-_.]?mini\b/.test(m),
+    match: (m) => /^gpt-4o[-_.]?mini\b/.test(m),
     entry: {
-      id: "gpt-4-mini",
-      label: "GPT-4 Mini",
+      id: "gpt-4o-mini",
+      label: "GPT-4o Mini",
+      inputPerMillion: 0.15,
+      outputPerMillion: 0.6,
+      cacheReadPerMillion: 0.075,
+    },
+  },
+  {
+    match: (m) => /^gpt-4\.1[-_.]?mini\b/.test(m),
+    entry: {
+      id: "gpt-4.1-mini",
+      label: "GPT-4.1 Mini",
       inputPerMillion: 0.4,
       outputPerMillion: 1.6,
       cacheReadPerMillion: 0.1,
@@ -267,7 +295,8 @@ function isNonNegFinite(v: unknown): v is number {
 /**
  * Normalizes a raw model identifier by stripping provider prefixes (e.g.
  * `anthropic/`, `openrouter/anthropic/`, `google/`, `openai/`, `opencode-go/`)
- * and lowercasing.
+ * and lowercasing. Returns empty string for explicitly `:free` tier models so
+ * free models are never billed at paid rates.
  */
 export function normalizeModelIdForPricing(rawModelId: string | null | undefined): string {
   if (!rawModelId) return "";
@@ -275,9 +304,13 @@ export function normalizeModelIdForPricing(rawModelId: string | null | undefined
   if (!trimmed) return "";
   const slashIdx = trimmed.lastIndexOf("/");
   const base = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
-  // Strip optional `:tier` suffix like `:free` or `:thinking`.
   const colonIdx = base.indexOf(":");
-  return (colonIdx >= 0 ? base.slice(0, colonIdx) : base).trim();
+  if (colonIdx >= 0) {
+    const suffix = base.slice(colonIdx + 1).trim();
+    if (suffix === "free") return "";
+    return base.slice(0, colonIdx).trim();
+  }
+  return base.trim();
 }
 
 export function lookupModelPricing(modelId: string | null | undefined): ModelPricingEntry | null {
@@ -317,17 +350,17 @@ export function resolveBillableTokenSplit(
   const cacheWriteTokens = isNonNegFinite(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0;
 
   let uncachedInputTokens = rawInput;
-  if (cacheReadTokens > 0) {
+  if (cacheReadTokens > 0 && rawInput >= cacheReadTokens) {
     if (isNonNegFinite(usage.totalTokens) && usage.totalTokens > 0) {
       const diffInclusive = Math.abs(rawInput + outputTokens - usage.totalTokens);
       const diffDisjoint = Math.abs(
         rawInput + outputTokens + cacheReadTokens + cacheWriteTokens - usage.totalTokens,
       );
       if (diffInclusive < diffDisjoint) {
-        uncachedInputTokens = Math.max(0, rawInput - cacheReadTokens);
+        uncachedInputTokens = rawInput - cacheReadTokens;
       }
     } else if (harness?.trim().toLowerCase() === "codex") {
-      uncachedInputTokens = Math.max(0, rawInput - cacheReadTokens);
+      uncachedInputTokens = rawInput - cacheReadTokens;
     }
   }
 

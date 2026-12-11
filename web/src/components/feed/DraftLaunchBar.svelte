@@ -90,9 +90,14 @@
   const knownProjects = $derived(firstSend.knownProjects.get(effectiveNodeId));
 
   // Eagerly load the project catalog for the active online node so recent chips render before opening the popover.
+  // Also track supportsProjectDiscovery & nodesLoaded so discovery loads immediately once GET /api/nodes resolves.
   $effect(() => {
     const targetNodeId = effectiveNodeId;
     const isOnline = selectedNode?.state === "online";
+    const supportsDiscovery = Boolean(selectedNode?.supportsProjectDiscovery);
+    const catalogReady = nodesLoaded;
+    void supportsDiscovery;
+    void catalogReady;
     if (isOnline && targetNodeId) {
       untrack(() => {
         firstSend.knownProjects.ensureLoaded(targetNodeId);
@@ -427,7 +432,8 @@
     onLoadCatalog={(nId) => void firstSend.knownProjects.load(nId)}
     onListDirectories={(nId, path, includeHidden) =>
       firstSend.knownProjects.listDirectories(nId, path, includeHidden)}
-    onCloneProject={(nId, req) => firstSend.knownProjects.cloneProject(nId, req)}
+    onCloneProject={(nId, req, signal) =>
+      firstSend.knownProjects.cloneProject(nId, req, signal ? { signal } : undefined)}
     onTogglePath={handleToggleDraftPath}
     onClearAll={() => firstSend.setProjectPaths([])}
   />

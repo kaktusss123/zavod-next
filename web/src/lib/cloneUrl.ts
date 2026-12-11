@@ -83,6 +83,18 @@ export function formatCloneProjectError(
     const lower = rawMsg.toLowerCase();
 
     if (err.code === "conflict" || err.status === 409) {
+      if (lower.includes("in progress")) {
+        return {
+          message: "Клонирование в эту папку уже выполняется.",
+          hint: "Дождитесь завершения текущего клонирования или укажите другое имя папки.",
+        };
+      }
+      if (lower.includes("not a directory")) {
+        return {
+          message: "По этому пути уже существует файл (не папка).",
+          hint: "Укажите другое имя папки или другой каталог назначения.",
+        };
+      }
       const match = EXISTING_DIR_RE.exec(rawMsg);
       const conflictPath = match?.[1]?.trim() || fallbackDestPath || undefined;
       return {

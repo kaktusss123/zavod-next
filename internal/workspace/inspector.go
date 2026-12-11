@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -110,6 +111,8 @@ type Inspector struct {
 	gitTimeout        time.Duration
 	gitBin            string
 	clock             func() time.Time
+	cloneMu           sync.Mutex
+	inFlightClones    map[string]struct{}
 }
 
 // New creates a WorkspaceInspector rooted at dataDir.

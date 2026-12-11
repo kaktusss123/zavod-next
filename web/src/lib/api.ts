@@ -141,6 +141,7 @@ export interface ZavodApi {
   cloneProject?(
     nodeId: string,
     body: Schemas["CloneProjectRequest"],
+    options?: { readonly signal?: AbortSignal },
   ): Promise<Schemas["CloneProjectResponse"]>;
   getHarnessLaunchConfig?(
     nodeId: string,
@@ -551,12 +552,13 @@ export function createZavodApi(
       );
     },
 
-    cloneProject(nodeId, body) {
+    cloneProject(nodeId, body, options) {
       return run(async () =>
         unwrap(
           await client.POST("/api/nodes/{nodeId}/projects/clone", {
             params: { path: { nodeId } },
             body,
+            ...(options?.signal ? { signal: options.signal } : {}),
           }),
         ),
       );

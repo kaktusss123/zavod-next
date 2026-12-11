@@ -48,7 +48,11 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
   it("clones a repository inline, handles 409 conflict recovery, and auto-selects cloned repo", async () => {
     const toggled: Array<{ path: string; nextSelected: boolean }> = [];
     const cloneMock = vi.fn<
-      (nodeId: string, req: { url: string; targetDir?: string; folderName?: string }) => Promise<ProjectCatalogItem>
+      (
+        nodeId: string,
+        req: { url: string; targetDir?: string; folderName?: string },
+        signal?: AbortSignal,
+      ) => Promise<ProjectCatalogItem>
     >();
 
     // First call returns 409 conflict, second succeeds.
@@ -134,11 +138,39 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
     await Promise.resolve();
     flushSync();
 
-    expect(cloneMock).toHaveBeenLastCalledWith("local", {
-      url: "git@github.com:org/fresh-app.git",
-      targetDir: "~/repos",
-    });
+    expect(cloneMock).toHaveBeenLastCalledWith(
+      "local",
+      {
+        url: "git@github.com:org/fresh-app.git",
+        targetDir: "~/repos",
+      },
+      expect.any(AbortSignal),
+    );
     expect(toggled).toContainEqual({ path: "/Users/me/repos/fresh-app", nextSelected: true });
+
+    // Cancelling an in-flight clone aborts its AbortSignal immediately.
+    let capturedSignal: AbortSignal | undefined;
+    cloneMock.mockImplementationOnce(
+      (_nId, _req, signal) =>
+        new Promise<ProjectCatalogItem>((_resolve, reject) => {
+          capturedSignal = signal;
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        }),
+    );
+    document.querySelector<HTMLButtonElement>('[data-testid="projects-clone-toggle"]')!.click();
+    flushSync();
+    const urlInput3 = document.querySelector<HTMLInputElement>('[data-testid="projects-clone-url-input"]')!;
+    urlInput3.value = "https://github.com/org/slow-app.git";
+    urlInput3.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    document
+      .querySelector<HTMLFormElement>('[data-testid="projects-clone-form"]')!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flushSync();
+    expect(capturedSignal?.aborted).toBe(false);
+    document.querySelector<HTMLButtonElement>('[data-testid="projects-clone-back"]')!.click();
+    flushSync();
+    expect(capturedSignal?.aborted).toBe(true);
 
     unmount(comp);
   });
@@ -245,9 +277,10 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
 
     const rootCostEl = target.querySelector('[data-testid="usage-cost"]');
     expect(rootCostEl?.getAttribute("data-cost-estimated")).toBe("true");
-    expect(rootCostEl?.textContent?.trim()).toBe("~$0.33");
+    // gpt-5.4 ($2.50 in, $0.25 cache, $15 out): 100k*2.50 + 100k*0.25 + 10k*15 = $0.425 -> toFixed(2) = "$0.42"
+    expect(rootCostEl?.textContent?.trim()).toBe("~$0.42");
     expect(target.querySelector('[data-testid="usage-cost-note"]')?.textContent?.trim()).toContain(
-      "GPT-5 Codex",
+      "GPT-5.4",
     );
 
     const childCostEl = target.querySelector('[data-testid="usage-child-cost"]');

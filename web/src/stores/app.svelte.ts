@@ -95,9 +95,14 @@ export function createAppStores(options?: {
     },
     () => {
       reconcileServerSnoozesFromShell();
+      projectCatalog.reconcileNodeCapabilities(Object.keys(shell.nodes));
     },
   );
-  const projectCatalog = new KnownProjectsCatalog(api, (nodeId) => shell.getNode(nodeId));
+  const projectCatalog = new KnownProjectsCatalog(
+    api,
+    (nodeId) => shell.getNode(nodeId),
+    (nodeId) => shell.isNodeAwaitingCatalog(nodeId),
+  );
   const inspector = new InspectorStore(session, api, {
     onProjectAttached: (nodeId, canonicalPath, kind) => {
       projectCatalog.promoteRecent(nodeId, [canonicalPath], { [canonicalPath]: kind });

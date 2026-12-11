@@ -60,10 +60,16 @@ export class KnownProjectsCatalog {
   private readonly entries = new SvelteMap<string, KnownProjectsEntry>();
   private readonly api: ZavodApi;
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
+  private readonly isNodeAwaitingCatalog?: (nodeId: string) => boolean;
 
-  constructor(api: ZavodApi, getNode: (nodeId: string) => NodeInfo | undefined) {
+  constructor(
+    api: ZavodApi,
+    getNode: (nodeId: string) => NodeInfo | undefined,
+    isNodeAwaitingCatalog?: (nodeId: string) => boolean,
+  ) {
     this.api = api;
     this.getNode = getNode;
+    this.isNodeAwaitingCatalog = isNodeAwaitingCatalog;
   }
 
   get(nodeId: string | null): KnownProjectsEntry {
@@ -94,9 +100,42 @@ export class KnownProjectsCatalog {
     if (!nodeId) return;
     const node = this.getNode(nodeId);
     if (!node || node.state !== "online") return;
+    if (this.isNodeAwaitingCatalog?.(nodeId)) return;
     const current = this.entries.get(nodeId);
-    if (current?.loading || current?.loaded || current?.error) return;
+    const needsDiscoveryUpgrade = Boolean(
+      current &&
+        !current.supportsFsBrowse &&
+        node.supportsProjectDiscovery &&
+        this.api.getProjectCatalog &&
+        this.api.listNodeDirectories,
+    );
+    if (!needsDiscoveryUpgrade && (current?.loading || current?.loaded || current?.error)) {
+      return;
+    }
     void this.load(nodeId);
+  }
+
+  /**
+   * Re-checks cached entries once the authoritative node catalog resolves,
+   * upgrading any premature legacy fallback entries to full project discovery.
+   */
+  reconcileNodeCapabilities(nodeIds: readonly string[]): void {
+    for (const nodeId of nodeIds) {
+      const node = this.getNode(nodeId);
+      if (!node || node.state !== "online") continue;
+      if (this.isNodeAwaitingCatalog?.(nodeId)) continue;
+      const current = this.entries.get(nodeId);
+      if (!current) continue;
+      const shouldUpgrade = Boolean(
+        !current.supportsFsBrowse &&
+          node.supportsProjectDiscovery &&
+          this.api.getProjectCatalog &&
+          this.api.listNodeDirectories,
+      );
+      if (shouldUpgrade) {
+        void this.load(nodeId);
+      }
+    }
   }
 
   /**
@@ -246,13 +285,16 @@ export class KnownProjectsCatalog {
   async cloneProject(
     nodeId: string,
     request: Schemas["CloneProjectRequest"],
+    options?: { readonly signal?: AbortSignal },
   ): Promise<ProjectCatalogItem> {
     if (!this.api.cloneProject) {
       throw new Error("Клонирование репозиториев не поддерживается на этом узле.");
     }
-    const res = await this.api.cloneProject(nodeId, request);
+    const res = await this.api.cloneProject(nodeId, request, options);
     const project = res.project;
-    this.promoteRecent(nodeId, [project.path], { [project.path]: project.kind });
+    if (!options?.signal?.aborted) {
+      this.promoteRecent(nodeId, [project.path], { [project.path]: project.kind });
+    }
     return project;
   }
 }

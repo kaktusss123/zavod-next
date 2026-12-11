@@ -20,17 +20,19 @@ const (
 	maxCloneFolderNameLen = 200
 	cloneProjectTimeout   = 2 * time.Minute
 	maxCloneOutputBytes   = 32 << 10
+	maxCloneErrorRunes    = 240
 )
 
 var (
 	scpCloneURLPattern = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
-	urlCredsPattern    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@]+)@`)
+	urlCredsPattern    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
 )
 
 var _ domain.ProjectCloner = (*Inspector)(nil)
 
-// CloneProject validates the remote URL and target directory, reserves a new
-// directory atomically, and runs a bounded non-interactive `git clone`.
+// CloneProject validates the remote URL and target directory, clones into a
+// private sibling staging directory so half-cloned trees are never exposed at
+// the final destination, and atomically publishes the completed repository.
 func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.ProjectCatalogEntry{}, err
@@ -59,25 +61,43 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 		return domain.ProjectCatalogEntry{}, fmt.Errorf("%w: target path is inside protected secret storage", domain.ErrForbidden)
 	}
 
-	// Atomically reserve the destination directory so concurrent clones cannot
-	// overwrite or delete a pre-existing directory on failure.
-	if err := os.Mkdir(destPath, 0o755); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return domain.ProjectCatalogEntry{}, fmt.Errorf("%w: directory %s already exists", domain.ErrConflict, destPath)
-		}
-		return domain.ProjectCatalogEntry{}, mapRootError(err)
+	release, err := i.claimCloneDestination(destPath)
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+	defer release()
+
+	if err := checkDestinationFree(destPath); err != nil {
+		return domain.ProjectCatalogEntry{}, err
 	}
 
-	succeeded := false
+	stagingDir, err := os.MkdirTemp(targetDir, ".zavod-clone-*")
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, mapRootError(err)
+	}
+	published := false
 	defer func() {
-		if !succeeded {
-			_ = os.RemoveAll(destPath)
+		if !published {
+			_ = os.RemoveAll(stagingDir)
 		}
 	}()
 
-	if err := runGitClone(ctx, cloneURL, destPath); err != nil {
+	if err := i.runGitClone(ctx, cloneURL, stagingDir); err != nil {
 		return domain.ProjectCatalogEntry{}, err
 	}
+
+	// Re-check right before rename so an existing empty directory created
+	// externally while cloning is never silently replaced by os.Rename.
+	if err := checkDestinationFree(destPath); err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+	if err := os.Rename(stagingDir, destPath); err != nil {
+		if existingErr := checkDestinationFree(destPath); existingErr != nil {
+			return domain.ProjectCatalogEntry{}, existingErr
+		}
+		return domain.ProjectCatalogEntry{}, mapRootError(err)
+	}
+	published = true
 
 	canonicalDest, err := filepath.EvalSymlinks(destPath)
 	if err != nil {
@@ -91,13 +111,44 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 		kind = domain.ProjectKindRepo
 	}
 
-	succeeded = true
 	return domain.ProjectCatalogEntry{
 		Path:   canonicalDest,
 		Name:   displayBaseName(canonicalDest),
 		Kind:   kind,
 		Exists: true,
 	}, nil
+}
+
+func (i *Inspector) claimCloneDestination(destPath string) (func(), error) {
+	i.cloneMu.Lock()
+	defer i.cloneMu.Unlock()
+	if i.inFlightClones == nil {
+		i.inFlightClones = make(map[string]struct{})
+	}
+	if _, busy := i.inFlightClones[destPath]; busy {
+		return nil, fmt.Errorf("%w: clone already in progress for %s", domain.ErrConflict, destPath)
+	}
+	i.inFlightClones[destPath] = struct{}{}
+	return func() {
+		i.cloneMu.Lock()
+		delete(i.inFlightClones, destPath)
+		i.cloneMu.Unlock()
+	}, nil
+}
+
+func checkDestinationFree(destPath string) error {
+	_, lstatErr := os.Lstat(destPath)
+	if lstatErr == nil {
+		info, statErr := os.Stat(destPath)
+		if statErr == nil && info.IsDir() {
+			return fmt.Errorf("%w: directory %s already exists", domain.ErrConflict, destPath)
+		}
+		return fmt.Errorf("%w: path %s already exists and is not a directory", domain.ErrConflict, destPath)
+	}
+	if !errors.Is(lstatErr, os.ErrNotExist) {
+		return mapRootError(lstatErr)
+	}
+	return nil
 }
 
 // ValidateCloneURL enforces an explicit remote protocol allowlist (https, http,
@@ -135,14 +186,22 @@ func ValidateCloneURL(raw string) (string, string, error) {
 		if scheme != "https" && scheme != "http" && scheme != "ssh" {
 			return "", "", fmt.Errorf("%w: only https, http, and ssh repository urls are supported", domain.ErrBadRequest)
 		}
-		if strings.TrimSpace(parsed.Hostname()) == "" {
-			return "", "", fmt.Errorf("%w: repository url must include a host", domain.ErrBadRequest)
+		host := strings.TrimSpace(parsed.Hostname())
+		if host == "" || strings.HasPrefix(host, "-") {
+			return "", "", fmt.Errorf("%w: repository url must include a valid host", domain.ErrBadRequest)
+		}
+		if parsed.User != nil && strings.HasPrefix(parsed.User.Username(), "-") {
+			return "", "", fmt.Errorf("%w: invalid repository username", domain.ErrBadRequest)
 		}
 		rawRepoPath = parsed.Path
 	} else {
 		match := scpCloneURLPattern.FindStringSubmatch(trimmed)
 		if match == nil {
 			return "", "", fmt.Errorf("%w: enter a valid https:// or ssh (git@host:org/repo) url", domain.ErrBadRequest)
+		}
+		user := match[1]
+		if user == "" || strings.HasPrefix(user, "-") {
+			return "", "", fmt.Errorf("%w: invalid repository username", domain.ErrBadRequest)
 		}
 		host := match[2]
 		if host == "" || strings.HasPrefix(host, "-") {
@@ -227,18 +286,7 @@ func (i *Inspector) resolveCloneTargetDir(rawTarget string) (string, error) {
 				return resolved, nil
 			}
 		}
-		defaultRepos := filepath.Join(homeDir, "repos")
-		if i.isProtectedSecretPath(defaultRepos) {
-			return "", fmt.Errorf("%w: target directory is inside protected secret storage", domain.ErrForbidden)
-		}
-		if err := os.MkdirAll(defaultRepos, 0o755); err != nil {
-			return "", mapRootError(err)
-		}
-		resolved, ok := i.canonicalExistingDir(defaultRepos)
-		if !ok {
-			return "", fmt.Errorf("%w: failed to prepare default repos directory", domain.ErrBadRequest)
-		}
-		return resolved, nil
+		return i.ensureDefaultReposDir(homeDir)
 	}
 
 	target, err := normalizeBrowsePath(trimmed, homeDir)
@@ -247,6 +295,14 @@ func (i *Inspector) resolveCloneTargetDir(rawTarget string) (string, error) {
 	}
 	if i.isProtectedSecretPath(target) {
 		return "", fmt.Errorf("%w: target directory is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	// On a fresh machine where ~/repos has not been created yet, allow selecting
+	// the standard default ~/repos path seamlessly without returning 404.
+	if homeDir != "" && target == filepath.Join(homeDir, "repos") {
+		if _, statErr := os.Lstat(target); errors.Is(statErr, os.ErrNotExist) {
+			return i.ensureDefaultReposDir(homeDir)
+		}
 	}
 
 	canonical, err := filepath.EvalSymlinks(target)
@@ -273,22 +329,46 @@ func (i *Inspector) resolveCloneTargetDir(rawTarget string) (string, error) {
 	return canonical, nil
 }
 
-func runGitClone(ctx context.Context, cloneURL, destPath string) error {
+func (i *Inspector) ensureDefaultReposDir(homeDir string) (string, error) {
+	defaultRepos := filepath.Join(homeDir, "repos")
+	if i.isProtectedSecretPath(defaultRepos) {
+		return "", fmt.Errorf("%w: target directory is inside protected secret storage", domain.ErrForbidden)
+	}
+	if err := os.MkdirAll(defaultRepos, 0o755); err != nil {
+		return "", mapRootError(err)
+	}
+	resolved, ok := i.canonicalExistingDir(defaultRepos)
+	if !ok {
+		return "", fmt.Errorf("%w: failed to prepare default repos directory", domain.ErrBadRequest)
+	}
+	return resolved, nil
+}
+
+func (i *Inspector) runGitClone(ctx context.Context, cloneURL, destPath string) error {
 	cloneCtx, cancel := context.WithTimeout(ctx, cloneProjectTimeout)
 	defer cancel()
 
+	gitBin := strings.TrimSpace(i.gitBin)
+	if gitBin == "" {
+		gitBin = "git"
+	}
+
 	args := []string{
-		"-c", "protocol.file.allow=never",
-		"-c", "protocol.ext.allow=never",
+		"-c", "protocol.allow=never",
+		"-c", "protocol.http.allow=always",
+		"-c", "protocol.https.allow=always",
+		"-c", "protocol.ssh.allow=always",
 	}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
 		args = append(args, "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15")
 	}
 	args = append(args, "clone", "--", cloneURL, destPath)
 
-	cmd := exec.CommandContext(cloneCtx, "git", args...)
+	cmd := exec.CommandContext(cloneCtx, gitBin, args...)
+	configureSubprocessGroup(cmd)
 	cmd.Env = append(
 		os.Environ(),
+		"GIT_ALLOW_PROTOCOL=http:https:ssh",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=",
 		"SSH_ASKPASS=",
@@ -360,8 +440,6 @@ func summarizeCloneFailure(rawOutput string) string {
 			picked = line
 		}
 	}
-	if len(picked) > 240 {
-		picked = picked[:240] + "…"
-	}
+	picked = truncateRunes(picked, maxCloneErrorRunes)
 	return "git clone: " + picked
 }

@@ -228,7 +228,7 @@
               text={root.costEstimated
                 ? root.pricingRatesSummary ?? "Оценка по тарифу модели"
                 : "Стоимость передана средой"}
-              placement="left"
+              placement="top"
             >
               <b data-testid="usage-cost" data-cost-estimated={root.costEstimated ? "true" : "false"} class="zavod-uc">
                 {root.costEstimated ? "~" : ""}{rootCost}

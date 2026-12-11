@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Stream, StreamEvent } from "../../gen/client.js";
-import { ApiError } from "../api.js";
+import type { NodeInfo, Stream, StreamEvent } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../api.js";
+import { KnownProjectsCatalog } from "../knownProjectsCatalog.svelte.js";
 import {
   deriveCloneFolderName,
   formatCloneProjectError,
@@ -77,6 +78,20 @@ describe("Stage 5: cloneUrl helpers", () => {
     );
     expect(httpsAuth.message).toContain("авторизацию");
     expect(httpsAuth.hint).toContain("GitHub / GitLab");
+
+    const inProgress = formatCloneProjectError(
+      new ApiError(409, "conflict", "conflict: clone already in progress for /Users/me/repos/demo"),
+      "/Users/me/repos/demo",
+    );
+    expect(inProgress.conflictPath).toBeUndefined();
+    expect(inProgress.message).toContain("уже выполняется");
+
+    const notDir = formatCloneProjectError(
+      new ApiError(409, "conflict", "conflict: path /Users/me/repos/file already exists and is not a directory"),
+      "/Users/me/repos/file",
+    );
+    expect(notDir.conflictPath).toBeUndefined();
+    expect(notDir.message).toContain("файл");
   });
 });
 
@@ -142,6 +157,27 @@ describe("Stage 5: deriveInitialSessionTitle meaningful auto-naming", () => {
 
     // Attachment fallback when text is empty.
     expect(deriveInitialSessionTitle("   ", ["screenshot.png"])).toBe("screenshot.png");
+
+    // Preserves commands in backticks, A/B ratios, dunder identifiers, hyphenated words,
+    // trailing punctuation on URLs, and skips standalone greeting/command lines.
+    expect(
+      deriveInitialSessionTitle("Проверь `go test ./internal/workspace/...`"),
+    ).toBe("Проверь go test ./internal/workspace/...");
+    expect(
+      deriveInitialSessionTitle("Добавь `A/B` тест и `__init__.py`"),
+    ).toBe("Добавь A/B тест и __init__.py");
+    expect(deriveInitialSessionTitle("Hi-res icons look blurry")).toBe(
+      "Hi-res icons look blurry",
+    );
+    expect(
+      deriveInitialSessionTitle("Посмотри https://github.com/org/repo/pull/142."),
+    ).toBe("Посмотри PR #142");
+    expect(
+      deriveInitialSessionTitle("Привет!\nПочини гонку в snooze"),
+    ).toBe("Почини гонку в snooze");
+    expect(
+      deriveInitialSessionTitle("/plan\nУпрости парсер диффов"),
+    ).toBe("Упрости парсер диффов");
   });
 });
 
@@ -150,11 +186,21 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
     expect(normalizeModelIdForPricing("openrouter/anthropic/claude-sonnet-4:thinking")).toBe(
       "claude-sonnet-4",
     );
+    expect(lookupModelPricing("openrouter/deepseek/deepseek-r1:free")).toBeNull();
+    expect(lookupModelPricing("claude-3-5-sonnet-20241022")?.inputPerMillion).toBe(3);
+    expect(lookupModelPricing("claude-3.7-sonnet")?.inputPerMillion).toBe(3);
+    expect(lookupModelPricing("claude-3-opus-20240229")?.inputPerMillion).toBe(15);
+    expect(lookupModelPricing("claude-4-5-opus")?.inputPerMillion).toBe(5);
     expect(lookupModelPricing("anthropic/claude-opus-4-5")?.inputPerMillion).toBe(5);
     expect(lookupModelPricing("claude-opus-4")?.inputPerMillion).toBe(15);
     expect(lookupModelPricing("google/gemini-2.5-pro")?.outputPerMillion).toBe(10);
     expect(lookupModelPricing("gemini-2.5-flash")?.inputPerMillion).toBe(0.3);
-    expect(lookupModelPricing("gpt-5.4")?.inputPerMillion).toBe(1.75);
+    expect(lookupModelPricing("gpt-5.4")?.inputPerMillion).toBe(2.5);
+    expect(lookupModelPricing("gpt-5.4")?.outputPerMillion).toBe(15);
+    expect(lookupModelPricing("gpt-5.3-codex")?.inputPerMillion).toBe(1.75);
+    expect(lookupModelPricing("gpt-5-codex-mini")?.inputPerMillion).toBe(0.25);
+    expect(lookupModelPricing("gpt-4o-mini")?.inputPerMillion).toBe(0.15);
+    expect(lookupModelPricing("gpt-4.1-mini")?.inputPerMillion).toBe(0.4);
     expect(lookupModelPricing("gpt-6.1-sol")?.inputPerMillion).toBe(2.5);
     expect(lookupModelPricing("opencode-go/deepseek-v4.1-flash")?.inputPerMillion).toBe(0.27);
     expect(lookupModelPricing("local/custom-unknown-llm")).toBeNull();
@@ -162,8 +208,8 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
 
   it("avoids double-counting cache tokens on Codex while keeping disjoint accounting on Agy/Pi", () => {
     // Codex: inputTokens=1_000_000 INCLUDES cacheReadTokens=800_000 (totalTokens = 1_100_000).
-    // Expected for gpt-5.4 ($1.75 in, $0.175 cacheRead, $14 out):
-    // 200k * 1.75 + 800k * 0.175 + 100k * 14 = 0.35 + 0.14 + 1.40 = $1.89
+    // Expected for gpt-5.4 ($2.50 in, $0.25 cacheRead, $15 out):
+    // 200k * 2.50 + 800k * 0.25 + 100k * 15 = 0.50 + 0.20 + 1.50 = $2.20
     const codexEst = estimateModelCostUsd(
       "gpt-5.4",
       {
@@ -175,7 +221,7 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
       "codex",
     );
     expect(codexEst).not.toBeNull();
-    expect(codexEst!.costUsd).toBeCloseTo(1.89, 6);
+    expect(codexEst!.costUsd).toBeCloseTo(2.2, 6);
 
     // Agy/Anthropic: inputTokens=200_000 is DISJOINT from cacheReadTokens=800_000 (totalTokens = 1_100_000).
     // Expected for claude-sonnet-4 ($3 in, $0.30 cacheRead, $15 out):
@@ -302,5 +348,79 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
     });
     expect(exactProj.root?.costUsd).toBeCloseTo(0.42, 6);
     expect(exactProj.root?.costEstimated).toBe(false);
+
+    // Cumulative session-scoped usage after a mid-session model switch must flag costPartial: true.
+    const mixedSessionEvents: StreamEvent[] = [
+      makeTurnEvent(20, {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: { observed: { harness: "agy", modelId: "claude-sonnet-4" }, scope: "response" },
+        usage: { inputTokens: 50_000, outputTokens: 5_000, usageScope: "session" },
+      }),
+      makeTurnEvent(21, {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: { observed: { harness: "agy", modelId: "claude-opus-4-5" }, scope: "response" },
+        usage: { inputTokens: 120_000, outputTokens: 12_000, usageScope: "session" },
+      }),
+    ];
+    const mixedSessionProj = projectSessionUsage(mixedSessionEvents, [root], root.id, {
+      sessionId: "sess-1",
+      fallbackModelId: "claude-opus-4-5",
+      fallbackHarness: "agy",
+    });
+    expect(mixedSessionProj.root?.costEstimated).toBe(true);
+    expect(mixedSessionProj.root?.costPartial).toBe(true);
+  });
+
+  it("defers project discovery while node catalog is loading and upgrades legacy fallback once confirmed", async () => {
+    let awaitingCatalog = true;
+    let node: NodeInfo = {
+      nodeId: "local",
+      name: "Mac",
+      role: "local",
+      state: "online",
+      capabilities: [],
+    };
+    const listKnownProjects = async () => ({ paths: ["/Users/me/repos/a"] });
+    const getProjectCatalog = async () => ({
+      homeDir: "/Users/me",
+      recent: [{ path: "/Users/me/repos/a", name: "a", kind: "repo" as const, exists: true }],
+      discovered: [],
+      roots: [{ path: "/Users/me/repos", label: "~/repos" }],
+    });
+    const listNodeDirectories = async () => ({
+      currentPath: "/Users/me",
+      currentKind: "dir" as const,
+      entries: [],
+      truncated: false,
+    });
+    const api = {
+      listKnownProjects,
+      getProjectCatalog,
+      listNodeDirectories,
+    } as unknown as ZavodApi;
+
+    const catalog = new KnownProjectsCatalog(
+      api,
+      (id) => (id === "local" ? node : undefined),
+      () => awaitingCatalog,
+    );
+
+    // While awaiting GET /api/nodes, ensureLoaded must NOT cache a premature legacy fallback.
+    catalog.ensureLoaded("local");
+    await Promise.resolve();
+    expect(catalog.get("local").loaded).toBe(false);
+
+    // Once GET /api/nodes confirms supportsProjectDiscovery: true, ensureLoaded fetches full catalog.
+    awaitingCatalog = false;
+    node = { ...node, supportsProjectDiscovery: true };
+    catalog.ensureLoaded("local");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(catalog.get("local").loaded).toBe(true);
+    expect(catalog.get("local").supportsFsBrowse).toBe(true);
+    expect(catalog.get("local").roots).toEqual([{ path: "/Users/me/repos", label: "~/repos" }]);
+    catalog.destroy();
   });
 });

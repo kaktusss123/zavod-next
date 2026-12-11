@@ -63,6 +63,7 @@
     onCloneProject?: (
       nodeId: string,
       request: Schemas["CloneProjectRequest"],
+      signal?: AbortSignal,
     ) => Promise<ProjectCatalogItem>;
     onTogglePath: (
       path: string,
@@ -117,6 +118,7 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let inputEl = $state<HTMLInputElement | null>(null);
   let cloneUrlInputEl = $state<HTMLInputElement | null>(null);
+  let cloneErrorEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let selectedDrawerEl = $state<HTMLDivElement | null>(null);
 
@@ -131,6 +133,8 @@
   let cloneLoading = $state(false);
   let cloneError = $state<FormattedCloneError | null>(null);
   let cloneRequestSeq = 0;
+  let cloneAbortController: AbortController | null = null;
+  let preferredPopoverSide = $state<"top" | "bottom">("bottom");
   let userExitedBrowse = $state(false);
   let browseIncludeHidden = $state(false);
   let activeIndex = $state(0);
@@ -150,10 +154,12 @@
   const canBrowseFs = $derived(
     Boolean(catalog.supportsFsBrowse && onListDirectories),
   );
-  const canClone = $derived(Boolean(onCloneProject && nodeId && !disabled));
+  const canClone = $derived(
+    Boolean(onCloneProject && nodeId && !disabled && (catalog.supportsFsBrowse || !catalog.loaded)),
+  );
   const pathMode = $derived(isPathInputQuery(query));
   const queryLooksLikeGitUrl = $derived(
-    !cloneMode && !pathMode && !browseMode && canClone && isLikelyGitCloneUrl(query),
+    !cloneMode && !pathMode && canClone && isLikelyGitCloneUrl(query),
   );
   const cloneDerivedFolder = $derived(deriveCloneFolderName(cloneUrl));
   const cloneRootChips = $derived(
@@ -163,9 +169,17 @@
     const raw = cloneTargetDir.trim();
     const home = catalog.homeDir;
     if (!raw) {
-      const devRoot = catalog.roots.find((r) => r.path !== "/" && r.path !== home);
-      if (devRoot) return devRoot.path;
-      return home ? `${home.replace(/\/+$/, "")}/repos` : null;
+      if (home) {
+        const cleanHome = home.replace(/\/+$/, "");
+        const stdNames = ["repos", "projects", "Projects", "work", "code", "src", "dev", "workspace"];
+        for (const name of stdNames) {
+          const match = catalog.roots.find((r) => r.path === `${cleanHome}/${name}`);
+          if (match) return match.path;
+        }
+        return `${cleanHome}/repos`;
+      }
+      const fallbackRoot = catalog.roots.find((r) => r.path !== "/");
+      return fallbackRoot ? fallbackRoot.path : null;
     }
     if (raw === "~" && home) return home;
     if (raw.startsWith("~/") && home) {
@@ -227,12 +241,39 @@
     }
   }
 
+  function abortInFlightClone(): void {
+    cloneRequestSeq += 1;
+    if (cloneAbortController) {
+      cloneAbortController.abort();
+      cloneAbortController = null;
+    }
+    cloneLoading = false;
+  }
+
+  function updatePreferredPopoverSide(): void {
+    if (isPhone || !triggerEl || typeof window === "undefined") {
+      preferredPopoverSide = "bottom";
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const spaceAbove = rect.top;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    preferredPopoverSide = spaceAbove > spaceBelow && spaceBelow < 430 ? "top" : "bottom";
+  }
+
+  $effect(() => {
+    return () => {
+      abortInFlightClone();
+    };
+  });
+
   // Reset transient picker state when switching nodes.
   $effect(() => {
     const currentNodeId = nodeId;
     if (currentNodeId !== lastNodeId) {
       lastNodeId = currentNodeId;
       clearPathDebounce();
+      abortInFlightClone();
       open = false;
       query = "";
       pathError = null;
@@ -242,9 +283,7 @@
       cloneUrl = "";
       cloneTargetDir = "";
       cloneFolderName = "";
-      cloneLoading = false;
       cloneError = null;
-      cloneRequestSeq += 1;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -264,6 +303,8 @@
     const isOpen = open;
     if (isOpen && !wasOpen) {
       clearPathDebounce();
+      abortInFlightClone();
+      updatePreferredPopoverSide();
       query = "";
       pathError = null;
       expandedSelected = false;
@@ -272,9 +313,7 @@
       cloneUrl = "";
       cloneTargetDir = "";
       cloneFolderName = "";
-      cloneLoading = false;
       cloneError = null;
-      cloneRequestSeq += 1;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -295,11 +334,10 @@
       });
     } else if (!isOpen && wasOpen) {
       clearPathDebounce();
+      abortInFlightClone();
       inFlightDirKey = null;
       dirRequestSeq += 1;
       dirCache = Object.create(null);
-      cloneRequestSeq += 1;
-      cloneLoading = false;
     }
     wasOpen = isOpen;
   });
@@ -574,17 +612,16 @@
     if (devRoot) {
       return formatCompactProjectPath(devRoot.path, home);
     }
-    if (home) {
-      return "~/repos";
-    }
+    // On a fresh node without an existing dev root, leave blank so backend
+    // uses/creates the default ~/repos directory cleanly without 404.
     return "";
   }
 
   function enterCloneMode(prefillUrl = ""): void {
     if (!canClone) return;
+    abortInFlightClone();
     cloneMode = true;
     cloneError = null;
-    cloneLoading = false;
     cloneUrl = prefillUrl.trim();
     cloneFolderName = "";
     cloneTargetDir = resolveDefaultCloneTarget();
@@ -593,10 +630,9 @@
   }
 
   function exitCloneMode(): void {
+    abortInFlightClone();
     cloneMode = false;
-    cloneLoading = false;
     cloneError = null;
-    cloneRequestSeq += 1;
     void tick().then(() => inputEl?.focus());
   }
 
@@ -613,6 +649,8 @@
 
     const reqNodeId = nodeId;
     const seq = ++cloneRequestSeq;
+    const controller = new AbortController();
+    cloneAbortController = controller;
     cloneLoading = true;
     cloneError = null;
 
@@ -623,8 +661,11 @@
     };
 
     try {
-      const project = await onCloneProject(reqNodeId, req);
-      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) return;
+      const project = await onCloneProject(reqNodeId, req, controller.signal);
+      if (seq !== cloneRequestSeq || controller.signal.aborted || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneAbortController = null;
       cloneLoading = false;
       cloneMode = false;
       cloneUrl = "";
@@ -637,9 +678,15 @@
       }
       void tick().then(() => inputEl?.focus());
     } catch (err) {
-      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) return;
+      if (seq !== cloneRequestSeq || controller.signal.aborted || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneAbortController = null;
       cloneLoading = false;
       cloneError = formatCloneProjectError(err, cloneDestinationFullPath);
+      void tick().then(() => {
+        cloneErrorEl?.scrollIntoView?.({ block: "nearest" });
+      });
     }
   }
 
@@ -1032,13 +1079,15 @@
           <button
             type="button"
             data-testid="projects-browse-toggle"
+            aria-label="Обзор папок"
+            title="Обзор папок"
             onclick={() => enterBrowseMode()}
             class="inline-flex items-center gap-1 rounded-[0.4375rem] border border-[#303030] bg-[#1b1b1b] px-2 text-[0.75rem] text-[#cccccc] transition-colors hover:border-[#444444] hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
               ? 'min-h-[44px] px-2.5'
               : 'h-7'}"
           >
             <Icon name="folder" size={12} />
-            <span>{isPhone ? "Папки" : "Обзор папок"}</span>
+            <span>Папки</span>
           </button>
         {/if}
         <button
@@ -1058,149 +1107,152 @@
       <form
         data-testid="projects-clone-form"
         onsubmit={submitClone}
-        class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 pt-1 pb-3"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div class="space-y-1">
-          <label
-            for="{testIdPrefix}-clone-url"
-            class="block text-[0.75rem] font-medium text-[#cccccc]"
-          >
-            URL репозитория
-          </label>
-          <input
-            id="{testIdPrefix}-clone-url"
-            bind:this={cloneUrlInputEl}
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            disabled={cloneLoading}
-            data-testid="projects-clone-url-input"
-            bind:value={cloneUrl}
-            oninput={() => {
-              if (cloneError) cloneError = null;
-            }}
-            placeholder="https://github.com/org/repo.git или git@host:org/repo.git"
-            class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
-              ? 'min-h-[44px] py-2'
-              : 'h-[2.125rem]'}"
-          />
-        </div>
+        <div class="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 pt-1 pb-2.5">
+          <div class="space-y-1">
+            <label
+              for="{testIdPrefix}-clone-url"
+              class="block text-[0.75rem] font-medium text-[#cccccc]"
+            >
+              URL репозитория
+            </label>
+            <input
+              id="{testIdPrefix}-clone-url"
+              bind:this={cloneUrlInputEl}
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              disabled={cloneLoading}
+              data-testid="projects-clone-url-input"
+              bind:value={cloneUrl}
+              oninput={() => {
+                if (cloneError) cloneError = null;
+              }}
+              placeholder="https://github.com/org/repo.git или git@host:org/repo.git"
+              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+                ? 'min-h-[44px] py-2'
+                : 'h-[2.125rem]'}"
+            />
+          </div>
 
-        <div class="space-y-1.5">
-          <label
-            for="{testIdPrefix}-clone-target"
-            class="block text-[0.75rem] font-medium text-[#cccccc]"
-          >
-            Куда клонировать
-          </label>
-          {#if cloneRootChips.length > 0}
-            <div class="flex flex-wrap items-center gap-1" data-testid="projects-clone-roots">
-              {#each cloneRootChips as root (root.path)}
-                {@const chipLabel = formatCompactProjectPath(root.path, catalog.homeDir)}
-                {@const isActiveRoot =
-                  cloneTargetDir.trim() === chipLabel || cloneTargetDir.trim() === root.path}
-                <button
-                  type="button"
-                  disabled={cloneLoading}
-                  onclick={() => {
-                    cloneTargetDir = chipLabel;
-                    if (cloneError) cloneError = null;
-                  }}
-                  class="rounded-[0.375rem] px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
-                    ? 'min-h-[44px] px-2.5'
-                    : 'py-0.5'} {isActiveRoot
-                    ? 'bg-[#2c2c2c] font-medium text-white'
-                    : 'bg-[#1c1c1c] text-[#aaaaaa] hover:bg-[#262626] hover:text-[#ededed]'}"
-                >
-                  {root.label}
-                </button>
-              {/each}
+          <div class="space-y-1">
+            <label
+              for="{testIdPrefix}-clone-target"
+              class="block text-[0.75rem] font-medium text-[#cccccc]"
+            >
+              Куда клонировать
+            </label>
+            {#if cloneRootChips.length > 0}
+              <div class="flex flex-wrap items-center gap-1" data-testid="projects-clone-roots">
+                {#each cloneRootChips as root (root.path)}
+                  {@const chipLabel = formatCompactProjectPath(root.path, catalog.homeDir)}
+                  {@const isActiveRoot =
+                    cloneTargetDir.trim() === chipLabel || cloneTargetDir.trim() === root.path}
+                  <button
+                    type="button"
+                    disabled={cloneLoading}
+                    onclick={() => {
+                      cloneTargetDir = chipLabel;
+                      if (cloneError) cloneError = null;
+                    }}
+                    class="inline-flex items-center justify-center rounded-[0.375rem] px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                      ? 'min-h-[44px] min-w-[44px] px-2.5'
+                      : 'py-0.5'} {isActiveRoot
+                      ? 'bg-[#2c2c2c] font-medium text-white'
+                      : 'bg-[#1c1c1c] text-[#aaaaaa] hover:bg-[#262626] hover:text-[#ededed]'}"
+                  >
+                    {root.label}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            <input
+              id="{testIdPrefix}-clone-target"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              disabled={cloneLoading}
+              data-testid="projects-clone-target-input"
+              bind:value={cloneTargetDir}
+              oninput={() => {
+                if (cloneError) cloneError = null;
+              }}
+              placeholder={catalog.homeDir ? "~/repos (по умолчанию)" : "/path/to/repos"}
+              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+                ? 'min-h-[44px] py-2'
+                : 'h-[2rem]'}"
+            />
+          </div>
+
+          <div class="space-y-1">
+            <label
+              for="{testIdPrefix}-clone-folder"
+              class="block text-[0.75rem] font-medium text-[#cccccc]"
+            >
+              Имя папки <span class="font-normal text-[#888888]">(опционально)</span>
+            </label>
+            <input
+              id="{testIdPrefix}-clone-folder"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              disabled={cloneLoading}
+              data-testid="projects-clone-folder-input"
+              bind:value={cloneFolderName}
+              oninput={() => {
+                if (cloneError) cloneError = null;
+              }}
+              placeholder={cloneDerivedFolder ?? "Определится из URL"}
+              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+                ? 'min-h-[44px] py-2'
+                : 'h-[2rem]'}"
+            />
+          </div>
+
+          {#if cloneDestinationPreview}
+            <div
+              data-testid="projects-clone-preview"
+              class="flex items-center gap-1.5 rounded-[0.4375rem] bg-[#1a1a1a] px-2.5 py-1.5 text-[0.75rem] text-[#aaa9a2]"
+            >
+              <Icon name="folder" size={12} class="shrink-0 text-[#888888]" />
+              <span class="min-w-0 truncate font-mono text-[#ddddda]">
+                {cloneDestinationPreview}
+              </span>
             </div>
           {/if}
-          <input
-            id="{testIdPrefix}-clone-target"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            disabled={cloneLoading}
-            data-testid="projects-clone-target-input"
-            bind:value={cloneTargetDir}
-            oninput={() => {
-              if (cloneError) cloneError = null;
-            }}
-            placeholder={catalog.homeDir ? "~/repos" : "/path/to/repos"}
-            class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
-              ? 'min-h-[44px] py-2'
-              : 'h-[2rem]'}"
-          />
+
+          {#if cloneError}
+            <div
+              bind:this={cloneErrorEl}
+              role="alert"
+              data-testid="projects-clone-error"
+              class="space-y-2 rounded-md border {cloneError.conflictPath
+                ? 'border-status-warning/35 bg-status-warning-soft text-status-warning'
+                : 'border-status-danger/35 bg-status-danger-soft text-status-danger'} px-2.5 py-2 text-[0.75rem] leading-snug"
+            >
+              <div class="break-words">{cloneError.message}</div>
+              {#if cloneError.hint}
+                <div class="text-[0.6875rem] opacity-90">{cloneError.hint}</div>
+              {/if}
+              {#if cloneError.conflictPath}
+                <button
+                  type="button"
+                  data-testid="projects-clone-use-existing"
+                  onclick={() => selectConflictExistingPath(cloneError!.conflictPath!)}
+                  class="inline-flex items-center gap-1.5 rounded-[0.375rem] bg-[#262626] px-2.5 py-1 text-[0.75rem] font-medium text-[#ededed] transition-colors hover:bg-[#333333] cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''}"
+                >
+                  <Icon name="check" size={12} />
+                  <span>Выбрать существующую папку</span>
+                </button>
+              {/if}
+            </div>
+          {/if}
         </div>
 
-        <div class="space-y-1">
-          <label
-            for="{testIdPrefix}-clone-folder"
-            class="block text-[0.75rem] font-medium text-[#cccccc]"
-          >
-            Имя папки <span class="font-normal text-[#888888]">(опционально)</span>
-          </label>
-          <input
-            id="{testIdPrefix}-clone-folder"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            disabled={cloneLoading}
-            data-testid="projects-clone-folder-input"
-            bind:value={cloneFolderName}
-            oninput={() => {
-              if (cloneError) cloneError = null;
-            }}
-            placeholder={cloneDerivedFolder ?? "Определится из URL"}
-            class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
-              ? 'min-h-[44px] py-2'
-              : 'h-[2rem]'}"
-          />
-        </div>
-
-        {#if cloneDestinationPreview}
-          <div
-            data-testid="projects-clone-preview"
-            class="flex items-center gap-1.5 rounded-[0.4375rem] bg-[#1a1a1a] px-2.5 py-1.5 text-[0.75rem] text-[#aaa9a2]"
-          >
-            <Icon name="folder" size={12} class="shrink-0 text-[#888888]" />
-            <span class="min-w-0 truncate font-mono text-[#ddddda]">
-              {cloneDestinationPreview}
-            </span>
-          </div>
-        {/if}
-
-        {#if cloneError}
-          <div
-            role="alert"
-            data-testid="projects-clone-error"
-            class="space-y-2 rounded-md border {cloneError.conflictPath
-              ? 'border-status-warning/35 bg-status-warning-soft text-status-warning'
-              : 'border-status-danger/35 bg-status-danger-soft text-status-danger'} px-2.5 py-2 text-[0.75rem] leading-snug"
-          >
-            <div class="break-words">{cloneError.message}</div>
-            {#if cloneError.hint}
-              <div class="text-[0.6875rem] opacity-90">{cloneError.hint}</div>
-            {/if}
-            {#if cloneError.conflictPath}
-              <button
-                type="button"
-                data-testid="projects-clone-use-existing"
-                onclick={() => selectConflictExistingPath(cloneError!.conflictPath!)}
-                class="inline-flex items-center gap-1.5 rounded-[0.375rem] bg-[#262626] px-2.5 py-1 text-[0.75rem] font-medium text-[#ededed] transition-colors hover:bg-[#333333] cursor-pointer {isPhone
-                  ? 'min-h-[44px]'
-                  : ''}"
-              >
-                <Icon name="check" size={12} />
-                <span>Выбрать существующую папку</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-
-        <div class="flex items-center justify-end gap-2 pt-0.5">
+        <div class="flex shrink-0 items-center justify-end gap-2 border-t border-[#2a2a2a] bg-[#171717] px-3.5 py-2">
           <button
             type="button"
             onclick={exitCloneMode}
@@ -1465,11 +1517,27 @@
             ? (parsedPath?.leafFilter ?? "")
             : query.trim()}
           <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
-            <p>
-              {activeDirFilter
-                ? `Нет папок по шаблону «${activeDirFilter}».`
-                : "В этой папке нет подпапок."}
-            </p>
+            {#if queryLooksLikeGitUrl}
+              <button
+                type="button"
+                data-testid="projects-clone-from-query"
+                onclick={() => enterCloneMode(query)}
+                class="flex w-full items-center gap-2 rounded-[0.4375rem] bg-[#242424] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-[#ededed] transition-colors hover:bg-[#2d2d2d] focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                  ? 'min-h-[44px]'
+                  : ''}"
+              >
+                <Icon name="git-branch" size={13} class="shrink-0 text-[#cccccc]" />
+                <span class="min-w-0 flex-1 truncate">
+                  Клонировать «{deriveCloneFolderName(query) ?? query.trim()}»…
+                </span>
+              </button>
+            {:else}
+              <p>
+                {activeDirFilter
+                  ? `Нет папок по шаблону «${activeDirFilter}».`
+                  : "В этой папке нет подпапок."}
+              </p>
+            {/if}
             {#if browseMode && !browseIncludeHidden}
               <button
                 type="button"
@@ -1964,7 +2032,7 @@
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          side="bottom"
+          side={preferredPopoverSide}
           align={popoverAlign}
           sideOffset={popoverSideOffset}
           collisionPadding={8}
@@ -1983,7 +2051,7 @@
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(432px,calc(100vw-24px))] max-h-[min(460px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(468px,calc(100vw-24px))] max-h-[min(460px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {@render pickerBody()}
         </Popover.Content>

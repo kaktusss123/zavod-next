@@ -56,6 +56,9 @@ func TestValidateCloneURL(t *testing.T) {
 		"https://github.com/",
 		"git@github.com:../escape.git",
 		"git@-host:org/repo.git",
+		"-user@github.com:org/repo.git",
+		"ssh://-oProxyCommand=id@github.com/org/repo.git",
+		"ssh://git@-oProxyCommand=id/org/repo.git",
 		"git@github.com:org/-bad.git",
 	}
 	for _, raw := range invalid {
@@ -77,8 +80,8 @@ func TestValidateCloneFolderNameAndRedaction(t *testing.T) {
 		}
 	}
 
-	msg := summarizeCloneFailure("fatal: repository 'https://oauth2:ghp_secret123@github.com/org/private.git/' not found")
-	if strings.Contains(msg, "ghp_secret123") {
+	msg := summarizeCloneFailure("fatal: repository 'https://oauth2:ghp_s@ecret123@github.com/org/private.git/' not found")
+	if strings.Contains(msg, "ghp_s") || strings.Contains(msg, "ecret123") {
 		t.Fatalf("credentials leaked in error summary: %q", msg)
 	}
 	if !strings.Contains(msg, "not found") {
@@ -179,7 +182,7 @@ func TestCloneProject_EndToEndHTTPConflictAndSecurity(t *testing.T) {
 		t.Fatalf("expected ErrForbidden for secretDir, got %v", err)
 	}
 
-	// 5. Failed clone cleans up the reserved empty destination directory.
+	// 5. Failed clone cleans up staging directory and never leaves destination behind.
 	missingURL := srv.URL + "/does-not-exist.git"
 	if _, err := ins.CloneProject(ctx, domain.CloneProjectRequest{
 		URL:       missingURL,
@@ -189,5 +192,101 @@ func TestCloneProject_EndToEndHTTPConflictAndSecurity(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(home, "repos", "does-not-exist")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected failed clone destination to be cleaned up, stat err=%v", statErr)
+	}
+
+	// 6. Existing regular file at destPath returns ErrConflict with "not a directory" and preserves file.
+	regularFile := filepath.Join(home, "repos", "file-conflict")
+	if err := os.WriteFile(regularFile, []byte("keep-me\n"), 0o644); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if _, err := ins.CloneProject(ctx, domain.CloneProjectRequest{
+		URL:        repoURL,
+		TargetDir:  "~/repos",
+		FolderName: "file-conflict",
+	}); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected non-directory ErrConflict, got %v", err)
+	}
+	if data, err := os.ReadFile(regularFile); err != nil || string(data) != "keep-me\n" {
+		t.Fatalf("existing regular file must stay intact: %q (%v)", string(data), err)
+	}
+
+	// 7. Explicit targetDir "~/repos" on a brand-new empty home directory auto-creates ~/repos instead of 404.
+	freshHome := filepath.Join(base, "fresh-home")
+	mustMkdir(t, freshHome)
+	freshIns := New(dataDir, WithHomeDir(freshHome), WithSecretFilesDir(secretDir))
+	freshEntry, err := freshIns.CloneProject(ctx, domain.CloneProjectRequest{
+		URL:       repoURL,
+		TargetDir: "~/repos",
+	})
+	if err != nil {
+		t.Fatalf("CloneProject explicit ~/repos on fresh home: %v", err)
+	}
+	if freshEntry.Name != "demo-repo" || freshEntry.Kind != domain.ProjectKindRepo {
+		t.Fatalf("unexpected freshEntry: %+v", freshEntry)
+	}
+}
+
+func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	dataDir := filepath.Join(base, "data")
+	mustMkdir(t, filepath.Join(home, "repos"))
+	mustMkdir(t, dataDir)
+
+	reqArrived := make(chan struct{}, 1)
+	releaseSrv := make(chan struct{})
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reqArrived <- struct{}{}:
+		default:
+		}
+		<-releaseSrv
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(func() {
+		close(releaseSrv)
+		stalledSrv.Close()
+	})
+
+	ins := New(dataDir, WithHomeDir(home))
+	cloneCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	firstErrCh := make(chan error, 1)
+	go func() {
+		_, err := ins.CloneProject(cloneCtx, domain.CloneProjectRequest{
+			URL:       stalledSrv.URL + "/slow.git",
+			TargetDir: "~/repos",
+		})
+		firstErrCh <- err
+	}()
+
+	<-reqArrived
+
+	// Destination must NOT exist while clone is in progress, and concurrent clone must return "in progress" 409.
+	destPath := filepath.Join(home, "repos", "slow")
+	if _, err := os.Lstat(destPath); !os.IsNotExist(err) {
+		t.Fatalf("destination must not be exposed before clone completes, lstat err=%v", err)
+	}
+	if _, err := ins.CloneProject(context.Background(), domain.CloneProjectRequest{
+		URL:       stalledSrv.URL + "/slow.git",
+		TargetDir: "~/repos",
+	}); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "in progress") {
+		t.Fatalf("expected in-progress ErrConflict, got %v", err)
+	}
+
+	// Cancelling context must terminate git + remote-http child tree promptly without waiting on stalledSrv.
+	cancel()
+	err := <-firstErrCh
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after abort, got %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "repos"))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected staging dir cleaned up after cancel, found %v", entries)
 	}
 }
