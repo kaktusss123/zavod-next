@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -204,5 +205,90 @@ func TestDetachProjectCommandByBindingIDPreventsStaleSameNameDetach(t *testing.T
 	stored, err = s.ListProjects(ctx, sessionA)
 	if err != nil || len(stored) != 1 || stored[0].BindingID != third.BindingID {
 		t.Fatalf("projects after cross-session detach = (%+v, %v), want third binding intact", stored, err)
+	}
+}
+
+func TestListRecentProjectsOrderingAndDeletedExclusion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	now := time.Date(2026, 12, 10, 12, 0, 1, 0, time.UTC)
+	s, err := Open(ctx, ":memory:", WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	// Exact whole second ("...01Z") followed by sub-second ("...01.5Z") verifies real time.Time
+	// ordering rather than ASCII RFC3339Nano string sort (where 'Z' > '.').
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-1",
+		Title:     "First",
+		Harness:   "codex",
+		Projects: []domain.ProjectRef{
+			{Name: "alpha", CanonicalPath: "/work/alpha", Kind: domain.ProjectKindRepo},
+		},
+	}); err != nil {
+		t.Fatalf("CreateSession sess-1: %v", err)
+	}
+
+	now = time.Date(2026, 12, 10, 12, 0, 1, 500_000_000, time.UTC)
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-2",
+		Title:     "Second",
+		Harness:   "codex",
+		Projects: []domain.ProjectRef{
+			{Name: "beta", CanonicalPath: "/work/beta", Kind: domain.ProjectKindDir},
+		},
+	}); err != nil {
+		t.Fatalf("CreateSession sess-2: %v", err)
+	}
+
+	// Deleted session's exclusive project must not appear in recents.
+	now = time.Date(2026, 12, 10, 12, 0, 5, 0, time.UTC)
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-deleted",
+		Title:     "Deleted",
+		Harness:   "codex",
+		Projects: []domain.ProjectRef{
+			{Name: "gone", CanonicalPath: "/work/gone", Kind: domain.ProjectKindRepo},
+		},
+	}); err != nil {
+		t.Fatalf("CreateSession sess-deleted: %v", err)
+	}
+	if _, err := s.DeleteSession(ctx, "sess-deleted"); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+
+	// Updating sess-1 bumps /work/alpha ahead of /work/beta.
+	now = time.Date(2026, 12, 10, 12, 0, 10, 0, time.UTC)
+	title := "First Updated"
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "sess-1",
+		Title:     &title,
+	}); err != nil {
+		t.Fatalf("PatchSession: %v", err)
+	}
+
+	recent, err := s.ListRecentProjects(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListRecentProjects: %v", err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("ListRecentProjects len = %d (%+v), want 2", len(recent), recent)
+	}
+	if recent[0].CanonicalPath != "/work/alpha" || recent[1].CanonicalPath != "/work/beta" {
+		t.Fatalf("ListRecentProjects order = [%s, %s], want [/work/alpha, /work/beta]", recent[0].CanonicalPath, recent[1].CanonicalPath)
+	}
+	if recent[0].Kind != domain.ProjectKindRepo || !recent[0].LastUsedAt.Equal(now) {
+		t.Fatalf("recent[0] = %+v, want kind=repo lastUsedAt=%v", recent[0], now)
+	}
+
+	limited, err := s.ListRecentProjects(ctx, 1)
+	if err != nil {
+		t.Fatalf("ListRecentProjects(limit=1): %v", err)
+	}
+	if len(limited) != 1 || limited[0].CanonicalPath != "/work/alpha" {
+		t.Fatalf("ListRecentProjects(limit=1) = %+v, want only /work/alpha", limited)
 	}
 }

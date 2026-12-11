@@ -1,25 +1,60 @@
 import { SvelteMap } from "svelte/reactivity";
-import type { NodeInfo } from "../gen/client.js";
+import type { NodeInfo, Schemas } from "../gen/client.js";
 import type { ZavodApi } from "./api.js";
 import { classifyFirstSendError } from "./firstSendTransitions.js";
 import { deduplicatePaths } from "./firstSendState.js";
 
+export type ProjectKind = Schemas["ProjectKind"];
+export type ProjectCatalogItem = Schemas["ProjectCatalogEntry"];
+export type DirectoryRoot = Schemas["DirectoryRoot"];
+export type DirectoryListing = Schemas["DirectoryListingResponse"];
+export type DirectoryEntry = Schemas["DirectoryEntry"];
+
 export interface KnownProjectsEntry {
   readonly paths: readonly string[];
+  readonly recent: readonly ProjectCatalogItem[];
+  readonly discovered: readonly ProjectCatalogItem[];
+  readonly roots: readonly DirectoryRoot[];
+  readonly homeDir: string | null;
+  readonly supportsFsBrowse: boolean;
+  readonly loaded: boolean;
   readonly loading: boolean;
   readonly error: string | null;
 }
 
 const EMPTY_ENTRY: KnownProjectsEntry = Object.freeze({
   paths: Object.freeze([]),
+  recent: Object.freeze([]),
+  discovered: Object.freeze([]),
+  roots: Object.freeze([]),
+  homeDir: null,
+  supportsFsBrowse: false,
+  loaded: false,
   loading: false,
   error: null,
 });
 
+function deriveName(path: string): string {
+  if (path === "/") return "/";
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) || path : path;
+}
+
+function collectEntryPaths(
+  recent: readonly ProjectCatalogItem[],
+  discovered: readonly ProjectCatalogItem[],
+): readonly string[] {
+  return deduplicatePaths([
+    ...recent.map((item) => item.path),
+    ...discovered.map((item) => item.path),
+  ]);
+}
+
 /**
- * Per-node known-projects cache using the pending map entry's object identity
- * as the in-flight request token. Preserves last successful paths across
- * transient errors and target switches.
+ * Per-node project catalog cache using the pending map entry's object identity
+ * as the in-flight request token. Uses `getProjectCatalog` when the target node
+ * advertises `supportsProjectDiscovery`, falling back to `listKnownProjects` on
+ * older nodes. Preserves last successful data across transient errors and node switches.
  */
 export class KnownProjectsCatalog {
   private readonly entries = new SvelteMap<string, KnownProjectsEntry>();
@@ -35,11 +70,19 @@ export class KnownProjectsCatalog {
     return nodeId ? (this.entries.get(nodeId) ?? EMPTY_ENTRY) : EMPTY_ENTRY;
   }
 
+  supportsDiscovery(nodeId: string | null): boolean {
+    if (!nodeId || !this.api.getProjectCatalog || !this.api.listNodeDirectories) {
+      return false;
+    }
+    const node = this.getNode(nodeId);
+    return Boolean(node?.supportsProjectDiscovery);
+  }
+
   cancel(nodeId: string | null): void {
     if (!nodeId) return;
     const current = this.entries.get(nodeId);
     if (current?.loading) {
-      this.entries.set(nodeId, { paths: current.paths, loading: false, error: current.error });
+      this.entries.set(nodeId, { ...current, loading: false });
     }
   }
 
@@ -47,33 +90,156 @@ export class KnownProjectsCatalog {
     this.entries.clear();
   }
 
+  ensureLoaded(nodeId: string | null): void {
+    if (!nodeId) return;
+    const node = this.getNode(nodeId);
+    if (!node || node.state !== "online") return;
+    const current = this.entries.get(nodeId);
+    if (current?.loading || current?.loaded || current?.error) return;
+    void this.load(nodeId);
+  }
+
+  /**
+   * Optimistically promotes newly used or attached project paths to the front of
+   * `recent` for immediate chip updates, then refreshes the node catalog in background.
+   */
+  promoteRecent(
+    nodeId: string | null,
+    paths: readonly string[],
+    kindByPath?: Readonly<Record<string, ProjectKind>>,
+  ): void {
+    if (!nodeId || paths.length === 0) return;
+    const unique = deduplicatePaths(paths);
+    if (unique.length === 0) return;
+
+    const current = this.entries.get(nodeId) ?? EMPTY_ENTRY;
+    const existingByPath: Record<string, ProjectCatalogItem> = Object.create(null);
+    for (const item of current.recent) existingByPath[item.path] = item;
+    for (const item of current.discovered) {
+      if (!(item.path in existingByPath)) existingByPath[item.path] = item;
+    }
+
+    const promoted: ProjectCatalogItem[] = unique.map((path) => {
+      const prev = existingByPath[path];
+      return {
+        path,
+        name: prev?.name ?? deriveName(path),
+        kind: kindByPath?.[path] ?? prev?.kind ?? "dir",
+        exists: true,
+        ...(prev?.lastUsedAt ? { lastUsedAt: prev.lastUsedAt } : {}),
+      };
+    });
+
+    const nextRecent = [
+      ...promoted,
+      ...current.recent.filter((item) => !unique.includes(item.path)),
+    ];
+    const nextDiscovered = current.discovered.filter(
+      (item) => !unique.includes(item.path),
+    );
+
+    this.entries.set(nodeId, {
+      ...current,
+      recent: nextRecent,
+      discovered: nextDiscovered,
+      paths: collectEntryPaths(nextRecent, nextDiscovered),
+      loading: false,
+    });
+
+    const node = this.getNode(nodeId);
+    if (node?.state === "online") {
+      void this.load(nodeId);
+    }
+  }
+
   async load(nodeId: string): Promise<readonly string[] | null> {
     const node = this.getNode(nodeId);
     if (!node || node.state !== "online") {
       return null;
     }
+    const useDiscovery = Boolean(
+      node.supportsProjectDiscovery && this.api.getProjectCatalog,
+    );
     const prev = this.entries.get(nodeId);
     const pending: KnownProjectsEntry = {
       paths: prev?.paths ?? EMPTY_ENTRY.paths,
+      recent: prev?.recent ?? EMPTY_ENTRY.recent,
+      discovered: prev?.discovered ?? EMPTY_ENTRY.discovered,
+      roots: prev?.roots ?? EMPTY_ENTRY.roots,
+      homeDir: prev?.homeDir ?? null,
+      supportsFsBrowse: useDiscovery && Boolean(this.api.listNodeDirectories),
+      loaded: prev?.loaded ?? false,
       loading: true,
       error: null,
     };
     this.entries.set(nodeId, pending);
+
     try {
+      if (useDiscovery && this.api.getProjectCatalog) {
+        const res = await this.api.getProjectCatalog(nodeId);
+        if (this.entries.get(nodeId) !== pending) return null;
+        const recent = res.recent ?? [];
+        const discovered = res.discovered ?? [];
+        const roots = res.roots ?? [];
+        const paths = collectEntryPaths(recent, discovered);
+        this.entries.set(nodeId, {
+          paths,
+          recent,
+          discovered,
+          roots,
+          homeDir: res.homeDir ?? null,
+          supportsFsBrowse: Boolean(this.api.listNodeDirectories),
+          loaded: true,
+          loading: false,
+          error: null,
+        });
+        return paths;
+      }
+
       const res = await this.api.listKnownProjects(nodeId);
       if (this.entries.get(nodeId) !== pending) return null;
       const paths = deduplicatePaths(res.paths);
-      this.entries.set(nodeId, { paths, loading: false, error: null });
+      const recent: ProjectCatalogItem[] = paths.map((path) => ({
+        path,
+        name: deriveName(path),
+        kind: "dir",
+        exists: true,
+      }));
+      this.entries.set(nodeId, {
+        paths,
+        recent,
+        discovered: [],
+        roots: [],
+        homeDir: null,
+        supportsFsBrowse: false,
+        loaded: true,
+        loading: false,
+        error: null,
+      });
       return paths;
     } catch (err) {
       if (this.entries.get(nodeId) !== pending) return null;
       const classified = classifyFirstSendError(err, "known_projects");
       this.entries.set(nodeId, {
-        paths: pending.paths,
+        ...pending,
         loading: false,
         error: classified.issue.message,
       });
       return null;
     }
+  }
+
+  async listDirectories(
+    nodeId: string,
+    path?: string,
+    includeHidden = false,
+  ): Promise<DirectoryListing> {
+    if (!this.api.listNodeDirectories) {
+      throw new Error("Обзор папок не поддерживается на этом узле.");
+    }
+    return this.api.listNodeDirectories(nodeId, {
+      ...(path ? { path } : {}),
+      ...(includeHidden ? { includeHidden: true } : {}),
+    });
   }
 }

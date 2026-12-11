@@ -152,6 +152,10 @@ func (pc *peerConn) supportsGuardedResume() bool {
 	return pc.nodeInfoSnapshot().SupportsGuardedResume
 }
 
+func (pc *peerConn) supportsProjectDiscovery() bool {
+	return pc.nodeInfoSnapshot().SupportsProjectDiscovery
+}
+
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()

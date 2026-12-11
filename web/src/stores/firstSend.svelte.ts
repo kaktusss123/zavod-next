@@ -49,6 +49,7 @@ export interface FirstSendStoreOptions {
   readonly generateId?: () => string;
   readonly getPreferredPermissionModes?: () => Readonly<Record<string, string>>;
   readonly storage?: FirstSendStorage | null;
+  readonly knownProjects?: KnownProjectsCatalog;
 }
 
 const VALID_PERMISSION_MODE_KINDS = new Set<PermissionModeKind>([
@@ -193,7 +194,8 @@ export class FirstSendStore {
       this.draft = restored.draft;
       this.pendingAttachmentNames = restored.pendingAttachmentNames;
     }
-    this.knownProjects = new KnownProjectsCatalog(this.api, this.getNode);
+    this.knownProjects =
+      options.knownProjects ?? new KnownProjectsCatalog(this.api, this.getNode);
   }
 
   busy = $derived(this.activity !== "idle");
@@ -669,6 +671,9 @@ export class FirstSendStore {
       const res = await this.api.createSession(cur.nodeId, cur.createCommandId, cur.createRequest);
       if (!this.isActive(epoch)) return { kind: "aborted" };
       const sessionId = assertCreateSessionResponse(res, cur.createCommandId);
+      if (cur.createRequest.projectPaths && cur.createRequest.projectPaths.length > 0) {
+        this.knownProjects.promoteRecent(cur.nodeId, cur.createRequest.projectPaths);
+      }
       this.attempt = {
         ...this.attempt!,
         sessionId,

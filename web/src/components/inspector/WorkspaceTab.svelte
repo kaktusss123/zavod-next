@@ -7,7 +7,7 @@
   import Minus from "lucide-svelte/icons/minus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import X from "lucide-svelte/icons/x";
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
@@ -17,19 +17,39 @@
     collectChildOutcomes,
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
+  import type {
+    KnownProjectsCatalog,
+    KnownProjectsEntry,
+  } from "../../lib/knownProjectsCatalog.svelte.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
   import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+
+  const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
+    paths: Object.freeze([]),
+    recent: Object.freeze([]),
+    discovered: Object.freeze([]),
+    roots: Object.freeze([]),
+    homeDir: null,
+    supportsFsBrowse: false,
+    loaded: false,
+    loading: false,
+    error: null,
+  });
 
   type WorkspaceProjectStatus = WorkspaceView["projects"][number];
 
   interface Props {
     session: SessionStore;
     inspector: InspectorStore;
+    projectCatalog?: KnownProjectsCatalog;
+    nodeDisplayName?: string;
+    isPhone?: boolean;
     writeDisabledReason: string | null;
     active?: boolean;
     onInspectSubagent?: (streamId: string) => void;
@@ -40,6 +60,9 @@
   let {
     session,
     inspector,
+    projectCatalog,
+    nodeDisplayName = "",
+    isPhone = false,
     writeDisabledReason,
     active = true,
     onInspectSubagent,
@@ -263,8 +286,8 @@
   }
 
   let scrollEl = $state<HTMLDivElement | null>(null);
-  let attachInputEl = $state<HTMLInputElement | null>(null);
-  let attachFormOpen = $state(false);
+  let pickerOpen = $state(false);
+  let pickerOpenedFromEmpty = $state(false);
   let workspace = $state<WorkspaceView | null>(null);
   let loadError = $state<string | null>(null);
   let workspaceReady = $derived(workspace !== null);
@@ -272,29 +295,62 @@
   let workspaceState = $derived(
     inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
   );
-  let attachPath = $derived(workspaceState.attachPath);
-  let mutating = $derived(workspaceState.mutating);
-  let error = $derived(workspaceState.mutationError ?? loadError);
-  let showAttachForm = $derived(
-    attachFormOpen ||
-      attachPath.trim().length > 0 ||
-      mutating ||
-      Boolean(workspaceState.mutationError),
+  let pendingProjectPaths = $derived(
+    inspector.getPendingProjectPaths(session.activeNodeId, session.activeSessionId),
   );
-  let hasWorkspaceSection = $derived(
+  let selectedProjectPaths = $derived(
+    session.projects.map((p) => p.canonicalPath),
+  );
+  let activeCatalog = $derived(
+    projectCatalog ? projectCatalog.get(session.activeNodeId) : EMPTY_PROJECT_CATALOG,
+  );
+  let error = $derived(workspaceState.mutationError ?? loadError);
+  let hasWorkspaceContent = $derived(
     Boolean(
       (workspace && workspace.projects.length > 0) ||
         session.projects.length > 0 ||
-        showAttachForm ||
         Boolean(error) ||
         session.sandboxRestartRequired ||
         session.restarting,
     ),
   );
+  let showWorkspaceCard = $derived(
+    hasWorkspaceContent || (pickerOpen && !pickerOpenedFromEmpty),
+  );
+  let showEmptyPicker = $derived(
+    (!hasWorkspaceContent && !pickerOpen) || (pickerOpen && pickerOpenedFromEmpty),
+  );
+
+  $effect(() => {
+    if (!pickerOpen && pickerOpenedFromEmpty) {
+      pickerOpenedFromEmpty = false;
+    }
+  });
+
+  $effect(() => {
+    void session.activeNodeId;
+    void session.activeSessionId;
+    untrack(() => {
+      pickerOpen = false;
+      pickerOpenedFromEmpty = false;
+    });
+  });
   let mutationDisabledReason = $derived<string | undefined>(
-    writeDisabledReason ?? (mutating ? "Обновление проектов…" : undefined),
+    writeDisabledReason ?? undefined,
   );
   let refreshRequest = 0;
+
+  function attachTriggerRef(
+    node: HTMLButtonElement,
+    bind: (el: HTMLButtonElement | null) => void,
+  ): { destroy: () => void } {
+    bind(node);
+    return {
+      destroy() {
+        bind(null);
+      },
+    };
+  }
 
   async function refresh(): Promise<void> {
     const request = ++refreshRequest;
@@ -456,37 +512,53 @@
     );
   }
 
-  async function toggleAttachForm(): Promise<void> {
-    if (showAttachForm) {
-      attachFormOpen = false;
-      return;
-    }
-    attachFormOpen = true;
-    await tick();
-    attachInputEl?.focus();
-  }
-
-  async function handleAttach(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
+  async function handleToggleProjectPath(
+    path: string,
+    nextSelected: boolean,
+  ): Promise<boolean> {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
-    if (!nodeId || !sessionId || !attachPath.trim() || mutating || !canWrite) return;
-    const attached = await inspector.attachProject(nodeId, sessionId);
+    if (!nodeId || !sessionId || !canWrite) return false;
+
+    let ok = false;
+    if (nextSelected) {
+      ok = await inspector.attachProjectPath(nodeId, sessionId, path);
+    } else {
+      const ref = session.projects.find((p) => p.canonicalPath === path);
+      if (!ref) return false;
+      ok = await inspector.detachProject(
+        nodeId,
+        sessionId,
+        ref.name,
+        ref.bindingId,
+        ref.canonicalPath,
+      );
+    }
     if (
-      attached &&
+      ok &&
       session.activeNodeId === nodeId &&
       session.activeSessionId === sessionId
     ) {
-      attachFormOpen = false;
       await refresh();
     }
+    return ok;
   }
 
-  async function handleDetach(name: string, bindingId?: string): Promise<void> {
+  async function handleDetach(
+    name: string,
+    bindingId?: string,
+    canonicalPath?: string,
+  ): Promise<void> {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
-    if (!nodeId || !sessionId || mutating || !canWrite) return;
-    const detached = await inspector.detachProject(nodeId, sessionId, name, bindingId);
+    if (!nodeId || !sessionId || !canWrite) return;
+    const detached = await inspector.detachProject(
+      nodeId,
+      sessionId,
+      name,
+      bindingId,
+      canonicalPath,
+    );
     if (
       detached &&
       session.activeNodeId === nodeId &&
@@ -496,21 +568,74 @@
     }
   }
 
-  function handleAttachPathInput(event: Event): void {
-    const nodeId = session.activeNodeId;
-    const sessionId = session.activeSessionId;
-    if (!nodeId || !sessionId) return;
-    inspector.setAttachPath(
-      nodeId,
-      sessionId,
-      (event.currentTarget as HTMLInputElement).value,
-    );
-  }
-
   function openProjectChanges(projectName: string): void {
     onOpenChanges?.(projectName);
   }
 </script>
+
+{#snippet workspaceProjectPicker(fromEmpty: boolean)}
+  <ProjectPickerPopover
+    bind:open={
+      () => pickerOpen,
+      (next) => {
+        if (next && !pickerOpen) pickerOpenedFromEmpty = fromEmpty;
+        pickerOpen = next;
+      }
+    }
+    mode="session"
+    nodeId={session.activeNodeId}
+    {nodeDisplayName}
+    selectedPaths={selectedProjectPaths}
+    pendingPaths={pendingProjectPaths}
+    catalog={activeCatalog}
+    mutationError={workspaceState.mutationError}
+    disabled={!canWrite}
+    disabledReason={mutationDisabledReason}
+    {isPhone}
+    popoverAlign="end"
+    testIdPrefix="workspace-projects"
+    onLoadCatalog={(nId) => void projectCatalog?.load(nId)}
+    onListDirectories={projectCatalog
+      ? (nId, path, includeHidden) =>
+          projectCatalog.listDirectories(nId, path, includeHidden)
+      : undefined}
+    onTogglePath={(path, nextSelected) =>
+      handleToggleProjectPath(path, nextSelected)}
+  >
+    {#snippet triggerSnippet(triggerProps, bindTrigger)}
+      {#if fromEmpty}
+        <button
+          {...triggerProps}
+          use:attachTriggerRef={bindTrigger}
+          type="button"
+          disabled={!canWrite}
+          data-testid="workspace-attach-toggle"
+          aria-label="Привязать проект"
+          aria-expanded={pickerOpen}
+          class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+        >
+          <FolderPlus class="h-3.5 w-3.5" />
+          <span>Привязать проект</span>
+        </button>
+      {:else}
+        <button
+          {...triggerProps}
+          use:attachTriggerRef={bindTrigger}
+          type="button"
+          disabled={!canWrite}
+          data-testid="workspace-attach-toggle"
+          aria-label="Привязать проект"
+          aria-expanded={pickerOpen}
+          class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {pickerOpen
+            ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
+            : ''}"
+        >
+          <FolderPlus class="h-3.5 w-3.5" />
+        </button>
+      {/if}
+    {/snippet}
+  </ProjectPickerPopover>
+{/snippet}
 
 <div class="zavod-rail flex h-full flex-col overflow-hidden">
   <div
@@ -614,75 +739,18 @@
       </section>
     {/if}
 
-    <!-- 2. Workspace card (omitted when no projects are attached and attach form is closed) -->
-    {#if hasWorkspaceSection}
+    <!-- 2. Workspace card (omitted when no projects are attached unless its header picker is open) -->
+    {#if showWorkspaceCard}
       <section
         data-testid="work-workspace-card"
         class="zavod-rl-sec"
       >
       <div class="zavod-rl-sec-head">
         <span class="zavod-rl-sec-title">Проекты</span>
-        <Tooltip
-          text="Привязать проект"
-          detail={mutationDisabledReason}
-          placement="left"
-        >
-          <button
-            type="button"
-            data-testid="workspace-attach-toggle"
-            aria-label="Привязать проект"
-            aria-expanded={showAttachForm}
-            onclick={() => void toggleAttachForm()}
-            class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
-              ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
-              : ''}"
-          >
-            <FolderPlus class="h-3.5 w-3.5" />
-          </button>
-        </Tooltip>
+        {#if !(pickerOpen && pickerOpenedFromEmpty)}
+          {@render workspaceProjectPicker(false)}
+        {/if}
       </div>
-
-      {#if showAttachForm}
-        <form
-          autocomplete="off"
-          onsubmit={handleAttach}
-          class="mb-2.5 flex items-center gap-1.5"
-        >
-          <input
-            bind:this={attachInputEl}
-            autocomplete="off"
-            id="attach-project-path"
-            aria-label="Путь к проекту"
-            type="text"
-            value={attachPath}
-            oninput={handleAttachPathInput}
-            onkeydown={(event) => {
-              if (event.key === "Escape" && !attachPath.trim() && !mutating) {
-                event.stopPropagation();
-                attachFormOpen = false;
-              }
-            }}
-            disabled={!canWrite || mutating}
-            placeholder="/path/to/repo-or-worktree"
-            class="min-w-0 flex-1 rounded-[0.375rem] border border-[rgba(240,236,224,0.13)] bg-[#101010] px-2.5 py-1.5 font-mono text-[0.75rem] text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none disabled:opacity-50"
-          />
-          <Tooltip
-            disabled={canWrite && !mutating && Boolean(attachPath.trim())}
-            text={mutationDisabledReason ?? "Укажите путь к проекту"}
-            placement="top"
-          >
-            <Button
-              type="submit"
-              variant="secondary"
-              size="xs"
-              disabled={!canWrite || mutating || !attachPath.trim()}
-            >
-              Привязать
-            </Button>
-          </Tooltip>
-        </form>
-      {/if}
-
       {#if session.sandboxRestartRequired || session.restarting}
         <div class="mb-2.5 rounded-[0.5rem] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[0.75rem] text-status-warning">
           <div class="flex items-start gap-2">
@@ -762,8 +830,13 @@
                 >
                   <button
                     type="button"
-                    disabled={!canWrite || mutating}
-                    onclick={() => handleDetach(item.project.name, item.project.bindingId)}
+                    disabled={!canWrite || pendingProjectPaths.includes(item.project.canonicalPath)}
+                    onclick={() =>
+                      handleDetach(
+                        item.project.name,
+                        item.project.bindingId,
+                        item.project.canonicalPath,
+                      )}
                     aria-label="Отвязать проект {item.project.name}"
                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
@@ -933,8 +1006,9 @@
                 >
                   <button
                     type="button"
-                    disabled={!canWrite || mutating}
-                    onclick={() => handleDetach(proj.name, proj.bindingId)}
+                    disabled={!canWrite || pendingProjectPaths.includes(proj.canonicalPath)}
+                    onclick={() =>
+                      handleDetach(proj.name, proj.bindingId, proj.canonicalPath)}
                     aria-label="Отвязать проект {proj.name}"
                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
@@ -1014,25 +1088,9 @@
       </section>
     {/if}
 
-    {#if !hasWorkspaceSection}
+    {#if showEmptyPicker}
       <div class="pt-1">
-        <Tooltip
-          text="Привязать проект"
-          detail={mutationDisabledReason}
-          placement="top"
-        >
-          <button
-            type="button"
-            data-testid="workspace-attach-toggle"
-            aria-label="Привязать проект"
-            aria-expanded="false"
-            onclick={() => void toggleAttachForm()}
-            class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer"
-          >
-            <FolderPlus class="h-3.5 w-3.5" />
-            <span>Привязать проект</span>
-          </button>
-        </Tooltip>
+        {@render workspaceProjectPicker(true)}
       </div>
     {/if}
   </div>

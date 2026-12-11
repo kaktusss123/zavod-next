@@ -1,4 +1,5 @@
-import type { FileContent, ProjectRef } from "../gen/client.js";
+import type { FileContent, ProjectRef, Schemas } from "../gen/client.js";
+type ProjectKind = Schemas["ProjectKind"];
 import type { ZavodApi } from "../lib/api.js";
 import {
   resolveTargetLine,
@@ -258,16 +259,51 @@ export class InspectorStore {
   private viewerTriggerFilePath: string | null = null;
   private workspaceMutationToken: Record<string, symbol> = {};
   private workspaceScrollTopBySession: Record<string, number> = {};
+  private pendingPathsBySession = $state<Record<string, readonly string[]>>({});
+  private workspaceMutationQueues: Record<
+    string,
+    Array<{
+      readonly trackKey: string;
+      readonly run: () => Promise<unknown>;
+      readonly clearAttachPathOnSuccess: boolean;
+      readonly fallbackError: string;
+      readonly resolve: (ok: boolean) => void;
+    }>
+  > = Object.create(null);
 
   private readonly session: SessionStore;
   private readonly api: ZavodApi;
+  private readonly onProjectAttached?: (
+    nodeId: string,
+    canonicalPath: string,
+    kind: ProjectKind,
+  ) => void;
 
-  constructor(session: SessionStore, api: ZavodApi) {
+  constructor(
+    session: SessionStore,
+    api: ZavodApi,
+    options?: {
+      readonly onProjectAttached?: (
+        nodeId: string,
+        canonicalPath: string,
+        kind: ProjectKind,
+      ) => void;
+    },
+  ) {
     this.session = session;
     this.api = api;
+    this.onProjectAttached = options?.onProjectAttached;
     this.changes = new ChangesDiffStore(session, (nodeId, sessionId, projects) =>
       this.getLinkedWorktrees(nodeId, sessionId, projects),
     );
+  }
+
+  getPendingProjectPaths(
+    nodeId: string | null,
+    sessionId: string | null,
+  ): readonly string[] {
+    if (!nodeId || !sessionId) return [];
+    return this.pendingPathsBySession[makeSessionKey(nodeId, sessionId)] ?? [];
   }
 
   getWorkspaceState(
@@ -346,67 +382,161 @@ export class InspectorStore {
     const key = makeSessionKey(nodeId, sessionId);
     const raw = (this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE).attachPath.trim();
     if (!raw) return Promise.resolve(false);
-    return this.runWorkspaceMutation(
+    return this.enqueueWorkspaceMutation(
       nodeId,
       sessionId,
-      () => this.api.attachProject(nodeId, sessionId, raw),
+      raw,
+      async () => {
+        const res = await this.api.attachProject(nodeId, sessionId, raw);
+        if (res && "project" in res && res.project?.canonicalPath) {
+          this.onProjectAttached?.(nodeId, res.project.canonicalPath, res.project.kind);
+        } else {
+          this.onProjectAttached?.(nodeId, raw, "dir");
+        }
+      },
       true,
       "Failed to attach project",
     );
   }
 
-  detachProject(nodeId: string, sessionId: string, name: string, bindingId?: string): Promise<boolean> {
-    return this.runWorkspaceMutation(
+  attachProjectPath(
+    nodeId: string,
+    sessionId: string,
+    rawPath: string,
+  ): Promise<boolean> {
+    if (rawPath.trim().length === 0) return Promise.resolve(false);
+    return this.enqueueWorkspaceMutation(
       nodeId,
       sessionId,
+      rawPath,
+      async () => {
+        const res = await this.api.attachProject(nodeId, sessionId, rawPath);
+        if (res && "project" in res && res.project?.canonicalPath) {
+          this.onProjectAttached?.(nodeId, res.project.canonicalPath, res.project.kind);
+        } else {
+          this.onProjectAttached?.(nodeId, rawPath, "dir");
+        }
+      },
+      false,
+      "Failed to attach project",
+    );
+  }
+
+  detachProject(
+    nodeId: string,
+    sessionId: string,
+    name: string,
+    bindingId?: string,
+    canonicalPath?: string,
+  ): Promise<boolean> {
+    return this.enqueueWorkspaceMutation(
+      nodeId,
+      sessionId,
+      canonicalPath ?? `detach:${bindingId ?? name}`,
       () => this.api.detachProject(nodeId, sessionId, name, bindingId),
       false,
       "Failed to detach project",
     );
   }
 
-  private async runWorkspaceMutation(
+  private enqueueWorkspaceMutation(
     nodeId: string,
     sessionId: string,
+    trackKey: string,
     run: () => Promise<unknown>,
     clearAttachPathOnSuccess: boolean,
     fallbackError: string,
   ): Promise<boolean> {
     const key = makeSessionKey(nodeId, sessionId);
-    const current = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
-    if (current.mutating) return false;
+    const existingPending = this.pendingPathsBySession[key] ?? [];
+    if (existingPending.includes(trackKey)) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise<boolean>((resolve) => {
+      const nextPending = [...existingPending, trackKey];
+      this.pendingPathsBySession = {
+        ...this.pendingPathsBySession,
+        [key]: nextPending,
+      };
+
+      const queue = this.workspaceMutationQueues[key] ?? [];
+      const wasIdle = queue.length === 0;
+      queue.push({
+        trackKey,
+        run,
+        clearAttachPathOnSuccess,
+        fallbackError,
+        resolve,
+      });
+      this.workspaceMutationQueues[key] = queue;
+
+      if (wasIdle) {
+        void this.drainWorkspaceMutationQueue(nodeId, sessionId, key);
+      }
+    });
+  }
+
+  private async drainWorkspaceMutationQueue(
+    _nodeId: string,
+    _sessionId: string,
+    key: string,
+  ): Promise<void> {
     const token = Symbol();
     this.workspaceMutationToken[key] = token;
+    let firstInBatch = true;
 
-    this.workspaceBySession[key] = {
-      ...current,
-      mutating: true,
-      mutationError: null,
-    };
+    while (true) {
+      const queue = this.workspaceMutationQueues[key];
+      if (!queue || queue.length === 0) break;
+      const task = queue[0];
 
-    try {
-      await run();
-      if (this.workspaceMutationToken[key] !== token) return false;
-      delete this.workspaceMutationToken[key];
+      const current = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
+      this.workspaceBySession[key] = {
+        ...current,
+        mutating: true,
+        mutationError: firstInBatch ? null : current.mutationError,
+      };
+      firstInBatch = false;
+
+      let succeeded = false;
+      let errMessage: string | null = null;
+      try {
+        await task.run();
+        succeeded = true;
+      } catch (err) {
+        errMessage = err instanceof Error ? err.message : task.fallbackError;
+      }
+
+      if (this.workspaceMutationToken[key] !== token) {
+        task.resolve(false);
+        return;
+      }
+
+      queue.shift();
+      const remaining = queue.map((item) => item.trackKey);
+      if (remaining.length === 0) {
+        delete this.workspaceMutationQueues[key];
+        delete this.workspaceMutationToken[key];
+        const nextPendingMap = { ...this.pendingPathsBySession };
+        delete nextPendingMap[key];
+        this.pendingPathsBySession = nextPendingMap;
+      } else {
+        this.pendingPathsBySession = {
+          ...this.pendingPathsBySession,
+          [key]: remaining,
+        };
+      }
+
       const latest = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
       this.workspaceBySession[key] = {
         ...latest,
-        attachPath: clearAttachPathOnSuccess ? "" : latest.attachPath,
-        mutating: false,
-        mutationError: null,
+        attachPath:
+          succeeded && task.clearAttachPathOnSuccess ? "" : latest.attachPath,
+        mutating: remaining.length > 0,
+        mutationError: succeeded ? latest.mutationError : errMessage,
       };
-      return true;
-    } catch (err) {
-      if (this.workspaceMutationToken[key] !== token) return false;
-      delete this.workspaceMutationToken[key];
-      const message = err instanceof Error ? err.message : fallbackError;
-      const latest = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
-      this.workspaceBySession[key] = {
-        ...latest,
-        mutating: false,
-        mutationError: message,
-      };
-      return false;
+      task.resolve(succeeded);
     }
   }
 
@@ -721,6 +851,15 @@ export class InspectorStore {
       const key = makeSessionKey(nodeId, sessionId);
       delete this.workspaceMutationToken[key];
       delete this.workspaceScrollTopBySession[key];
+      const queued = this.workspaceMutationQueues[key];
+      if (queued) {
+        for (const item of queued) item.resolve(false);
+        delete this.workspaceMutationQueues[key];
+      }
+    }
+    const nextPending = omitSessionEntries(this.pendingPathsBySession, nodeId, sessionIds);
+    if (nextPending) {
+      this.pendingPathsBySession = nextPending;
     }
     const nextWorkspace = omitSessionEntries(this.workspaceBySession, nodeId, sessionIds);
     if (nextWorkspace) {
@@ -740,6 +879,11 @@ export class InspectorStore {
   destroy(): void {
     this.workspaceMutationToken = {};
     this.workspaceScrollTopBySession = {};
+    for (const queued of Object.values(this.workspaceMutationQueues)) {
+      for (const item of queued) item.resolve(false);
+    }
+    this.workspaceMutationQueues = Object.create(null);
+    this.pendingPathsBySession = {};
     this.changes.destroy();
   }
 }

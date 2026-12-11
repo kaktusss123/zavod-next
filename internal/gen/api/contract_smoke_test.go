@@ -58,6 +58,23 @@ func (s *stubTransportServer) ListKnownProjects(context.Context, api.ListKnownPr
 	return api.ListKnownProjects200JSONResponse{Paths: []string{}}, nil
 }
 
+func (s *stubTransportServer) GetProjectCatalog(context.Context, api.GetProjectCatalogRequestObject) (api.GetProjectCatalogResponseObject, error) {
+	return api.GetProjectCatalog200JSONResponse{
+		Recent:     []api.ProjectCatalogEntry{},
+		Discovered: []api.ProjectCatalogEntry{},
+		Roots:      []api.DirectoryRoot{},
+	}, nil
+}
+
+func (s *stubTransportServer) ListNodeDirectories(context.Context, api.ListNodeDirectoriesRequestObject) (api.ListNodeDirectoriesResponseObject, error) {
+	return api.ListNodeDirectories200JSONResponse{
+		CurrentPath: "/",
+		CurrentKind: api.ProjectKindDir,
+		Entries:     []api.DirectoryEntry{},
+		Truncated:   false,
+	}, nil
+}
+
 func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
 	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }

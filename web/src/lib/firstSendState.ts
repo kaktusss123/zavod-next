@@ -12,6 +12,7 @@ import {
   pickDefaultPermissionMode,
   type PermissionModeKind,
 } from "./permissionModes.js";
+import { reduceCoveredProjectPaths } from "./projectPaths.js";
 
 export type FirstSendKeyConflict = "opaque" | "confirmed";
 
@@ -519,7 +520,7 @@ export function validateLaunchDraft(
       draft.text,
       activeFiles.map((f) => f.ref?.name ?? f.file?.name ?? ""),
     );
-  const projectPaths = deduplicatePaths(draft.projectPaths);
+  const projectPaths = reduceCoveredProjectPaths(draft.projectPaths).effective;
   const req: Schemas["CreateSessionRequest"] = {
     harness: cap.harness,
     ...(trimmedTitle ? { title: trimmedTitle } : {}),

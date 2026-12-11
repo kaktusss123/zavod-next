@@ -1,18 +1,30 @@
 <script lang="ts">
   import { Dialog, Popover } from "bits-ui";
-  import { tick } from "svelte";
-  import { deduplicatePaths } from "../../lib/firstSendState.js";
+  import { tick, untrack, type Snippet } from "svelte";
+  import type { Schemas } from "../../gen/client.js";
+  import { ApiError } from "../../lib/api.js";
+  type ProjectKind = Schemas["ProjectKind"];
   import {
     formatProjectBasenameDisplay,
     formatProjectsSummary,
     hasDuplicateProjectBasename,
   } from "../../lib/firstSendTarget.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import type {
+    DirectoryEntry,
+    DirectoryListing,
+    KnownProjectsEntry,
+    ProjectCatalogItem,
+  } from "../../lib/knownProjectsCatalog.svelte.js";
   import {
+    buildDirectoryBreadcrumbs,
     countTrailingWhitespace,
-    matchesProjectQuery,
+    formatCompactProjectPath,
+    isPathInputQuery,
+    matchesProjectSearch,
+    normalizePathForManualAdd,
+    parsePathQuery,
     reduceCoveredProjectPaths,
-    validateManualProjectPath,
   } from "../../lib/projectPaths.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -20,139 +32,708 @@
 
   interface Props {
     open?: boolean;
+    mode?: "draft" | "session";
     nodeId: string | null;
     nodeDisplayName: string;
     selectedPaths: readonly string[];
-    knownProjects: readonly string[];
-    loading: boolean;
-    error: string | null;
+    pendingPaths?: readonly string[];
+    catalog: KnownProjectsEntry;
+    mutationError?: string | null;
     disabled: boolean;
     disabledReason?: string;
     isPhone?: boolean;
-    onLoadKnownProjects: (nodeId: string) => void;
-    onApply: (paths: readonly string[]) => void;
+    popoverAlign?: "start" | "end";
+    popoverSideOffset?: number;
+    testIdPrefix?: string;
+    triggerSnippet?: Snippet<
+      [Record<string, unknown>, (el: HTMLButtonElement | null) => void]
+    >;
+    onLoadCatalog: (nodeId: string) => void;
+    onListDirectories?: (
+      nodeId: string,
+      path?: string,
+      includeHidden?: boolean,
+    ) => Promise<DirectoryListing>;
+    onTogglePath: (
+      path: string,
+      nextSelected: boolean,
+    ) => boolean | void | Promise<boolean | void>;
+    onClearAll?: () => void;
   }
 
   let {
     open = $bindable(false),
+    mode = "draft",
     nodeId,
     nodeDisplayName,
     selectedPaths,
-    knownProjects,
-    loading,
-    error,
+    pendingPaths = [],
+    catalog,
+    mutationError = null,
     disabled,
     disabledReason,
     isPhone = false,
-    onLoadKnownProjects,
-    onApply,
+    popoverAlign = "start",
+    popoverSideOffset = 6,
+    testIdPrefix = "draft-projects",
+    triggerSnippet,
+    onLoadCatalog,
+    onListDirectories,
+    onTogglePath,
+    onClearAll,
   }: Props = $props();
 
+  type ListRowItem =
+    | {
+        readonly rowType: "catalog";
+        readonly path: string;
+        readonly name: string;
+        readonly kind: ProjectKind;
+        readonly exists: boolean;
+        readonly section: "selected" | "recent" | "discovered";
+      }
+    | {
+        readonly rowType: "dir";
+        readonly entry: DirectoryEntry;
+      }
+    | {
+        readonly rowType: "manual";
+        readonly raw: string;
+        readonly normalizedPath: string | null;
+        readonly validationError: string | null;
+      };
+
   let triggerEl = $state<HTMLButtonElement | null>(null);
-  let searchInputEl = $state<HTMLInputElement | null>(null);
-  let manualInputEl = $state<HTMLInputElement | null>(null);
+  let inputEl = $state<HTMLInputElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
   let selectedDrawerEl = $state<HTMLDivElement | null>(null);
-  let pendingSelected = $state<string[]>([]);
-  let manualPaths = $state<string[]>([]);
-  let searchQuery = $state("");
-  let manualPathInput = $state("");
-  let manualPathError = $state<string | null>(null);
+
+  let query = $state("");
+  let pathError = $state<string | null>(null);
   let expandedSelected = $state(false);
-  let activeTab = $state<"projects" | "folders">("projects");
-  let showManualAdd = $state(false);
+  let browseMode = $state(false);
+  let userExitedBrowse = $state(false);
+  let browseIncludeHidden = $state(false);
+  let activeIndex = $state(0);
+
+  let dirListing = $state<DirectoryListing | null>(null);
+  let dirLoading = $state(false);
+  let dirError = $state<string | null>(null);
+  let lastDirRequestPath = $state<string | undefined>(undefined);
+  let dirRequestSeq = 0;
+  let inFlightDirKey: string | null = null;
+  let pathDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let dirCache: Record<string, DirectoryListing> = Object.create(null);
+
   let lastNodeId = $state<string | null>(null);
+  let restoreFocusOnClose = false;
 
-  const projectsLabel = $derived(formatProjectsSummary(selectedPaths));
+  const canBrowseFs = $derived(
+    Boolean(catalog.supportsFsBrowse && onListDirectories),
+  );
+  const pathMode = $derived(isPathInputQuery(query));
+  const parsedPath = $derived(pathMode ? parsePathQuery(query) : null);
+  const pendingSet = $derived(new Set(pendingPaths));
 
-  // Close and reset transient picker state whenever the target node changes.
+  const reduced = $derived(
+    mode === "draft"
+      ? reduceCoveredProjectPaths(selectedPaths)
+      : { effective: [...selectedPaths], covered: [] },
+  );
+  const coveredMap = $derived(
+    new Map(reduced.covered.map((entry) => [entry.path, entry.coveredBy])),
+  );
+
+  const recoveryParentPath = $derived.by<string | null>(() => {
+    const raw = lastDirRequestPath;
+    if (!raw) return null;
+    const home = catalog.homeDir;
+    let expanded = raw;
+    if (raw === "~" && home) {
+      expanded = home;
+    } else if (raw.startsWith("~/") && home) {
+      const cleanHome = home.length > 1 && home.endsWith("/") ? home.slice(0, -1) : home;
+      expanded = `${cleanHome}${raw.slice(1)}`;
+    }
+    if (!expanded.startsWith("/") || expanded === "/") return null;
+    const trimmed =
+      expanded.length > 1 && expanded.endsWith("/") ? expanded.slice(0, -1) : expanded;
+    const idx = trimmed.lastIndexOf("/");
+    if (idx < 0) return null;
+    return idx === 0 ? "/" : trimmed.slice(0, idx);
+  });
+
+  function clearPathDebounce(): void {
+    if (pathDebounceTimer !== null) {
+      clearTimeout(pathDebounceTimer);
+      pathDebounceTimer = null;
+    }
+  }
+
+  // Reset transient picker state when switching nodes.
   $effect(() => {
     const currentNodeId = nodeId;
     if (currentNodeId !== lastNodeId) {
       lastNodeId = currentNodeId;
+      clearPathDebounce();
       open = false;
-      pendingSelected = [];
-      manualPaths = [];
-      searchQuery = "";
-      manualPathInput = "";
-      manualPathError = null;
+      query = "";
+      pathError = null;
       expandedSelected = false;
-      activeTab = "projects";
-      showManualAdd = false;
+      browseMode = false;
+      userExitedBrowse = false;
+      browseIncludeHidden = false;
+      activeIndex = 0;
+      dirListing = null;
+      dirLoading = false;
+      dirError = null;
+      lastDirRequestPath = undefined;
+      inFlightDirKey = null;
+      dirRequestSeq += 1;
+      dirCache = Object.create(null);
     }
   });
 
-  // Sync draft selection when opened programmatically (e.g. from hints/commands).
+  // Initialize state and load catalog when opened.
   let wasOpen = false;
   $effect(() => {
     const isOpen = open;
     if (isOpen && !wasOpen) {
-      pendingSelected = [...selectedPaths];
-      manualPaths = selectedPaths.filter((p) => !knownProjects.includes(p));
-      searchQuery = "";
-      manualPathInput = "";
-      manualPathError = null;
+      clearPathDebounce();
+      query = "";
+      pathError = null;
       expandedSelected = false;
-      activeTab = "projects";
-      showManualAdd = false;
-      if (nodeId && knownProjects.length === 0 && !loading) {
-        onLoadKnownProjects(nodeId);
-      }
-      void tick().then(() => {
-        searchInputEl?.focus();
+      browseMode = false;
+      userExitedBrowse = false;
+      browseIncludeHidden = false;
+      activeIndex = 0;
+      dirListing = null;
+      dirLoading = false;
+      dirError = null;
+      lastDirRequestPath = undefined;
+      inFlightDirKey = null;
+      dirCache = Object.create(null);
+      restoreFocusOnClose = false;
+      untrack(() => {
+        if (nodeId && !catalog.loading && (!catalog.loaded || catalog.error)) {
+          onLoadCatalog(nodeId);
+        }
       });
+      void tick().then(() => {
+        inputEl?.focus();
+      });
+    } else if (!isOpen && wasOpen) {
+      clearPathDebounce();
+      inFlightDirKey = null;
+      dirRequestSeq += 1;
+      dirCache = Object.create(null);
     }
     wasOpen = isOpen;
   });
 
-  const allPaths = $derived(
-    deduplicatePaths([...knownProjects, ...manualPaths, ...pendingSelected]),
+  // On a fresh/empty node with FS discovery, enter inline FS browse at $HOME automatically.
+  $effect(() => {
+    if (
+      open &&
+      !browseMode &&
+      !userExitedBrowse &&
+      !pathMode &&
+      canBrowseFs &&
+      catalog.loaded &&
+      !catalog.loading &&
+      !catalog.error &&
+      catalog.recent.length === 0 &&
+      catalog.discovered.length === 0 &&
+      selectedPaths.length === 0
+    ) {
+      untrack(() => {
+        enterBrowseMode(catalog.homeDir ?? undefined);
+      });
+    }
+  });
+
+  // Fetch directory listing reactively while typing a valid `/` or `~` path on capable nodes
+  // (debounced on cache misses, deduplicated for in-flight requests, immediate on cache hit).
+  $effect(() => {
+    if (!open || !pathMode || !canBrowseFs || !nodeId || !parsedPath) {
+      untrack(() => {
+        clearPathDebounce();
+        if (inFlightDirKey === null) {
+          dirLoading = false;
+        }
+        if (
+          open &&
+          browseMode &&
+          canBrowseFs &&
+          !dirListing &&
+          !dirError &&
+          inFlightDirKey === null
+        ) {
+          void loadDirectory(
+            lastDirRequestPath ?? resolveSmartInitialBrowseDir(),
+            browseIncludeHidden,
+          );
+        }
+      });
+      return;
+    }
+    const targetDir = parsedPath.dirPath;
+    const includeHidden = parsedPath.includeHidden;
+    if (targetDir === null) {
+      untrack(() => {
+        clearPathDebounce();
+        dirRequestSeq += 1;
+        inFlightDirKey = null;
+        dirListing = null;
+        dirLoading = false;
+        dirError = null;
+      });
+      return;
+    }
+    const cacheKey = `${nodeId}::${targetDir}::${includeHidden ? "1" : "0"}`;
+    const cached = untrack(() => dirCache[cacheKey]);
+    if (cached) {
+      untrack(() => {
+        clearPathDebounce();
+        void loadDirectory(targetDir, includeHidden);
+      });
+      return;
+    }
+    if (untrack(() => inFlightDirKey === cacheKey)) {
+      return;
+    }
+    untrack(() => {
+      clearPathDebounce();
+      dirListing = null;
+      dirError = null;
+      dirLoading = true;
+    });
+    const timer = setTimeout(() => {
+      pathDebounceTimer = null;
+      void loadDirectory(targetDir, includeHidden, true);
+    }, 120);
+    pathDebounceTimer = timer;
+    return () => {
+      clearTimeout(timer);
+      if (pathDebounceTimer === timer) {
+        pathDebounceTimer = null;
+      }
+    };
+  });
+
+  // Catalog rows for search/default view.
+  const catalogSections = $derived.by(() => {
+    const recentPaths = new Set(catalog.recent.map((item) => item.path));
+    const discoveredPaths = new Set(catalog.discovered.map((item) => item.path));
+
+    const customSelected: ProjectCatalogItem[] = selectedPaths
+      .filter((p) => !recentPaths.has(p) && !discoveredPaths.has(p))
+      .map((p) => ({
+        path: p,
+        name: formatProjectBasenameDisplay(p),
+        kind: "dir",
+        exists: true,
+      }));
+
+    const filterItem = (item: ProjectCatalogItem) =>
+      matchesProjectSearch(item.path, query, catalog.homeDir);
+
+    const selectedItems = customSelected.filter(filterItem);
+    const recentItems = catalog.recent.filter(filterItem);
+    const discoveredItems = catalog.discovered.filter(filterItem);
+    const allCatalogPaths = [
+      ...customSelected.map((i) => i.path),
+      ...catalog.recent.map((i) => i.path),
+      ...catalog.discovered.map((i) => i.path),
+    ];
+
+    return {
+      selectedItems,
+      recentItems,
+      discoveredItems,
+      allCatalogPaths,
+      totalCount:
+        selectedItems.length + recentItems.length + discoveredItems.length,
+    };
+  });
+
+  // Filtered directory entries in path mode or browse mode.
+  const visibleDirEntries = $derived.by<readonly DirectoryEntry[]>(() => {
+    if (!dirListing) return [];
+    const rawNeedle =
+      pathMode && parsedPath ? parsedPath.leafFilter : query.trim();
+    const needle = rawNeedle.toLowerCase();
+    if (!needle) return dirListing.entries;
+    const prefixMatches: DirectoryEntry[] = [];
+    const substringMatches: DirectoryEntry[] = [];
+    for (const entry of dirListing.entries) {
+      const lower = entry.name.toLowerCase();
+      if (lower.startsWith(needle)) {
+        prefixMatches.push(entry);
+      } else if (lower.includes(needle)) {
+        substringMatches.push(entry);
+      }
+    }
+    return [...prefixMatches, ...substringMatches];
+  });
+
+  // Flat list of keyboard-navigable rows in the current view.
+  const flatRows = $derived.by<readonly ListRowItem[]>(() => {
+    if (pathMode) {
+      const rows: ListRowItem[] = [];
+      if (canBrowseFs) {
+        for (const entry of visibleDirEntries) {
+          rows.push({ rowType: "dir", entry });
+        }
+      }
+      const norm = normalizePathForManualAdd(query, catalog.homeDir);
+      const exactDirMatch =
+        norm.ok && rows.some((r) => r.rowType === "dir" && r.entry.path === norm.path);
+      if (!exactDirMatch && query.trim().length > 0) {
+        rows.push({
+          rowType: "manual",
+          raw: query,
+          normalizedPath: norm.ok ? norm.path : null,
+          validationError: norm.ok ? null : norm.reason,
+        });
+      }
+      return rows;
+    }
+
+    if (browseMode) {
+      return visibleDirEntries.map((entry) => ({ rowType: "dir", entry }));
+    }
+
+    const rows: ListRowItem[] = [];
+    for (const item of catalogSections.selectedItems) {
+      rows.push({
+        rowType: "catalog",
+        path: item.path,
+        name: item.name,
+        kind: item.kind,
+        exists: item.exists,
+        section: "selected",
+      });
+    }
+    for (const item of catalogSections.recentItems) {
+      rows.push({
+        rowType: "catalog",
+        path: item.path,
+        name: item.name,
+        kind: item.kind,
+        exists: item.exists,
+        section: "recent",
+      });
+    }
+    for (const item of catalogSections.discoveredItems) {
+      rows.push({
+        rowType: "catalog",
+        path: item.path,
+        name: item.name,
+        kind: item.kind,
+        exists: item.exists,
+        section: "discovered",
+      });
+    }
+    return rows;
+  });
+
+  // Clamp active highlight whenever visible rows change.
+  $effect(() => {
+    const count = flatRows.length;
+    if (count === 0) {
+      activeIndex = -1;
+    } else if (activeIndex < 0 || activeIndex >= count) {
+      activeIndex = 0;
+    }
+  });
+
+  const breadcrumbs = $derived(
+    dirListing
+      ? buildDirectoryBreadcrumbs(dirListing.currentPath, catalog.homeDir ?? dirListing.homeDir)
+      : [],
   );
-  const tabPaths = $derived(
-    activeTab === "folders"
-      ? deduplicatePaths([
-          ...manualPaths,
-          ...pendingSelected.filter((p) => !knownProjects.includes(p)),
-        ])
-      : allPaths,
-  );
-  const filteredPaths = $derived(
-    tabPaths.filter((path) => matchesProjectQuery(path, searchQuery)),
-  );
-  const manualFormVisible = $derived(
-    showManualAdd || activeTab === "folders" || manualPathError !== null,
-  );
-  const reduced = $derived(reduceCoveredProjectPaths(pendingSelected));
-  const coveredMap = $derived(
-    new Map(reduced.covered.map((entry) => [entry.path, entry.coveredBy])),
-  );
+
+  function setTriggerRef(el: HTMLButtonElement | null): void {
+    triggerEl = el;
+  }
+
+  function resolveSmartInitialBrowseDir(): string | undefined {
+    const firstExistingRecent = catalog.recent.find((item) => item.exists);
+    if (firstExistingRecent) {
+      const idx = firstExistingRecent.path.lastIndexOf("/");
+      if (idx > 0) {
+        const parent = firstExistingRecent.path.slice(0, idx);
+        if (parent && parent !== "/") return parent;
+      }
+    }
+    const devRoot = catalog.roots.find(
+      (r) => r.path !== "/" && r.path !== catalog.homeDir,
+    );
+    if (devRoot) return devRoot.path;
+    return catalog.homeDir ?? undefined;
+  }
+
+  function enterBrowseMode(initialPath?: string): void {
+    if (!canBrowseFs) return;
+    browseMode = true;
+    pathError = null;
+    if (pathMode) query = "";
+    const target = initialPath ?? resolveSmartInitialBrowseDir();
+    void loadDirectory(target, browseIncludeHidden);
+  }
+
+  function exitBrowseMode(): void {
+    browseMode = false;
+    userExitedBrowse = true;
+    dirError = null;
+    activeIndex = 0;
+    void tick().then(() => inputEl?.focus());
+  }
+
+  function classifyDirError(err: unknown): string {
+    if (err instanceof ApiError) {
+      if (err.isForbidden) return "Нет доступа к этой папке на машине.";
+      if (err.isNotFound) return "Папка не найдена на машине.";
+      if (err.code === "bad_request") return "Некорректный путь или указан файл вместо папки.";
+      if (err.isNodeOffline) return "Машина не в сети.";
+      return err.message;
+    }
+    return err instanceof Error ? err.message : "Не удалось открыть папку.";
+  }
+
+  async function loadDirectory(
+    targetPath: string | undefined,
+    includeHidden: boolean,
+    clearStaleBeforeFetch = false,
+  ): Promise<void> {
+    if (!nodeId || !onListDirectories) return;
+    const reqNodeId = nodeId;
+    const cacheKey = `${reqNodeId}::${targetPath ?? ""}::${includeHidden ? "1" : "0"}`;
+    lastDirRequestPath = targetPath;
+
+    const cached = dirCache[cacheKey];
+    if (cached) {
+      inFlightDirKey = null;
+      dirListing = cached;
+      dirLoading = false;
+      dirError = null;
+      activeIndex = 0;
+      return;
+    }
+
+    if (inFlightDirKey === cacheKey) {
+      return;
+    }
+
+    const seq = ++dirRequestSeq;
+    inFlightDirKey = cacheKey;
+    if (clearStaleBeforeFetch) {
+      dirListing = null;
+    }
+    dirLoading = true;
+    dirError = null;
+
+    try {
+      const listing = await onListDirectories(reqNodeId, targetPath, includeHidden);
+      if (seq !== dirRequestSeq || nodeId !== reqNodeId || !open) return;
+      inFlightDirKey = null;
+      dirCache[cacheKey] = listing;
+      dirListing = listing;
+      dirLoading = false;
+      dirError = null;
+      activeIndex = 0;
+    } catch (err) {
+      if (seq !== dirRequestSeq || nodeId !== reqNodeId || !open) return;
+      inFlightDirKey = null;
+      dirListing = null;
+      dirLoading = false;
+      dirError = classifyDirError(err);
+    }
+  }
 
   function handleOpenChange(next: boolean): void {
     if (next && disabled) return;
     open = next;
   }
 
-  function closeAndCancel(): void {
+  $effect(() => {
+    if (disabled && open) {
+      open = false;
+    }
+  });
+
+  function closeWithFocusRestore(): void {
+    restoreFocusOnClose = true;
     open = false;
   }
 
-  function togglePath(path: string): void {
-    if (pendingSelected.includes(path)) {
-      pendingSelected = pendingSelected.filter((item) => item !== path);
+  function isPathSelected(path: string): boolean {
+    return selectedPaths.includes(path);
+  }
+
+  function togglePathLive(path: string): void {
+    if (disabled || pendingSet.has(path)) return;
+    pathError = null;
+    const currentlySelected = isPathSelected(path);
+    onTogglePath(path, !currentlySelected);
+  }
+
+  function submitManualPath(raw: string): boolean {
+    if (disabled) return false;
+    const validated = normalizePathForManualAdd(raw, catalog.homeDir);
+    if (!validated.ok) {
+      pathError = validated.reason;
+      return false;
+    }
+    pathError = null;
+    if (isPathSelected(validated.path)) {
+      query = "";
+      return true;
+    }
+    const result = onTogglePath(validated.path, true);
+    if (mode === "session" && result && typeof (result as Promise<unknown>).then === "function") {
+      void (result as Promise<boolean | void>).then((ok) => {
+        if (ok !== false && query === raw) {
+          query = "";
+        }
+      });
+    } else if (result !== false) {
+      query = "";
+    }
+    return true;
+  }
+
+  function navigateIntoDir(entry: DirectoryEntry): void {
+    pathError = null;
+    if (pathMode) {
+      const compact = formatCompactProjectPath(
+        entry.path,
+        catalog.homeDir ?? dirListing?.homeDir,
+      );
+      query = compact === "/" ? "/" : `${compact}/`;
+      void tick().then(() => inputEl?.focus());
     } else {
-      pendingSelected = deduplicatePaths([...pendingSelected, path]);
+      browseMode = true;
+      void loadDirectory(entry.path, browseIncludeHidden);
     }
   }
 
-  function removeSelectedPath(path: string): void {
-    pendingSelected = pendingSelected.filter((item) => item !== path);
-    if (pendingSelected.length === 0) {
-      expandedSelected = false;
+  function completeDirInPathMode(entry: DirectoryEntry): void {
+    const compact = formatCompactProjectPath(
+      entry.path,
+      catalog.homeDir ?? dirListing?.homeDir,
+    );
+    query = compact === "/" ? "/" : `${compact}/`;
+    pathError = null;
+    void tick().then(() => inputEl?.focus());
+  }
+
+  function isGitKind(kind: ProjectKind): boolean {
+    return kind === "repo" || kind === "worktree";
+  }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeWithFocusRestore();
+      return;
+    }
+
+    if (event.key === "ArrowDown") {
+      if (flatRows.length === 0) return;
+      event.preventDefault();
+      activeIndex = (activeIndex + 1 + flatRows.length) % flatRows.length;
+      scrollActiveRowIntoView();
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      if (flatRows.length === 0) return;
+      event.preventDefault();
+      activeIndex =
+        activeIndex <= 0 ? flatRows.length - 1 : activeIndex - 1;
+      scrollActiveRowIntoView();
+      return;
+    }
+
+    if (event.key === "Tab" && (pathMode || browseMode)) {
+      const row = flatRows[activeIndex];
+      if (row && row.rowType === "dir") {
+        event.preventDefault();
+        if (pathMode) {
+          completeDirInPathMode(row.entry);
+        } else {
+          navigateIntoDir(row.entry);
+        }
+      }
+      return;
+    }
+
+    if (
+      event.key === "Backspace" &&
+      browseMode &&
+      !pathMode &&
+      query.length === 0 &&
+      dirListing?.parentPath &&
+      document.activeElement === inputEl
+    ) {
+      event.preventDefault();
+      void loadDirectory(dirListing.parentPath, browseIncludeHidden);
+      return;
+    }
+
+    if (
+      event.key === " " &&
+      query.length === 0 &&
+      document.activeElement === inputEl
+    ) {
+      const row = flatRows[activeIndex];
+      if (!row) return;
+      event.preventDefault();
+      if (row.rowType === "catalog") {
+        if (row.exists || isPathSelected(row.path)) {
+          togglePathLive(row.path);
+        }
+      } else if (row.rowType === "dir") {
+        togglePathLive(row.entry.path);
+      }
+      return;
+    }
+
+    if (event.key === "Enter") {
+      // Only handle Enter from the search/path input; button focus handles its own click.
+      if (document.activeElement !== inputEl) return;
+      event.preventDefault();
+      const row = flatRows[activeIndex];
+      if (!row) {
+        if (pathMode) submitManualPath(query);
+        return;
+      }
+      if (row.rowType === "catalog") {
+        if (row.exists || isPathSelected(row.path)) {
+          togglePathLive(row.path);
+        }
+      } else if (row.rowType === "dir") {
+        if (isGitKind(row.entry.kind)) {
+          togglePathLive(row.entry.path);
+        } else {
+          navigateIntoDir(row.entry);
+        }
+      } else if (row.rowType === "manual") {
+        submitManualPath(row.raw);
+      }
     }
   }
 
-  function clearAllSelected(): void {
-    pendingSelected = [];
-    expandedSelected = false;
+  function scrollActiveRowIntoView(): void {
+    void tick().then(() => {
+      const el = listEl?.querySelector<HTMLElement>(
+        `[data-picker-row-index="${activeIndex}"]`,
+      );
+      el?.scrollIntoView?.({ block: "nearest" });
+    });
   }
 
   function toggleExpandedSelected(): void {
@@ -164,100 +745,103 @@
     }
   }
 
-  function tryAddManualPath(): boolean {
-    if (manualPathInput.length === 0) {
-      manualPathError = null;
-      return true;
-    }
-    const validated = validateManualProjectPath(manualPathInput);
-    if (!validated.ok) {
-      manualPathError = validated.reason;
-      return false;
-    }
-    manualPathError = null;
-    manualPaths = deduplicatePaths([...manualPaths, validated.path]);
-    pendingSelected = deduplicatePaths([...pendingSelected, validated.path]);
-    manualPathInput = "";
-    return true;
-  }
-
-  function handleApply(): void {
-    if (manualPathInput.length > 0 && !tryAddManualPath()) {
-      return;
-    }
-    const finalReduced = reduceCoveredProjectPaths(pendingSelected);
-    onApply(finalReduced.effective);
-    open = false;
+  function handleOpenAutoFocus(event: Event): void {
+    event.preventDefault();
+    inputEl?.focus();
   }
 
   function handleCloseAutoFocus(event: Event): void {
     event.preventDefault();
-    restoreFocusWithoutTooltip(triggerEl);
-  }
-
-  function toggleManualAdd(): void {
-    const next = !showManualAdd;
-    showManualAdd = next;
-    if (next) {
-      void tick().then(() => {
-        manualInputEl?.focus();
-      });
+    if (restoreFocusOnClose) {
+      restoreFocusOnClose = false;
+      restoreFocusWithoutTooltip(triggerEl);
     }
   }
 
-  function selectTab(tab: "projects" | "folders"): void {
-    activeTab = tab;
-    if (tab === "folders") {
-      void tick().then(() => {
-        manualInputEl?.focus();
-      });
-    }
-  }
-
-  function handleOpenAutoFocus(event: Event): void {
-    event.preventDefault();
-    searchInputEl?.focus();
+  function handleToggleHidden(): void {
+    browseIncludeHidden = !browseIncludeHidden;
+    void loadDirectory(dirListing?.currentPath ?? lastDirRequestPath, browseIncludeHidden);
   }
 </script>
 
-{#snippet triggerButton(triggerProps: Record<string, unknown>)}
+{#snippet defaultTriggerButton(triggerProps: Record<string, unknown>)}
   <button
     {...triggerProps}
     bind:this={triggerEl}
     type="button"
     {disabled}
-    data-testid="draft-projects"
+    data-testid={testIdPrefix}
     aria-label={selectedPaths.length > 0
-      ? `Проекты сессии: ${projectsLabel}`
+      ? `Проекты сессии: ${formatProjectsSummary(selectedPaths)}`
       : "Выбрать проекты сессии"}
-    class="inline-flex max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-[#b8b8b8] transition-colors hover:bg-[#202020] hover:text-[#f2f2f2] data-[state=open]:bg-[#202020] data-[state=open]:text-[#f2f2f2] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-[#b8b8b8] transition-colors hover:bg-[#202020] hover:text-[#f2f2f2] data-[state=open]:bg-[#202020] data-[state=open]:text-[#f2f2f2] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
       ? 'min-h-[44px]'
       : 'min-h-[1.875rem]'}"
   >
-    <Icon name="folder" size={15} class="shrink-0" />
-    <span class="max-w-[12.5rem] truncate">{projectsLabel}</span>
-    <Icon name="chevron-down" size={12} class="shrink-0 text-[#999999]" />
+    <Icon name="folder" size={14} class="shrink-0" />
+    <span class="truncate">Проекты</span>
+    <Icon name="chevron-down" size={12} class="shrink-0 text-[#888888]" />
   </button>
 {/snippet}
 
+{#snippet kindIcon(kind: ProjectKind, selected: boolean)}
+  <Icon
+    name={isGitKind(kind) ? "git-branch" : "folder"}
+    size={13}
+    class="shrink-0 {selected ? 'text-[#ededed]' : 'text-[#8e8e88]'}"
+  />
+{/snippet}
+
 {#snippet pickerBody()}
-  <div class="picker-main flex min-h-0 flex-auto flex-col">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="picker-main flex min-h-0 flex-auto flex-col"
+    onkeydown={handleKeydown}
+  >
     <!-- Header -->
-    <div class="flex shrink-0 items-center justify-between gap-2 px-4 pt-3 pb-1">
-      <div class="flex min-w-0 items-baseline gap-1.5">
-        <span class="shrink-0 text-[0.875rem] font-[550] text-[#ededed]">
-          Проекты
-        </span>
+    <div class="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-2.5 pb-1.5">
+      <div class="flex min-w-0 items-center gap-1.5">
+        {#if browseMode && !pathMode}
+          <button
+            type="button"
+            data-testid="projects-browse-back"
+            onclick={exitBrowseMode}
+            class="inline-flex items-center gap-1 rounded-[0.375rem] px-1.5 py-1 text-[0.75rem] font-medium text-[#cccccc] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+              ? 'min-h-[44px] px-2.5'
+              : ''}"
+          >
+            <Icon name="arrow-left" size={13} />
+            <span>К проектам</span>
+          </button>
+        {:else}
+          <span class="shrink-0 text-[0.875rem] font-[550] text-[#ededed]">
+            Проекты
+          </span>
+        {/if}
         {#if nodeDisplayName}
-          <span class="truncate text-[0.75rem] text-[#aaaaaa]">
+          <span class="truncate text-[0.75rem] text-[#8e8e88]">
             {nodeDisplayName}
           </span>
         {/if}
       </div>
-      <div class="flex shrink-0 items-center gap-0.5">
+
+      <div class="flex shrink-0 items-center gap-1">
+        {#if canBrowseFs && !browseMode && !pathMode}
+          <button
+            type="button"
+            data-testid="projects-browse-toggle"
+            onclick={() => enterBrowseMode()}
+            class="inline-flex items-center gap-1 rounded-[0.4375rem] border border-[#303030] bg-[#1b1b1b] px-2 text-[0.75rem] text-[#cccccc] transition-colors hover:border-[#444444] hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+              ? 'min-h-[44px] px-2.5'
+              : 'h-7'}"
+          >
+            <Icon name="folder" size={12} />
+            <span>Обзор папок</span>
+          </button>
+        {/if}
         <button
           type="button"
-          onclick={closeAndCancel}
+          onclick={closeWithFocusRestore}
           aria-label="Закрыть выбор проектов"
           class="inline-flex items-center justify-center rounded-[0.4375rem] text-[#aaaaaa] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
             ? 'h-11 w-11'
@@ -268,74 +852,40 @@
       </div>
     </div>
 
-    <!-- Mode bar & search -->
-    <div class="shrink-0 space-y-2 px-[0.625rem] pt-1.5 pb-2">
-      <div class="flex items-center justify-between gap-2">
-        <div class="inline-flex items-center gap-[2px]" role="tablist" aria-label="Режим выбора проектов">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "projects"}
-            onclick={() => selectTab("projects")}
-            class="inline-flex items-center rounded-[0.4375rem] px-[0.625rem] text-[0.8125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-              ? 'min-h-[44px] py-1.5'
-              : 'h-[1.875rem]'} {activeTab === 'projects'
-              ? 'bg-[#262626] font-medium text-white'
-              : 'bg-transparent text-[#dddddd] hover:bg-[#303030]'}"
-          >
-            Проекты
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "folders"}
-            onclick={() => selectTab("folders")}
-            class="inline-flex items-center rounded-[0.4375rem] px-[0.625rem] text-[0.8125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-              ? 'min-h-[44px] py-1.5'
-              : 'h-[1.875rem]'} {activeTab === 'folders'
-              ? 'bg-[#262626] font-medium text-white'
-              : 'bg-transparent text-[#dddddd] hover:bg-[#303030]'}"
-          >
-            Папки
-          </button>
-        </div>
-
-        <button
-          type="button"
-          data-testid="projects-add-toggle"
-          aria-expanded={manualFormVisible}
-          onclick={toggleManualAdd}
-          class="inline-flex items-center gap-1 rounded-[0.4375rem] px-[0.625rem] text-[0.8125rem] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-            ? 'min-h-[44px] py-1.5'
-            : 'h-[1.875rem]'} {manualFormVisible ? 'bg-[#262626] text-white' : 'text-[#dddddd]'}"
-        >
-          <span>Добавить</span>
-          <Icon
-            name={manualFormVisible ? "chevron-up" : "chevron-down"}
-            size={12}
-            class="opacity-75"
-          />
-        </button>
-      </div>
-
+    <!-- Unified search / path input -->
+    <div class="shrink-0 space-y-1.5 px-3 pb-2">
       <div class="relative flex items-center">
+        <Icon
+          name={pathMode ? "folder" : "search"}
+          size={13}
+          class="pointer-events-none absolute left-2.5 text-[#888888]"
+        />
         <input
           autocomplete="off"
-          bind:this={searchInputEl}
+          bind:this={inputEl}
           type="text"
-          bind:value={searchQuery}
-          placeholder="Найти по имени или пути"
+          bind:value={query}
+          oninput={() => {
+            if (pathError) pathError = null;
+          }}
+          placeholder={canBrowseFs
+            ? "Найти проект или ввести путь (~ / …)"
+            : "Найти или ввести /путь/к/папке"}
           aria-label="Поиск проекта по имени или пути"
-          class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-[0.625rem] text-[0.8125rem] text-[#eeeeee] placeholder:text-[#999999] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] {isPhone
+          aria-invalid={pathError ? "true" : undefined}
+          class="w-full min-w-0 rounded-[0.5rem] border {pathError
+            ? 'border-status-danger'
+            : 'border-[#393939]'} bg-[#1e1e1e] pl-8 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#888888] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] {isPhone
             ? 'min-h-[44px] py-2 pr-11'
             : 'h-[2.125rem] pr-7'}"
         />
-        {#if searchQuery}
+        {#if query}
           <button
             type="button"
             onclick={() => {
-              searchQuery = "";
-              searchInputEl?.focus();
+              query = "";
+              pathError = null;
+              inputEl?.focus();
             }}
             aria-label="Очистить поиск"
             class="absolute inline-flex items-center justify-center rounded text-[#aaaaaa] hover:text-white cursor-pointer {isPhone
@@ -347,216 +897,580 @@
         {/if}
       </div>
 
-      {#if manualFormVisible}
-        <form
-          autocomplete="off"
-          onsubmit={(e) => {
-            e.preventDefault();
-            tryAddManualPath();
-          }}
-          class="flex items-center gap-1.5"
-        >
-          <input
-            autocomplete="off"
-            bind:this={manualInputEl}
-            type="text"
-            bind:value={manualPathInput}
-            oninput={() => {
-              if (manualPathError) manualPathError = null;
-            }}
-            placeholder="/абсолютный/путь/к/папке"
-            aria-label="Путь к каталогу проекта"
-            aria-invalid={manualPathError ? "true" : undefined}
-            class="min-w-0 flex-1 rounded-[0.5rem] border {manualPathError
-              ? 'border-status-danger'
-              : 'border-[#393939]'} bg-[#1e1e1e] px-[0.625rem] text-[0.8125rem] leading-[1.125rem] text-[#eeeeee] placeholder:text-[#999999] focus:border-[#555555] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#9ebce3] {isPhone
-              ? 'min-h-[44px] py-2'
-              : 'py-[0.5rem]'}"
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            size="xs"
-            class={isPhone ? "min-h-[44px] shrink-0 px-3" : "shrink-0"}
-            disabled={manualPathInput.length === 0}
-          >
-            Добавить
-          </Button>
-        </form>
+      <!-- Inline FS Browse toolbar (roots + breadcrumbs + select current folder) -->
+      {#if browseMode && !pathMode}
+        <div class="space-y-1.5 pt-0.5">
+          {#if catalog.roots.length > 0}
+            <div class="flex flex-wrap items-center gap-1" data-testid="projects-browse-roots">
+              {#each catalog.roots as root (root.path)}
+                {@const isCurrentRoot = dirListing?.currentPath === root.path}
+                <button
+                  type="button"
+                  onclick={() => void loadDirectory(root.path, browseIncludeHidden)}
+                  class="rounded-[0.375rem] px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                    ? 'min-h-[44px] px-2.5'
+                    : 'py-0.5'} {isCurrentRoot
+                    ? 'bg-[#2c2c2c] font-medium text-white'
+                    : 'bg-[#1c1c1c] text-[#aaaaaa] hover:bg-[#262626] hover:text-[#ededed]'}"
+                >
+                  {root.label}
+                </button>
+              {/each}
+              <button
+                type="button"
+                aria-pressed={browseIncludeHidden}
+                data-testid="projects-browse-hidden-toggle"
+                onclick={handleToggleHidden}
+                title="Показать скрытые папки"
+                class="ml-auto rounded-[0.375rem] px-1.5 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                  ? 'min-h-[44px] px-2.5'
+                  : 'py-0.5'} {browseIncludeHidden
+                  ? 'bg-[#2c2c2c] text-white'
+                  : 'text-[#888888] hover:bg-[#262626] hover:text-[#cccccc]'}"
+              >
+                Скрытые
+              </button>
+            </div>
+          {/if}
+
+          {#if dirListing}
+            {@const currentSelected = isPathSelected(dirListing.currentPath)}
+            {@const currentPending = pendingSet.has(dirListing.currentPath)}
+            <div class="flex items-center justify-between gap-2 rounded-[0.4375rem] bg-[#1a1a1a] px-2 py-1">
+              <nav
+                aria-label="Путь каталога"
+                data-testid="projects-browse-breadcrumbs"
+                class="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-[0.75rem] text-[#aaaaaa]"
+              >
+                {#each breadcrumbs as crumb, idx (crumb.path)}
+                  {#if idx > 0}
+                    <span class="text-[#555555]">/</span>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => void loadDirectory(crumb.path, browseIncludeHidden)}
+                    class="max-w-[8.75rem] truncate rounded px-1 transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
+                      ? 'min-h-[44px] px-2'
+                      : 'py-0.5'} {idx ===
+                    breadcrumbs.length - 1
+                      ? 'font-medium text-[#ededed]'
+                      : 'text-[#aaaaaa]'}"
+                  >
+                    {crumb.label}
+                  </button>
+                {/each}
+              </nav>
+
+              <button
+                type="button"
+                disabled={currentPending}
+                data-testid="projects-select-current-dir"
+                aria-pressed={currentSelected}
+                onclick={() => togglePathLive(dirListing!.currentPath)}
+                class="inline-flex shrink-0 items-center gap-1 rounded-[0.375rem] px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                  ? 'min-h-[44px] px-2.5'
+                  : 'py-1'} {currentSelected
+                  ? 'bg-[#e5e5e5] text-[#151515]'
+                  : 'bg-[#2a2a2a] text-[#ededed] hover:bg-[#383838]'}"
+              >
+                {#if currentPending}
+                  <Icon name="loader-circle" size={11} class="animate-spin" />
+                {:else if currentSelected}
+                  <Icon name="check" size={11} />
+                {:else}
+                  <Icon name="plus" size={11} />
+                {/if}
+                <span>{currentSelected ? "Выбрана" : "Выбрать эту папку"}</span>
+              </button>
+            </div>
+          {/if}
+        </div>
       {/if}
 
-      {#if manualPathError}
+      {#if pathError}
         <div
           role="alert"
           data-testid="project-path-error"
           class="rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-danger"
         >
-          {manualPathError}
+          {pathError}
         </div>
       {/if}
 
-      {#if error}
+      {#if mutationError}
+        <div
+          role="alert"
+          data-testid="projects-mutation-error"
+          class="rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-danger"
+        >
+          {mutationError}
+        </div>
+      {/if}
+
+      {#if catalog.error && !browseMode && !pathMode}
         <div
           role="alert"
           data-testid="projects-load-error"
           class="flex items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-warning"
         >
-          <span class="min-w-0 flex-1 break-words">{error}</span>
+          <span class="min-w-0 flex-1 break-words">{catalog.error}</span>
           {#if nodeId}
             <Button
               variant="ghost"
               size="xs"
               class={isPhone ? "min-h-[44px] shrink-0 px-2.5" : "shrink-0"}
-              disabled={loading}
-              onclick={() => onLoadKnownProjects(nodeId)}
+              disabled={catalog.loading}
+              onclick={() => onLoadCatalog(nodeId)}
             >
               Повторить
             </Button>
           {/if}
         </div>
       {/if}
+
+      {#if dirError && (browseMode || pathMode)}
+        <div
+          role="alert"
+          data-testid="projects-dir-error"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-warning"
+        >
+          <span class="min-w-0 flex-1 break-words">{dirError}</span>
+          <div class="flex shrink-0 items-center gap-1">
+            {#if recoveryParentPath}
+              <Button
+                variant="ghost"
+                size="xs"
+                class={isPhone ? "min-h-[44px] px-2.5" : ""}
+                onclick={() => {
+                  if (pathMode) {
+                    const compact = formatCompactProjectPath(
+                      recoveryParentPath,
+                      catalog.homeDir,
+                    );
+                    query = compact === "/" ? "/" : `${compact}/`;
+                  } else {
+                    void loadDirectory(recoveryParentPath, browseIncludeHidden);
+                  }
+                }}
+              >
+                В родительскую
+              </Button>
+            {/if}
+            {#if catalog.homeDir}
+              <Button
+                variant="ghost"
+                size="xs"
+                class={isPhone ? "min-h-[44px] px-2.5" : ""}
+                onclick={() => {
+                  if (pathMode) query = "~/";
+                  else void loadDirectory(catalog.homeDir!, browseIncludeHidden);
+                }}
+              >
+                В домашнюю
+              </Button>
+            {/if}
+          </div>
+        </div>
+      {/if}
     </div>
 
     <!-- Scrollable list -->
     <div
+      bind:this={listEl}
       data-testid="projects-list"
       class="picker-list min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-1.5"
     >
-      {#if loading && tabPaths.length === 0}
-        <div class="px-2 py-3 text-xs text-text-muted">Загрузка проектов…</div>
-      {:else if tabPaths.length === 0}
-        <div class="px-2 py-2.5 text-xs leading-relaxed text-text-muted">
-          {activeTab === "folders"
-            ? "Введите абсолютный путь к обычной папке или репозиторию выше."
-            : "По умолчанию сессия запускается без проекта. Нажмите «Добавить», чтобы указать путь к папке."}
-        </div>
-      {:else if filteredPaths.length === 0}
-      <div class="px-2 py-3 text-xs text-text-muted">
-        Ничего не найдено по запросу «{searchQuery.trim()}».
-      </div>
-    {:else}
-      <div class="space-y-0.5">
-        {#each filteredPaths as path (path)}
-          {@const checked = pendingSelected.includes(path)}
-          {@const coveredBy = coveredMap.get(path)}
-          {@const showFull = hasDuplicateProjectBasename(path, allPaths)}
-          {@const trailingSpaces = countTrailingWhitespace(path)}
-          <button
-            type="button"
-            data-project-path={path}
-            onclick={() => togglePath(path)}
-            aria-pressed={checked}
-            class="flex w-full items-start gap-2.5 rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-              ? 'min-h-[44px]'
-              : 'min-h-[2.25rem]'} {checked ? 'bg-[#262626] text-white' : 'bg-transparent text-[#dddddd]'}"
-          >
-            <span
-              class="mt-0.5 inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
-                ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
-                : 'border-[#555555] bg-[#1e1e1e]'}"
-            >
-              {#if checked}
-                <Icon name="check" size={11} />
-              {/if}
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span class="truncate text-[0.8125rem] font-medium leading-[1.125rem] text-[#ededed]">
-                  {formatProjectBasenameDisplay(path)}
-                </span>
-                {#if trailingSpaces > 0}
-                  <span class="shrink-0 rounded bg-[#232323] px-1 py-0.5 text-[0.625rem] text-status-warning">
-                    пробел в конце
-                  </span>
-                {/if}
-                {#if coveredBy}
-                  <span class="max-w-full shrink-0 truncate rounded bg-[#232323] px-1.5 py-0.5 text-[0.625rem] text-[#cccccc]">
-                    Входит в {formatProjectBasenameDisplay(coveredBy)}
-                  </span>
-                {/if}
-              </span>
-              <span
-                class="block break-all whitespace-pre-wrap text-[0.75rem] leading-[1rem] {showFull
-                  ? 'text-[#cccccc]'
-                  : 'text-[#aaaaaa]'}"
+      {#if pathMode || browseMode}
+        {#if dirLoading && flatRows.length === 0}
+          <div class="px-2.5 py-3 text-xs text-[#999999]">Открытие папки…</div>
+        {:else if flatRows.length === 0}
+          {@const activeDirFilter = pathMode
+            ? (parsedPath?.leafFilter ?? "")
+            : query.trim()}
+          <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
+            <p>
+              {activeDirFilter
+                ? `Нет папок по шаблону «${activeDirFilter}».`
+                : "В этой папке нет подпапок."}
+            </p>
+            {#if browseMode && !browseIncludeHidden}
+              <button
+                type="button"
+                onclick={handleToggleHidden}
+                class="text-[#cccccc] underline-offset-2 hover:text-white hover:underline cursor-pointer"
               >
-                {path}{#if trailingSpaces > 0}<span
+                Показать скрытые папки
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div class="space-y-0.5">
+            {#each flatRows as row, idx (row.rowType === "dir" ? `dir:${row.entry.path}:${row.entry.name}` : row.rowType === "manual" ? `manual:${row.raw}` : `cat:${row.path}`)}
+              {@const isActive = idx === activeIndex}
+              {#if row.rowType === "dir"}
+                {@const entry = row.entry}
+                {@const checked = isPathSelected(entry.path)}
+                {@const pending = pendingSet.has(entry.path)}
+                {@const isGit = isGitKind(entry.kind)}
+                {@const coveredBy = coveredMap.get(entry.path)}
+                <div
+                  data-picker-row-index={idx}
+                  data-project-path={entry.path}
+                  class="flex items-center gap-1 rounded-[0.4375rem] pr-1 transition-colors {isActive
+                    ? 'bg-[#2a2a2a]'
+                    : checked
+                      ? 'bg-[#232323]'
+                      : 'hover:bg-[#262626]'}"
+                >
+                  {#if !isGit}
+                    <button
+                      type="button"
+                      disabled={pending}
+                      data-testid="dir-row-checkbox"
+                      aria-label="Выбрать папку {entry.name}"
+                      aria-pressed={checked}
+                      onclick={() => togglePathLive(entry.path)}
+                      class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                        ? 'h-11 w-11'
+                        : 'h-8 w-8'}"
+                    >
+                      {#if pending}
+                        <Icon name="loader-circle" size={13} class="animate-spin text-[#cccccc]" />
+                      {:else}
+                        <span
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] items-center justify-center rounded-[0.25rem] border {checked
+                            ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
+                            : 'border-[#555555] bg-[#1e1e1e]'}"
+                        >
+                          {#if checked}
+                            <Icon name="check" size={11} />
+                          {/if}
+                        </span>
+                      {/if}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="dir-row-open"
+                      onclick={() => navigateIntoDir(entry)}
+                      class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[0.375rem] py-1.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                        ? 'min-h-[44px]'
+                        : 'min-h-[2.125rem]'}"
+                    >
+                      <span class="flex min-w-0 items-center gap-2">
+                        {@render kindIcon(entry.kind, checked)}
+                        <span class="truncate text-[0.8125rem] text-[#ededed] {entry.hidden ? 'opacity-75' : ''}">
+                          {entry.name}
+                        </span>
+                        {#if coveredBy}
+                          <span class="shrink-0 rounded bg-[#202020] px-1.5 py-0.5 text-[0.625rem] text-[#bbbbbb]">
+                            Входит в {formatProjectBasenameDisplay(coveredBy)}
+                          </span>
+                        {/if}
+                      </span>
+                      <Icon name="chevron-right" size={13} class="shrink-0 text-[#777777]" />
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      disabled={pending}
+                      data-testid="dir-repo-toggle"
+                      aria-pressed={checked}
+                      onclick={() => togglePathLive(entry.path)}
+                      class="flex min-w-0 flex-1 items-center gap-2.5 rounded-[0.375rem] px-2.5 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                        ? 'min-h-[44px]'
+                        : 'min-h-[2.125rem]'}"
+                    >
+                      {#if pending}
+                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#cccccc]" />
+                      {:else}
+                        <span
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
+                            ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
+                            : 'border-[#555555] bg-[#1e1e1e]'}"
+                        >
+                          {#if checked}
+                            <Icon name="check" size={11} />
+                          {/if}
+                        </span>
+                      {/if}
+                      {@render kindIcon(entry.kind, checked)}
+                      <span class="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[#ededed]">
+                        {entry.name}
+                      </span>
+                      {#if coveredBy}
+                        <span class="shrink-0 rounded bg-[#202020] px-1.5 py-0.5 text-[0.625rem] text-[#bbbbbb]">
+                          Входит в {formatProjectBasenameDisplay(coveredBy)}
+                        </span>
+                      {/if}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="dir-repo-enter"
+                      aria-label="Открыть папку {entry.name}"
+                      onclick={() => navigateIntoDir(entry)}
+                      class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] text-[#777777] transition-colors hover:bg-[#333333] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                        ? 'h-11 w-11'
+                        : 'h-7 w-7'}"
+                    >
+                      <Icon name="chevron-right" size={13} />
+                    </button>
+                  {/if}
+                </div>
+              {:else if row.rowType === "manual"}
+                <button
+                  type="button"
+                  data-picker-row-index={idx}
+                  data-testid="projects-manual-add-row"
+                  onclick={() => submitManualPath(row.raw)}
+                  class="flex w-full items-center gap-2 rounded-[0.4375rem] px-2.5 py-2 text-left text-[0.8125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''} {isActive ? 'bg-[#2a2a2a] text-white' : 'text-[#dddddd] hover:bg-[#262626]'}"
+                >
+                  <Icon name="plus" size={13} class="shrink-0 text-[#aaaaaa]" />
+                  <span class="min-w-0 flex-1 truncate">
+                    {row.normalizedPath
+                      ? `Выбрать путь «${formatCompactProjectPath(row.normalizedPath, catalog.homeDir)}»`
+                      : `Проверить путь «${row.raw}»`}
+                  </span>
+                </button>
+              {/if}
+            {/each}
+          </div>
+
+          {#if dirListing?.truncated}
+            <div class="mt-1.5 px-2.5 py-1 text-[0.6875rem] text-[#999999]">
+              Показаны первые 250 папок. Уточните путь в поле выше.
+            </div>
+          {/if}
+        {/if}
+      {:else}
+        <!-- Catalog / search view -->
+        {#if catalog.loading && flatRows.length === 0}
+          <div class="px-2.5 py-3 text-xs text-[#999999]">Загрузка проектов…</div>
+        {:else if flatRows.length === 0 && query.trim().length > 0}
+          <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
+            <p>Ничего не найдено по запросу «{query.trim()}».</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onclick={() => {
+                  query = "";
+                  inputEl?.focus();
+                }}
+                class="text-[#dddddd] underline-offset-2 hover:text-white hover:underline cursor-pointer"
+              >
+                Очистить поиск
+              </button>
+              {#if canBrowseFs}
+                <button
+                  type="button"
+                  onclick={() => enterBrowseMode()}
+                  class="text-[#dddddd] underline-offset-2 hover:text-white hover:underline cursor-pointer"
+                >
+                  Обзор папок…
+                </button>
+              {/if}
+            </div>
+          </div>
+        {:else if flatRows.length === 0}
+          <div class="space-y-2 px-2.5 py-3 text-xs leading-relaxed text-[#999999]">
+            <p>
+              {canBrowseFs
+                ? "На этой машине ещё нет сохранённых проектов."
+                : "По умолчанию сессия запускается без проекта. Введите абсолютный путь, начинающийся с «/», в поле выше."}
+            </p>
+            {#if canBrowseFs}
+              <button
+                type="button"
+                onclick={() => enterBrowseMode()}
+                class="inline-flex items-center gap-1.5 rounded-[0.4375rem] bg-[#262626] px-2.5 py-1.5 text-[0.75rem] font-medium text-[#ededed] hover:bg-[#333333] cursor-pointer"
+              >
+                <Icon name="folder" size={13} />
+                <span>Открыть обзор папок</span>
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div class="space-y-0.5">
+            {#each flatRows as row, idx (row.rowType === "catalog" ? `cat:${row.path}` : `other:${idx}`)}
+              {#if row.rowType === "catalog"}
+                {@const prevRow = idx > 0 ? flatRows[idx - 1] : null}
+                {@const showSectionHeader =
+                  !prevRow ||
+                  prevRow.rowType !== "catalog" ||
+                  prevRow.section !== row.section}
+                {#if showSectionHeader}
+                  <div class="px-2 pt-2 pb-1 text-[0.6875rem] font-medium tracking-wide text-[#888888] first:pt-1">
+                    {row.section === "selected"
+                      ? "Выбранные"
+                      : row.section === "recent"
+                        ? "Недавние"
+                        : "На машине"}
+                  </div>
+                {/if}
+                {@const checked = isPathSelected(row.path)}
+                {@const pending = pendingSet.has(row.path)}
+                {@const coveredBy = coveredMap.get(row.path)}
+                {@const showFull = hasDuplicateProjectBasename(
+                  row.path,
+                  catalogSections.allCatalogPaths,
+                )}
+                {@const trailingSpaces = countTrailingWhitespace(row.path)}
+                {@const missingDisabled = !row.exists && !checked}
+                {@const isActive = idx === activeIndex}
+                {@const compactPath = formatCompactProjectPath(row.path, catalog.homeDir)}
+                <button
+                  type="button"
+                  data-picker-row-index={idx}
+                  data-project-path={row.path}
+                  disabled={pending || missingDisabled}
+                  onclick={() => togglePathLive(row.path)}
+                  aria-pressed={checked}
+                  class="flex w-full items-start gap-2.5 rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : 'min-h-[2.25rem]'} {isActive
+                    ? 'bg-[#2a2a2a] text-white'
+                    : checked
+                      ? 'bg-[#242424] text-white'
+                      : 'bg-transparent text-[#dddddd] hover:bg-[#262626]'}"
+                >
+                  {#if pending}
+                    <Icon
+                      name="loader-circle"
+                      size={14}
+                      class="mt-0.5 shrink-0 animate-spin text-[#cccccc]"
+                    />
+                  {:else}
+                    <span
+                      class="mt-0.5 inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
+                        ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
+                        : 'border-[#555555] bg-[#1e1e1e]'}"
+                    >
+                      {#if checked}
+                        <Icon name="check" size={11} />
+                      {/if}
+                    </span>
+                  {/if}
+
+                  <span class="min-w-0 flex-1">
+                    <span class="flex min-w-0 flex-wrap items-center gap-1.5">
+                      {@render kindIcon(row.kind, checked)}
+                      <span class="truncate text-[0.8125rem] font-medium leading-[1.125rem] text-[#ededed]">
+                        {formatProjectBasenameDisplay(row.path)}
+                      </span>
+                      {#if !row.exists}
+                        <span class="shrink-0 rounded bg-[#232323] px-1.5 py-0.5 text-[0.625rem] text-status-warning">
+                          не найдена
+                        </span>
+                      {/if}
+                      {#if trailingSpaces > 0}
+                        <span class="shrink-0 rounded bg-[#232323] px-1 py-0.5 text-[0.625rem] text-status-warning">
+                          пробел в конце
+                        </span>
+                      {/if}
+                      {#if coveredBy}
+                        <span class="max-w-full shrink-0 truncate rounded bg-[#232323] px-1.5 py-0.5 text-[0.625rem] text-[#cccccc]">
+                          Входит в {formatProjectBasenameDisplay(coveredBy)}
+                        </span>
+                      {/if}
+                    </span>
+                    <span
+                      class="block break-all whitespace-pre-wrap text-[0.75rem] leading-[1rem] {showFull
+                        ? 'text-[#cccccc]'
+                        : 'text-[#8e8e88]'}"
+                    >
+                      {compactPath}{#if trailingSpaces > 0}<span
+                          aria-hidden="true"
+                          class="select-none text-status-warning">{"␣".repeat(trailingSpaces)}</span
+                        >{/if}
+                    </span>
+                  </span>
+                </button>
+              {/if}
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <!-- Covered nested paths notice (draft mode) -->
+    {#if mode === "draft" && reduced.covered.length > 0}
+      <div
+        data-testid="projects-covered-notice"
+        class="shrink-0 border-t border-[#303030] bg-[#191919] px-3.5 py-1.5 text-[0.6875rem] leading-snug text-[#cccccc]"
+      >
+        В запрос пойдёт только родитель (исключено вложенных: {reduced.covered.length}). Для внешней символической ссылки выберите целевую папку отдельно.
+      </div>
+    {/if}
+
+    <!-- Expandable selected drawer -->
+    {#if expandedSelected && reduced.effective.length > 0}
+      <div
+        bind:this={selectedDrawerEl}
+        data-testid="projects-selected-drawer"
+        class="picker-selected-drawer shrink-0 max-h-[min(120px,24dvh)] space-y-1 overflow-y-auto overscroll-contain border-t border-[#303030] bg-[#191919] px-3 py-2"
+      >
+        <div class="flex items-center justify-between gap-2 text-[0.6875rem] text-[#aaaaaa]">
+          <span>
+            {mode === "session" ? "Привязано" : "В запрос"} ({reduced.effective.length})
+          </span>
+          {#if mode === "draft" && onClearAll}
+            <button
+              type="button"
+              onclick={() => {
+                onClearAll();
+                expandedSelected = false;
+              }}
+              class="text-[#cccccc] hover:text-white cursor-pointer {isPhone
+                ? 'inline-flex min-h-[44px] items-center px-1.5 text-xs'
+                : 'text-[0.6875rem]'}"
+            >
+              Без проекта
+            </button>
+          {/if}
+        </div>
+        {#each reduced.effective as path (path)}
+          {@const trailingSpaces = countTrailingWhitespace(path)}
+          {@const pending = pendingSet.has(path)}
+          <div class="flex items-center justify-between gap-2 rounded-[0.4375rem] bg-[#1e1e1e] px-2 py-1 text-xs">
+            <div class="min-w-0 flex-1">
+              <div class="truncate font-medium text-[#ededed]">
+                {formatProjectBasenameDisplay(path)}
+              </div>
+              <div class="truncate whitespace-pre text-[0.6875rem] leading-[0.9375rem] text-[#8e8e88]">
+                {formatCompactProjectPath(path, catalog.homeDir)}{#if trailingSpaces > 0}<span
                     aria-hidden="true"
                     class="select-none text-status-warning">{"␣".repeat(trailingSpaces)}</span
                   >{/if}
-              </span>
-            </span>
-          </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={pending}
+              onclick={() => togglePathLive(path)}
+              aria-label="Убрать проект {path}"
+              class="inline-flex shrink-0 items-center justify-center rounded text-[#aaaaaa] hover:bg-[#303030] hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-6 w-6'}"
+            >
+              {#if pending}
+                <Icon name="loader-circle" size={11} class="animate-spin" />
+              {:else}
+                <Icon name="x" size={12} />
+              {/if}
+            </button>
+          </div>
         {/each}
       </div>
     {/if}
   </div>
 
-  <!-- Covered nested paths notice (shown before Apply) -->
-  {#if reduced.covered.length > 0}
-    <div
-      data-testid="projects-covered-notice"
-      class="shrink-0 border-t border-[#303030] bg-[#191919] px-3.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
-    >
-      В запрос пойдёт только родитель (исключено вложенных: {reduced.covered.length}). Для внешней символической ссылки выберите целевую папку отдельно.
-    </div>
-  {/if}
-
-  <!-- Expandable selected summary -->
-  {#if expandedSelected && reduced.effective.length > 0}
-    <div
-      bind:this={selectedDrawerEl}
-      data-testid="projects-selected-drawer"
-      class="picker-selected-drawer shrink-0 max-h-[min(120px,24dvh)] space-y-1 overflow-y-auto overscroll-contain border-t border-[#303030] bg-[#191919] px-3 py-2"
-    >
-      <div class="flex items-center justify-between gap-2 text-[0.75rem] text-[#aaaaaa]">
-        <span>В запрос ({reduced.effective.length})</span>
-        <button
-          type="button"
-          onclick={clearAllSelected}
-          class="text-[#cccccc] hover:text-white cursor-pointer {isPhone
-            ? 'inline-flex min-h-[44px] items-center px-1.5 text-xs'
-            : 'text-[0.75rem]'}"
-        >
-          Без проекта
-        </button>
-      </div>
-      {#each reduced.effective as path (path)}
-        {@const trailingSpaces = countTrailingWhitespace(path)}
-        <div class="flex items-center justify-between gap-2 rounded-[0.4375rem] bg-[#1e1e1e] px-2 py-1 text-xs">
-          <div class="min-w-0 flex-1">
-            <div class="truncate font-medium text-[#ededed]">
-              {formatProjectBasenameDisplay(path)}
-            </div>
-            <div class="truncate whitespace-pre text-[0.75rem] leading-[1rem] text-[#aaaaaa]">
-              {path}{#if trailingSpaces > 0}<span
-                  aria-hidden="true"
-                  class="select-none text-status-warning">{"␣".repeat(trailingSpaces)}</span
-                >{/if}
-            </div>
-          </div>
-          <button
-            type="button"
-            onclick={() => removeSelectedPath(path)}
-            aria-label="Убрать проект {path}"
-            class="inline-flex shrink-0 items-center justify-center rounded text-[#aaaaaa] hover:bg-[#303030] hover:text-status-danger cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-6 w-6'}"
-          >
-            <Icon name="x" size={12} />
-          </button>
-        </div>
-      {/each}
-    </div>
-  {/if}
-  </div>
-
-  <!-- Footer -->
-  <div class="picker-footer flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#303030] bg-[#171717] px-3 py-[0.5625rem]">
+  <!-- Compact live footer (no Apply button) -->
+  <div class="picker-footer flex shrink-0 items-center justify-between gap-2 border-t border-[#2a2a2a] bg-[#171717] px-3 py-1.5">
     <div class="min-w-0">
       {#if reduced.effective.length === 0}
-        <span data-testid="projects-footer-summary" class="text-[0.75rem] text-[#aaaaaa]">
-          Без проекта
+        <span data-testid="projects-footer-summary" class="text-[0.75rem] text-[#8e8e88]">
+          {mode === "session" ? "Нет привязанных проектов" : "Без проекта"}
         </span>
       {:else}
         <button
@@ -564,14 +1478,14 @@
           data-testid="projects-footer-summary"
           aria-expanded={expandedSelected}
           onclick={toggleExpandedSelected}
-          class="inline-flex max-w-full items-center gap-1 rounded-[0.4375rem] px-2 py-1 text-[0.8125rem] text-[#dddddd] transition-colors hover:bg-[#303030] hover:text-white cursor-pointer {isPhone
+          class="inline-flex max-w-full items-center gap-1 rounded-[0.4375rem] px-1.5 py-1 text-[0.75rem] text-[#dddddd] transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
             ? 'min-h-[44px]'
             : ''}"
         >
           <span>
-            Выбрано: {reduced.effective.length}
+            {mode === "session" ? "Привязано" : "Выбрано"}: {reduced.effective.length}
             {#if reduced.covered.length > 0}
-              <span class="text-[#aaaaaa]"> (+{reduced.covered.length} влож.)</span>
+              <span class="text-[#8e8e88]"> (+{reduced.covered.length} влож.)</span>
             {/if}
           </span>
           <Icon
@@ -583,31 +1497,39 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
+    {#if mode === "draft" && reduced.effective.length > 0 && onClearAll}
       <button
         type="button"
-        onclick={handleApply}
-        class="inline-flex items-center justify-center rounded-[0.4375rem] bg-[#eeeeee] px-[0.875rem] text-[0.8125rem] font-medium text-[#151515] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-          ? 'min-h-[44px] px-4'
-          : 'py-[0.4375rem]'}"
+        data-testid="projects-clear-all"
+        onclick={() => {
+          onClearAll();
+          expandedSelected = false;
+        }}
+        class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaaaaa] transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
+          ? 'min-h-[44px] px-3'
+          : ''}"
       >
-        Применить
+        Без проекта
       </button>
-    </div>
+    {/if}
   </div>
 {/snippet}
 
 <Tooltip
-  text="Проекты сессии"
+  text={mode === "session" ? "Привязать проект" : "Проекты сессии"}
   detail={disabledReason}
-  disabled={open || !disabledReason}
-  placement="bottom"
+  disabled={open || (!disabledReason && mode === "draft")}
+  placement={mode === "session" ? "left" : "bottom"}
 >
   {#if isPhone}
     <Dialog.Root {open} onOpenChange={handleOpenChange}>
-      <Dialog.Trigger>
+      <Dialog.Trigger {disabled}>
         {#snippet child({ props })}
-          {@render triggerButton(props)}
+          {#if triggerSnippet}
+            {@render triggerSnippet(props, setTriggerRef)}
+          {:else}
+            {@render defaultTriggerButton(props)}
+          {/if}
         {/snippet}
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -617,7 +1539,10 @@
         />
         <Dialog.Content
           aria-label="Проекты"
-          data-testid="draft-projects-menu"
+          data-testid="{testIdPrefix}-menu"
+          onEscapeKeydown={() => {
+            restoreFocusOnClose = true;
+          }}
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
@@ -631,23 +1556,30 @@
     <Popover.Root {open} onOpenChange={handleOpenChange}>
       <Popover.Trigger {disabled}>
         {#snippet child({ props })}
-          {@render triggerButton(props)}
+          {#if triggerSnippet}
+            {@render triggerSnippet(props, setTriggerRef)}
+          {:else}
+            {@render defaultTriggerButton(props)}
+          {/if}
         {/snippet}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
           side="bottom"
-          align="start"
-          sideOffset={-47}
-          alignOffset={0}
+          align={popoverAlign}
+          sideOffset={popoverSideOffset}
           collisionPadding={8}
           avoidCollisions={true}
           sticky="always"
-          data-testid="draft-projects-menu"
+          trapFocus={false}
+          data-testid="{testIdPrefix}-menu"
+          onEscapeKeydown={() => {
+            restoreFocusOnClose = true;
+          }}
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(416px,calc(100vw-24px))] max-h-[min(432px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(432px,calc(100vw-24px))] max-h-[min(460px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {@render pickerBody()}
         </Popover.Content>

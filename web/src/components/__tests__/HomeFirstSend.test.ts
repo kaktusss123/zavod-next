@@ -287,7 +287,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(stores.session.activeSessionId).toBe("sess-partial");
   });
 
-  it("supports project picker search, multi-select, manual validation, parent coverage, drawer removal, and apply/cancel", async () => {
+  it("supports project picker search, live multi-select, manual validation, parent coverage, drawer removal, and Escape preservation", async () => {
     const listKnownProjects = vi.fn<ZavodApi["listKnownProjects"]>().mockResolvedValue({
       paths: [
         "/Users/demo/repos/zavod-next",
@@ -300,7 +300,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await mountApp(stores);
 
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-projects"]')!;
-    expect(trigger.textContent).toContain("Выбрать проект");
+    expect(trigger.textContent).toContain("Проекты");
 
     trigger.click();
     await flushAll();
@@ -313,7 +313,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     const findPathBtn = (path: string) =>
       findButtonByText(menu.querySelector('[data-testid="projects-list"]')!, path, false);
 
-    // Select child and parent across search query changes -> selections persist
+    // Live-toggle child and parent across search query changes -> selections apply immediately without Apply
     findPathBtn("/Users/demo/repos/zavod-next/subpkg").click();
     await flushAll();
     setInputValue(searchInput, "fleet");
@@ -325,25 +325,21 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     findPathBtn("/Users/demo/repos/zavod-next").click();
     await flushAll();
 
-    // Expand manual path input via "Добавить" toggle; unsafe/Windows paths are rejected and valid POSIX folder is added
-    expect(menu.querySelector('input[aria-label="Путь к каталогу проекта"]')).toBeNull();
-    menu.querySelector<HTMLButtonElement>('[data-testid="projects-add-toggle"]')!.click();
-    await flushAll();
-    const manualInput = menu.querySelector<HTMLInputElement>(
-      'input[aria-label="Путь к каталогу проекта"]',
-    )!;
+    // Unified path mode validates unsafe/Windows paths and adds valid POSIX folders live
     for (const badPath of ["/tmp/../etc", "C:\\work\\app"]) {
-      setInputValue(manualInput, badPath);
-      submitForm(manualInput);
+      setInputValue(searchInput, badPath);
+      await flushAll();
+      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await flushAll();
       expect(menu.querySelector('[data-testid="project-path-error"]')).not.toBeNull();
     }
-    setInputValue(manualInput, "/tmp/plain-folder");
-    submitForm(manualInput);
+    setInputValue(searchInput, "/tmp/plain-folder");
+    await flushAll();
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await flushAll();
     expect(menu.querySelector('[data-testid="project-path-error"]')).toBeNull();
 
-    // Parent covers subpkg: honest pre-apply notice explains only parent is sent
+    // Parent covers subpkg: honest notice explains only parent is sent
     const coveredNotice = menu.querySelector('[data-testid="projects-covered-notice"]');
     expect(coveredNotice?.textContent).toContain("только родитель");
     expect(coveredNotice?.textContent).toContain("символической ссылки");
@@ -364,16 +360,19 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await flushAll();
     expect(summaryBtn.textContent).toContain("Выбрано: 2");
 
-    // Apply commits effective paths without covered child and returns focus to trigger
-    findButtonByText(menu, "Применить").click();
+    // Closing via close button keeps live selections and returns focus to trigger
+    menu
+      .querySelector<HTMLButtonElement>('button[aria-label="Закрыть выбор проектов"]')!
+      .click();
     await flushAll();
     expect(stores.firstSend.draft.projectPaths).toEqual([
+      "/Users/demo/repos/zavod-next/subpkg",
       "/Users/demo/repos/zavod-next",
       "/tmp/plain-folder",
     ]);
     expect(document.activeElement).toBe(trigger);
 
-    // Reopen preserves applied paths; cancel discards edits
+    // Reopen preserves selected paths; clear-all resets live to empty
     trigger.click();
     await flushAll();
     const reopened = document.body.querySelector<HTMLElement>(
@@ -382,18 +381,9 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(
       reopened.querySelector('[data-testid="projects-footer-summary"]')?.textContent,
     ).toContain("Выбрано: 2");
-    reopened.querySelector<HTMLButtonElement>('[data-testid="projects-footer-summary"]')!.click();
+    reopened.querySelector<HTMLButtonElement>('[data-testid="projects-clear-all"]')!.click();
     await flushAll();
-    findButtonByText(reopened, "Без проекта").click();
-    await flushAll();
-    reopened
-      .querySelector<HTMLButtonElement>('button[aria-label="Закрыть выбор проектов"]')!
-      .click();
-    await flushAll();
-    expect(stores.firstSend.draft.projectPaths).toEqual([
-      "/Users/demo/repos/zavod-next",
-      "/tmp/plain-folder",
-    ]);
+    expect(stores.firstSend.draft.projectPaths).toEqual([]);
   });
 
   it("closes project picker and ignores late known-projects responses on node switch", async () => {

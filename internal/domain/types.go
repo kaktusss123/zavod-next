@@ -232,6 +232,7 @@ type NodeInfo struct {
 	SupportsFirstSendRecovery bool `json:",omitempty"`
 	SupportsGuardedDelivery   bool `json:",omitempty"`
 	SupportsGuardedResume     bool `json:",omitempty"`
+	SupportsProjectDiscovery  bool `json:",omitempty"`
 	Capabilities              []Capabilities
 }
 

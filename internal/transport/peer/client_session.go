@@ -195,6 +195,26 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return knownProjectsResp{Paths: paths}, nil
 
+	case MethodGetProjectCatalog:
+		svc, ok := eng.(domain.ProjectDiscoveryService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.GetProjectCatalog(ctx)
+
+	case MethodListDirectories:
+		svc, ok := eng.(domain.ProjectDiscoveryService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req listDirectoriesReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.ListDirectories(ctx, req.Path, req.IncludeHidden)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {
