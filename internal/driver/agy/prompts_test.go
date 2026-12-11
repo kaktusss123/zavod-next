@@ -890,6 +890,77 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		}
 	})
 
+	t.Run("registered_terminal_steer_after_primary_cancel_or_fail_marks_uncertain", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			stopping    bool
+			priorStatus domain.TurnStatus
+			wantErrCode string
+		}{
+			{
+				name:        "after_stop_turn",
+				stopping:    true,
+				priorStatus: domain.TurnStatusInterrupted,
+				wantErrCode: deliveryErrPromptCancelled,
+			},
+			{
+				name:        "after_external_cancel",
+				stopping:    false,
+				priorStatus: domain.TurnStatusInterrupted,
+				wantErrCode: deliveryErrPromptCancelled,
+			},
+			{
+				name:        "after_primary_failure",
+				stopping:    false,
+				priorStatus: domain.TurnStatusFailed,
+				wantErrCode: deliveryErrPromptRPC,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, _ := fakeConfig(t, "normal")
+				writeJournal(t, cfg.AppDataDir,
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n"+
+						`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer"}`+"\n",
+				)
+				sink := recordingSink()
+				s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-reg-term-" + tc.name}, sink, cfg.AppDataDir)
+				s.nativeID = "native-1"
+				waitCtx, cancelWait := context.WithCancel(context.Background())
+				defer cancelWait()
+				steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
+				turn := &activeTurn{
+					id:              "turn-reg-term",
+					promptsInFlight: 1,
+					writes:          make(map[*promptWrite]struct{}),
+					steers:          []*steerEntry{steer},
+					waitCtx:         waitCtx,
+					cancelWait:      cancelWait,
+					primaryWritten:  true,
+					primarySettled:  true,
+					stopping:        tc.stopping,
+					result:          domain.TurnEventPayload{Status: tc.priorStatus},
+					tools:           make(map[string]toolSnapshot),
+				}
+				s.turn = turn
+				s.turnWG.Add(1)
+
+				s.finishPrompt(turn, nil, false, "att-steer", steer, transport.CallResult{
+					Written: true,
+					Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+				})
+				end, events := terminal(t, sink, "turn-reg-term")
+				if end.Status != tc.priorStatus {
+					t.Fatalf("terminal status = %+v, want %s", end, tc.priorStatus)
+				}
+				ev := extractEvidence(t, events)
+				assertEvidenceSequence(t, ev, "turn-reg-term", "att-steer",
+					recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+					recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: tc.wantErrCode},
+				)
+			})
+		}
+	})
+
 	t.Run("oversized_line_advances_and_huge_journal_falls_back", func(t *testing.T) {
 		appDir := t.TempDir()
 		journalPath := writeJournal(t, appDir, "")

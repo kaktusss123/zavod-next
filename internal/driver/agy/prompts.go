@@ -443,12 +443,12 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			}
 		} else {
 			steer.rpcCompleted = true
-			if journalActive && (!steer.registered || (!turn.primarySettled && !terminal)) {
-				// agy settled the steer RPC before the journal recorded USER_INPUT, or
-				// while the primary prompt is still in flight (even if USER_INPUT just
-				// landed in transcript.jsonl). Defer Completed until the turn actually
-				// settles in the terminal block below; if not yet registered and still
-				// in flight, emit Acknowledged and wait for the journal.
+			if journalActive && (!steer.registered || !turn.primarySettled || turn.stopping || turn.result.Status != domain.TurnStatusCompleted) {
+				// agy settled the steer RPC before the journal recorded USER_INPUT,
+				// while the primary prompt is still in flight, or after the turn
+				// already failed/was cancelled. Defer Completed until the terminal
+				// block below resolves the actual turn outcome; if not yet registered
+				// and still in flight, emit Acknowledged and wait for the journal.
 				if !terminal && !steer.registered && !steer.ackedEmitted && attemptID != "" {
 					steer.ackedEmitted = true
 					toEmit = append(toEmit, pendingEvidence{
@@ -532,7 +532,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			} else {
 				errCode := outcome.evidenceErrorCode
 				if errCode == "" {
-					if turn.stopping {
+					if turn.stopping || turn.result.Status == domain.TurnStatusInterrupted {
 						errCode = deliveryErrPromptCancelled
 					} else {
 						errCode = deliveryErrPromptRPC
