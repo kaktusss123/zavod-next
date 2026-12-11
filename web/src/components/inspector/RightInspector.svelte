@@ -52,7 +52,7 @@
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
-  let subagentTabRef = $state<{ openSearch(): Promise<void> } | null>(null);
+  let subagentTabRef = $state<{ openSearch(): boolean } | null>(null);
   let subagentCount = $derived(session.subagentStreams.length);
   let visibleTab = $derived<Exclude<InspectorTab, "changes">>(
     activeTab === "changes" ? "workspace" : activeTab,
@@ -69,8 +69,7 @@
     if (visibleTab !== "subagent" || !session.selectedSubagentStreamId || !subagentTabRef) {
       return false;
     }
-    void subagentTabRef.openSearch();
-    return true;
+    return subagentTabRef.openSearch();
   }
 
   const isStale = $derived(

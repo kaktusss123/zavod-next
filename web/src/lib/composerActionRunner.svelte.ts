@@ -124,9 +124,14 @@ export class ComposerActionRunner {
       return true;
     }
 
-    const isAltShortcut = isMacPlatform()
-      ? event.metaKey && !event.ctrlKey
-      : (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+    const useCtrlForAlt =
+      !isMacPlatform() &&
+      !touchPhone &&
+      ctx.isBusySession &&
+      ctx.actions.primary.kind !== "stop";
+    const isAltShortcut =
+      (event.metaKey && !event.ctrlKey) ||
+      (useCtrlForAlt && event.ctrlKey && !event.metaKey);
     if (isAltShortcut) {
       event.preventDefault();
       this.triggerFromKeyboard(ctx.actions.alternative, ctx);

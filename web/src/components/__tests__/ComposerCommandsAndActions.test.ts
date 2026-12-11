@@ -12,6 +12,23 @@ import {
   makeSession,
 } from "./shellFixtures.js";
 
+function stubNavigatorPlatform(platform: string, userAgent: string): () => void {
+  const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+  const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
+  Object.defineProperty(Navigator.prototype, "platform", {
+    configurable: true,
+    get: () => platform,
+  });
+  Object.defineProperty(Navigator.prototype, "userAgent", {
+    configurable: true,
+    get: () => userAgent,
+  });
+  return () => {
+    if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);
+    if (origUA) Object.defineProperty(Navigator.prototype, "userAgent", origUA);
+  };
+}
+
 function dispatchPointer(
   el: EventTarget,
   type: "pointerdown" | "pointerup" | "pointerleave" | "pointercancel",
@@ -205,6 +222,10 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
   });
 
   it("enforces desktop/phone Enter, IME/repeat/double-click guards, single round button, Cmd+Enter alternative, and portaled one-shot menu", async () => {
+    const restorePlatform = stubNavigatorPlatform(
+      "MacIntel",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
     const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
       commandId,
       mode: body.mode,
@@ -472,6 +493,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter");
     } finally {
       unmount(component);
+      restorePlatform();
     }
   });
 
@@ -1192,6 +1214,10 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
     setPointerMedia("desktop");
 
+    const restoreMac = stubNavigatorPlatform(
+      "MacIntel",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
     const component = mount(App, {
       target: host,
       props: { stores, layout, autoStart: false },
@@ -1307,19 +1333,16 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(stopSession).toHaveBeenCalledTimes(2);
     } finally {
       unmount(component);
+      restoreMac();
     }
 
-    // Non-Mac platform renders Ctrl+↵ and Ctrl+. in tooltip instead of ⌘
-    const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
-    const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
-    Object.defineProperty(Navigator.prototype, "platform", {
-      configurable: true,
-      get: () => "Win32",
-    });
-    Object.defineProperty(Navigator.prototype, "userAgent", {
-      configurable: true,
-      get: () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-    });
+    // Non-Mac platform renders Ctrl+↵ and Ctrl+. in tooltip instead of ⌘,
+    // routes Ctrl+Enter to the one-shot alternative while busy, and keeps
+    // Ctrl+Enter submitting primary send on idle sessions.
+    const restoreWin = stubNavigatorPlatform(
+      "Win32",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    );
     const winComponent = mount(App, {
       target: host,
       props: { stores, layout, autoStart: false },
@@ -1343,6 +1366,13 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         deliveryAttemptId: "del-win-steer",
         deliveryState: "dispatching",
       });
+      const submitSpy = vi.spyOn(stores.api, "submitInput").mockResolvedValue({
+        commandId: "cmd-win-idle",
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryState: "delivered",
+      });
       const winTa = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
       winTa.focus();
       winTa.dispatchEvent(
@@ -1350,10 +1380,21 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       );
       await flushAll();
       expect(steerSpy).toHaveBeenCalledTimes(1);
+
+      // When session becomes idle on Windows/Linux, Ctrl+Enter still submits primary send
+      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      stores.composer.setDraftText("node-local", "sess-1", "Idle Windows prompt");
+      await flushAll();
+      winTa.focus();
+      winTa.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(submitSpy.mock.calls[0][3].mode).toBe("send");
     } finally {
       unmount(winComponent);
-      if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);
-      if (origUA) Object.defineProperty(Navigator.prototype, "userAgent", origUA);
+      restoreWin();
     }
   });
 });

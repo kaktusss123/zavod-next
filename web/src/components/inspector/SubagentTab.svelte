@@ -214,17 +214,20 @@
 
   let preSearchFocusEl: HTMLElement | null = null;
 
-  export async function openSearch(): Promise<void> {
+  export function openSearch(): boolean {
+    if (!selectedRun) return false;
     if (!searchOpen && typeof document !== "undefined") {
       const active = document.activeElement;
       preSearchFocusEl = active instanceof HTMLElement ? active : null;
     }
     searchOpen = true;
-    await tick();
-    if (searchInputEl?.isConnected) {
-      restoreFocusWithoutTooltip(searchInputEl);
-      searchInputEl.select();
-    }
+    void tick().then(() => {
+      if (searchInputEl?.isConnected) {
+        restoreFocusWithoutTooltip(searchInputEl);
+        searchInputEl.select();
+      }
+    });
+    return true;
   }
 
   function closeSearch(restoreFocus = true): void {

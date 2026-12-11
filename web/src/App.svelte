@@ -386,7 +386,8 @@
         settingsModalOpen ||
         peersModalOpen ||
         Boolean(feedPreviewTarget) ||
-        Boolean(app.archive.pendingConfirm)
+        Boolean(app.archive.pendingConfirm) ||
+        composerRef?.hasOpenOverlay()
       ) {
         return;
       }

@@ -419,8 +419,8 @@
   });
   const primaryShortcut = $derived(enterSubmits ? "Enter" : "Ctrl+Enter");
   const macPlatform = $derived(isMacPlatform());
-  const altShortcut = $derived(macPlatform ? "⌘↵" : "Ctrl+↵");
-  const altMenuShortcut = $derived(macPlatform ? "⌘ ↵" : "Ctrl+↵");
+  const altShortcut = $derived(macPlatform || !enterSubmits ? "⌘↵" : "Ctrl+↵");
+  const altMenuShortcut = $derived(macPlatform || !enterSubmits ? "⌘ ↵" : "Ctrl+↵");
   const stopShortcut = $derived(macPlatform ? "⌘." : "Ctrl+.");
   const hasAvailableAlternative = $derived(
     Boolean(
