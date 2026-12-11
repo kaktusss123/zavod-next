@@ -99,12 +99,13 @@ type turnStartParams struct {
 }
 
 func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
-	approvalPolicy, _, policy := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
+	cwd := effectiveCodexCwd(spec)
+	approvalPolicy, _, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
 	return turnStartParams{
 		ThreadID:            threadID,
 		ClientUserMessageID: messageID,
 		Input:               items,
-		Cwd:                 effectiveCodexCwd(spec),
+		Cwd:                 cwd,
 		ApprovalPolicy:      approvalPolicy,
 		SandboxPolicy:       policy,
 		Model:               model,
@@ -470,10 +471,20 @@ func validateAttachmentRelativePath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-func resolveApprovalAndSandbox(mode string, workspaceDir string, projects []domain.ProjectRef) (string, string, *sandboxPolicy) {
+func resolveApprovalAndSandbox(mode string, cwd string, workspaceDir string, projects []domain.ProjectRef) (string, string, *sandboxPolicy) {
 	roots := collectWritableRoots(workspaceDir, projects)
 
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "":
+		// Preserve Codex's native config.toml approval_policy and sandbox_mode
+		// unless extra project paths beyond cwd need explicit writable roots.
+		if hasExtraProjectPaths(cwd, projects) {
+			return "", "", &sandboxPolicy{
+				Type:          "workspaceWrite",
+				WritableRoots: roots,
+			}
+		}
+		return "", "", nil
 	case "never", "full-access", "danger-full-access":
 		return "never", "danger-full-access", &sandboxPolicy{
 			Type: "dangerFullAccess",
@@ -489,12 +500,38 @@ func resolveApprovalAndSandbox(mode string, workspaceDir string, projects []doma
 			WritableRoots: roots,
 		}
 	default:
-		// "on-request", "workspace-write", or empty default.
+		// "on-request", "workspace-write", or unrecognized explicit mode.
 		return "on-request", "workspace-write", &sandboxPolicy{
 			Type:          "workspaceWrite",
 			WritableRoots: roots,
 		}
 	}
+}
+
+func hasExtraProjectPaths(cwd string, projects []domain.ProjectRef) bool {
+	cleanCwd := cleanPathKey(cwd)
+	for _, proj := range projects {
+		p := cleanPathKey(proj.CanonicalPath)
+		if p == "" {
+			continue
+		}
+		if p != cleanCwd {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanPathKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(trimmed)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	return cleaned
 }
 
 func collectWritableRoots(workspaceDir string, projects []domain.ProjectRef) []string {

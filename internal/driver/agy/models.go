@@ -115,8 +115,11 @@ func sortEfforts(efforts []string) []string {
 }
 
 type catalog struct {
-	models []domain.ModelInfo
-	modes  []string
+	models                []domain.ModelInfo
+	modes                 []string
+	defaultModelID        string
+	defaultThinkingLevel  string
+	defaultPermissionMode string
 }
 
 func (m sessionMetadata) catalog() catalog {
@@ -165,14 +168,18 @@ func (m sessionMetadata) catalog() catalog {
 		}
 	}
 
-	current := opts.model.CurrentValue
+	current := strings.TrimSpace(opts.model.CurrentValue)
 	if current == "" {
-		current = m.Models.CurrentModelID
+		current = strings.TrimSpace(m.Models.CurrentModelID)
 	}
 	if base, _ := splitModelEffort(current); !ids[current] && ids[base] {
 		current = base
 	}
 	addModel(current, current)
+	if current != "" && ids[current] {
+		result.defaultModelID = current
+	}
+	var defaultModel *domain.ModelInfo
 	for i := range result.models {
 		model := &result.models[i]
 		levels := variants[model.ID]
@@ -183,8 +190,18 @@ func (m sessionMetadata) catalog() catalog {
 					levels = append(levels, thought.Value)
 				}
 			}
+			defaultModel = model
 		}
 		model.ThinkingLevels = sortEfforts(levels)
+	}
+
+	if defaultModel != nil {
+		thought := strings.TrimSpace(opts.thought.CurrentValue)
+		if thought != "" && (len(defaultModel.ThinkingLevels) == 0 || slices.Contains(defaultModel.ThinkingLevels, thought)) {
+			result.defaultThinkingLevel = thought
+		} else if base, effort := splitModelEffort(strings.TrimSpace(m.Models.CurrentModelID)); effort != "" && base == defaultModel.ID && slices.Contains(defaultModel.ThinkingLevels, effort) {
+			result.defaultThinkingLevel = effort
+		}
 	}
 
 	addMode := func(id string) {
@@ -199,6 +216,13 @@ func (m sessionMetadata) catalog() catalog {
 		for _, mode := range flattenOptions(opts.mode.Options) {
 			addMode(mode.Value)
 		}
+	}
+	defaultMode := strings.TrimSpace(opts.mode.CurrentValue)
+	if defaultMode == "" {
+		defaultMode = strings.TrimSpace(m.Modes.CurrentModeID)
+	}
+	if defaultMode != "" && slices.Contains(result.modes, defaultMode) {
+		result.defaultPermissionMode = defaultMode
 	}
 	return result
 }
@@ -276,6 +300,11 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 		return result
 	}
 	if ctx.Err() != nil {
+		if len(cache.result.models) > 0 {
+			result := cache.result.clone()
+			cache.mu.Unlock()
+			return result
+		}
 		cache.mu.Unlock()
 		return fallbackCatalog()
 	}
@@ -285,6 +314,13 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 		case <-fetch.done:
 			return fetch.result.clone()
 		case <-ctx.Done():
+			cache.mu.Lock()
+			if len(cache.result.models) > 0 {
+				result := cache.result.clone()
+				cache.mu.Unlock()
+				return result
+			}
+			cache.mu.Unlock()
 			return fallbackCatalog()
 		}
 	}
@@ -294,15 +330,21 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 	cache.mu.Unlock()
 
 	result, err := d.fetchCatalog(ctx)
+	failed := err != nil || len(result.models) == 0
 	ttl := d.cfg.ModelListCacheTTL
-	if err != nil {
+	if failed {
 		result = fallbackCatalog()
 		ttl = d.cfg.ModelListFailureCooldown
 	} else if len(result.modes) == 0 {
 		result.modes = fallbackCatalog().modes
 	}
 	cache.mu.Lock()
-	if ctx.Err() == nil && cache.generation == fetchGen {
+	if failed && cache.generation == fetchGen && len(cache.result.models) > 0 {
+		result = cache.result
+		if ctx.Err() == nil {
+			cache.expires = time.Now().Add(ttl)
+		}
+	} else if ctx.Err() == nil && cache.generation == fetchGen {
 		cache.result, cache.expires = result, time.Now().Add(ttl)
 	}
 	if cache.inflight == fetch {

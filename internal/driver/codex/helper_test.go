@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -1149,5 +1150,62 @@ func handleFakeModelList(scenario string, req fakeReq, releasePath string, write
 				"nextCursor": nil,
 			},
 		})
+
+	case "model_list_control":
+		state, _ := os.ReadFile(releasePath)
+		switch strings.TrimSpace(string(state)) {
+		case "fail":
+			writeFrame(map[string]any{
+				"id":    req.ID,
+				"error": map[string]any{"code": -32000, "message": "temporary outage"},
+			})
+		case "empty":
+			writeFrame(map[string]any{
+				"id":     req.ID,
+				"result": map[string]any{"data": []any{}, "nextCursor": nil},
+			})
+		case "updated":
+			writeFrame(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"id":          "gpt-7.0-next",
+							"model":       "gpt-7.0-next",
+							"displayName": "GPT-7.0-Next",
+							"hidden":      false,
+							"isDefault":   true,
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "medium"},
+								{"reasoningEffort": "high"},
+							},
+							"defaultReasoningEffort": "high",
+						},
+					},
+					"nextCursor": nil,
+				},
+			})
+		default:
+			writeFrame(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"id":          "gpt-6.2-sol",
+							"model":       "gpt-6.2-sol",
+							"displayName": "GPT-6.2-Sol",
+							"hidden":      false,
+							"isDefault":   true,
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "low"},
+								{"reasoningEffort": "high"},
+							},
+							"defaultReasoningEffort": "low",
+						},
+					},
+					"nextCursor": nil,
+				},
+			})
+		}
 	}
 }

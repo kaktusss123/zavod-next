@@ -14,12 +14,6 @@ type permissionOptionWire struct {
 	Name string `json:"name"`
 }
 
-type unavailablePermissionOption struct {
-	OptionID   string `json:"optionId,omitempty"`
-	Name       string `json:"name,omitempty"`
-	NativeKind string `json:"nativeKind,omitempty"`
-}
-
 type parsedServerRequest struct {
 	method          string
 	nativeSessionID string
@@ -136,7 +130,6 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 	pending.toolCallID = parsed.toolCallID
 	pending.decisions = make(map[string]string, len(optionsWire))
 	options := make([]domain.PermissionDecisionOption, 0, len(optionsWire)+1)
-	var unavailable []unavailablePermissionOption
 	ids := make(map[string]bool, len(optionsWire))
 	for _, option := range optionsWire {
 		if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
@@ -154,24 +147,19 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 		case "reject_once":
 			decision = "denied"
 			optKind = domain.PermissionOptionKindDenyOnce
-		case "allow_always", "reject_always":
-			// ACP reports only option metadata without a verified persisted
-			// rule proposal, so exclude persistent variants from the dialog
-			// schema and accepted decisions while preserving their labels
-			// for descriptive UI disclosure.
-			unavailable = append(unavailable, unavailablePermissionOption{
-				OptionID:   option.ID,
-				Name:       option.Name,
-				NativeKind: option.Kind,
-			})
-			continue
+		case "allow_always":
+			decision = "allow_always"
+			optKind = domain.PermissionOptionKindAllowAlways
+		case "reject_always":
+			decision = "deny_always"
+			optKind = domain.PermissionOptionKindDenyAlways
 		default:
 			return dialog, false
 		}
 		if pending.decisions[decision] != "" {
 			decision = option.ID
 			switch decision {
-			case "", cancelDecision, "approved", "approved_for_session", "denied", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
+			case "", cancelDecision, "approved", "approved_for_session", "denied", "allow_always", "deny_always", "Always allow", "Always deny", "accept", "acceptForSession", "decline", "abort":
 				return dialog, false
 			}
 			if pending.decisions[decision] != "" {
@@ -189,7 +177,7 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 			},
 		})
 	}
-	if len(options) == 0 && len(unavailable) == 0 {
+	if len(options) == 0 {
 		return dialog, false
 	}
 	options = append(options, domain.PermissionDecisionOption{
@@ -210,9 +198,6 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 		"title":              title,
 		"toolCall":           parsed.toolCallRaw,
 		"availableDecisions": availableDecisions,
-	}
-	if len(unavailable) > 0 {
-		payload["unavailablePermissionOptions"] = unavailable
 	}
 	dialog.Kind = "confirm"
 	dialog.PayloadJSON, _ = json.Marshal(payload)

@@ -224,10 +224,12 @@ func TestPermissionAndElicitationDialogs(t *testing.T) {
 		native    string
 		openError bool
 	}{
-		{"approve", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
-		{"reject", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
-		{"cancel", "permission", "confirm", []string{"approved", "denied", "cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
-		{"persistent only cancel-only", "permission-persistent-only", "confirm", []string{"cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"approve", "permission", "confirm", []string{"approved", "denied", "allow_always", "cancel"}, `{"decision":"approved"}`, `{"outcome":{"outcome":"selected","optionId":"option-A"}}`, false},
+		{"reject", "permission", "confirm", []string{"approved", "denied", "allow_always", "cancel"}, `{"decision":"denied"}`, `{"outcome":{"outcome":"selected","optionId":"option-B"}}`, false},
+		{"allow always", "permission", "confirm", []string{"approved", "denied", "allow_always", "cancel"}, `{"decision":"allow_always"}`, `{"outcome":{"outcome":"selected","optionId":"option-forever"}}`, false},
+		{"cancel", "permission", "confirm", []string{"approved", "denied", "allow_always", "cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
+		{"persistent only deny always", "permission-persistent-only", "confirm", []string{"allow_always", "deny_always", "cancel"}, `{"decision":"deny_always"}`, `{"outcome":{"outcome":"selected","optionId":"option-never"}}`, false},
+		{"persistent only cancel", "permission-persistent-only", "confirm", []string{"allow_always", "deny_always", "cancel"}, `{"decision":"cancel"}`, `{"outcome":{"outcome":"cancelled"}}`, false},
 		{"sink refuses", "permission", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, true},
 		{"permission missing name", "permission-missing-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},
 		{"permission blank name", "permission-blank-name", "", nil, "", `{"outcome":{"outcome":"cancelled"}}`, false},

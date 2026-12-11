@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,15 +41,29 @@ type modelListResponse struct {
 	NextCursor *string             `json:"nextCursor"`
 }
 
+type modelCatalog struct {
+	models         []domain.ModelInfo
+	defaultModelID string
+	defaultEfforts map[string]string
+}
+
+func (c modelCatalog) clone() modelCatalog {
+	return modelCatalog{
+		models:         cloneModels(c.models),
+		defaultModelID: c.defaultModelID,
+		defaultEfforts: maps.Clone(c.defaultEfforts),
+	}
+}
+
 type modelFetch struct {
 	done   chan struct{}
-	models []domain.ModelInfo
+	result modelCatalog
 }
 
 type modelCache struct {
 	mu         sync.Mutex
 	generation uint64
-	models     []domain.ModelInfo
+	result     modelCatalog
 	expires    time.Time
 	inflight   *modelFetch
 }
@@ -55,7 +71,7 @@ type modelCache struct {
 func (d *Driver) invalidateModelCache() {
 	d.modelCache.mu.Lock()
 	d.modelCache.generation++
-	d.modelCache.models = nil
+	d.modelCache.result = modelCatalog{}
 	d.modelCache.expires = time.Time{}
 	d.modelCache.inflight = nil
 	d.modelCache.mu.Unlock()
@@ -76,28 +92,40 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 	return out
 }
 
-func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
+func (d *Driver) resolveCatalog(ctx context.Context) modelCatalog {
 	if len(d.cfg.Models) > 0 {
-		return cloneModels(d.cfg.Models)
+		return modelCatalog{models: cloneModels(d.cfg.Models)}
 	}
 
 	d.modelCache.mu.Lock()
-	if len(d.modelCache.models) > 0 && time.Now().Before(d.modelCache.expires) {
-		cached := cloneModels(d.modelCache.models)
+	if len(d.modelCache.result.models) > 0 && time.Now().Before(d.modelCache.expires) {
+		cached := d.modelCache.result.clone()
 		d.modelCache.mu.Unlock()
 		return cached
 	}
 	if ctx.Err() != nil {
+		if len(d.modelCache.result.models) > 0 {
+			cached := d.modelCache.result.clone()
+			d.modelCache.mu.Unlock()
+			return cached
+		}
 		d.modelCache.mu.Unlock()
-		return DefaultModels()
+		return modelCatalog{models: DefaultModels()}
 	}
 	if call := d.modelCache.inflight; call != nil {
 		d.modelCache.mu.Unlock()
 		select {
 		case <-call.done:
-			return cloneModels(call.models)
+			return call.result.clone()
 		case <-ctx.Done():
-			return DefaultModels()
+			d.modelCache.mu.Lock()
+			if len(d.modelCache.result.models) > 0 {
+				cached := d.modelCache.result.clone()
+				d.modelCache.mu.Unlock()
+				return cached
+			}
+			d.modelCache.mu.Unlock()
+			return modelCatalog{models: DefaultModels()}
 		}
 	}
 
@@ -106,11 +134,11 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 	d.modelCache.inflight = call
 	d.modelCache.mu.Unlock()
 
-	models, err := d.fetchModels(ctx)
+	fetched, err := d.fetchCatalog(ctx)
+	failed := err != nil || len(fetched.models) == 0
 	cacheTTL := d.cfg.ModelListCacheTTL
 	shouldCache := true
-	if err != nil || len(models) == 0 {
-		models = DefaultModels()
+	if failed {
 		cacheTTL = d.cfg.ModelListFailureCooldown
 		if errors.Is(ctx.Err(), context.Canceled) {
 			shouldCache = false
@@ -118,21 +146,38 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 	}
 
 	d.modelCache.mu.Lock()
-	if shouldCache && d.modelCache.generation == fetchGen {
-		d.modelCache.models = cloneModels(models)
-		d.modelCache.expires = time.Now().Add(cacheTTL)
+	var result modelCatalog
+	if failed {
+		if d.modelCache.generation == fetchGen && len(d.modelCache.result.models) > 0 {
+			result = d.modelCache.result.clone()
+			if shouldCache {
+				d.modelCache.expires = time.Now().Add(cacheTTL)
+			}
+		} else {
+			result = modelCatalog{models: DefaultModels()}
+			if shouldCache && d.modelCache.generation == fetchGen {
+				d.modelCache.result = result.clone()
+				d.modelCache.expires = time.Now().Add(cacheTTL)
+			}
+		}
+	} else {
+		result = fetched.clone()
+		if d.modelCache.generation == fetchGen {
+			d.modelCache.result = fetched.clone()
+			d.modelCache.expires = time.Now().Add(cacheTTL)
+		}
 	}
 	if d.modelCache.inflight == call {
 		d.modelCache.inflight = nil
 	}
-	call.models = models
+	call.result = result
 	close(call.done)
 	d.modelCache.mu.Unlock()
 
-	return cloneModels(models)
+	return result.clone()
 }
 
-func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
+func (d *Driver) fetchCatalog(ctx context.Context) (modelCatalog, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, d.cfg.ModelListTimeout)
 	defer cancel()
 
@@ -143,7 +188,7 @@ func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
 			_ = d.closeTr(closeCtx, tr)
 			closeCancel()
 		}
-		return nil, err
+		return modelCatalog{}, err
 	}
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
@@ -152,7 +197,7 @@ func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
 	}()
 
 	if err := d.initialize(fetchCtx, tr); err != nil {
-		return nil, err
+		return modelCatalog{}, err
 	}
 
 	var allItems []modelListItemWire
@@ -161,11 +206,11 @@ func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
 	for page := 0; page < maxModelListPages; page++ {
 		res := tr.Call(fetchCtx, "model/list", modelListParams{Cursor: cursor}, nil)
 		if res.Err != nil {
-			return nil, fmt.Errorf("codex model/list: %w", res.Err)
+			return modelCatalog{}, fmt.Errorf("codex model/list: %w", res.Err)
 		}
 		var resp modelListResponse
 		if err := json.Unmarshal(res.Result, &resp); err != nil {
-			return nil, fmt.Errorf("decode codex model/list response: %w", err)
+			return modelCatalog{}, fmt.Errorf("decode codex model/list response: %w", err)
 		}
 		allItems = append(allItems, resp.Data...)
 
@@ -183,17 +228,21 @@ func (d *Driver) fetchModels(ctx context.Context) ([]domain.ModelInfo, error) {
 		cursor = next
 	}
 
-	models := mapModelListItems(allItems)
-	if len(models) == 0 {
-		return nil, errors.New("codex model/list returned no visible models")
+	cat := mapModelListItems(allItems)
+	if len(cat.models) == 0 {
+		return modelCatalog{}, errors.New("codex model/list returned no visible models")
 	}
-	return models, nil
+	return cat, nil
 }
 
-func mapModelListItems(items []modelListItemWire) []domain.ModelInfo {
+func mapModelListItems(items []modelListItemWire) modelCatalog {
 	defaults := make([]domain.ModelInfo, 0, len(items))
 	others := make([]domain.ModelInfo, 0, len(items))
 	seenIDs := make(map[string]struct{}, len(items))
+	var (
+		defaultModelID string
+		defaultEfforts map[string]string
+	)
 
 	for _, item := range items {
 		if item.Hidden {
@@ -216,19 +265,33 @@ func mapModelListItems(items []modelListItemWire) []domain.ModelInfo {
 			displayName = id
 		}
 
+		levels := mapThinkingLevels(item.SupportedReasoningEfforts)
 		info := domain.ModelInfo{
 			ID:             id,
 			DisplayName:    displayName,
-			ThinkingLevels: mapThinkingLevels(item.SupportedReasoningEfforts),
+			ThinkingLevels: levels,
+		}
+		if effort := strings.TrimSpace(item.DefaultReasoningEffort); effort != "" && slices.Contains(levels, effort) {
+			if defaultEfforts == nil {
+				defaultEfforts = make(map[string]string)
+			}
+			defaultEfforts[id] = effort
 		}
 		if item.IsDefault {
+			if defaultModelID == "" {
+				defaultModelID = id
+			}
 			defaults = append(defaults, info)
 		} else {
 			others = append(others, info)
 		}
 	}
 
-	return append(defaults, others...)
+	return modelCatalog{
+		models:         append(defaults, others...),
+		defaultModelID: defaultModelID,
+		defaultEfforts: defaultEfforts,
+	}
 }
 
 func mapThinkingLevels(efforts []reasoningEffortWire) []string {

@@ -119,9 +119,30 @@ func runACPHelper(t *testing.T, mode string) int {
 			}
 			reply(inbound.ID, map[string]int{"protocolVersion": 1})
 		case "session/new":
-			if mode == "auth" {
+			switch mode {
+			case "auth":
 				fail(inbound.ID, -32000, "Authentication required")
-			} else {
+			case "control-file":
+				state, _ := os.ReadFile(os.Getenv("AGY_CONTROL_FILE"))
+				switch strings.TrimSpace(string(state)) {
+				case "fail":
+					fail(inbound.ID, -32000, "temporary outage")
+				case "empty":
+					reply(inbound.ID, json.RawMessage(`{"sessionId":"native-1"}`))
+				case "updated":
+					reply(inbound.ID, json.RawMessage(`{
+						"sessionId":"native-2",
+						"configOptions":[
+							{"id":"model","currentValue":"pro","options":[{"value":"pro","name":"Pro"}]},
+							{"id":"thought_level","currentValue":"high","options":[{"value":"high"}]},
+							{"id":"mode","currentValue":"auto","options":[{"value":"auto"}]}
+						],
+						"modes":{"currentModeId":"auto","availableModes":[{"id":"auto"},{"id":"plan"}]}
+					}`))
+				default:
+					reply(inbound.ID, json.RawMessage(fakeMeta))
+				}
+			default:
 				reply(inbound.ID, json.RawMessage(fakeMeta))
 				if mode == "stalled-stdin" {
 					time.Sleep(10 * time.Second)
@@ -691,6 +712,7 @@ func checkCatalog(t *testing.T, d *Driver) {
 	}
 	if err != nil || !reflect.DeepEqual(caps.Models, want) ||
 		!slices.Equal(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
+		caps.DefaultModelID != "flash" || caps.DefaultThinkingLevel != "low" || caps.DefaultPermissionMode != "default" ||
 		!caps.SupportsNativeResume || !caps.SupportsThinking || !caps.SupportsSubagents || !caps.SupportsSteer ||
 		caps.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
 		t.Fatalf("unexpected capabilities %+v (%v)", caps, err)
@@ -826,8 +848,167 @@ func TestCatalogLegacyModelsAndModes(t *testing.T) {
 	if !reflect.DeepEqual(result.models, []domain.ModelInfo{
 		{ID: "flash", DisplayName: "Flash", ThinkingLevels: []string{"low", "high"}},
 		{ID: "standalone-low", DisplayName: "Standalone"},
-	}) || !slices.Equal(result.modes, []string{"auto", "plan"}) {
+	}) || !slices.Equal(result.modes, []string{"auto", "plan"}) ||
+		result.defaultModelID != "flash" || result.defaultThinkingLevel != "low" || result.defaultPermissionMode != "" {
 		t.Fatalf("unexpected legacy catalog %+v", result)
+	}
+}
+
+func TestSessionMetadataDefaultExtraction(t *testing.T) {
+	t.Run("config options take precedence", func(t *testing.T) {
+		var m sessionMetadata
+		if err := json.Unmarshal([]byte(`{
+			"configOptions":[
+				{"id":"model","currentValue":"pro","options":[{"value":"flash","name":"Flash"},{"value":"pro","name":"Pro"}]},
+				{"id":"thought_level","currentValue":"high","options":[{"value":"medium"},{"value":"high"}]},
+				{"id":"mode","currentValue":"plan","options":[{"value":"default"},{"value":"plan"}]}
+			],
+			"models":{"currentModelId":"flash-low","availableModels":[{"modelId":"flash-low"},{"modelId":"pro-high"}]},
+			"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}
+		}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		cat := m.catalog()
+		if cat.defaultModelID != "pro" || cat.defaultThinkingLevel != "high" || cat.defaultPermissionMode != "plan" {
+			t.Fatalf("unexpected defaults: %+v", cat)
+		}
+	})
+
+	t.Run("fallback to models and modes current ids", func(t *testing.T) {
+		var m sessionMetadata
+		if err := json.Unmarshal([]byte(`{
+			"models":{"currentModelId":"pro-medium","availableModels":[{"modelId":"pro-medium","name":"Pro (Medium)"},{"modelId":"pro-high","name":"Pro (High)"}]},
+			"modes":{"currentModeId":"auto","availableModes":[{"id":"default"},{"id":"auto"}]}
+		}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		cat := m.catalog()
+		if cat.defaultModelID != "pro" || cat.defaultThinkingLevel != "medium" || cat.defaultPermissionMode != "auto" {
+			t.Fatalf("unexpected fallback defaults: %+v", cat)
+		}
+	})
+
+	t.Run("unadvertised mode and non-split standalone model ignored", func(t *testing.T) {
+		var m sessionMetadata
+		if err := json.Unmarshal([]byte(`{
+			"configOptions":[
+				{"id":"thought_level","currentValue":"invalid-level","options":[{"value":"low"}]},
+				{"id":"mode","currentValue":"ghost-mode"}
+			],
+			"models":{"currentModelId":"standalone-low","availableModels":[{"modelId":"standalone-low","name":"Standalone"}]},
+			"modes":{"currentModeId":"ghost-mode","availableModes":[{"id":"default"},{"id":"auto"}]}
+		}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		cat := m.catalog()
+		if cat.defaultModelID != "standalone-low" || cat.defaultThinkingLevel != "" || cat.defaultPermissionMode != "" {
+			t.Fatalf("unexpected defaults for invalid values: %+v", cat)
+		}
+	})
+}
+
+func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+	controlFile := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, log := fakeConfig(t, "control-file")
+	cfg.ExtraEnv = map[string]string{"AGY_CONTROL_FILE": controlFile}
+	cfg.ModelListCacheTTL = time.Minute
+	cfg.ModelListFailureCooldown = 150 * time.Millisecond
+	d := New(cfg)
+
+	// 1. Populate cache.
+	checkCatalog(t, d)
+	wantMethods(t, log, "initialize", "session/new", "session/close")
+
+	// 2. Expire TTL and fail refresh -> previously cached models and defaults stay available during cooldown.
+	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.catalogCache.mu.Lock()
+	d.catalogCache.expires = time.Now().Add(-time.Second)
+	d.catalogCache.mu.Unlock()
+
+	checkCatalog(t, d)
+	// Second call during cooldown must not re-spawn.
+	checkCatalog(t, d)
+	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new")
+
+	// 3. Empty model response also preserves stale cache.
+	if err := os.WriteFile(controlFile, []byte("empty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(cfg.ModelListFailureCooldown + 25*time.Millisecond)
+	checkCatalog(t, d)
+
+	// 4. Subsequent refresh succeeds and updates cache.
+	if err := os.WriteFile(controlFile, []byte("updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(cfg.ModelListFailureCooldown + 25*time.Millisecond)
+	caps, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.Models) != 1 || caps.Models[0].ID != "pro" ||
+		caps.DefaultModelID != "pro" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "auto" {
+		t.Fatalf("expected updated catalog after recovery, got %+v", caps)
+	}
+
+	// 5. ApplyLaunchSpec invalidates cache so a failure does not keep old generation's models.
+	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+		Env: map[string]string{"AGY_CONTROL_FILE": controlFile},
+	})
+	capsAfterApply, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capsAfterApply.Models) != 0 {
+		t.Fatalf("ApplyLaunchSpec must clear stale models across generations, got %+v", capsAfterApply.Models)
+	}
+}
+
+func TestStartTransportPreservesAllowedEnvPrefixes(t *testing.T) {
+	t.Setenv("AGY_USER_TOKEN", "keep-agy")
+	t.Setenv("ANTIGRAVITY_PROFILE", "keep-antigravity")
+	t.Setenv("GEMINI_API_KEY", "keep-gemini")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "scrub-aws-secret")
+
+	dir := t.TempDir()
+	envOut := filepath.Join(dir, "env.txt")
+	scriptPath := filepath.Join(dir, "dump-env.sh")
+	script := "#!/bin/sh\n" +
+		"printf 'AGY=%s\\nANTIGRAVITY=%s\\nGEMINI=%s\\nAWS=%s\\n' \"$AGY_USER_TOKEN\" \"$ANTIGRAVITY_PROFILE\" \"$GEMINI_API_KEY\" \"$AWS_SECRET_ACCESS_KEY\" > " + shellQuote(envOut) + "\n" +
+		"exit 0\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	d := New(Config{BinaryPath: scriptPath, CloseGrace: 25 * time.Millisecond})
+	tr, err := d.startTransport(t.Context(), dir, dir, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("startTransport: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(envOut); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = d.closeTransport(tr)
+
+	raw, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("read dumped env: %v", err)
+	}
+	want := "AGY=keep-agy\nANTIGRAVITY=keep-antigravity\nGEMINI=keep-gemini\nAWS=\n"
+	if string(raw) != want {
+		t.Fatalf("child env mismatch:\ngot:\n%s\nwant:\n%s", string(raw), want)
 	}
 }
 

@@ -53,13 +53,17 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 }
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
+	cat := d.resolveCatalog(ctx)
+	defaultModelID, defaultThinkingLevel := resolveCapabilityDefaults(cat, d.readUserSettings())
 	return domain.Capabilities{
 		Harness:              HarnessName,
 		SupportsSteer:        true,
 		SupportsThinking:     true,
 		SupportsNativeResume: true,
 		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
-		Models:               d.resolveModels(ctx),
+		Models:               cat.models,
+		DefaultModelID:       defaultModelID,
+		DefaultThinkingLevel: defaultThinkingLevel,
 	}, nil
 }
 

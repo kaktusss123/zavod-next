@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 const fakeTraceEnv = "PI_ZAVOD_TEST_TRACE"
 const fakeBehaviorEnv = "PI_ZAVOD_TEST_BEHAVIOR"
+const fakeControlEnv = "PI_ZAVOD_TEST_CONTROL"
 
 func TestMain(m *testing.M) {
 	transport.MaybeRunWatchdog()
@@ -145,6 +147,15 @@ func fakePi() int {
 				"sessionFile": sessionFile,
 				"model":       map[string]any{"provider": "example", "id": "mapped"},
 			}
+			if behavior == "control-catalog" {
+				ctrl, _ := os.ReadFile(os.Getenv(fakeControlEnv))
+				if strings.TrimSpace(string(ctrl)) == "updated" {
+					state["model"] = map[string]any{"provider": "other", "id": "base"}
+					state["thinkingLevel"] = "medium"
+				} else {
+					state["thinkingLevel"] = "high"
+				}
+			}
 			switch {
 			case getStateCalls == 1:
 				state["pendingMessageCount"] = 0
@@ -164,6 +175,22 @@ func fakePi() int {
 			if behavior == "reject-catalog" {
 				respond(req, nil, "catalog rejected")
 				break
+			}
+			if behavior == "control-catalog" {
+				ctrl, _ := os.ReadFile(os.Getenv(fakeControlEnv))
+				switch strings.TrimSpace(string(ctrl)) {
+				case "fail":
+					respond(req, nil, "temporary outage")
+					continue
+				case "empty":
+					respond(req, map[string]any{"models": []any{}}, "")
+					continue
+				case "updated":
+					respond(req, map[string]any{"models": []any{
+						map[string]any{"provider": "other", "id": "base", "reasoning": true},
+					}}, "")
+					continue
+				}
 			}
 			respond(req, map[string]any{"models": []any{
 				map[string]any{"provider": "example", "id": "plain", "reasoning": false,

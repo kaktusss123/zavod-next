@@ -73,33 +73,34 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 	wantOpts := []domain.PermissionDecisionOption{
 		{Const: "approved", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowOnce, OptionID: "opt-allow", Name: "Allow once", NativeKind: "allow_once"}},
 		{Const: "denied", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindDenyOnce, OptionID: "opt-deny", Name: "Deny once", NativeKind: "reject_once"}},
+		{Const: "allow_always", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowAlways, OptionID: "opt-always", Name: "Always allow", NativeKind: "allow_always"}},
+		{Const: "deny_always", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindDenyAlways, OptionID: "opt-never", Name: "Always deny", NativeKind: "reject_always"}},
 		{Const: "cancel", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel}},
 	}
 	if !reflect.DeepEqual(opts, wantOpts) {
 		t.Fatalf("anyOf options mismatch:\ngot:  %+v\nwant: %+v", opts, wantOpts)
 	}
+	if pending.decisions["allow_always"] != "opt-always" || pending.decisions["deny_always"] != "opt-never" {
+		t.Fatalf("persistent options not mapped to optionId: %+v", pending.decisions)
+	}
 	if _, leaked := pending.decisions["Always allow"]; leaked {
-		t.Fatalf("unverified allow_always leaked into pending.decisions: %+v", pending.decisions)
+		t.Fatalf("display name leaked into pending.decisions: %+v", pending.decisions)
 	}
 	if _, leaked := pending.decisions["Always deny"]; leaked {
-		t.Fatalf("unverified reject_always leaked into pending.decisions: %+v", pending.decisions)
+		t.Fatalf("display name leaked into pending.decisions: %+v", pending.decisions)
 	}
 	if _, leaked := pending.decisions["opt-always"]; leaked {
-		t.Fatalf("excluded optionId leaked into pending.decisions: %+v", pending.decisions)
+		t.Fatalf("non-colliding optionId leaked into pending.decisions: %+v", pending.decisions)
 	}
 
 	var payload map[string]any
 	if err := json.Unmarshal(dlg.PayloadJSON, &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	wantAvail := []any{"approved", "denied", "cancel"}
-	wantUnavailable := []any{
-		map[string]any{"optionId": "opt-always", "name": "Always allow", "nativeKind": "allow_always"},
-		map[string]any{"optionId": "opt-never", "name": "Always deny", "nativeKind": "reject_always"},
-	}
+	wantAvail := []any{"approved", "denied", "allow_always", "deny_always", "cancel"}
 	if payload["title"] != "Run command: sleep 1" || payload["toolCall"] == nil ||
 		!reflect.DeepEqual(payload["availableDecisions"], wantAvail) ||
-		!reflect.DeepEqual(payload["unavailablePermissionOptions"], wantUnavailable) {
+		payload["unavailablePermissionOptions"] != nil {
 		t.Fatalf("unexpected payload: %s", dlg.PayloadJSON)
 	}
 
@@ -368,8 +369,9 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		t.Fatalf("unexpected reverse decision map: %+v", pending.decisions)
 	}
 
-	// Persistent-only ACP options open a cancel-only dialog with descriptive unavailable options.
-	poParams := json.RawMessage(`{"sessionId":"s","options":[{"optionId":"a","name":"Always allow","kind":"allow_always"},{"optionId":"b","name":"Always deny","kind":"reject_always"}]}`)
+	// Persistent-only ACP options expose allow_always, deny_always, and cancel,
+	// and colliding allow_always options fall back to their unique optionId.
+	poParams := json.RawMessage(`{"sessionId":"s","options":[{"optionId":"a","name":"Always allow","kind":"allow_always"},{"optionId":"a2","name":"Always allow workspace","kind":"allow_always"},{"optionId":"b","name":"Always deny","kind":"reject_always"}]}`)
 	poParsed := parseServerRequest(permissionMethod, poParams)
 	if !poParsed.matchesSession("s") || poParsed.isSecretForTools(nil) {
 		t.Fatalf("persistent-only parseServerRequest failed: %+v", poParsed)
@@ -379,38 +381,37 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 		Params: poParams,
 	}}
 	poDlg, poOK := buildPermissionDialog(persistentOnly, "turn-c", poParsed)
-	if !poOK || len(persistentOnly.decisions) != 0 {
-		t.Fatalf("persistent-only dialog must open cancel-only: ok=%v decisions=%+v", poOK, persistentOnly.decisions)
+	if !poOK || persistentOnly.decisions["allow_always"] != "a" || persistentOnly.decisions["a2"] != "a2" || persistentOnly.decisions["deny_always"] != "b" {
+		t.Fatalf("persistent-only dialog decisions mismatch: ok=%v decisions=%+v", poOK, persistentOnly.decisions)
 	}
 	_, poOpts := decodePermissionSchema(t, poDlg.SchemaJSON)
-	wantCancelOnly := []domain.PermissionDecisionOption{
+	wantPersistent := []domain.PermissionDecisionOption{
+		{Const: "allow_always", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowAlways, OptionID: "a", Name: "Always allow", NativeKind: "allow_always"}},
+		{Const: "a2", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindAllowAlways, OptionID: "a2", Name: "Always allow workspace", NativeKind: "allow_always"}},
+		{Const: "deny_always", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindDenyAlways, OptionID: "b", Name: "Always deny", NativeKind: "reject_always"}},
 		{Const: "cancel", Option: domain.PermissionOptionMetadata{Kind: domain.PermissionOptionKindCancel}},
 	}
-	if !reflect.DeepEqual(poOpts, wantCancelOnly) {
-		t.Fatalf("persistent-only options mismatch:\ngot:  %+v\nwant: %+v", poOpts, wantCancelOnly)
+	if !reflect.DeepEqual(poOpts, wantPersistent) {
+		t.Fatalf("persistent-only options mismatch:\ngot:  %+v\nwant: %+v", poOpts, wantPersistent)
 	}
 	var poPayload struct {
-		AvailableDecisions           []string                      `json:"availableDecisions"`
-		UnavailablePermissionOptions []unavailablePermissionOption `json:"unavailablePermissionOptions"`
+		AvailableDecisions []string `json:"availableDecisions"`
 	}
 	if err := json.Unmarshal(poDlg.PayloadJSON, &poPayload); err != nil {
 		t.Fatalf("unmarshal persistent-only payload: %v", err)
 	}
-	wantPoUnavailable := []unavailablePermissionOption{
-		{OptionID: "a", Name: "Always allow", NativeKind: "allow_always"},
-		{OptionID: "b", Name: "Always deny", NativeKind: "reject_always"},
-	}
-	if !reflect.DeepEqual(poPayload.AvailableDecisions, []string{"cancel"}) ||
-		!reflect.DeepEqual(poPayload.UnavailablePermissionOptions, wantPoUnavailable) {
+	if !reflect.DeepEqual(poPayload.AvailableDecisions, []string{"allow_always", "a2", "deny_always", "cancel"}) {
 		t.Fatalf("unexpected persistent-only payload: %s", poDlg.PayloadJSON)
 	}
 
 	for name, badReq := range map[string]string{
-		"duplicate optionId":          `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
-		"duplicate with excluded opt": `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"Always","kind":"allow_always"}]}`,
-		"reserved collision":          `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
-		"missing sessionId":           `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
-		"non-object toolCall":         `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"duplicate optionId":            `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"B","kind":"reject_once"}]}`,
+		"duplicate with always opt":     `{"sessionId":"s","options":[{"optionId":"dup","name":"A","kind":"allow_once"},{"optionId":"dup","name":"Always","kind":"allow_always"}]}`,
+		"reserved collision":            `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"cancel","name":"B","kind":"allow_once"}]}`,
+		"reserved allow_always collide": `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"allow_always","name":"B","kind":"allow_once"}]}`,
+		"reserved deny_always collide":  `{"sessionId":"s","options":[{"optionId":"a","name":"A","kind":"allow_once"},{"optionId":"deny_always","name":"B","kind":"allow_once"}]}`,
+		"missing sessionId":             `{"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
+		"non-object toolCall":           `{"sessionId":"s","toolCall":"not-an-object","options":[{"optionId":"a","name":"A","kind":"allow_once"}]}`,
 	} {
 		raw := json.RawMessage(badReq)
 		parsed := parseServerRequest(permissionMethod, raw)

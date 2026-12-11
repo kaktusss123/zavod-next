@@ -453,3 +453,179 @@ func TestEffectivePiCwd(t *testing.T) {
 		t.Fatalf("relative project cwd = %q, want %q", got, wsDir)
 	}
 }
+
+func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	controlFile := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeControlEnv, controlFile)
+
+	cfg, trace := fakeConfig(t, "control-catalog")
+	cfg.ModelListCacheTTL = 120 * time.Millisecond
+	cfg.ModelListFailureCooldown = 200 * time.Millisecond
+	d := New(cfg)
+
+	// 1. Populate cache.
+	caps1, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps1.Models) != 4 || caps1.DefaultModelID != "example/mapped" || caps1.DefaultThinkingLevel != "high" {
+		t.Fatalf("unexpected initial capabilities: %+v", caps1)
+	}
+	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 1 {
+		t.Fatalf("initial probe count = %d, want 1", got)
+	}
+
+	// 2. Expire TTL and fail refresh -> previously cached models and defaults remain available during cooldown.
+	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(cfg.ModelListCacheTTL + 30*time.Millisecond)
+
+	caps2, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
+		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
+	}
+	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
+		t.Fatalf("probe count after failed refresh = %d, want 2", got)
+	}
+
+	// Second call during cooldown must not re-spawn.
+	caps3, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps3.Models) != 4 || caps3.DefaultModelID != "example/mapped" {
+		t.Fatalf("expected preserved models during cooldown, got %+v", caps3)
+	}
+	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
+		t.Fatalf("cooldown call unexpectedly re-spawned (count=%d)", got)
+	}
+
+	// 3. Empty model list also preserves stale cache.
+	if err := os.WriteFile(controlFile, []byte("empty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(cfg.ModelListFailureCooldown + 30*time.Millisecond)
+	capsEmpty, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capsEmpty.Models) != 4 || capsEmpty.DefaultModelID != "example/mapped" {
+		t.Fatalf("expected preserved models on empty refresh, got %+v", capsEmpty)
+	}
+
+	// 4. Subsequent refresh succeeds and updates cache.
+	if err := os.WriteFile(controlFile, []byte("updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(cfg.ModelListFailureCooldown + 30*time.Millisecond)
+	capsUpdated, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capsUpdated.Models) != 1 || capsUpdated.Models[0].ID != "other/base" ||
+		capsUpdated.DefaultModelID != "other/base" || capsUpdated.DefaultThinkingLevel != "medium" {
+		t.Fatalf("expected updated catalog after recovery, got %+v", capsUpdated)
+	}
+
+	// 5. ApplyLaunchSpec invalidates cache so a failure does not preserve old models.
+	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+		Env: map[string]string{fakeControlEnv: controlFile},
+	})
+	capsAfterApply, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capsAfterApply.Models) != 0 {
+		t.Fatalf("ApplyLaunchSpec must clear stale models, got %+v", capsAfterApply.Models)
+	}
+}
+
+func TestCapabilitiesDefaultsFromSettingsAndState(t *testing.T) {
+	t.Run("settings.json overrides get_state when valid", func(t *testing.T) {
+		agentDir := t.TempDir()
+		settings := `{"defaultProvider":"other","defaultModel":"base","defaultThinkingLevel":"low"}`
+		if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+		controlFile := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(fakeControlEnv, controlFile)
+
+		cfg, _ := fakeConfig(t, "control-catalog")
+		caps, err := New(cfg).Capabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps.DefaultModelID != "other/base" || caps.DefaultThinkingLevel != "low" {
+			t.Fatalf("unexpected defaults from settings.json: model=%q thinking=%q", caps.DefaultModelID, caps.DefaultThinkingLevel)
+		}
+	})
+
+	t.Run("non-reasoning model drops thinking default and invalid settings fall back to state", func(t *testing.T) {
+		agentDir := t.TempDir()
+		settings := `{"defaultProvider":"example","defaultModel":"plain","defaultThinkingLevel":"high"}`
+		if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+		controlFile := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(fakeControlEnv, controlFile)
+
+		cfg, _ := fakeConfig(t, "control-catalog")
+		caps, err := New(cfg).Capabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps.DefaultModelID != "example/plain" || caps.DefaultThinkingLevel != "" {
+			t.Fatalf("expected non-reasoning model with empty thinking level, got model=%q thinking=%q", caps.DefaultModelID, caps.DefaultThinkingLevel)
+		}
+
+		// Unknown model in settings.json falls back to get_state model and thinking level.
+		badSettings := `{"defaultProvider":"missing","defaultModel":"model","defaultThinkingLevel":"bogus"}`
+		if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(badSettings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		capsFallback, err := New(cfg).Capabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if capsFallback.DefaultModelID != "example/mapped" || capsFallback.DefaultThinkingLevel != "high" {
+			t.Fatalf("expected fallback to get_state defaults, got model=%q thinking=%q", capsFallback.DefaultModelID, capsFallback.DefaultThinkingLevel)
+		}
+	})
+
+	t.Run("settings.json preserved when no models are advertised", func(t *testing.T) {
+		agentDir := t.TempDir()
+		settings := `{"defaultProvider":"anthropic","defaultModel":"claude-sonnet-4","defaultThinkingLevel":"medium"}`
+		if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+
+		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), ModelListTimeout: time.Second})
+		caps, err := d.Capabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(caps.Models) != 0 || caps.DefaultModelID != "anthropic/claude-sonnet-4" || caps.DefaultThinkingLevel != "medium" {
+			t.Fatalf("expected settings defaults when models empty, got %+v", caps)
+		}
+	})
+}

@@ -63,15 +63,18 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
 	return domain.Capabilities{
-		Harness:              HarnessName,
-		SupportsThinking:     true,
-		SupportsSteer:        true,
-		SupportsNativeResume: true,
-		SupportsSubagents:    d.cfg.EnableJournalObserver == nil || *d.cfg.EnableJournalObserver,
-		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
-		PermissionModes:      cat.modes,
-		PermissionModeKinds:  permissionModeKinds(cat.modes),
-		Models:               cat.models,
+		Harness:               HarnessName,
+		SupportsThinking:      true,
+		SupportsSteer:         true,
+		SupportsNativeResume:  true,
+		SupportsSubagents:     d.cfg.EnableJournalObserver == nil || *d.cfg.EnableJournalObserver,
+		DialogAnswerMode:      domain.DialogAckModeWrittenToStdin,
+		PermissionModes:       cat.modes,
+		PermissionModeKinds:   permissionModeKinds(cat.modes),
+		Models:                cat.models,
+		DefaultModelID:        cat.defaultModelID,
+		DefaultThinkingLevel:  cat.defaultThinkingLevel,
+		DefaultPermissionMode: cat.defaultPermissionMode,
 	}, nil
 }
 
@@ -139,14 +142,15 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir st
 	}
 	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, args, d.cfg.ExtraEnv, d.currentLaunchSpec())
 	cfg := transport.Config{
-		Binary:            binary,
-		Args:              launchArgs,
-		Dir:               cwd,
-		ExtraEnv:          extraEnv,
-		MaxFrameBytes:     d.cfg.MaxFrameBytes,
-		CloseOnFrameError: true,
-		CloseGrace:        d.cfg.CloseGrace,
-		OnSpawned:         onSpawned,
+		Binary:             binary,
+		Args:               launchArgs,
+		Dir:                cwd,
+		AllowedEnvPrefixes: []string{"AGY_", "ANTIGRAVITY_", "GEMINI_"},
+		ExtraEnv:           extraEnv,
+		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		CloseOnFrameError:  true,
+		CloseGrace:         d.cfg.CloseGrace,
+		OnSpawned:          onSpawned,
 	}
 	if s != nil {
 		cfg.SessionID = s.spec.SessionID
