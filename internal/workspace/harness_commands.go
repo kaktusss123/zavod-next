@@ -22,6 +22,7 @@ const (
 type skillScanRoot struct {
 	dir              string
 	projectCanonRoot string
+	projectRoot      *os.Root
 	source           string
 	kind             domain.HarnessCommandKind
 	prefix           string
@@ -154,6 +155,12 @@ func (i *Inspector) ListHarnessCommands(
 	}
 
 	seenProjectPaths := make(map[string]struct{}, len(projects))
+	openedProjectDirs := make([]*verifiedProject, 0, len(projects))
+	defer func() {
+		for _, vp := range openedProjectDirs {
+			vp.close()
+		}
+	}()
 	for _, p := range projects {
 		if strings.TrimSpace(p.CanonicalPath) == "" {
 			continue
@@ -163,28 +170,29 @@ func (i *Inspector) ListHarnessCommands(
 			continue
 		}
 		canon := vp.canonicalPath
-		vp.close()
 		if _, dup := seenProjectPaths[canon]; dup {
+			vp.close()
 			continue
 		}
 		seenProjectPaths[canon] = struct{}{}
+		openedProjectDirs = append(openedProjectDirs, vp)
 
 		switch h {
 		case "agy":
 			roots = append(roots,
-				skillScanRoot{dir: filepath.Join(canon, ".gemini", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
-				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".gemini", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
 			)
 		case "codex":
 			roots = append(roots,
-				skillScanRoot{dir: filepath.Join(canon, ".codex", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
-				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".codex", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
 			)
 		case "pi":
 			roots = append(roots,
-				skillScanRoot{dir: filepath.Join(canon, ".pi", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/skill:", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
-				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/skill:", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
-				skillScanRoot{dir: filepath.Join(canon, ".pi", "prompts"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindPrompt, prefix: "/", actionHint: "шаблон проекта", ownerLabel: ownerLabel, mode: "prompts"},
+				skillScanRoot{dir: filepath.Join(canon, ".pi", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/skill:", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/skill:", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".pi", "prompts"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindPrompt, prefix: "/", actionHint: "шаблон проекта", ownerLabel: ownerLabel, mode: "prompts"},
 			)
 		}
 	}
@@ -274,14 +282,9 @@ func (i *Inspector) scanCommandRoot(sr skillScanRoot) []domain.HarnessCommandIte
 	if sr.projectCanonRoot != "" && !isSameOrSubpath(resolvedRoot, sr.projectCanonRoot) {
 		return nil
 	}
-	var projectRoot *os.Root
-	if sr.projectCanonRoot != "" {
-		openedRoot, openErr := os.OpenRoot(sr.projectCanonRoot)
-		if openErr != nil {
-			return nil
-		}
-		projectRoot = openedRoot
-		defer func() { _ = projectRoot.Close() }()
+	projectRoot := sr.projectRoot
+	if sr.projectCanonRoot != "" && projectRoot == nil {
+		return nil
 	}
 	entries, err := os.ReadDir(resolvedRoot)
 	if err != nil {

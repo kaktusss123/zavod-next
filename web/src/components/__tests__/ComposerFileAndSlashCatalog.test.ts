@@ -463,4 +463,59 @@ describe("ComposerFileAndSlashCatalog", () => {
       stores.destroy();
     }
   });
+
+  it("deduplicates concurrent listHarnessCommands calls when reopening / while loading", async () => {
+    let resolveCatalog: ((value: { harness: string; commands: [] }) => void) | null = null;
+    const listHarnessCommands = vi
+      .fn<NonNullable<ZavodApi["listHarnessCommands"]>>()
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveCatalog = resolve;
+          }),
+      );
+    const stores = createTestStores({ listHarnessCommands });
+    const sess = makeSession({ id: "sess-cat-dedup", harness: "pi" });
+    activateSession(stores, [], sess);
+    const nodeList = Object.values(stores.shell.nodes);
+
+    const comp = mount(Composer, {
+      target: host,
+      props: {
+        mode: "session",
+        nodeId: "node-local",
+        session: sess,
+        sessionStore: stores.session,
+        composer: stores.composer,
+        firstSend: stores.firstSend,
+        preferences: stores.preferences,
+        nodes: nodeList,
+        capabilities: nodeList[0]?.capabilities[0],
+        wsConnected: true,
+        onOpenPeers: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      typeInTextarea(textarea, "/");
+      await vi.waitFor(() => {
+        expect(listHarnessCommands).toHaveBeenCalledTimes(1);
+      });
+      // Close and reopen `/` while the first request is still in-flight.
+      typeInTextarea(textarea, "");
+      await flushAll();
+      typeInTextarea(textarea, "/");
+      await flushAll();
+      expect(listHarnessCommands).toHaveBeenCalledTimes(1);
+
+      resolveCatalog!({ harness: "pi", commands: [] });
+      await flushAll();
+      expect(listHarnessCommands).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(comp);
+      stores.destroy();
+    }
+  });
 });
