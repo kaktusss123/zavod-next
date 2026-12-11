@@ -606,19 +606,27 @@ describe("sessionList domain rules", () => {
       ),
     ).toBe("Updated SessionCard.svelte and badge");
 
-    // Normal prose with spaces inside parentheses is preserved literally
+    // Edge cases: empty labels, adjacent '!', and normal prose with spaces inside parens
+    expect(stripMarkdownLinks("[]() ![]() foo![a](https://x) !![b](https://y)")).toBe(
+      "[]() ![]() fooa !b",
+    );
     expect(stripMarkdownLinks("See [note](see above for details) and [ok](https://a.b)")).toBe(
       "See [note](see above for details) and ok",
     );
 
     // Regression: truncated preview URL without closing ')' must not backtrack exponentially
     const truncated =
-      "В [plan_usage_journal_test.go](file:///Users/vekomarnitskiy/.agent-kit/tasks/fix~2Fagy-subagents-and-steer/zavod-next/internal/driver/agy/plan_usage_journal_test.go#L1-L999…";
+      "В [plan_usage_journal_test.go](file:///workspace/packages/project/internal/driver/agy/plan_usage_journal_test.go#L1-L999…";
     const start = performance.now();
     const result = sanitizeSessionPreview(truncated);
-    const elapsedMs = performance.now() - start;
     expect(result).toBe("В plan_usage_journal_test.go");
-    expect(elapsedMs).toBeLessThan(100);
+
+    // Adversarial O(N) linear-time checks
+    sanitizeSessionPreview("[a](".repeat(5000) + " ");
+    sanitizeSessionPreview("[".repeat(5000));
+    sanitizeSessionPreview(" \n".repeat(5000) + "x");
+    sanitizeSessionPreview("```" + "x".repeat(5000));
+    expect(performance.now() - start).toBeLessThan(200);
 
     // Preserves newlines when requested for hover tooltip preview
     expect(
