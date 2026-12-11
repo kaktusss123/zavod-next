@@ -56,7 +56,7 @@
   }: Props = $props();
 
   let listEl: HTMLDivElement | null = $state(null);
-  let prevTops = new Map<string, number>();
+  let prevTops: Record<string, number> = Object.create(null);
 
   const orderSignature = $derived(
     items.map((item) => sessionAddressKey(item.nodeId, item.id)).join("\u0001"),
@@ -64,11 +64,11 @@
 
   $effect.pre(() => {
     void orderSignature;
-    const snapshot = new Map<string, number>();
+    const snapshot: Record<string, number> = Object.create(null);
     if (listEl) {
       for (const el of listEl.querySelectorAll<HTMLElement>("[data-session-card-key]")) {
         const key = el.getAttribute("data-session-card-key");
-        if (key) snapshot.set(key, el.getBoundingClientRect().top);
+        if (key) snapshot[key] = el.getBoundingClientRect().top;
       }
     }
     prevTops = snapshot;
@@ -76,7 +76,7 @@
 
   $effect(() => {
     void orderSignature;
-    if (!listEl || prevTops.size === 0) return;
+    if (!listEl) return;
     if (
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
@@ -87,7 +87,7 @@
     for (const el of listEl.querySelectorAll<HTMLElement>("[data-session-card-key]")) {
       const key = el.getAttribute("data-session-card-key");
       if (!key) continue;
-      const oldTop = prevTops.get(key);
+      const oldTop = prevTops[key];
       if (oldTop === undefined) continue;
       const dy = oldTop - el.getBoundingClientRect().top;
       if (Math.abs(dy) >= 1 && typeof el.animate === "function") {
