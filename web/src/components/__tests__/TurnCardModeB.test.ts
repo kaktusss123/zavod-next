@@ -974,4 +974,25 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       geo.restore();
     }
   });
+
+  it("renders Russian pluralized action counts on action strips without tick tooltips", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-2", name: "edit", category: "edit", status: "completed", summary: "a.ts" }),
+      makeEvent(4, { kind: "tool_call", toolCallId: "tc-3", name: "bash", category: "bash", status: "completed", summary: "npm test" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const comp = mount(TurnCard, {
+      target,
+      props: { turn, streams: [makeStream()], allEvents: events, isActiveTurn: true },
+    });
+    flushSync();
+
+    expect(target.querySelector(".zavod-strip-label")?.textContent?.trim()).toBe(
+      "3 действия · read, edit, bash",
+    );
+    expect(target.querySelectorAll("[data-tick-kind][title]").length).toBe(0);
+    unmount(comp);
+  });
 });

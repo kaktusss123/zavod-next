@@ -26,7 +26,7 @@ function createMemoryStorage(): Pick<Storage, "getItem" | "setItem"> & {
 }
 
 describe("LayoutStore geometry, breakpoints, and persistence", () => {
-  it("starts with desktop defaults (left 296 open, right 400 open) and persists changes", () => {
+  it("starts with desktop defaults (left 272 open, right 372 open) and persists changes", () => {
     const storage = createMemoryStorage();
     const layout = new LayoutStore({ viewportWidth: 1365, storage });
 
@@ -35,7 +35,7 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     expect(layout.leftOpen).toBe(true);
     expect(layout.rightOpen).toBe(true);
     expect(layout.mode).toBe("pinned");
-    expect(layout.pinThreshold).toBe(1256);
+    expect(layout.pinThreshold).toBe(1204);
 
     // Clamp widths to allowed ranges
     layout.setLeftWidth(120);
@@ -66,36 +66,36 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     // Resetting restores canonical defaults
     restored.resetLeftWidth();
     restored.resetRightWidth();
-    expect(restored.leftWidth).toBe(296);
-    expect(restored.rightWidth).toBe(400);
+    expect(restored.leftWidth).toBe(272);
+    expect(restored.rightWidth).toBe(372);
   });
 
-  it("enforces exact 1255/1256 and 1435/1436 pinning thresholds using both saved widths even when closed", () => {
+  it("enforces exact 1203/1204 and 1381/1382 pinning thresholds using both saved widths even when closed", () => {
     const storage = createMemoryStorage();
-    const layout = new LayoutStore({ viewportWidth: 1256, storage });
+    const layout = new LayoutStore({ viewportWidth: 1204, storage });
 
-    // Close right panel explicitly; threshold still uses 296 + 400 + 560 = 1256
+    // Close right panel explicitly; threshold still uses 272 + 372 + 560 = 1204
     layout.closeRight();
     expect(layout.rightOpen).toBe(false);
-    expect(layout.pinThreshold).toBe(1256);
+    expect(layout.pinThreshold).toBe(1204);
     expect(layout.mode).toBe("pinned");
 
-    layout.setViewportWidth(1255);
+    layout.setViewportWidth(1203);
     expect(layout.mode).toBe("overlay");
     expect(layout.isOverlay).toBe(true);
 
-    // With saved rightWidth = 580, threshold becomes 296 + 580 + 560 = 1436
+    // With saved rightWidth = 550 (RIGHT_MAX_WIDTH), threshold becomes 272 + 550 + 560 = 1382
     // Right panel width must not be auto-shrunk to force pinning
-    layout.setRightWidth(580);
-    expect(layout.rightWidth).toBe(580);
-    expect(layout.pinThreshold).toBe(1436);
+    layout.setRightWidth(550);
+    expect(layout.rightWidth).toBe(550);
+    expect(layout.pinThreshold).toBe(1382);
 
-    layout.setViewportWidth(1435);
+    layout.setViewportWidth(1381);
     expect(layout.mode).toBe("overlay");
 
-    layout.setViewportWidth(1436);
+    layout.setViewportWidth(1382);
     expect(layout.mode).toBe("pinned");
-    expect(layout.rightWidth).toBe(580);
+    expect(layout.rightWidth).toBe(550);
   });
 
   it("enforces exact 960/961 phone threshold and preserves desktop widths across round-trip", () => {
@@ -147,49 +147,49 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     });
     layout.openRight();
 
-    // 1365 x 900, both panels (296 + 400), scrollbar 6 -> center 669, column 607
-    expect(layout.centerWidth).toBe(669);
-    expect(layout.columnWidth).toBe(607);
+    // 1365 x 900, both panels (272 + 372), scrollbar 6, gutter 26 -> center 721, column 663
+    expect(layout.centerWidth).toBe(721);
+    expect(layout.columnWidth).toBe(663);
 
     // Toggling pinned Details closed shifts the column without changing its width
     layout.closeRight();
-    expect(layout.centerWidth).toBe(1069);
-    expect(layout.columnWidth).toBe(607);
+    expect(layout.centerWidth).toBe(1093);
+    expect(layout.columnWidth).toBe(663);
 
-    // 1256 with scrollbar 6 -> center 560, column 498
-    layout.setViewportWidth(1256);
-    expect(layout.columnWidth).toBe(498);
+    // 1204 with scrollbar 6 -> center 560, column 502
+    layout.setViewportWidth(1204);
+    expect(layout.columnWidth).toBe(502);
 
-    // 1360 with scrollbar 6 -> 602; without scrollbar -> 608
+    // 1360 with scrollbar 6 -> 658; without scrollbar -> 664
     layout.setViewportWidth(1360);
     layout.setScrollbarWidth(6);
-    expect(layout.columnWidth).toBe(602);
+    expect(layout.columnWidth).toBe(658);
     layout.setScrollbarWidth(0);
-    expect(layout.columnWidth).toBe(608);
+    expect(layout.columnWidth).toBe(664);
 
-    // 2048 wide, both panels (296 + 400), scrollbar 6 -> center 1352, column capped at 925
+    // 2048 wide, both panels (272 + 372), scrollbar 6 -> center 1404, column capped at 832
     layout.setViewportWidth(2048);
     layout.setScrollbarWidth(6);
     layout.openRight();
-    expect(layout.centerWidth).toBe(1352);
-    expect(layout.columnWidth).toBe(925);
+    expect(layout.centerWidth).toBe(1404);
+    expect(layout.columnWidth).toBe(832);
   });
 
   it("tracks custom widths and restores pinned mode cleanly when resetWidths is called in overlay mode", () => {
     const storage = createMemoryStorage();
-    const layout = new LayoutStore({ viewportWidth: 1256, storage });
+    const layout = new LayoutStore({ viewportWidth: 1204, storage });
 
     expect(layout.hasCustomLeftWidth).toBe(false);
     expect(layout.hasCustomRightWidth).toBe(false);
     expect(layout.hasCustomWidths).toBe(false);
     expect(layout.mode).toBe("pinned");
 
-    // Widening left panel at 1256 pushes threshold to 1264 -> overlay mode
-    layout.setLeftWidth(304);
+    // Widening left panel at 1204 pushes threshold to 1212 -> overlay mode
+    layout.setLeftWidth(280);
     expect(layout.hasCustomLeftWidth).toBe(true);
     expect(layout.hasCustomRightWidth).toBe(false);
     expect(layout.hasCustomWidths).toBe(true);
-    expect(layout.pinThreshold).toBe(1264);
+    expect(layout.pinThreshold).toBe(1212);
     expect(layout.mode).toBe("overlay");
 
     layout.openLeft();
@@ -200,12 +200,12 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     expect(layout.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
     expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
     expect(layout.hasCustomWidths).toBe(false);
-    expect(layout.pinThreshold).toBe(1256);
+    expect(layout.pinThreshold).toBe(1204);
     expect(layout.mode).toBe("pinned");
     expect(layout.overlayPanel).toBeNull();
 
     // Persistence keeps the reset defaults on reload
-    const reloaded = new LayoutStore({ viewportWidth: 1256, storage });
+    const reloaded = new LayoutStore({ viewportWidth: 1204, storage });
     expect(reloaded.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
     expect(reloaded.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
     expect(reloaded.mode).toBe("pinned");

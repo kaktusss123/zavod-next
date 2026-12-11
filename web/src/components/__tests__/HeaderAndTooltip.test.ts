@@ -65,7 +65,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
     const component = mount(Tooltip, {
       target: clippedContainer,
       props: {
-        text: "Hide session details",
+        text: "Скрыть детали сессии",
         children: triggerSnippet,
       },
     });
@@ -86,7 +86,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
 
       const tip = document.body.querySelector<HTMLElement>('[role="tooltip"]');
       expect(tip).not.toBeNull();
-      expect(tip?.textContent).toContain("Hide session details");
+      expect(tip?.textContent).toContain("Скрыть детали сессии");
       expect(clippedContainer.contains(tip)).toBe(false);
 
       // Floating wrapper sits on the tooltip z-index layer above the pinned header
@@ -130,7 +130,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       expect(trigger.getAttribute("tabindex")).toBeNull();
       expect(trigger.getAttribute("aria-describedby")).toBeNull();
       const descEl = document.getElementById(describedBy!);
-      expect(descEl?.textContent).toContain("Hide session details");
+      expect(descEl?.textContent).toContain("Скрыть детали сессии");
     } finally {
       unmount(component);
     }
@@ -336,9 +336,9 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
         expect(headerTrack.style.paddingRight).toBe("");
       }
 
-      // At pinThreshold (1256px) with left closed and Details open, natural left edge is < 46px,
+      // At pinThreshold (1204px) with left closed and Details open, natural left edge is < 46px,
       // so header reserves 46px on the left to avoid overlapping the sidebar toggle button.
-      layout.setViewportWidth(1256);
+      layout.setViewportWidth(1204);
       layout.closeLeft();
       layout.openRight();
       await flushAll();

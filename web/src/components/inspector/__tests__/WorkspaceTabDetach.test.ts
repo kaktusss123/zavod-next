@@ -90,12 +90,12 @@ describe("Sol F3 — WorkspaceTab detaches exact snapshot bindingId", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(host.querySelector('button[aria-label="Detach project repo-a"]')).not.toBeNull();
+        expect(host.querySelector('button[aria-label="Отвязать проект repo-a"]')).not.toBeNull();
       });
 
       // Another tab detaches and re-attaches repo-a in the same batch: session.projects now has bind-new,
       // while the rendered WorkspaceTab card still holds bind-old before the next inspectWorkspace settles.
-      const detachBtn = host.querySelector('button[aria-label="Detach project repo-a"]') as HTMLButtonElement;
+      const detachBtn = host.querySelector('button[aria-label="Отвязать проект repo-a"]') as HTMLButtonElement;
       expect(detachBtn).not.toBeNull();
       session.projects = [newProj];
       detachBtn.click();

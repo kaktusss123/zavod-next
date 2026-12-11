@@ -48,7 +48,7 @@
   const width = $derived(left ? layout.leftWidth : layout.rightWidth);
   const min = $derived(left ? LEFT_MIN_WIDTH : RIGHT_MIN_WIDTH);
   const max = $derived(left ? LEFT_MAX_WIDTH : RIGHT_MAX_WIDTH);
-  const label = $derived(left ? "Sessions sidebar" : "Session details");
+  const label = $derived(left ? "Список сессий" : "Детали сессии");
 
   let drag: { id: number; x: number; width: number } | null = null;
   let swipe: DrawerSwipeState | null = null;
@@ -264,7 +264,7 @@
         role="separator"
         tabindex="0"
         aria-orientation="vertical"
-        aria-label="Resize {label.toLowerCase()}"
+        aria-label="Изменить ширину: {label.toLowerCase()}"
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={width}
@@ -371,7 +371,7 @@
             class="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-3 py-2"
           >
             <span class="truncate text-[0.6875rem] text-[#999992]">
-              Custom panel widths ({layout.leftWidth} / {layout.rightWidth}px)
+              Своя ширина панелей ({layout.leftWidth} / {layout.rightWidth}px)
             </span>
             <button
               type="button"
@@ -382,7 +382,7 @@
                 : 'py-1'}"
             >
               <Icon name="rotate-ccw" size={12} />
-              Reset widths
+              Сбросить ширину
             </button>
           </div>
         {/if}

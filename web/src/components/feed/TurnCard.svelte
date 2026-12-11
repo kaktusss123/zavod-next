@@ -25,6 +25,7 @@
     type ActiveSeriesSelection,
   } from "../../lib/toolPresentation.js";
   import {
+    formatRussianActionCount,
     type XRayActionGroup,
     type XRayToolCall,
     type XRayTurn,
@@ -710,8 +711,7 @@
       const cat = resolveToolDisplayCategory(t);
       if (!categories.includes(cat)) categories.push(cat);
     }
-    const noun = tools.length === 1 ? "action" : "actions";
-    return `${tools.length} ${noun} · ${categories.join(", ")}`;
+    return `${formatRussianActionCount(tools.length)} · ${categories.join(", ")}`;
   }
 
   function isGroupExpanded(groupId: string): boolean {

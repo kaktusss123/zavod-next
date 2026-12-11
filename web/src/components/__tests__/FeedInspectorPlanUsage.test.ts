@@ -1144,4 +1144,189 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(localComp);
     prefs.destroy();
   });
+
+  it("renders Russian inspector chrome, task badge in header, high-contrast blocked plan step without collapsing completed steps, and branch stats without diff mini-bar", async () => {
+    const project = {
+      bindingId: "bind-1",
+      name: "zavod-next",
+      canonicalPath: "/repos/zavod-next",
+      kind: "worktree" as const,
+      agentKitTaskRef: "ZVD-404",
+      addedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const { store, api } = createMockSessionStore();
+    (api.inspectWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessionDir: "/tmp/sess-1",
+      sandboxRestartRequired: false,
+      projects: [
+        {
+          project,
+          branch: "feat/ux-polish",
+          headSha: "8c12de49999",
+          dirty: true,
+          stagedCount: 0,
+          unstagedCount: 2,
+          untrackedCount: 0,
+          agentKitTaskRef: "ZVD-404",
+        },
+      ],
+    });
+    (api.getLocalDiff as ReturnType<typeof vi.fn>).mockResolvedValue({
+      files: [
+        {
+          projectName: "zavod-next",
+          path: "web/src/App.svelte",
+          status: "modified",
+          staged: false,
+          additions: 14,
+          deletions: 3,
+          binary: false,
+          truncated: false,
+          patch: "@@ -1 +1 @@\n+x",
+        },
+      ],
+      truncated: false,
+    });
+    const inspector = new InspectorStore(store, api);
+
+    const root = makeStream({ id: "sess-1:root", role: "root", status: "running" });
+    const subActive = makeStream({
+      id: "sess-1:sub-1",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "inspector",
+      status: "running",
+    });
+    const subDone = makeStream({
+      id: "sess-1:sub-2",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "reviewer",
+      status: "completed",
+      finishedAt: "2026-12-08T10:01:00.000Z",
+    });
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "plan",
+        entries: [
+          { text: "Completed step stays visible", status: "completed", stepId: "s1" },
+          {
+            text: "Blocked step needs contrast",
+            status: "blocked" as unknown as "pending",
+            stepId: "s2",
+          },
+          { text: "Cancelled step stays muted", status: "cancelled", stepId: "s3" },
+        ],
+      }),
+    ];
+
+    const subId = store.open("node-1", "sess-1");
+    store.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "ep-1",
+      seq: 2,
+      state: {
+        session: makeSession(),
+        streams: [root, subActive, subDone],
+        events,
+        queue: [],
+        dialogs: [],
+        projects: [project],
+        sandboxRestartRequired: false,
+      },
+    });
+    await inspector.changes.refresh({
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      openGeneration: store.openGeneration,
+      scopeKey: "node-1:sess-1",
+      project: "",
+      revision: store.workspaceRevision,
+    });
+
+    const comp = mount(RightInspector, {
+      target,
+      props: {
+        session: store,
+        inspector,
+        writeDisabledReason: null,
+        activeTab: "workspace",
+        hasActiveSession: true,
+        onTabChange: () => {},
+        onClose: () => {},
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(target.querySelector('[data-testid="work-workspace-card"]')?.textContent).toContain("feat/ux-polish");
+    });
+
+    // Header chrome & task badge next to close button, zero native title attrs.
+    expect(target.querySelector("#zavod-details")?.getAttribute("aria-label")).toBe("Детали сессии");
+    expect(target.querySelector(".zavod-details-heading")?.textContent?.trim()).toBe("Детали сессии");
+    const closeBtn = target.querySelector<HTMLButtonElement>('[data-testid="details-close-btn"]')!;
+    expect(closeBtn.getAttribute("aria-label")).toBe("Скрыть детали сессии");
+    const taskBadge = target.querySelector<HTMLElement>('[data-testid="inspector-task-badge"]')!;
+    expect(taskBadge).not.toBeNull();
+    expect(taskBadge.textContent?.trim()).toBe("ZVD-404");
+    expect(target.querySelectorAll("[title]").length).toBe(0);
+
+    // Russian tabs & section headings.
+    const tabLabels = Array.from(target.querySelectorAll('[role="tab"]')).map((el) =>
+      el.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(tabLabels).toEqual(["В работе", "Агенты 2", "Ресурсы"]);
+    const sectionTitles = Array.from(
+      target.querySelectorAll('[data-testid="workspace-scroll-list"] .zavod-rl-sec-title'),
+    ).map((el) => el.textContent?.trim());
+    expect(sectionTitles).toEqual(["План", "Проекты", "Активные агенты"]);
+
+    // Plan keeps completed steps uncollapsed and renders blocked steps with higher contrast than cancelled steps.
+    const planSteps = target.querySelectorAll<HTMLLIElement>("[data-work-plan-step]");
+    expect(planSteps).toHaveLength(3);
+    expect(planSteps[0].textContent).toContain("Completed step stays visible");
+    const blockedText = planSteps[1].querySelector("span.min-w-0, button.min-w-0")!;
+    const cancelledText = planSteps[2].querySelector("span.min-w-0, button.min-w-0")!;
+    expect(blockedText.className).toContain("text-[#f3b6ae]");
+    expect(blockedText.className).toContain("font-medium");
+    expect(cancelledText.className).toContain("line-through");
+    expect(cancelledText.className).toContain("text-[#73716a]");
+
+    // Branch metrics keep file count, +N -M, short SHA, and taskRef, with NO redundant 2-color diff mini-bar.
+    const branchCard = target.querySelector<HTMLElement>('[data-testid="work-workspace-card"]')!;
+    expect(branchCard.textContent).toContain("1 файл");
+    expect(branchCard.textContent).toContain("+14");
+    expect(branchCard.textContent).toContain("−3");
+    expect(branchCard.textContent).toContain("8c12de4");
+    expect(branchCard.querySelector(".h-\\[3px\\].w-7")).toBeNull();
+
+    unmount(comp);
+
+    // Subagent tab shows Russian section headings for active and finished runs.
+    const subComp = mount(RightInspector, {
+      target,
+      props: {
+        session: store,
+        inspector,
+        writeDisabledReason: null,
+        activeTab: "subagent",
+        hasActiveSession: true,
+        onTabChange: () => {},
+        onClose: () => {},
+      },
+    });
+    flushSync();
+    const agentTitles = Array.from(
+      target.querySelectorAll('[data-testid="agents-list"] .zavod-rl-sec-title'),
+    ).map((el) => el.textContent?.trim());
+    expect(agentTitles).toEqual(["Активные агенты", "Завершённые агенты"]);
+
+    unmount(subComp);
+    inspector.destroy();
+  });
 });
