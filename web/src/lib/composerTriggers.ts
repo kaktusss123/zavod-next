@@ -285,7 +285,7 @@ export function buildMaterialPopupItems(
     for (const file of fileMatches) {
       if (file.projectName) distinctProjects.add(file.projectName);
     }
-    const multiProject = distinctProjects.size > 1;
+    const multiProject = options.projects.length > 1 || distinctProjects.size > 1;
     for (const file of fileMatches) {
       const insertValue = multiProject
         ? `${file.projectName}/${file.path}`
@@ -476,7 +476,10 @@ export function buildCommandPopupItems(
   for (let idx = 0; idx < rawHarness.length; idx += 1) {
     const hc = rawHarness[idx]!;
     const cmdLower = hc.command.toLowerCase();
-    const cmdBare = cmdLower.startsWith("/") ? cmdLower.slice(1) : cmdLower;
+    const cmdBare =
+      cmdLower.startsWith("/") || cmdLower.startsWith("$")
+        ? cmdLower.slice(1)
+        : cmdLower;
     const nameLower = hc.name.toLowerCase();
     const descLower = (hc.description ?? "").toLowerCase();
     const hintLower = hc.actionHint.toLowerCase();

@@ -157,11 +157,15 @@ func (i *Inspector) SearchProjectFiles(
 		return scored[a].match.Path < scored[b].match.Path
 	})
 
-	// Run full symlink/inode protected-secret check only on the top ranked candidates
-	// instead of per-entry across tens of thousands of repository files.
+	// Run full symlink/inode protected-secret check and working-tree existence check
+	// only on the top ranked candidates instead of across tens of thousands of files.
 	files := make([]domain.ProjectFileMatch, 0, min(len(scored), limit))
 	for _, item := range scored {
 		if i.isProtectedRootRel(item.canonicalRoot, filepath.FromSlash(item.match.Path)) {
+			continue
+		}
+		info, statErr := os.Stat(item.match.FullPath)
+		if statErr != nil || info.IsDir() {
 			continue
 		}
 		if len(files) >= limit {

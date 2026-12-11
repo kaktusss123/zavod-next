@@ -357,4 +357,110 @@ describe("ComposerFileAndSlashCatalog", () => {
       stores.destroy();
     }
   });
+
+  it("clears stale @ matches before a new query resolves so Enter never inserts previous files, and matches Codex $skills via /", async () => {
+    const searchSessionFiles = vi
+      .fn<NonNullable<ZavodApi["searchSessionFiles"]>>()
+      .mockImplementation((_nodeId, _sessionId, opts) => {
+        if (opts?.q === "totally-new") {
+          return new Promise(() => {});
+        }
+        return Promise.resolve({
+          files: [
+            {
+              projectName: "zavod-next",
+              path: "src/diff.go",
+              fullPath: "/repos/zavod-next/src/diff.go",
+            },
+          ],
+          truncated: false,
+        });
+      });
+
+    const listHarnessCommands = vi
+      .fn<NonNullable<ZavodApi["listHarnessCommands"]>>()
+      .mockResolvedValue({
+        harness: "codex",
+        commands: [
+          {
+            name: "simple-design",
+            command: "$simple-design",
+            kind: "skill",
+            source: "user",
+            ownerLabel: "Codex",
+            actionHint: "навык",
+            description: "Simple software design",
+          },
+        ],
+      });
+
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const stores = createTestStores({ searchSessionFiles, listHarnessCommands, submitInput });
+    const sess = makeSession({ id: "sess-cat-stale", harness: "codex" });
+    activateSession(stores, [], sess);
+    stores.session.projects = [
+      {
+        name: "zavod-next",
+        canonicalPath: "/repos/zavod-next",
+        kind: "repo",
+        addedAt: "2026-12-11T00:00:00Z",
+      },
+    ];
+    const nodeList = Object.values(stores.shell.nodes);
+
+    const comp = mount(Composer, {
+      target: host,
+      props: {
+        mode: "session",
+        nodeId: "node-local",
+        session: sess,
+        sessionStore: stores.session,
+        composer: stores.composer,
+        firstSend: stores.firstSend,
+        preferences: stores.preferences,
+        nodes: nodeList,
+        capabilities: nodeList[0]?.capabilities[0],
+        wsConnected: true,
+        onOpenPeers: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+
+      // 1. Load `@diff` results first.
+      typeInTextarea(textarea, "Open @diff");
+      await vi.waitFor(() => {
+        expect(document.body.querySelector('[data-item-kind="project-file"]')).not.toBeNull();
+      });
+
+      // 2. Edit to `@totally-new` and press Enter immediately while search is pending:
+      // must NOT insert stale `src/diff.go` and must NOT submit.
+      typeInTextarea(textarea, "Open @totally-new");
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("Open @totally-new");
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // 3. Typing `/simple` in Codex matches `$simple-design` and inserts `$simple-design `.
+      typeInTextarea(textarea, "/simple");
+      await vi.waitFor(() => {
+        expect(listHarnessCommands).toHaveBeenCalledTimes(1);
+      });
+      await flushAll();
+      const codexSkill = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-popup-item"][data-item-kind="harness-command"]',
+      );
+      expect(codexSkill).not.toBeNull();
+      expect(codexSkill!.textContent).toContain("$simple-design");
+      codexSkill!.click();
+      await flushAll();
+      expect(textarea.value).toBe("$simple-design ");
+    } finally {
+      unmount(comp);
+      stores.destroy();
+    }
+  });
 });

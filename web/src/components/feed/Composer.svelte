@@ -181,6 +181,7 @@
   let harnessCatalogStatus = $state<HarnessCatalogStatus>("idle");
   let harnessCatalogKey = "";
   let harnessCatalogLoaded = false;
+  let harnessCatalogLoading = false;
   let harnessCatalogSeq = 0;
 
   const popup = new ComposerPopupController(["@", "/"]);
@@ -261,6 +262,7 @@
     harnessCatalogStatus = "idle";
     harnessCatalogKey = "";
     harnessCatalogLoaded = false;
+    harnessCatalogLoading = false;
     harnessCatalogSeq += 1;
     if (fileSearchTimer) {
       clearTimeout(fileSearchTimer);
@@ -690,6 +692,7 @@
     }
     lastFileSearchKey = searchKey;
     const seq = ++fileSearchSeq;
+    projectFileMatches = [];
     projectFilesLoading = true;
     const delayMs = query.trim() ? 90 : 0;
     const run = () => {
@@ -744,6 +747,7 @@
         }
         fileSearchSeq += 1;
         lastFileSearchKey = "";
+        projectFileMatches = [];
         projectFilesLoading = false;
       });
       return;
@@ -767,18 +771,20 @@
     if (!wantCommands) return;
     if (!targetNodeId || !targetHarness || !online || !composer.hasHarnessCommandsCapability()) {
       untrack(() => {
+        harnessCatalogSeq += 1;
         harnessCommands = [];
         harnessCatalogStatus = "unavailable";
         harnessCatalogKey = "";
         harnessCatalogLoaded = false;
+        harnessCatalogLoading = false;
       });
       return;
     }
     const nextKey = `${targetNodeId}\u0000${targetHarness}\u0000${targetSessionId ?? ""}\u0000${pathsKey}`;
-    if (nextKey === harnessCatalogKey && harnessCatalogLoaded) {
+    if (nextKey === harnessCatalogKey && (harnessCatalogLoaded || harnessCatalogLoading)) {
       return;
     }
-    const projectPaths = materialProjects.map((p) => p.path);
+    const projectPaths = untrack(() => materialProjects.map((p) => p.path));
     const seq = ++harnessCatalogSeq;
     untrack(() => {
       if (nextKey !== harnessCatalogKey) {
@@ -786,6 +792,7 @@
       }
       harnessCatalogKey = nextKey;
       harnessCatalogLoaded = false;
+      harnessCatalogLoading = true;
       harnessCatalogStatus = "loading";
     });
     void composer
@@ -796,6 +803,7 @@
       })
       .then((items) => {
         if (seq !== harnessCatalogSeq) return;
+        harnessCatalogLoading = false;
         if (items === null) {
           harnessCommands = [];
           harnessCatalogStatus = "unavailable";
@@ -809,6 +817,7 @@
       })
       .catch(() => {
         if (seq !== harnessCatalogSeq) return;
+        harnessCatalogLoading = false;
         harnessCommands = [];
         harnessCatalogStatus = "unavailable";
         harnessCatalogKey = "";

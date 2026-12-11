@@ -183,7 +183,7 @@ func (e *Engine) canonicalizeCatalogProjectPaths(rawPaths []string) []domain.Pro
 	}
 	out := make([]domain.ProjectRef, 0, min(len(rawPaths), maxDraftProjectPathsForCatalog))
 	seenPaths := make(map[string]struct{}, maxDraftProjectPathsForCatalog)
-	usedNames := make(map[string]int, maxDraftProjectPathsForCatalog)
+	usedNames := make(map[string]struct{}, maxDraftProjectPathsForCatalog)
 	for _, raw := range rawPaths {
 		if len(out) >= maxDraftProjectPathsForCatalog {
 			break
@@ -202,10 +202,15 @@ func (e *Engine) canonicalizeCatalogProjectPaths(rawPaths []string) []domain.Pro
 		seenPaths[ref.CanonicalPath] = struct{}{}
 		baseName := ref.Name
 		if baseName != "" {
-			usedNames[baseName]++
-			if usedNames[baseName] > 1 {
-				ref.Name = baseName + "-" + strconv.Itoa(usedNames[baseName])
+			candidate := baseName
+			for n := 2; ; n++ {
+				if _, taken := usedNames[candidate]; !taken {
+					break
+				}
+				candidate = baseName + "-" + strconv.Itoa(n)
 			}
+			usedNames[candidate] = struct{}{}
+			ref.Name = candidate
 		}
 		out = append(out, ref)
 	}

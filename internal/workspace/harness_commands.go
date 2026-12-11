@@ -105,7 +105,7 @@ func (i *Inspector) ListHarnessCommands(
 					dir:        filepath.Join(homeDir, ".codex", "skills"),
 					source:     "user",
 					kind:       domain.HarnessCommandKindSkill,
-					prefix:     "/",
+					prefix:     "$",
 					actionHint: "навык",
 					ownerLabel: ownerLabel,
 					mode:       "skills",
@@ -114,19 +114,10 @@ func (i *Inspector) ListHarnessCommands(
 					dir:        filepath.Join(homeDir, ".agents", "skills"),
 					source:     "user",
 					kind:       domain.HarnessCommandKindSkill,
-					prefix:     "/",
+					prefix:     "$",
 					actionHint: "навык",
 					ownerLabel: ownerLabel,
 					mode:       "skills",
-				},
-				skillScanRoot{
-					dir:        filepath.Join(homeDir, ".codex", "prompts"),
-					source:     "user",
-					kind:       domain.HarnessCommandKindPrompt,
-					prefix:     "/",
-					actionHint: "шаблон промпта",
-					ownerLabel: ownerLabel,
-					mode:       "prompts",
 				},
 			)
 		case "pi":
@@ -186,8 +177,8 @@ func (i *Inspector) ListHarnessCommands(
 			)
 		case "codex":
 			roots = append(roots,
-				skillScanRoot{dir: filepath.Join(canon, ".codex", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
-				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".codex", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
+				skillScanRoot{dir: filepath.Join(canon, ".agents", "skills"), projectCanonRoot: canon, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "$", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
 			)
 		case "pi":
 			roots = append(roots,
@@ -260,24 +251,13 @@ func builtinHarnessCommands(h string) (string, []domain.HarnessCommandItem, bool
 			{Name: "learn", Command: "/learn", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "AGY", ActionHint: "команда среды", Description: "Закрепить правило или поведение на будущее"},
 		}, true
 	case "codex":
-		return "Codex", []domain.HarnessCommandItem{
-			{Name: "review", Command: "/review", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Провести ревью текущих изменений или ветки"},
-			{Name: "plan", Command: "/plan", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Составить план без правок кода"},
-			{Name: "compact", Command: "/compact", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Сжать историю диалога для экономии контекста"},
-			{Name: "diff", Command: "/diff", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Показать текущие изменения в репозитории"},
-			{Name: "status", Command: "/status", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Показать статус текущей сессии Codex"},
-			{Name: "clear", Command: "/clear", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Очистить текущий контекст диалога"},
-			{Name: "init", Command: "/init", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Codex", ActionHint: "команда среды", Description: "Создать AGENTS.md для текущего репозитория"},
-		}, true
+		// Codex app-server turn/start executes plain text prompts and $skill invocations;
+		// TUI slash commands (/compact, /diff, /clear, etc.) are not executed through turn/start.
+		return "Codex", nil, true
 	case "pi":
-		return "Pi", []domain.HarnessCommandItem{
-			{Name: "compact", Command: "/compact", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Сжать историю диалога в компактное резюме"},
-			{Name: "new", Command: "/new", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Начать новую ветку разговора в сессии"},
-			{Name: "tree", Command: "/tree", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Показать дерево веток диалога"},
-			{Name: "fork", Command: "/fork", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Ответвить диалог от выбранного сообщения"},
-			{Name: "name", Command: "/name", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Задать заголовок сессии"},
-			{Name: "export", Command: "/export", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "Pi", ActionHint: "команда среды", Description: "Экспортировать сессию в HTML"},
-		}, true
+		// Pi RPC prompt expands /skill:<name> and /<prompt> templates in prompt text;
+		// TUI commands (/compact, /new, /tree, etc.) require separate RPC actions.
+		return "Pi", nil, true
 	default:
 		return "", nil, false
 	}
@@ -293,6 +273,15 @@ func (i *Inspector) scanCommandRoot(sr skillScanRoot) []domain.HarnessCommandIte
 	}
 	if sr.projectCanonRoot != "" && !isSameOrSubpath(resolvedRoot, sr.projectCanonRoot) {
 		return nil
+	}
+	var projectRoot *os.Root
+	if sr.projectCanonRoot != "" {
+		openedRoot, openErr := os.OpenRoot(sr.projectCanonRoot)
+		if openErr != nil {
+			return nil
+		}
+		projectRoot = openedRoot
+		defer func() { _ = projectRoot.Close() }()
 	}
 	entries, err := os.ReadDir(resolvedRoot)
 	if err != nil {
@@ -342,7 +331,19 @@ func (i *Inspector) scanCommandRoot(sr skillScanRoot) []domain.HarnessCommandIte
 			continue
 		}
 
-		headerBytes, readErr := readFilePrefix(resolvedTarget, maxSkillHeaderBytes)
+		var (
+			headerBytes []byte
+			readErr     error
+		)
+		if projectRoot != nil {
+			rel, relErr := filepath.Rel(sr.projectCanonRoot, resolvedTarget)
+			if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			headerBytes, readErr = readFilePrefixFromRoot(projectRoot, rel, maxSkillHeaderBytes)
+		} else {
+			headerBytes, readErr = readFilePrefixSafe(resolvedTarget, maxSkillHeaderBytes)
+		}
 		if readErr != nil {
 			continue
 		}
@@ -369,8 +370,8 @@ func (i *Inspector) scanCommandRoot(sr skillScanRoot) []domain.HarnessCommandIte
 	return out
 }
 
-func readFilePrefix(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readFilePrefixFromRoot(root *os.Root, relPath string, maxBytes int64) ([]byte, error) {
+	f, err := root.Open(relPath)
 	if err != nil {
 		return nil, err
 	}
@@ -380,6 +381,15 @@ func readFilePrefix(path string, maxBytes int64) ([]byte, error) {
 		return nil, os.ErrInvalid
 	}
 	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func readFilePrefixSafe(canonicalFilePath string, maxBytes int64) ([]byte, error) {
+	parentRoot, err := os.OpenRoot(filepath.Dir(canonicalFilePath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parentRoot.Close() }()
+	return readFilePrefixFromRoot(parentRoot, filepath.Base(canonicalFilePath), maxBytes)
 }
 
 func parseMarkdownFrontmatter(text string) (name string, description string) {

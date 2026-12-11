@@ -35,14 +35,20 @@ func TestSearchProjectFilesGitAndPlainDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "src", "diff.go"), []byte("package src\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(repoDir, "src", "deleted.go"), []byte("package src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(repoDir, "dist", "bundle.js"), []byte("ignored\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoDir, "debug.log"), []byte("ignored\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGitTest(t, repoDir, "add", ".gitignore", "README.md", "src/components/Composer.svelte")
+	runGitTest(t, repoDir, "add", ".gitignore", "README.md", "src/components/Composer.svelte", "src/deleted.go")
 	runGitTest(t, repoDir, "commit", "-m", "initial")
+	if err := os.Remove(filepath.Join(repoDir, "src", "deleted.go")); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Plain directory with node_modules (skipped) and nested doc.
 	plainDir := filepath.Join(tmp, "notes-dir")
@@ -93,6 +99,7 @@ func TestSearchProjectFilesGitAndPlainDir(t *testing.T) {
 	for _, forbidden := range []string{
 		"alpha-repo/dist/bundle.js",
 		"alpha-repo/debug.log",
+		"alpha-repo/src/deleted.go",
 		"notes-dir/node_modules/pkg/index.js",
 	} {
 		if gotPaths[forbidden] {
@@ -129,6 +136,9 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fakeHome, ".gemini", "config", "skills", "code-review"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".codex", "skills", "simple-design"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.WriteFile(
 		filepath.Join(fakeHome, ".pi", "agent", "skills", "simple-design", "SKILL.md"),
@@ -158,6 +168,13 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(
+		filepath.Join(fakeHome, ".codex", "skills", "simple-design", "SKILL.md"),
+		[]byte("---\nname: simple-design\ndescription: Codex skill\n---\nBody\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	ins := New(tmp, WithHomeDir(fakeHome))
 	projRef, err := ins.CanonicalizeProject(projDir)
@@ -165,7 +182,7 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 		t.Fatalf("CanonicalizeProject: %v", err)
 	}
 
-	// Pi catalog: builtin /compact, project-overridden /skill:simple-design, user prompt /pr-summary.
+	// Pi catalog: no non-executable TUI /compact; includes project-overridden /skill:simple-design and user prompt /pr-summary.
 	piCat, err := ins.ListHarnessCommands(ctx, "pi", []domain.ProjectRef{projRef})
 	if err != nil {
 		t.Fatalf("ListHarnessCommands(pi): %v", err)
@@ -174,8 +191,8 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 	for _, c := range piCat.Commands {
 		byCmd[c.Command] = c
 	}
-	if _, ok := byCmd["/compact"]; !ok {
-		t.Errorf("expected builtin /compact in pi catalog")
+	if _, ok := byCmd["/compact"]; ok {
+		t.Errorf("non-executable TUI /compact must not appear in pi catalog")
 	}
 	sd, ok := byCmd["/skill:simple-design"]
 	if !ok {
@@ -187,6 +204,22 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 	pr, ok := byCmd["/pr-summary"]
 	if !ok || pr.Kind != domain.HarnessCommandKindPrompt || pr.Description != "Summarize current PR changes" {
 		t.Errorf("unexpected prompt item: %+v", pr)
+	}
+
+	// Codex catalog: uses $ prefix for explicit skill invocation and omits non-executable TUI /compact.
+	codexCat, err := ins.ListHarnessCommands(ctx, "codex", nil)
+	if err != nil {
+		t.Fatalf("ListHarnessCommands(codex): %v", err)
+	}
+	codexByCmd := make(map[string]domain.HarnessCommandItem, len(codexCat.Commands))
+	for _, c := range codexCat.Commands {
+		codexByCmd[c.Command] = c
+	}
+	if _, ok := codexByCmd["/compact"]; ok {
+		t.Errorf("non-executable TUI /compact must not appear in codex catalog")
+	}
+	if cs, ok := codexByCmd["$simple-design"]; !ok || cs.Kind != domain.HarnessCommandKindSkill {
+		t.Errorf("expected $simple-design skill in codex catalog, got %+v", codexCat.Commands)
 	}
 
 	// AGY catalog: builtin /plan + user /code-review.

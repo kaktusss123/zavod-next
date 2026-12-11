@@ -78,7 +78,7 @@
         count += 1;
       }
     }
-    return count > 1;
+    return projectPaths.length > 1 || count > 1;
   });
 
   const subviewEntries = $derived.by<readonly ComposerPopupItem[]>(() => {
@@ -95,9 +95,7 @@
         kind: "project-file",
         icon: "file-text",
         label: fileName,
-        detail: subviewMultiProject
-          ? `${file.projectName}${dirPart ? ` / ${dirPart}` : ""}`
-          : dirPart,
+        detail: dirPart,
         badge: subviewMultiProject ? file.projectName : undefined,
         value: insertValue,
       });
@@ -152,6 +150,19 @@
     if (subviewActiveIndex >= subviewEntries.length) {
       subviewActiveIndex = 0;
     }
+  });
+
+  $effect(() => {
+    if (!open || subview !== "projects" || subviewActiveIndex < 0 || subviewActiveIndex >= subviewEntries.length) {
+      return;
+    }
+    const idx = subviewActiveIndex;
+    void tick().then(() => {
+      const optionEl = document.getElementById(`${listId}-subview-option-${idx}`);
+      if (optionEl && typeof optionEl.scrollIntoView === "function") {
+        optionEl.scrollIntoView({ block: "nearest" });
+      }
+    });
   });
 
   export function openSubview(next: "projects" | "jira" | "mr"): void {
@@ -299,6 +310,7 @@
                 {#each subviewEntries as entry, idx (entry.id)}
                   {@const isSelected = idx === subviewActiveIndex}
                   <button
+                    id={`${listId}-subview-option-${idx}`}
                     type="button"
                     role="option"
                     aria-selected={isSelected}
@@ -479,85 +491,90 @@
               item.disabled && item.disabledReason
                 ? `${listId}-option-${index}-reason`
                 : undefined}
-            <button
-              id={`${listId}-option-${index}`}
-              type="button"
-              role="option"
-              aria-selected={active}
-              aria-disabled={item.disabled ? "true" : undefined}
-              aria-describedby={reasonId}
-              disabled={item.disabled}
-              data-testid="composer-popup-item"
-              data-item-kind={item.kind}
-              data-command-id={item.commandId}
-              onpointerenter={() => {
-                if (!item.disabled) onHoverIndex(index);
-              }}
-              onmousedown={(e) => {
-                // Keep textarea focus when clicking an option from @ or / trigger.
-                e.preventDefault();
-              }}
-              onclick={() => {
-                if (item.disabled) return;
-                if (item.kind === "project-submenu") {
-                  openSubview("projects");
-                  return;
-                }
-                if (item.kind === "jira-link") {
-                  openSubview("jira");
-                  return;
-                }
-                if (item.kind === "mr-link") {
-                  openSubview("mr");
-                  return;
-                }
-                onSelect(item);
-              }}
-              class="flex w-full items-center gap-2.5 rounded-[0.5rem] px-[0.625rem] {wideMode
-                ? 'py-[0.375rem]'
-                : 'py-[0.5rem]'} text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
-                ? 'min-h-[44px]'
-                : ''} {active ? 'bg-[#282828] text-[#eeeeee]' : 'text-[#eeeeee] hover:bg-[#313131]'}"
-            >
-              <Icon
-                name={item.icon}
-                size={wideMode ? 15 : 17}
-                class="shrink-0 text-[#cccccc]"
-              />
-              <span class="min-w-0 flex-1">
-                <span class="flex items-center justify-between gap-2">
-                  <span
-                    class="min-w-0 truncate text-[0.84375rem] leading-[1.15rem] font-[450] text-[#ededed] {item.kind ===
-                      'project-file' || item.kind === 'harness-command'
-                      ? 'font-mono text-[0.8125rem]'
-                      : ''}"
-                  >
-                    {item.label}
-                  </span>
-                  {#if item.badge}
+              <button
+                id={`${listId}-option-${index}`}
+                type="button"
+                role="option"
+                aria-selected={active}
+                aria-disabled={item.disabled ? "true" : undefined}
+                aria-describedby={reasonId}
+                disabled={item.disabled}
+                title={item.kind === "command" && !item.disabled ? item.detail : undefined}
+                data-testid="composer-popup-item"
+                data-item-kind={item.kind}
+                data-command-id={item.commandId}
+                onpointerenter={() => {
+                  if (!item.disabled) onHoverIndex(index);
+                }}
+                onmousedown={(e) => {
+                  // Keep textarea focus when clicking an option from @ or / trigger.
+                  e.preventDefault();
+                }}
+                onclick={() => {
+                  if (item.disabled) return;
+                  if (item.kind === "project-submenu") {
+                    openSubview("projects");
+                    return;
+                  }
+                  if (item.kind === "jira-link") {
+                    openSubview("jira");
+                    return;
+                  }
+                  if (item.kind === "mr-link") {
+                    openSubview("mr");
+                    return;
+                  }
+                  onSelect(item);
+                }}
+                class="flex w-full items-center gap-2.5 rounded-[0.5rem] px-[0.625rem] {wideMode
+                  ? item.kind === 'command' && !item.disabled
+                    ? 'py-[0.3125rem]'
+                    : 'py-[0.375rem]'
+                  : 'py-[0.5rem]'} text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+                  ? 'min-h-[44px]'
+                  : ''} {active ? 'bg-[#282828] text-[#eeeeee]' : 'text-[#eeeeee] hover:bg-[#313131]'}"
+              >
+                <Icon
+                  name={item.icon}
+                  size={wideMode ? 15 : 17}
+                  class="shrink-0 text-[#cccccc]"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="flex items-center justify-between gap-2">
                     <span
-                      data-testid="composer-popup-item-badge"
-                      class="shrink-0 rounded-[0.25rem] bg-[#242423] px-1.5 py-[1px] text-[0.65625rem] leading-[0.95rem] text-[#a5a49c]"
+                      class="min-w-0 truncate text-[0.84375rem] leading-[1.15rem] font-[450] text-[#ededed] {item.kind ===
+                        'project-file' || item.kind === 'harness-command'
+                        ? 'font-mono text-[0.8125rem]'
+                        : ''}"
                     >
-                      {item.badge}
+                      {item.label}
                     </span>
+                    {#if item.badge}
+                      <span
+                        data-testid="composer-popup-item-badge"
+                        class="shrink-0 rounded-[0.25rem] bg-[#242423] px-1.5 py-[1px] text-[0.65625rem] leading-[0.95rem] text-[#a5a49c]"
+                      >
+                        {item.badge}
+                      </span>
+                    {/if}
+                  </span>
+                  {#if item.disabled && item.disabledReason}
+                    <span
+                      id={reasonId}
+                      class="block truncate text-[0.71875rem] leading-[1rem] text-[#efb17e]"
+                    >
+                      {item.disabledReason}
+                    </span>
+                  {:else if item.detail && (item.kind !== "command" || !wideMode)}
+                    <span
+                      class="block {wideMode ? 'truncate' : 'break-words'} text-[0.71875rem] leading-[1rem] text-[#9c9b95]"
+                    >
+                      {item.detail}
+                    </span>
+                  {:else if item.detail}
+                    <span class="sr-only"> {item.detail}</span>
                   {/if}
                 </span>
-                {#if item.disabled && item.disabledReason}
-                  <span
-                    id={reasonId}
-                    class="block truncate text-[0.71875rem] leading-[1rem] text-[#efb17e]"
-                  >
-                    {item.disabledReason}
-                  </span>
-                {:else if item.detail}
-                  <span
-                    class="block {wideMode ? 'truncate' : 'break-words'} text-[0.71875rem] leading-[1rem] text-[#9c9b95]"
-                  >
-                    {item.detail}
-                  </span>
-                {/if}
-              </span>
               {#if (item.kind === "project-submenu" || item.kind === "jira-link" || item.kind === "mr-link") && !item.disabled}
                 <span
                   aria-hidden="true"
