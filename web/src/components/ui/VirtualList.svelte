@@ -679,7 +679,7 @@
       type="button"
       onclick={handleJumpToBottom}
       aria-label="К свежему тексту"
-      class="zavod-latest-pill inline-flex items-center gap-[5px] text-[14px] leading-[21px] font-normal whitespace-nowrap transition-colors cursor-pointer"
+      class="zavod-latest-pill inline-flex items-center gap-[0.3125rem] text-[0.875rem] leading-[1.3125rem] font-normal whitespace-nowrap transition-colors cursor-pointer"
     >
       <ArrowDown class="h-3.5 w-3.5 shrink-0" />
       <span>К свежему тексту</span>
@@ -695,15 +695,15 @@
 
   .zavod-latest-pill {
     position: absolute;
-    bottom: 12px;
+    bottom: 0.75rem;
     left: 50%;
     transform: translateX(-50%);
     z-index: 9;
     border: 1px solid #535952;
-    border-radius: 22px;
+    border-radius: 1.375rem;
     background: #232722;
     color: #ffffff;
-    padding: 10px 15px;
+    padding: 0.625rem 0.9375rem;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.53);
   }
 

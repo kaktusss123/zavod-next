@@ -145,11 +145,11 @@
     {#each selectedItems as item (item.id)}
       <div
         data-testid="selected-secret-chip"
-        class="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-2.5 py-1 {isPhone ? 'min-h-[44px] text-[13px]' : 'text-xs'}"
+        class="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-2.5 py-1 {isPhone ? 'min-h-[44px] text-[0.8125rem]' : 'text-xs'}"
       >
         <Icon name="lock-keyhole" size={12} class="shrink-0 text-text-secondary" />
-        <span class="max-w-[180px] truncate font-medium text-text-primary">{item.name}</span>
-        <span class="text-[11px] text-text-muted">{formatSecretRetention(item)}</span>
+        <span class="max-w-[11.25rem] truncate font-medium text-text-primary">{item.name}</span>
+        <span class="text-[0.6875rem] text-text-muted">{formatSecretRetention(item)}</span>
         <button
           type="button"
           data-testid="remove-selected-secret-btn"
@@ -172,14 +172,14 @@
     data-testid="session-secret-files-panel"
     aria-label="Секретные файлы задачи"
     onkeydown={handleKeydown}
-    class="rounded-xl border border-border-default bg-bg-surface p-2.5 {isPhone ? 'text-[13px]' : 'text-xs'}"
+    class="rounded-xl border border-border-default bg-bg-surface p-2.5 {isPhone ? 'text-[0.8125rem]' : 'text-xs'}"
   >
     <div class="flex flex-wrap items-center justify-between gap-2 pb-2">
       <div class="flex min-w-0 items-center gap-1.5">
         <Icon name="lock-keyhole" size={14} class="shrink-0 text-text-secondary" />
         <span class="font-medium text-text-primary">Секретные файлы задачи</span>
         {#if items.length > 0}
-          <span class="text-[11px] text-text-muted">({items.length})</span>
+          <span class="text-[0.6875rem] text-text-muted">({items.length})</span>
         {/if}
       </div>
 
@@ -218,7 +218,7 @@
       </div>
     </div>
 
-    <p class="pb-2 text-[11px] leading-4 text-text-muted">
+    <p class="pb-2 text-[0.6875rem] leading-4 text-text-muted">
       Хранится локально в файле 0600 этой задачи. При выборе исполнитель получает путь к файлу; байты не попадают в историю и браузер.
     </p>
 
@@ -239,7 +239,7 @@
         class="mb-2.5 space-y-2 rounded-lg border border-border-subtle bg-bg-field p-2.5"
       >
         <div class="space-y-1">
-          <label for="secret-file-name-input" class="block text-[11px] font-medium text-text-secondary">
+          <label for="secret-file-name-input" class="block text-[0.6875rem] font-medium text-text-secondary">
             Открытое название (метаданные)
           </label>
           <input
@@ -253,12 +253,12 @@
             oninput={clearPendingCreate}
             disabled={!canWrite || saving}
             placeholder="Например: prod-api-token"
-            class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[15px]' : 'text-xs'}"
+            class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[0.9375rem]' : 'text-xs'}"
           />
         </div>
 
         <div class="space-y-1">
-          <label for="secret-file-value-input" class="block text-[11px] font-medium text-text-secondary">
+          <label for="secret-file-value-input" class="block text-[0.6875rem] font-medium text-text-secondary">
             Значение секрета (только в памяти до сохранения)
           </label>
           <input
@@ -271,7 +271,7 @@
             oninput={clearPendingCreate}
             disabled={!canWrite || saving}
             placeholder="Вставьте токен или ключ"
-            class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[15px]' : 'text-xs'}"
+            class="w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-text-primary placeholder:text-text-muted focus:border-border-strong focus:outline-none {isPhone ? 'min-h-[44px] text-[0.9375rem]' : 'text-xs'}"
           />
         </div>
 
@@ -316,7 +316,7 @@
         </div>
 
         {#if formError}
-          <div role="alert" class="text-[11px] text-status-danger">{formError}</div>
+          <div role="alert" class="text-[0.6875rem] text-status-danger">{formError}</div>
         {/if}
       </form>
     {/if}
@@ -344,12 +344,12 @@
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
                 <span class="truncate font-medium text-text-primary">{item.name}</span>
-                <span class="shrink-0 text-[11px] text-text-muted">
+                <span class="shrink-0 text-[0.6875rem] text-text-muted">
                   · {formatSecretRetention(item)}
                 </span>
               </div>
               {#if sourceLabel}
-                <div class="truncate text-[11px] text-text-faint">{sourceLabel}</div>
+                <div class="truncate text-[0.6875rem] text-text-faint">{sourceLabel}</div>
               {/if}
             </div>
 

@@ -874,21 +874,21 @@
   {#if status === "added" || status === "untracked"}
     <span
       aria-label={status}
-      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#4fd69c] text-[#0c0d0c]"
+      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#4fd69c] text-[#0c0d0c]"
     >
       <Plus class="h-2.5 w-2.5" strokeWidth={2.75} />
     </span>
   {:else if status === "deleted"}
     <span
       aria-label="deleted"
-      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#ff766e] text-[#0c0d0c]"
+      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#ff766e] text-[#0c0d0c]"
     >
       <Minus class="h-2.5 w-2.5" strokeWidth={2.75} />
     </span>
   {:else if status === "renamed"}
     <span
       aria-label="renamed"
-      class="inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] bg-[#ffc658] text-[#0c0d0c]"
+      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#ffc658] text-[#0c0d0c]"
     >
       <CornerUpRight class="h-2.5 w-2.5" strokeWidth={2.5} />
     </span>
@@ -909,7 +909,7 @@
       <button
         type="button"
         onclick={() => toggleExpanded(file)}
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
         aria-label="Toggle diff patch"
         aria-expanded={open}
       >
@@ -923,7 +923,7 @@
       <button
         type="button"
         onclick={() => toggleExpanded(file)}
-        class="min-w-0 flex-1 truncate text-left font-mono text-[12.5px] cursor-pointer {file.status ===
+        class="min-w-0 flex-1 truncate text-left font-mono text-[0.78125rem] cursor-pointer {file.status ===
         'deleted'
           ? 'line-through text-[#ff766e]'
           : 'text-[#ecebe6]'}"
@@ -959,7 +959,7 @@
           data-file-viewer-key={key}
           onclick={(event) => openFile(file, event.currentTarget)}
           aria-label="Open file {file.path}"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
         >
           <FileText class="h-3.5 w-3.5" />
         </button>
@@ -1013,7 +1013,7 @@
           data-testid="changes-back-btn"
           onclick={onClose}
           aria-label="Back to Work"
-          class="inline-flex min-w-0 items-center gap-2 rounded-[6px] py-1 pr-2 text-[15px] font-[550] text-[#ecece7] transition-colors hover:text-white cursor-pointer"
+          class="inline-flex min-w-0 items-center gap-2 rounded-[0.375rem] py-1 pr-2 text-[0.9375rem] font-[550] text-[#ecece7] transition-colors hover:text-white cursor-pointer"
         >
           <ArrowLeft class="h-4 w-4 shrink-0 text-[#aaa9a2]" />
           <span class="truncate">{headerTitle}</span>
@@ -1023,7 +1023,7 @@
           {/if}
         </button>
       {:else}
-        <span class="inline-flex min-w-0 items-center gap-2 text-[15px] font-[550] text-[#ecece7]">
+        <span class="inline-flex min-w-0 items-center gap-2 text-[0.9375rem] font-[550] text-[#ecece7]">
           <span class="truncate">{headerTitle}</span>
           {#if headerBranch}
             <span class="shrink-0 font-normal text-[#8e8e88]">/</span>
@@ -1041,7 +1041,7 @@
         aria-label="Filter diff by project"
         value={projectFilter}
         onchange={handleProjectFilterChange}
-        class="max-w-[180px] truncate rounded-[6px] border-0 bg-transparent px-2 py-[5px] text-[12px] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecece7] focus:outline-none cursor-pointer"
+        class="max-w-[11.25rem] truncate rounded-[0.375rem] border-0 bg-transparent px-2 py-[0.3125rem] text-[0.75rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecece7] focus:outline-none cursor-pointer"
       >
         <option value="" class="bg-[#171716] text-[#ecece7]">Все проекты</option>
         {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
@@ -1080,7 +1080,7 @@
 
   <!-- Compact stats & expand/collapse bar -->
   {#if files.length > 0}
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-[12px]">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-[0.75rem]">
       <div
         data-testid="changes-summary-bar"
         class="zavod-delta flex flex-wrap items-center gap-2 text-[#aaa9a2]"
@@ -1128,7 +1128,7 @@
               : "changes-expand-all-btn"}
             onclick={() => (hasExpandedVisible ? collapseAll() : expandAllVisible())}
             aria-label={hasExpandedVisible ? "Свернуть все правки" : "Развернуть все правки"}
-            class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
           >
             {#if hasExpandedVisible}
               <ChevronsDownUp class="h-3.5 w-3.5" />
@@ -1151,7 +1151,7 @@
         <div
           role="status"
           data-testid="changes-focus-loss-notice"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[rgba(255,255,255,0.095)] bg-[#1c1c1a] px-3 py-2 text-xs text-[#ecece7]"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[rgba(255,255,255,0.095)] bg-[#1c1c1a] px-3 py-2 text-xs text-[#ecece7]"
         >
           <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{diffView.notice}</span>
           <Button
@@ -1170,14 +1170,14 @@
           data-testid={statusBanner.testId}
           data-stale-reason={statusBanner.staleReason}
           data-cursor-shifted={statusBanner.cursorShifted}
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border {statusBanner.tone === 'danger'
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border {statusBanner.tone === 'danger'
             ? 'border-status-danger/35 bg-status-danger-soft text-status-danger'
             : 'border-status-warning/35 bg-status-warning-soft text-status-warning'} px-3 py-2 text-xs"
         >
           <div class="min-w-0 flex-1 space-y-0.5">
             <div class="[overflow-wrap:anywhere]">{statusBanner.headline}</div>
             {#if statusBanner.detail}
-              <div class="text-[11px] opacity-90 [overflow-wrap:anywhere]">{statusBanner.detail}</div>
+              <div class="text-[0.6875rem] opacity-90 [overflow-wrap:anywhere]">{statusBanner.detail}</div>
             {/if}
           </div>
           {#if statusBanner.actionLabel}
@@ -1225,12 +1225,12 @@
             value={pathFilter}
             oninput={handlePathFilterInput}
             placeholder="Имя или путь"
-            class="min-w-0 flex-1 rounded-[6px] border border-[rgba(255,255,255,0.095)] bg-[#171716] px-2.5 py-1 text-[12px] text-[#ecece7] placeholder:text-[#73716a] focus:border-[#4fd69c] focus:outline-none"
+            class="min-w-0 flex-1 rounded-[0.375rem] border border-[rgba(255,255,255,0.095)] bg-[#171716] px-2.5 py-1 text-[0.75rem] text-[#ecece7] placeholder:text-[#73716a] focus:border-[#4fd69c] focus:outline-none"
           />
           <div
             role="group"
             aria-label="Режим списка файлов"
-            class="inline-flex shrink-0 items-center rounded-[6px] border border-[rgba(240,236,224,0.08)] bg-[#141413] p-[1px]"
+            class="inline-flex shrink-0 items-center rounded-[0.375rem] border border-[rgba(240,236,224,0.08)] bg-[#141413] p-[1px]"
           >
             <button
               type="button"
@@ -1238,7 +1238,7 @@
               onclick={() => setNavMode("tree")}
               aria-pressed={navViewMode === "tree"}
               aria-label="Дерево файлов"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer {navViewMode ===
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
               'tree'
                 ? 'bg-[#1c1d1b] text-[#ecebe6]'
                 : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
@@ -1251,7 +1251,7 @@
               onclick={() => setNavMode("list")}
               aria-pressed={navViewMode === "list"}
               aria-label="Плоский список"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer {navViewMode ===
+              class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
               'list'
                 ? 'bg-[#1c1d1b] text-[#ecebe6]'
                 : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
@@ -1261,9 +1261,9 @@
           </div>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[13px] zavod-changes-scroll">
+        <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[0.8125rem] zavod-changes-scroll">
           {#if visibleFiles.length === 0}
-            <div class="px-2 py-4 text-center text-[12px] text-[#aaa9a2]">
+            <div class="px-2 py-4 text-center text-[0.75rem] text-[#aaa9a2]">
               Нет совпадений
             </div>
           {:else if navViewMode === "tree"}
@@ -1335,7 +1335,7 @@
                     {parts.name}
                   </div>
                   {#if parts.dir}
-                    <div class="truncate text-[11px] text-[#8e8e88]">{parts.dir}</div>
+                    <div class="truncate text-[0.6875rem] text-[#8e8e88]">{parts.dir}</div>
                   {/if}
                 </div>
                 <span class="zavod-delta flex shrink-0 items-center gap-1">
@@ -1365,27 +1365,27 @@
         {#if currentDiff.truncated || currentDiff.nextCursor}
           <div
             data-testid="changes-empty-incomplete"
-            class="rounded-[11px] border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
+            class="rounded-[0.6875rem] border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
           >
             Diff response was truncated before listing files. Refresh to inspect changes.
           </div>
         {:else if filteredProjects.length > 0 && !hasGitProject}
           <div
             data-testid="changes-git-unavailable"
-            class="rounded-[11px] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
+            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
           >
             Git diff unavailable — attached directory is not a Git repository.
           </div>
         {:else}
           <div
             data-testid="changes-empty-clean"
-            class="rounded-[11px] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
+            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
           >
             Нет локальных изменений
           </div>
         {/if}
       {:else if files.length > 0 && visibleFiles.length === 0}
-        <div class="rounded-[11px] bg-[#1c1c1a] px-4 py-6 text-center text-xs text-[#aaa9a2]">
+        <div class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-6 text-center text-xs text-[#aaa9a2]">
           No changed paths match "{pathFilter.trim()}".
         </div>
       {:else}
@@ -1409,14 +1409,14 @@
             {#if currentDiff?.truncated}
               <span
                 data-testid="changes-truncated-notice"
-                class="block text-[11px] text-status-warning"
+                class="block text-[0.6875rem] text-status-warning"
               >
                 Diff output truncated to size limit on one or more pages.
               </span>
             {:else if diffView.hasTruncatedPatches}
               <span
                 data-testid="changes-truncated-patches-notice"
-                class="block text-[11px] text-[#aaa9a2]"
+                class="block text-[0.6875rem] text-[#aaa9a2]"
               >
                 One or more file patches were truncated to size limit.
               </span>
@@ -1424,7 +1424,7 @@
             {#if (currentDiff?.nextCursor || diffView.pages > 1) && !diffView.cursorShifted}
               <p
                 data-testid="changes-pagination-note"
-                class="text-[11px] text-[#aaa9a2]"
+                class="text-[0.6875rem] text-[#aaa9a2]"
               >
                 Files can be missed if the list changes between pages. Use Refresh changes above to reload from the start.
               </p>
@@ -1440,7 +1440,7 @@
   .zavod-wide-changes {
     container-type: inline-size;
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 0.8125rem;
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
   }
@@ -1453,8 +1453,8 @@
 
   .zavod-review-btn {
     border: 0;
-    border-radius: 6px;
-    padding: 5px 10px;
+    border-radius: 0.375rem;
+    padding: 0.3125rem 0.625rem;
     background: #20201e;
     color: #ecece7;
     cursor: pointer;
@@ -1468,8 +1468,8 @@
   .zavod-delta {
     white-space: nowrap;
     font-family: var(--font-sans);
-    font-size: 12px;
-    line-height: 20px;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
     font-variant-numeric: tabular-nums;
   }
 
@@ -1506,7 +1506,7 @@
     height: 100%;
     width: 100%;
     flex-shrink: 0;
-    padding: 10px;
+    padding: 0.625rem;
     border-right: 1px solid rgba(255, 255, 255, 0.095);
     box-sizing: border-box;
     overflow-anchor: none;
@@ -1515,7 +1515,7 @@
   .zavod-changes-tree.is-overlay {
     position: absolute;
     inset: 0 auto 0 0;
-    width: min(350px, 100%);
+    width: min(21.875rem, 100%);
     height: 100%;
     max-height: none;
     background: #151514;
@@ -1526,7 +1526,7 @@
   }
 
   .zavod-changes-reader {
-    padding: 14px 16px 36px;
+    padding: 0.875rem 1rem 2.25rem;
     min-width: 0;
     box-sizing: border-box;
     overscroll-behavior: contain;
@@ -1535,16 +1535,16 @@
 
   @container (min-width: 700px) {
     .zavod-changes-reader {
-      padding: 18px;
+      padding: 1.125rem;
     }
   }
 
   .zavod-tree-folder {
     border: 0;
-    border-radius: 4px;
+    border-radius: 0.25rem;
     background: transparent;
     color: #aaa9a2;
-    font-size: 12px;
+    font-size: 0.75rem;
     cursor: pointer;
     overflow-wrap: anywhere;
     transition: background-color 120ms ease, color 120ms ease;
@@ -1557,9 +1557,9 @@
 
   .zavod-tree-file {
     border: 0;
-    border-radius: 4px;
+    border-radius: 0.25rem;
     background: transparent;
-    padding-block: 7px;
+    padding-block: 0.4375rem;
     color: #ecece7;
     cursor: pointer;
     overflow-wrap: anywhere;
@@ -1577,7 +1577,7 @@
 
   .zavod-diff-card {
     overflow: hidden;
-    border-radius: 8px;
+    border-radius: 0.5rem;
     border: 1px solid rgba(255, 255, 255, 0.08);
     background: #10100f;
     transition: border-color 120ms ease;
@@ -1589,7 +1589,7 @@
 
   .zavod-diff-card-head {
     background: #171716;
-    padding: 8px 10px;
+    padding: 0.5rem 0.625rem;
   }
 
   .zavod-diff-card > :global(div:nth-child(2)) {

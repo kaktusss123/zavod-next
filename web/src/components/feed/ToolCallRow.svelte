@@ -138,31 +138,31 @@
   data-tool-call-id={tool.id}
   data-error={tool.status === "failed" ? "true" : undefined}
 >
-  <div class="zavod-st-head flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12.5px]">
+  <div class="zavod-st-head flex min-w-0 items-center gap-2 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
     <!-- Calm 7px lamp dot matching design system -->
     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
       {#if isLiveRunning}
-        <span class="h-[7px] w-[7px] rounded-full bg-[#4fd69c] animate-pulse"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
       {:else if tool.status === "running"}
         <span
-          class="h-[7px] w-[7px] rounded-full border-[1.5px] border-[#e9a43b] bg-transparent"
+          class="h-[0.4375rem] w-[0.4375rem] rounded-full border-[1.5px] border-[#e9a43b] bg-transparent"
           aria-label="Не завершено"
         ></span>
       {:else if tool.status === "failed"}
-        <span class="h-[7px] w-[7px] rounded-full bg-[#ef6b60]"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
       {:else}
-        <span class="h-[7px] w-[7px] rounded-full bg-[#5a5a55]"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#5a5a55]"></span>
       {/if}
     </span>
 
     <!-- Plain muted mono uppercase verb (no noisy pill box) -->
-    <span class="w-[50px] shrink-0 font-mono text-[11px] tracking-[0.06em] uppercase text-[#8b8b85]">
+    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-[#8b8b85]">
       {station.verb}
     </span>
 
     <!-- Clean parsed subject (dim directory + bright filename, or parsed shell command) -->
     <Tooltip text={station.fullTooltip} placement="top" class="min-w-0 flex-1">
-      <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[12px] leading-[1.45]">
+      <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[0.75rem] leading-[1.45]">
         {#each station.subjectParts as part, idx (idx)}
           <span
             class={part.tone === "dim"
@@ -180,7 +180,7 @@
       {#if elapsedLabel}
         <span
           data-testid="tool-elapsed-clock"
-          class="font-mono text-[11px] tabular-nums text-[#8e8e88]"
+          class="font-mono text-[0.6875rem] tabular-nums text-[#8e8e88]"
         >
           {elapsedLabel}
         </span>
@@ -190,14 +190,14 @@
         {#if chip.title}
           <Tooltip text={chip.title} placement="top">
             <span
-              class="inline-flex max-w-[180px] truncate rounded-[4px] border px-[7px] py-[1px] font-mono text-[10.5px] leading-[15.75px] {chipClasses(chip.tone)}"
+              class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
             >
               {chip.text}
             </span>
           </Tooltip>
         {:else}
           <span
-            class="inline-flex max-w-[180px] truncate rounded-[4px] border px-[7px] py-[1px] font-mono text-[10.5px] leading-[15.75px] {chipClasses(chip.tone)}"
+            class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
           >
             {chip.text}
           </span>
@@ -209,7 +209,7 @@
           <span
             data-testid="tool-secret-file-chip"
             data-secret-id={tool.secretFile.id}
-            class="inline-flex max-w-[160px] items-center gap-1 truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10.5px] leading-[1.45] text-[#a8a7a0] ring-1 ring-inset ring-[#ffffff1c]"
+            class="inline-flex max-w-[10rem] items-center gap-1 truncate rounded-[0.25rem] px-[0.375rem] py-[1px] font-mono text-[0.65625rem] leading-[1.45] text-[#a8a7a0] ring-1 ring-inset ring-[#ffffff1c]"
           >
             <LockKeyhole class="h-2.5 w-2.5 shrink-0" />
             <span class="truncate">{tool.secretFile.name}</span>
@@ -223,7 +223,7 @@
           data-focus-id="tool-subagent:{tool.id}"
           aria-expanded={showInlineSubagent}
           onclick={() => toggleSection("subagent")}
-          class="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10 cursor-pointer"
+          class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10 cursor-pointer"
         >
           <Network class="h-2.5 w-2.5" />
           {showInlineSubagent ? "hide subagent" : childStream?.title || "subagent"}
@@ -250,7 +250,7 @@
           data-focus-id="tool-more:{tool.id}"
           aria-expanded={showMore}
           onclick={() => toggleSection("more")}
-          class="font-mono text-[11px] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
+          class="font-mono text-[0.6875rem] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
         >
           {showMore ? "less" : "more"}
         </button>
@@ -259,9 +259,9 @@
   </div>
 
   {#if showMore}
-    <div class="mt-1 mb-2 ml-[64px] space-y-2">
+    <div class="mt-1 mb-2 ml-[4rem] space-y-2">
       {#if station.scriptLines.length > 0}
-        <div class="space-y-0.5 font-mono text-[11.5px] leading-[1.5]">
+        <div class="space-y-0.5 font-mono text-[0.71875rem] leading-[1.5]">
           {#each station.scriptLines as line, idx (idx)}
             <div class="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
               <span class="shrink-0 text-[#5a5a55]">$</span>
@@ -277,7 +277,7 @@
             </div>
           {/each}
           {#if station.moreScriptCount > 0}
-            <div class="text-[11px] text-[#8b8b85]">
+            <div class="text-[0.6875rem] text-[#8b8b85]">
               … ещё {station.moreScriptCount}
             </div>
           {/if}
@@ -285,20 +285,20 @@
       {/if}
 
       {#if tool.error}
-        <div class="rounded-[6px] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[11.5px] text-[#ef6b60]">
+        <div class="rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.71875rem] text-[#ef6b60]">
           {tool.error}
         </div>
       {/if}
 
       {#if formattedOutput}
-        <div class="rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
+        <div class="rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
           {#if tool.outputTruncated}
             <div class="mb-1 flex items-center justify-end">
               <Badge tone="warning">truncated</Badge>
             </div>
           {/if}
           <pre
-            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.55] {tool.status === 'failed'
+            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[0.71875rem] leading-[1.55] {tool.status === 'failed'
               ? 'text-[#ef6b60]'
               : 'text-[#b4b2aa]'}"
           >{formattedOutput}</pre>
@@ -312,7 +312,7 @@
           data-focus-id="tool-tech:{tool.id}"
           aria-expanded={showTechnical}
           onclick={() => toggleSection("technical")}
-          class="inline-flex items-center gap-1 font-mono text-[11px] text-[#8b8b85] underline decoration-[#484842] underline-offset-[3px] hover:text-[#ecebe6] cursor-pointer"
+          class="inline-flex items-center gap-1 font-mono text-[0.6875rem] text-[#8b8b85] underline decoration-[#484842] underline-offset-[3px] hover:text-[#ecebe6] cursor-pointer"
         >
           {#if showTechnical}
             <ChevronDown class="h-3 w-3" />
@@ -327,18 +327,18 @@
           <div class="mt-2 space-y-2">
             {#if tool.rawArguments}
               <div>
-                <div class="mb-1 text-[10px] uppercase tracking-wider text-[#8b8b85]">
+                <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
                   rawArguments
                 </div>
-                <pre class="max-h-56 overflow-auto rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[10.5px] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(tool.rawArguments)}</pre>
+                <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(tool.rawArguments)}</pre>
               </div>
             {/if}
 
             <div>
-              <div class="mb-1 text-[10px] uppercase tracking-wider text-[#8b8b85]">
+              <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
                 Canonical ToolCallEventPayload
               </div>
-              <pre class="max-h-56 overflow-auto rounded-[6px] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[10.5px] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(tool.canonical)}</pre>
+              <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(tool.canonical)}</pre>
             </div>
           </div>
         {/if}
@@ -347,8 +347,8 @@
   {/if}
 
   {#if showInlineSubagent && tool.childStreamId && renderSubagent}
-    <div class="mt-2 ml-[64px] rounded-[8px] border border-[#e9a43b]/25 bg-[#121210] p-2.5">
-      <div class="mb-2 flex items-center justify-between border-b border-[#ffffff12] pb-1.5 text-[11px]">
+    <div class="mt-2 ml-[4rem] rounded-[0.5rem] border border-[#e9a43b]/25 bg-[#121210] p-2.5">
+      <div class="mb-2 flex items-center justify-between border-b border-[#ffffff12] pb-1.5 text-[0.6875rem]">
         <div class="flex items-center gap-1.5 text-[#e9a43b]">
           <Network class="h-3 w-3" />
           <span class="font-medium">{childStream?.title || tool.childStreamId}</span>
@@ -358,7 +358,7 @@
         {/if}
       </div>
       {#if isChildCycle}
-        <p data-testid="subagent-cycle-guard" class="text-[11px] text-[#e9a43b]">
+        <p data-testid="subagent-cycle-guard" class="text-[0.6875rem] text-[#e9a43b]">
           Ссылка ведёт на родительский поток ({tool.childStreamId}); рекурсивный показ остановлен.
         </p>
       {:else}

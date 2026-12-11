@@ -49,9 +49,9 @@ describe("Side panel focus recovery and collapse transitions", () => {
   it("recovers toggle focus on width resets and viewport mode switches without stealing composer focus", async () => {
     const stores = createTestStores();
     activateSession(stores, []);
-    const layout = new LayoutStore({ viewportWidth: 1100, storage: null });
-    layout.setLeftWidth(200);
-    layout.setRightWidth(340);
+    const layout = new LayoutStore({ viewportWidth: 1180, storage: null });
+    layout.setLeftWidth(220);
+    layout.setRightWidth(400);
 
     const component = mount(App, {
       target: host,
@@ -68,7 +68,7 @@ describe("Side panel focus recovery and collapse transitions", () => {
 
       // Keyboard resets (Enter, 0) and double-click on the left handle unpin and focus sidebar-open-btn
       for (const trigger of ["Enter", "0", "dblclick"] as const) {
-        layout.setLeftWidth(200);
+        layout.setLeftWidth(220);
         await flushAll();
         const handle = host.querySelector<HTMLElement>(
           '[data-testid="left-resize-handle"]',
@@ -92,7 +92,7 @@ describe("Side panel focus recovery and collapse transitions", () => {
       }
 
       // Double-click while composer is focused must keep focus in composer
-      layout.setLeftWidth(200);
+      layout.setLeftWidth(220);
       await flushAll();
       textarea.focus();
       host
@@ -102,8 +102,8 @@ describe("Side panel focus recovery and collapse transitions", () => {
       expect(layout.mode).toBe("overlay");
       expect(document.activeElement).toBe(textarea);
 
-      // Right handle reset at 1100px unpins and focuses details-toggle-btn
-      layout.setRightWidth(260);
+      // Right handle reset at 1180px unpins and focuses details-toggle-btn
+      layout.setRightWidth(280);
       layout.openRight();
       await flushAll();
       const rightHandle = host.querySelector<HTMLElement>(

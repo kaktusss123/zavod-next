@@ -213,7 +213,7 @@
 {#if mcpDialogs.length > 0}
   <section class="zavod-column-track pt-1.5">
     <div class="zavod-column-shell space-y-2">
-      <div class="flex items-center gap-1.5 text-[13px] font-medium text-[#e4bf82]">
+      <div class="flex items-center gap-1.5 text-[0.8125rem] font-medium text-[#e4bf82]">
         <MessageSquareWarning class="h-3.5 w-3.5" />
         <span>Запросы MCP ({mcpDialogs.length})</span>
       </div>
@@ -232,7 +232,7 @@
         {@const mcpElicitation = inspectMCPElicitation(dialog)}
         <div
           data-dialog-id={dialog.requestId}
-          class="mb-[7px] rounded-[18px] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#e5e4de] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45"
+          class="mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#e5e4de] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45"
         >
           <div class="min-w-0 space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -247,15 +247,15 @@
                 {dialog.state}
               </Badge>
             </div>
-            <p class="text-[14px] leading-snug text-[#ecebe6]">{extractDialogPrompt(dialog)}</p>
+            <p class="text-[0.875rem] leading-snug text-[#ecebe6]">{extractDialogPrompt(dialog)}</p>
           </div>
 
           {#if Object.keys(dialog.payloadJson).length > 0}
             <details class="mt-1.5">
-              <summary class="cursor-pointer text-[12px] text-[#c6c4ba] hover:text-[#ecebe6]">
+              <summary class="cursor-pointer text-[0.75rem] text-[#c6c4ba] hover:text-[#ecebe6]">
                 Данные запроса
               </summary>
-              <pre class="mt-1.5 max-h-32 overflow-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[9px] font-mono text-[11px] text-[#c6c4ba]">{formatJsonSafe(dialog.payloadJson)}</pre>
+              <pre class="mt-1.5 max-h-32 overflow-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#10100f] p-[0.5625rem] font-mono text-[0.6875rem] text-[#c6c4ba]">{formatJsonSafe(dialog.payloadJson)}</pre>
             </details>
           {/if}
 
@@ -278,7 +278,7 @@
             <div
               class="mt-2 flex {isPhone
                 ? 'flex-col items-stretch'
-                : 'flex-wrap items-center justify-between'} gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[11px] text-status-uncertain"
+                : 'flex-wrap items-center justify-between'} gap-2 rounded border border-status-uncertain/35 bg-status-uncertain-soft px-2.5 py-1.5 text-[0.6875rem] text-status-uncertain"
             >
               <div class="flex min-w-0 flex-1 basis-52 items-start gap-1.5">
                 <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />

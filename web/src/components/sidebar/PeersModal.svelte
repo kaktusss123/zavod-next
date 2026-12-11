@@ -442,13 +442,13 @@
               class="mt-3.5"
             >
               <form onsubmit={handleConnectSubmit} autocomplete="off" class="space-y-3">
-              <p class="text-[11px] text-text-muted">
+              <p class="text-[0.6875rem] text-text-muted">
                 Paste a <span class="font-mono text-text-secondary">zavod://join?...</span> invite code or CLI join command into either field to fill both automatically.
               </p>
 
               <div>
                 <label
-                  class="block text-[11px] font-medium text-text-secondary"
+                  class="block text-[0.6875rem] font-medium text-text-secondary"
                   for="peer-connect-url"
                 >
                   Peer URL
@@ -469,7 +469,7 @@
 
               <div>
                 <label
-                  class="block text-[11px] font-medium text-text-secondary"
+                  class="block text-[0.6875rem] font-medium text-text-secondary"
                   for="peer-connect-token"
                 >
                   Invite token
@@ -490,7 +490,7 @@
 
               <div>
                 <label
-                  class="block text-[11px] font-medium text-text-secondary"
+                  class="block text-[0.6875rem] font-medium text-text-secondary"
                   for="peer-connect-name"
                 >
                   This node name (optional)
@@ -507,7 +507,7 @@
               </div>
 
               {#if parsedHint}
-                <p role="status" class="text-[11px] text-accent">
+                <p role="status" class="text-[0.6875rem] text-accent">
                   {parsedHint}
                 </p>
               {/if}
@@ -553,7 +553,7 @@
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
-                      class="block text-[11px] font-medium text-text-secondary"
+                      class="block text-[0.6875rem] font-medium text-text-secondary"
                       for="peer-invite-name"
                     >
                       Peer name
@@ -571,7 +571,7 @@
 
                   <div>
                     <label
-                      class="block text-[11px] font-medium text-text-secondary"
+                      class="block text-[0.6875rem] font-medium text-text-secondary"
                       for="peer-invite-url"
                     >
                       Public URL of this node
@@ -589,7 +589,7 @@
                   </div>
                 </div>
 
-                <p class="text-[11px] text-text-muted">
+                <p class="text-[0.6875rem] text-text-muted">
                   Replace localhost with a LAN or Tailscale URL reachable from the other node.
                 </p>
 
@@ -624,7 +624,7 @@
                       <Badge tone="accent">one-time</Badge>
                     </div>
                     <Tooltip text={generatedInvite.expiresAt} placement="top">
-                      <span class="text-[11px] text-text-muted">
+                      <span class="text-[0.6875rem] text-text-muted">
                         Expires {formatTimestamp(generatedInvite.expiresAt)}
                       </span>
                     </Tooltip>
@@ -633,7 +633,7 @@
                   <div class="flex items-center gap-1.5">
                     <code
                       data-testid="generated-invite-code"
-                      class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap text-text-primary select-all"
+                      class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[0.6875rem] whitespace-nowrap text-text-primary select-all"
                     >
                       {generatedInviteCode}
                     </code>
@@ -656,7 +656,7 @@
                     <button
                       type="button"
                       onclick={() => (showCliFallback = !showCliFallback)}
-                      class="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text-secondary cursor-pointer"
+                      class="inline-flex items-center gap-1 text-[0.6875rem] text-text-muted hover:text-text-secondary cursor-pointer"
                     >
                       {#if showCliFallback}
                         <ChevronDown class="h-3 w-3" />
@@ -671,7 +671,7 @@
                       <div class="mt-2 flex items-center gap-1.5">
                         <code
                           data-testid="generated-cli-command"
-                          class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap text-text-secondary select-all"
+                          class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[0.6875rem] whitespace-nowrap text-text-secondary select-all"
                         >
                           {generatedCliCommand}
                         </code>
@@ -769,12 +769,12 @@
                         </Badge>
                       </div>
                       <Tooltip text={peer.hubUrl} placement="top" class="max-w-full">
-                        <p class="truncate font-mono text-[11px] text-text-muted">
+                        <p class="truncate font-mono text-[0.6875rem] text-text-muted">
                           {peer.hubUrl}
                         </p>
                       </Tooltip>
                       {#if !peer.online && peer.lastError}
-                        <p class="flex items-center gap-1 text-[11px] text-status-warning">
+                        <p class="flex items-center gap-1 text-[0.6875rem] text-status-warning">
                           <AlertTriangle class="h-3 w-3 shrink-0" />
                           <span class="break-words">{peer.lastError}</span>
                         </p>
@@ -841,7 +841,7 @@
                           {peer.online ? "online" : "offline"}
                         </Badge>
                       </div>
-                      <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+                      <div class="flex flex-wrap items-center gap-2 text-[0.6875rem] text-text-muted">
                         <Tooltip text={peer.peerId} placement="top">
                           <span class="font-mono">
                             {shortId(peer.peerId)}

@@ -531,7 +531,7 @@
             <li
               data-work-plan-step={entry.index}
               data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-[4px] px-0.5 py-0.5 {clickable
+              class="flex items-start gap-2 rounded-[0.25rem] px-0.5 py-0.5 {clickable
                 ? 'hover:bg-[#ffffff09]'
                 : ''}"
             >
@@ -553,7 +553,7 @@
                   type="button"
                   data-testid="work-plan-step-btn"
                   onclick={() => handlePlanEntryClick(entry)}
-                  class="zavod-plain-k min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
+                  class="zavod-plain-k min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
                       ? 'font-[550] text-[#ecebe6]'
@@ -565,7 +565,7 @@
                 </button>
               {:else}
                 <span
-                  class="min-w-0 flex-1 text-[13px] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
+                  class="min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {entry.status === 'cancelled'
                     ? 'line-through text-[#aaa9a2]'
                     : entry.status === 'in_progress'
                       ? 'font-[550] text-[#ecebe6]'
@@ -601,7 +601,7 @@
             aria-label="Attach project"
             aria-expanded={showAttachForm}
             onclick={() => void toggleAttachForm()}
-            class="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
+            class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {showAttachForm
               ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
               : ''}"
           >
@@ -632,7 +632,7 @@
             }}
             disabled={!canWrite || mutating}
             placeholder="/path/to/repo-or-worktree"
-            class="min-w-0 flex-1 rounded-[6px] border border-[rgba(240,236,224,0.13)] bg-[#101010] px-2.5 py-1.5 font-mono text-[12px] text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none disabled:opacity-50"
+            class="min-w-0 flex-1 rounded-[0.375rem] border border-[rgba(240,236,224,0.13)] bg-[#101010] px-2.5 py-1.5 font-mono text-[0.75rem] text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none disabled:opacity-50"
           />
           <Tooltip
             disabled={canWrite && !mutating && Boolean(attachPath.trim())}
@@ -652,12 +652,12 @@
       {/if}
 
       {#if session.sandboxRestartRequired || session.restarting}
-        <div class="mb-2.5 rounded-[8px] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[12px] text-status-warning">
+        <div class="mb-2.5 rounded-[0.5rem] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[0.75rem] text-status-warning">
           <div class="flex items-start gap-2">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div class="min-w-0 flex-1 space-y-1.5">
               <p class="font-medium leading-snug">Sandbox restart required</p>
-              <p class="text-[11px] leading-snug text-status-warning/85">
+              <p class="text-[0.6875rem] leading-snug text-status-warning/85">
                 Active process keeps previous sandbox write roots until restarted.
               </p>
               {#if canWrite}
@@ -677,7 +677,7 @@
       {/if}
 
       {#if error}
-        <div class="mb-2.5 rounded-[8px] border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[12px] text-status-danger">
+        <div class="mb-2.5 rounded-[0.5rem] border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[0.75rem] text-status-danger">
           {error}
         </div>
       {/if}
@@ -737,7 +737,7 @@
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(item.project.name, item.project.bindingId)}
                     aria-label="Detach project {item.project.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -760,12 +760,12 @@
                             ? 'bg-[#4fd69c]'
                             : 'bg-[#aaa9a2]'}"
                         ></span>
-                        <span class="truncate text-[13px] text-[#ecebe6]">
+                        <span class="truncate text-[0.8125rem] text-[#ecebe6]">
                           {item.branch ?? "HEAD"}
                         </span>
                       </span>
                       {#if taskRef}
-                        <span class="shrink-0 rounded-[4px] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[11px] text-[#aaa9a2]">
+                        <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
                           {taskRef}
                         </span>
                       {/if}
@@ -795,7 +795,7 @@
                           </span>
                         {/if}
                         {#if item.headSha}
-                          <span class="font-mono text-[11.5px] text-[#aaa9a2]">
+                          <span class="font-mono text-[0.71875rem] text-[#aaa9a2]">
                             {item.headSha.slice(0, 7)}
                           </span>
                         {/if}
@@ -806,7 +806,7 @@
               {/if}
 
               {#if item.error}
-                <div class="mt-1 text-[11px] text-[#e69a90]">{item.error}</div>
+                <div class="mt-1 text-[0.6875rem] text-[#e69a90]">{item.error}</div>
               {/if}
             </div>
           {/each}
@@ -827,7 +827,7 @@
                   >
                     <strong class="truncate font-[550] text-[#ecebe6]">{proj.name}</strong>
                     {#if proj.agentKitTaskRef}
-                      <span class="shrink-0 rounded-[4px] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[11px] text-[#aaa9a2]">
+                      <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
                         {proj.agentKitTaskRef}
                       </span>
                     {/if}
@@ -849,7 +849,7 @@
                     disabled={!canWrite || mutating}
                     onclick={() => handleDetach(proj.name, proj.bindingId)}
                     aria-label="Detach project {proj.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -893,12 +893,12 @@
                   <strong class="truncate font-medium text-[#ecebe6]">
                     {item.stream.title || item.shortId}
                   </strong>
-                  <span class="shrink-0 rounded-[4px] bg-[#222320] px-1.5 py-[1px] font-mono text-[11px] text-[#b4b2aa]">
+                  <span class="shrink-0 rounded-[0.25rem] bg-[#222320] px-1.5 py-[1px] font-mono text-[0.6875rem] text-[#b4b2aa]">
                     {item.shortId}
                   </span>
                 </span>
                 {#if duration}
-                  <span class="shrink-0 text-[12px] tabular-nums text-[#8e8e88]">
+                  <span class="shrink-0 text-[0.75rem] tabular-nums text-[#8e8e88]">
                     {duration}
                   </span>
                 {/if}
@@ -909,14 +909,14 @@
                 </div>
               {/if}
               {#if taskSnippet}
-                <p class="mt-0.5 line-clamp-2 text-[12px] leading-[17px] text-[#9c9b95]">
+                <p class="mt-0.5 line-clamp-2 text-[0.75rem] leading-[1.0625rem] text-[#9c9b95]">
                   {taskSnippet}
                 </p>
               {/if}
               {#if displayedAgentActionLabels[item.stream.id]}
                 <div
                   data-testid="work-running-agent-action"
-                  class="mt-0.5 truncate font-mono text-[12px] leading-[18px] text-[#4fd69c]"
+                  class="mt-0.5 truncate font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
                 >
                   {displayedAgentActionLabels[item.stream.id]}
                 </div>
@@ -940,7 +940,7 @@
             aria-label="Attach project"
             aria-expanded="false"
             onclick={() => void toggleAttachForm()}
-            class="inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-[12px] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer"
           >
             <FolderPlus class="h-3.5 w-3.5" />
             <span>Привязать проект</span>
@@ -953,38 +953,38 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 0 15px 20px;
+    padding: 0 0.9375rem 1.25rem;
     overflow-anchor: none;
   }
 
   .zavod-rl-sec {
     background: #1c1c1a;
     border: 0;
-    border-radius: 11px;
-    padding: 12px 9px;
-    margin: 0 0 10px;
+    border-radius: 0.6875rem;
+    padding: 0.75rem 0.5625rem;
+    margin: 0 0 0.625rem;
   }
 
   .zavod-rl-sec-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    min-height: 24px;
-    margin: 0 0 9px;
+    gap: 0.5rem;
+    min-height: 1.5rem;
+    margin: 0 0 0.5625rem;
   }
 
   .zavod-rl-sec-title {
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 19.5px;
+    font-size: 0.8125rem;
+    line-height: 1.21875rem;
     font-weight: 600;
     color: #d8d7d1;
   }
 
   .zavod-sub-k {
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     color: #aaa9a2;
     overflow-wrap: anywhere;
   }
@@ -1012,7 +1012,7 @@
     display: flex;
     align-items: center;
     gap: 3px;
-    margin: 0 0 10px;
+    margin: 0 0 0.625rem;
   }
 
   .zavod-rl-seg {
@@ -1021,7 +1021,7 @@
     flex: 1;
     border: 0;
     padding: 0;
-    border-radius: 999px;
+    border-radius: 62.4375rem;
     cursor: pointer;
   }
 
@@ -1041,39 +1041,39 @@
 
   .zavod-project-k + .zavod-project-k {
     border-top: 1px solid rgba(240, 236, 224, 0.13);
-    margin-top: 7px;
-    padding-top: 7px;
+    margin-top: 0.4375rem;
+    padding-top: 0.4375rem;
   }
 
   .zavod-path-k {
-    min-height: 27px;
-    font-size: 13px;
-    border-radius: 4px;
+    min-height: 1.6875rem;
+    font-size: 0.8125rem;
+    border-radius: 0.25rem;
   }
 
   .zavod-branch-k {
-    margin-top: 4px;
-    margin-left: 7px;
+    margin-top: 0.25rem;
+    margin-left: 0.4375rem;
     border-left: 1px solid rgba(240, 236, 224, 0.13);
-    padding-left: 8px;
+    padding-left: 0.5rem;
   }
 
   .zavod-branch-btn {
     display: flex;
     flex-direction: column;
     gap: 3px;
-    min-height: 30px;
-    padding: 3px 4px;
-    border-radius: 4px;
+    min-height: 1.875rem;
+    padding: 3px 0.25rem;
+    border-radius: 0.25rem;
   }
 
   .zavod-metrics-k {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    line-height: 18px;
+    gap: 0.375rem;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     color: #aaa9a2;
     font-variant-numeric: tabular-nums;
   }
@@ -1091,9 +1091,9 @@
   .zavod-who-k {
     display: block;
     width: 100%;
-    padding: 6px 4px;
-    font-size: 13px;
-    border-radius: 4px;
+    padding: 0.375rem 0.25rem;
+    font-size: 0.8125rem;
+    border-radius: 0.25rem;
   }
 
   .zavod-who-k + .zavod-who-k {

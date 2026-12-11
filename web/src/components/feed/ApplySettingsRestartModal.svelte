@@ -193,15 +193,15 @@
       overscroll-behavior: contain;
     }
     :global(.zavod-apply-restart-header) {
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
     :global(.zavod-apply-restart-body) {
       flex: none;
       overflow: visible;
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
     :global(.zavod-apply-restart-footer) {
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
   }
 </style>

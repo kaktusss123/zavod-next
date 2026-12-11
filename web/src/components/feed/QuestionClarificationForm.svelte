@@ -229,7 +229,7 @@
 >
   <label
     for={`q-clarify-${requestId}`}
-    class="block text-[11px] font-medium text-text-primary"
+    class="block text-[0.6875rem] font-medium text-text-primary"
   >
     Отдельное уточнение (не меняет основной черновик и вложения)
   </label>
@@ -256,7 +256,7 @@
     <p
       data-testid="question-clarification-target"
       data-clarification-mode="queue"
-      class="text-[11px] text-status-warning"
+      class="text-[0.6875rem] text-status-warning"
     >
       {clarificationTarget.reason}.
     </p>
@@ -268,7 +268,7 @@
       data-testid="question-clarification-status"
       data-outcome={statusView.outcome}
       data-mode={statusView.mode}
-      class="text-[11px] {statusView.toneClass}"
+      class="text-[0.6875rem] {statusView.toneClass}"
     >
       {statusView.text}
     </p>
@@ -278,7 +278,7 @@
     <p
       role="status"
       data-testid="question-clarification-duplicate-guard"
-      class="text-[11px] text-status-warning"
+      class="text-[0.6875rem] text-status-warning"
     >
       Текст уже отправлялся. Проверьте ленту перед новой попыткой.
     </p>

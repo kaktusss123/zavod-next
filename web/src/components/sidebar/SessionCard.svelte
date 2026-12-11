@@ -445,7 +445,7 @@
             {#if snoozeUntilLabel}
               <div
                 data-testid="card-snooze-until"
-                class="mt-1 text-[12px] leading-[16px] text-[#b5b8b5]"
+                class="mt-1 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
               >
                 {snoozeUntilLabel}
               </div>
@@ -549,7 +549,7 @@
               e.stopPropagation();
               snooze.unsnooze(item.nodeId, item.id);
             }}
-            class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+            class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
           >
             <Icon name="undo-2" size={14} />
           </button>
@@ -580,7 +580,7 @@
                   }
                   snoozeMenuOpen = nextOpen;
                 }}
-                class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+                class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
               >
                 <Icon name="alarm-clock" size={14} />
               </button>
@@ -594,7 +594,7 @@
               collisionPadding={8}
               data-testid="session-snooze-menu"
               style="z-index: var(--zavod-z-menu);"
-              class="z-[var(--zavod-z-menu)] w-[252px] rounded-[10px] border border-[#42433f] bg-[#171817] p-[5px] text-[14px] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              class="z-[var(--zavod-z-menu)] w-[15.75rem] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form
@@ -611,7 +611,7 @@
                     }
                   }}
                 >
-                  <label class="text-[12px] text-[#aaa9a2]">
+                  <label class="text-[0.75rem] text-[#aaa9a2]">
                     Когда вернуть
                     <input
                       bind:this={customSnoozeInputEl}
@@ -633,22 +633,22 @@
                           void tick().then(() => focusSnoozeMenuButton(0));
                         }
                       }}
-                      class="mt-1 w-full rounded-[6px] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                      class="mt-1 w-full rounded-[0.375rem] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
                         ? 'border-status-danger'
-                        : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                        : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[0.8125rem] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
                     />
                   </label>
                   {#if customSnoozePreview}
                     <div
                       data-testid="session-card-snooze-custom-preview"
-                      class="text-[12px] text-[#9bc6b2]"
+                      class="text-[0.75rem] text-[#9bc6b2]"
                     >
                       {customSnoozePreview}
                     </div>
                   {:else if customSnoozeDraft.trim().length > 0}
                     <div
                       data-testid="session-card-snooze-custom-error"
-                      class="text-[12px] text-[#aaa9a2]"
+                      class="text-[0.75rem] text-[#aaa9a2]"
                     >
                       Например: 45м, 2ч, 18:00, завтра, пн 10:00, 15.05
                     </div>
@@ -661,7 +661,7 @@
                         customSnoozeOpen = false;
                         void tick().then(() => focusSnoozeMenuButton(0));
                       }}
-                      class="rounded-[6px] px-2 py-1 text-[12px] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                      class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
                     >
                       Назад
                     </button>
@@ -669,7 +669,7 @@
                       type="submit"
                       data-testid="session-card-snooze-custom-submit"
                       disabled={parsedCustomSnooze === null}
-                      class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                      class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
                     >
                       Отложить
                     </button>
@@ -691,10 +691,10 @@
                         snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
                         snoozeMenuOpen = false;
                       }}
-                      class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                      class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                     >
                       <span>{preset.label}</span>
-                      <span class="text-[13px] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
+                      <span class="text-[0.8125rem] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
                     </button>
                   {/each}
                   <div class="my-1 border-t border-[#3b3c39]"></div>
@@ -706,7 +706,7 @@
                       snooze.snoozeForever(item.nodeId, item.id);
                       snoozeMenuOpen = false;
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Без срока</span>
                   </button>
@@ -717,7 +717,7 @@
                       e.stopPropagation();
                       void openCustomSnooze();
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[14px] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Другой срок…</span>
                   </button>
@@ -746,7 +746,7 @@
               onArchive(item, e.currentTarget);
             }
           }}
-          class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[26px] w-[27px]'}"
+          class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
         >
           <Icon name={isArchived ? "archive-restore" : "archive"} size={14} />
         </button>
@@ -771,9 +771,9 @@
     --sig: #999992;
     --sub: #8c8b85;
     position: relative;
-    min-height: 78px;
+    min-height: 4.875rem;
     border: 0;
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: transparent;
     box-shadow: none;
     color: var(--chalk, #ecebe6);
@@ -859,10 +859,10 @@
     flex-direction: column;
     justify-content: space-between;
     width: 100%;
-    min-height: 78px;
+    min-height: 4.875rem;
     border: 0;
-    border-radius: 8px;
-    padding: 10px 10px 9px;
+    border-radius: 0.5rem;
+    padding: 0.625rem 0.625rem 0.5625rem;
     background: transparent;
     color: inherit;
     font-family: var(--sans, system-ui, sans-serif);
@@ -871,11 +871,11 @@
   }
 
   .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="2"] {
-    padding-right: 94px;
+    padding-right: 5.875rem;
   }
 
   .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="1"] {
-    padding-right: 50px;
+    padding-right: 3.125rem;
   }
 
   .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="0"] {
@@ -894,14 +894,14 @@
   .zavod-card-title-row {
     display: flex;
     align-items: flex-start;
-    gap: 7px;
+    gap: 0.4375rem;
     min-width: 0;
   }
 
   .zavod-card-icon-wrap {
     display: inline-flex;
     flex: none;
-    height: 19px;
+    height: 1.1875rem;
     align-items: center;
     justify-content: center;
     color: var(--sig);
@@ -915,9 +915,9 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 440;
-    line-height: 19px;
+    line-height: 1.1875rem;
     color: var(--chalk, #ecebe6);
   }
 
@@ -941,10 +941,10 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    margin: 5px 0 0;
-    font-size: 13px;
+    margin: 0.3125rem 0 0;
+    font-size: 0.8125rem;
     font-weight: 400;
-    line-height: 19px;
+    line-height: 1.1875rem;
     color: #c2c5c1;
     overflow-wrap: anywhere;
   }
@@ -957,16 +957,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-top: 5px;
-    font-size: 12px;
+    gap: 0.5rem;
+    margin-top: 0.3125rem;
+    font-size: 0.75rem;
     font-weight: 400;
-    line-height: 16px;
+    line-height: 1rem;
     color: #aaaeaa;
   }
 
   .zavod-card-meta[data-has-preview="true"] {
-    margin-top: 6px;
+    margin-top: 0.375rem;
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-meta {
@@ -994,10 +994,10 @@
   }
 
   .zavod-card-legacy-badge {
-    border-radius: 4px;
+    border-radius: 0.25rem;
     background: rgba(226, 179, 118, 0.16);
-    padding: 2px 4px;
-    font-size: 10px;
+    padding: 2px 0.25rem;
+    font-size: 0.625rem;
     line-height: 1;
     color: #e2b376;
   }
@@ -1012,7 +1012,7 @@
   .zavod-card-pip {
     display: block;
     width: 3px;
-    height: 11px;
+    height: 0.6875rem;
     border-radius: 1.5px;
     background: #4fd69c;
   }
@@ -1037,8 +1037,8 @@
   }
 
   .zavod-card-action-desktop {
-    top: 6px;
-    right: 6px;
+    top: 0.375rem;
+    right: 0.375rem;
     opacity: 0;
     pointer-events: none;
   }
@@ -1048,7 +1048,7 @@
     align-items: center;
     justify-content: center;
     border: 0;
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: transparent;
     color: #c2c5c1;
     cursor: pointer;
@@ -1072,18 +1072,18 @@
     pointer-events: auto;
     position: relative;
     z-index: var(--zavod-z-tooltip);
-    width: 300px;
+    width: 18.75rem;
     max-width: min(330px, 82vw);
     max-height: min(320px, calc(100dvh - 16px));
     overflow-y: auto;
     overscroll-behavior: contain;
     border: 1px solid #414444;
-    border-radius: 11px;
+    border-radius: 0.6875rem;
     background: #232524;
-    padding: 12px 14px;
+    padding: 0.75rem 0.875rem;
     color: #eceeec;
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 13px;
+    font-size: 0.8125rem;
     line-height: 1.45;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
     overflow-wrap: anywhere;
@@ -1091,7 +1091,7 @@
 
   .zavod-card-tooltip-title {
     display: block;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 500;
     line-height: 1.4;
     color: #f3f4ef;
@@ -1101,29 +1101,29 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px 6px;
-    margin-top: 6px;
-    font-size: 12px;
+    gap: 2px 0.375rem;
+    margin-top: 0.375rem;
+    font-size: 0.75rem;
     color: #c2c6c0;
   }
 
   .zavod-card-tooltip-sync {
-    margin-top: 4px;
-    font-size: 12px;
+    margin-top: 0.25rem;
+    font-size: 0.75rem;
     color: #b0b4ae;
   }
 
   .zavod-card-tooltip-activity {
-    margin-top: 4px;
-    font-size: 12px;
+    margin-top: 0.25rem;
+    font-size: 0.75rem;
     color: #c2c6c0;
   }
 
   .zavod-card-tooltip-projects {
-    margin-top: 4px;
+    margin-top: 0.25rem;
     max-height: 6em;
     overflow: auto;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: #b0b4ae;
   }
 
@@ -1133,20 +1133,20 @@
     -webkit-line-clamp: 6;
     line-clamp: 6;
     overflow: hidden;
-    margin: 10px 0 0;
+    margin: 0.625rem 0 0;
     border-top: 1px solid #40423f;
-    padding-top: 9px;
+    padding-top: 0.5625rem;
     white-space: pre-line;
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.45;
     color: #e1e3de;
   }
 
   .zavod-card-tooltip-legacy {
-    margin-top: 8px;
+    margin-top: 0.5rem;
     border-top: 1px solid #40423f;
-    padding-top: 6px;
-    font-size: 12px;
+    padding-top: 0.375rem;
+    font-size: 0.75rem;
     color: #e2b376;
   }
 
@@ -1191,14 +1191,14 @@
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="2"] {
-    padding-right: 56px;
+    padding-right: 3.5rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="1"] {
-    padding-right: 28px;
+    padding-right: 1.75rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="0"],
@@ -1214,10 +1214,10 @@
       pointer-events: auto;
     }
     .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="2"] {
-      padding-right: 56px;
+      padding-right: 3.5rem;
     }
     .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="1"] {
-      padding-right: 28px;
+      padding-right: 1.75rem;
     }
     .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="0"] {
       padding-right: 0;

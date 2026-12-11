@@ -521,7 +521,7 @@
       }}
       data-testid="composer-actions"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(55dvh,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-[13px] border border-[#383838] bg-[#151515] p-[6px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(55dvh,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.375rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
       <div
         bind:this={menuEl}
@@ -553,16 +553,16 @@
             aria-label={item.ariaLabel}
             aria-describedby={descriptionId}
             onclick={() => handleMenuItemClick(item.kind)}
-            class="flex w-full flex-col justify-center rounded-[8px] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="flex w-full flex-col justify-center rounded-[0.5rem] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
-              : 'min-h-[40px]'}"
+              : 'min-h-[2.5rem]'}"
           >
             <span class="flex w-full items-center justify-between gap-3">
-              <span class="text-[14px] leading-[19px] text-[#eeeeee]">
+              <span class="text-[0.875rem] leading-[1.1875rem] text-[#eeeeee]">
                 {item.label}
               </span>
               {#if showShortcut}
-                <kbd class="shrink-0 font-sans text-[13px] text-[#aaaaaa]">
+                <kbd class="shrink-0 font-sans text-[0.8125rem] text-[#aaaaaa]">
                   ⌘ ↵
                 </kbd>
               {/if}
@@ -570,14 +570,14 @@
             {#if item.disabled && item.disabledReason}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[12px] leading-[16px] text-[#efb17e]"
+                class="mt-0.5 block text-[0.75rem] leading-[1rem] text-[#efb17e]"
               >
                 {item.disabledReason}
               </span>
             {:else if item.detail}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[12px] leading-[16px] text-text-secondary"
+                class="mt-0.5 block text-[0.75rem] leading-[1rem] text-text-secondary"
               >
                 {item.detail}
               </span>

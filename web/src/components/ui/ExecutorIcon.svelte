@@ -35,7 +35,7 @@
     draggable="false"
     data-executor-icon={normalizedHarness}
     data-executor-variant="color"
-    style="width: {size}px; height: {size}px;"
+    style="width: {size / 16}rem; height: {size / 16}rem;"
     class="inline-block shrink-0 select-none object-contain {className}"
   />
 {:else if maskUrl}
@@ -43,7 +43,7 @@
     aria-hidden="true"
     data-executor-icon={normalizedHarness}
     data-executor-variant="status"
-    style="width: {size}px; height: {size}px;"
+    style="width: {size / 16}rem; height: {size / 16}rem;"
     style:--zavod-executor-mask={maskUrl}
     class="zavod-executor-mark inline-block shrink-0 {className}"
   ></span>

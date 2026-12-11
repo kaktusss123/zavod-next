@@ -723,7 +723,7 @@
     background: var(--pal-bg);
     color: var(--pal-text);
     border: 1px solid #2c2d2a;
-    border-radius: 14px;
+    border-radius: 0.875rem;
     box-shadow:
       0 24px 64px rgba(0, 0, 0, 0.62),
       0 4px 16px rgba(0, 0, 0, 0.35);
@@ -747,7 +747,7 @@
 
   :global(.zavod-palette-dialog button) {
     cursor: pointer;
-    border-radius: 8px;
+    border-radius: 0.5rem;
     transition:
       background-color 110ms ease,
       color 110ms ease,
@@ -767,9 +767,9 @@
   .palHeadL {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 8px 6px 14px;
-    min-height: 50px;
+    gap: 0.5rem;
+    padding: 0.375rem 0.5rem 0.375rem 0.875rem;
+    min-height: 3.125rem;
     border-bottom: 1px solid var(--pal-hair);
     flex: none;
     transition: border-color 140ms ease;
@@ -783,8 +783,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
+    width: 1.125rem;
+    height: 1.125rem;
     color: var(--pal-text-4);
     flex: none;
     transition: color 140ms ease;
@@ -795,15 +795,15 @@
   }
 
   .palSearchIcoL :global(svg) {
-    width: 16px;
-    height: 16px;
+    width: 1rem;
+    height: 1rem;
     display: block;
   }
 
   .palInputL {
     flex: 1;
     min-width: 0;
-    height: 36px;
+    height: 2.25rem;
     padding: 0;
     background: transparent;
     border: 0;
@@ -836,10 +836,10 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    width: 2rem;
+    height: 2rem;
     padding: 0;
-    border-radius: 7px;
+    border-radius: 0.4375rem;
     color: var(--pal-text-3);
     flex: none;
   }
@@ -850,23 +850,23 @@
   }
 
   :global(.zavod-palette-icon-btn svg) {
-    width: 15px;
-    height: 15px;
+    width: 0.9375rem;
+    height: 0.9375rem;
     display: block;
   }
 
   .scopeL {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    max-width: 176px;
-    height: 26px;
-    padding: 0 7px 0 8px;
-    border-radius: 6px;
+    gap: 0.3125rem;
+    max-width: 11rem;
+    height: 1.625rem;
+    padding: 0 0.4375rem 0 0.5rem;
+    border-radius: 0.375rem;
     background: rgba(255, 255, 255, 0.06);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
     color: var(--pal-text-2);
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1;
     flex: none;
   }
@@ -892,16 +892,16 @@
 
   .palNoticesL {
     flex: none;
-    padding: 6px 6px 0;
+    padding: 0.375rem 0.375rem 0;
   }
 
   .noticeL {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin: 0 4px 2px;
-    padding: 8px 10px;
-    border-radius: 8px;
+    gap: 0.5rem;
+    margin: 0 0.25rem 2px;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.5rem;
     font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
     color: var(--pal-warn);
     background: rgba(217, 190, 148, 0.07);
@@ -909,15 +909,15 @@
   }
 
   .noticeL :global(svg) {
-    width: 14px;
-    height: 14px;
+    width: 0.875rem;
+    height: 0.875rem;
     flex: none;
   }
 
   .resultsL {
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 6px 6px 8px;
+    padding: 0.375rem 0.375rem 0.5rem;
     min-height: 0;
     flex: 1;
     scrollbar-width: thin;
@@ -929,14 +929,14 @@
     letter-spacing: 0.01em;
     color: var(--pal-text-4);
     margin: 0;
-    padding: 6px 10px 4px;
+    padding: 0.375rem 0.625rem 0.25rem;
     user-select: none;
   }
 
   .secHeadL.settingsHeadL {
     border-top: 1px solid var(--pal-hair);
-    margin-top: 8px;
-    padding-top: 10px;
+    margin-top: 0.5rem;
+    padding-top: 0.625rem;
   }
 
   .rowL {
@@ -946,7 +946,7 @@
     padding: 0;
     border: 0;
     outline: none;
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: transparent;
     box-shadow: none;
     color: var(--pal-text);
@@ -966,12 +966,12 @@
   .pickL {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 0.375rem;
     width: 100%;
     min-width: 0;
     text-align: left;
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.5rem;
     background: transparent;
   }
 
@@ -984,13 +984,13 @@
   }
 
   .rowL.hasJumpL .pickL {
-    padding-bottom: 6px;
+    padding-bottom: 0.375rem;
   }
 
   .palMainL {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
+    gap: 0.625rem;
     min-width: 0;
     width: 100%;
   }
@@ -999,9 +999,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 0.4375rem;
     margin-top: 2px;
     flex: none;
     background: rgba(255, 255, 255, 0.045);
@@ -1038,7 +1038,7 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
+    gap: 0.5rem;
     min-width: 0;
   }
 
@@ -1054,7 +1054,7 @@
   .palRightL {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 0.375rem;
     flex: none;
     align-self: center;
   }
@@ -1063,14 +1063,14 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    height: 14px;
+    height: 0.875rem;
     flex: none;
   }
 
   .barsZ i {
     display: block;
     width: 2.5px;
-    height: 10px;
+    height: 0.625rem;
     border-radius: 1px;
     background: #4fd69c;
   }
@@ -1083,8 +1083,8 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    padding: 2px 6px;
-    border-radius: 5px;
+    padding: 2px 0.375rem;
+    border-radius: 0.3125rem;
     font: 450 11px/14px system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
     color: var(--pal-text-3);
@@ -1100,7 +1100,7 @@
   .palSnoozeL {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 0.25rem;
     color: #aeb3ac;
     font: 400 12px/17px system-ui;
     font-variant-numeric: tabular-nums;
@@ -1108,14 +1108,14 @@
   }
 
   .palSnoozeL :global(svg) {
-    width: 16px;
-    height: 16px;
+    width: 1rem;
+    height: 1rem;
     flex: none;
   }
 
   :global(.zavod-palette-snooze-tip) {
-    padding: 5px 8px;
-    border-radius: 6px;
+    padding: 0.3125rem 0.5rem;
+    border-radius: 0.375rem;
     border: 1px solid #3c3e3b;
     background: #232524;
     color: #eceee9;
@@ -1127,7 +1127,7 @@
   .palMetaL {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 0.3125rem;
     min-width: 0;
     font: 400 12px/16px system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
@@ -1138,8 +1138,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 13px;
-    height: 13px;
+    width: 0.8125rem;
+    height: 0.8125rem;
     color: var(--pal-text-4);
     flex: none;
   }
@@ -1152,23 +1152,23 @@
 
   .palDisambigL {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--pal-text-4);
   }
 
   .palHitL {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    gap: 0.375rem;
     min-width: 0;
-    padding: 2px 0 2px 9px;
+    padding: 2px 0 2px 0.5625rem;
     border-left: 2px solid rgba(255, 255, 255, 0.14);
     font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
     color: var(--pal-text-2);
   }
 
   .pickL > .palHitL {
-    margin-left: 38px;
+    margin-left: 2.375rem;
   }
 
   .palKindL {
@@ -1191,8 +1191,8 @@
   .palHitRowL {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 10px 8px 48px;
+    gap: 0.625rem;
+    padding: 2px 0.625rem 0.5rem 3rem;
     min-width: 0;
   }
 
@@ -1203,9 +1203,9 @@
 
   .jumpL {
     flex: none;
-    padding: 5px 10px;
-    min-height: 28px;
-    border-radius: 6px;
+    padding: 0.3125rem 0.625rem;
+    min-height: 1.75rem;
+    border-radius: 0.375rem;
     font: 500 12px/16px system-ui, -apple-system, sans-serif;
     color: #88e4ba;
     background: rgba(79, 214, 156, 0.09);
@@ -1226,17 +1226,17 @@
   .rowL.optionL .pickL {
     flex-direction: row;
     align-items: center;
-    gap: 10px;
-    padding: 6px 10px;
-    min-height: 36px;
+    gap: 0.625rem;
+    padding: 0.375rem 0.625rem;
+    min-height: 2.25rem;
   }
 
   .palOptIconL {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 24px;
+    width: 1.75rem;
+    height: 1.5rem;
     color: var(--pal-text-4);
     flex: none;
   }
@@ -1267,13 +1267,13 @@
 
   .palFilePathL {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: #dde0da;
   }
 
   .palFileOldL {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   .palMarkL {
@@ -1287,29 +1287,29 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 8px;
-    padding: 14px 12px;
+    gap: 0.5rem;
+    padding: 0.875rem 0.75rem;
     color: var(--pal-text-3);
     font: 400 13px/18px system-ui, -apple-system, sans-serif;
   }
 
   :global(.zavod-palette-dialog.is-phone) {
-    top: 8px;
+    top: 0.5rem;
     width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
-    border-radius: 14px;
+    border-radius: 0.875rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) .palHeadL {
     flex-wrap: wrap;
-    padding: 6px 6px 6px 12px;
-    gap: 6px;
-    min-height: 54px;
+    padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+    gap: 0.375rem;
+    min-height: 3.375rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) .palInputL {
-    font-size: 16px;
-    height: 42px;
+    font-size: 1rem;
+    height: 2.625rem;
   }
 
   :global(.zavod-palette-dialog.is-phone .zavod-palette-icon-btn) {
@@ -1321,18 +1321,18 @@
     order: 4;
     max-width: 100%;
     min-height: 44px;
-    padding: 0 10px;
-    margin: 0 0 4px;
+    padding: 0 0.625rem;
+    margin: 0 0 0.25rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) .pickL {
-    padding: 10px;
+    padding: 0.625rem;
     min-height: 44px;
   }
 
   :global(.zavod-palette-dialog.is-phone) .rowL.optionL .pickL {
     min-height: 44px;
-    padding: 8px 10px;
+    padding: 0.5rem 0.625rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) .palQuoteL {
@@ -1343,57 +1343,57 @@
   :global(.zavod-palette-dialog.is-phone) .palHitRowL {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    padding: 2px 10px 10px 48px;
+    gap: 0.5rem;
+    padding: 2px 0.625rem 0.625rem 3rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) .jumpL {
     align-self: flex-start;
     min-height: 44px;
-    padding: 8px 14px;
-    font-size: 13px;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.8125rem;
   }
 
   @media (max-width: 650px) {
     :global(.zavod-palette-dialog) {
-      top: 8px;
+      top: 0.5rem;
       width: calc(100vw - 16px);
       max-height: calc(100dvh - 16px);
-      border-radius: 14px;
+      border-radius: 0.875rem;
     }
 
     .palHeadL {
       flex-wrap: wrap;
-      padding: 6px 6px 6px 12px;
-      gap: 6px;
-      min-height: 54px;
+      padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+      gap: 0.375rem;
+      min-height: 3.375rem;
     }
 
     .palInputL {
-      font-size: 16px;
-      height: 42px;
+      font-size: 1rem;
+      height: 2.625rem;
     }
 
     :global(.zavod-palette-icon-btn) {
-      width: 40px;
+      width: 2.5rem;
       height: 44px;
     }
 
     .scopeL {
       order: 4;
       max-width: 100%;
-      min-height: 36px;
-      padding: 0 10px;
-      margin: 0 0 4px;
+      min-height: 2.25rem;
+      padding: 0 0.625rem;
+      margin: 0 0 0.25rem;
     }
 
     .pickL {
-      padding: 10px;
+      padding: 0.625rem;
     }
 
     .rowL.optionL .pickL {
       min-height: 44px;
-      padding: 8px 10px;
+      padding: 0.5rem 0.625rem;
     }
 
     .palQuoteL {
@@ -1404,15 +1404,15 @@
     .palHitRowL {
       flex-direction: column;
       align-items: stretch;
-      gap: 8px;
-      padding: 2px 10px 10px 48px;
+      gap: 0.5rem;
+      padding: 2px 0.625rem 0.625rem 3rem;
     }
 
     .jumpL {
       align-self: flex-start;
-      min-height: 40px;
-      padding: 8px 14px;
-      font-size: 13px;
+      min-height: 2.5rem;
+      padding: 0.5rem 0.875rem;
+      font-size: 0.8125rem;
     }
   }
 

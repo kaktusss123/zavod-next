@@ -238,15 +238,15 @@
       overscroll-behavior: contain;
     }
     :global(.zavod-archive-confirm-header) {
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
     :global(.zavod-archive-confirm-body) {
       flex: none;
       overflow: visible;
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
     :global(.zavod-archive-confirm-footer) {
-      padding: 8px 12px;
+      padding: 0.5rem 0.75rem;
     }
   }
 </style>

@@ -166,7 +166,7 @@
 
 <div class="border-t border-white/[0.07] bg-[#0e0e0d]">
   {#if showMetaBar}
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] bg-[#141413] px-3.5 py-1.5 text-[11px] text-[#999992]">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] bg-[#141413] px-3.5 py-1.5 text-[0.6875rem] text-[#999992]">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         {#if file.staged}
           <Badge tone="accent">{sideLabel}</Badge>
@@ -184,26 +184,26 @@
   {/if}
 
   {#if file.binary}
-    <div class="px-4 py-3 text-[12px] text-[#767670]">Binary file changed.</div>
+    <div class="px-4 py-3 text-[0.75rem] text-[#767670]">Binary file changed.</div>
   {:else if file.patch}
     <div
       bind:this={preEl}
       data-horizontal-scroll
       data-testid="changes-patch-pre"
       onscroll={handleScroll}
-      class="max-h-[42rem] overflow-auto bg-[#10100f] pb-2 font-mono text-[13px] leading-[21px] zavod-diff-scroll"
+      class="max-h-[42rem] overflow-auto bg-[#10100f] pb-2 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-diff-scroll"
     >
       {#each parsedLines as line, idx (idx)}
         {#if line.kind === "hunk"}
-          <div class="mt-2 rounded-t-[5px] bg-[#181817] px-[10px] py-[5px] font-sans text-[12px] leading-[18px] text-[#8e8e88]">
+          <div class="mt-2 rounded-t-[0.3125rem] bg-[#181817] px-[0.625rem] py-[0.3125rem] font-sans text-[0.75rem] leading-[1.125rem] text-[#8e8e88]">
             {formatHunkHeader(line.text)}
           </div>
         {:else if line.kind === "meta"}
-          <div class="px-3.5 py-0.5 text-[11px] text-[#666660]">
+          <div class="px-3.5 py-0.5 text-[0.6875rem] text-[#666660]">
             {line.text}
           </div>
         {:else if line.kind === "no_newline"}
-          <div class="px-3.5 py-0.5 text-[11px] italic text-[#666660]">
+          <div class="px-3.5 py-0.5 text-[0.6875rem] italic text-[#666660]">
             {line.text}
           </div>
         {:else}
@@ -223,7 +223,7 @@
           {@const tokens = tokenizeCodeLine(line.content, syntaxLang)}
           <div class="flex items-start px-2 {rowClass}">
             <span
-              class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums {oldNumClass}"
+              class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums {oldNumClass}"
               data-old-line={line.oldLine ?? ""}
             >
               {line.oldLine ?? ""}
@@ -237,13 +237,13 @@
                   const target = buildLineTarget(idx, line);
                   if (target) onOpenLine?.(file, target, event.currentTarget);
                 }}
-                class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
+                class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
               >
                 {line.newLine}
               </button>
             {:else}
               <span
-                class="w-9 shrink-0 select-none pr-2 text-right text-[12px] leading-[21px] tabular-nums {newNumClass}"
+                class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums {newNumClass}"
                 data-new-line={line.newLine ?? ""}
               >
                 {line.newLine ?? ""}
@@ -255,7 +255,7 @@
       {/each}
     </div>
   {:else}
-    <div class="px-4 py-3 text-[12px] text-[#767670]">No patch body available.</div>
+    <div class="px-4 py-3 text-[0.75rem] text-[#767670]">No patch body available.</div>
   {/if}
 </div>
 

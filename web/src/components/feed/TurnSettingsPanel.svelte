@@ -191,7 +191,7 @@
       role="region"
       aria-label={panelLabel}
       data-testid="turn-settings-panel"
-      class="order-last mt-1.5 w-full max-w-full min-w-0 basis-full rounded-xl border border-border-default bg-bg-surface px-3 py-2.5 text-left font-sans text-[13px] leading-snug text-text-primary"
+      class="order-last mt-1.5 w-full max-w-full min-w-0 basis-full rounded-xl border border-border-default bg-bg-surface px-3 py-2.5 text-left font-sans text-[0.8125rem] leading-snug text-text-primary"
     >
       <div class="space-y-2.5">
         {#each sections as section, index (section.key)}
@@ -210,14 +210,14 @@
                     <dt class="shrink-0 text-xs text-text-secondary">
                       {field.label}:
                     </dt>
-                    <dd class="min-w-0 break-words [overflow-wrap:anywhere] text-[13px] text-text-primary">
+                    <dd class="min-w-0 break-words [overflow-wrap:anywhere] text-[0.8125rem] text-text-primary">
                       {field.value}
                     </dd>
                   </div>
                 {/each}
               </dl>
             {:else}
-              <p class="mt-0.5 text-[13px] text-text-primary">неизвестно</p>
+              <p class="mt-0.5 text-[0.8125rem] text-text-primary">неизвестно</p>
             {/if}
 
             {#if section.note}

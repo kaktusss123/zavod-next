@@ -210,9 +210,9 @@
               data-testid="draft-node"
               aria-label={nodeAriaLabel}
               onkeydown={(e) => handleNodeTriggerKeydown(e, triggerOnKeydown)}
-              class="inline-flex max-w-full items-center gap-[7px] rounded-[7px] px-[9px] py-[6px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+              class="inline-flex max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
                 ? 'min-h-[44px]'
-                : 'min-h-[30px]'} {nodeIsOffline
+                : 'min-h-[1.875rem]'} {nodeIsOffline
                 ? 'text-status-warning'
                 : 'text-[#b8b8b8] hover:text-[#f2f2f2] data-[state=open]:text-[#f2f2f2]'}"
             >
@@ -245,9 +245,9 @@
             onkeydown={handleNodeMenuKeydown}
             data-testid="draft-node-menu"
             style="z-index: var(--zavod-z-menu);"
-            class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+            class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
           >
-            <div class="px-2.5 py-1.5 text-[12px] font-normal text-[#b7b7b7]">
+            <div class="px-2.5 py-1.5 text-[0.75rem] font-normal text-[#b7b7b7]">
               Машина запуска
             </div>
             {#if !nodesLoaded && nodesLoading}
@@ -268,7 +268,7 @@
             {:else}
               <div class="space-y-0.5">
                 {#if effectiveNodeId && !selectedNode}
-                  <div class="flex items-start gap-2 rounded-[8px] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
+                  <div class="flex items-start gap-2 rounded-[0.5rem] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
                     <Icon name="wifi-off" size={13} class="mt-0.5 shrink-0" />
                     <span class="min-w-0 break-all">Недоступна ({effectiveNodeId})</span>
                   </div>
@@ -287,7 +287,7 @@
                     aria-label={duplicate
                       ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
                       : `${node.name}${offline ? " (не в сети)" : ""}`}
-                    class="flex w-full items-start justify-between gap-2 rounded-[8px] px-[11px] py-[9px] text-left text-[14px] leading-[19px] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                    class="flex w-full items-start justify-between gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left text-[0.875rem] leading-[1.1875rem] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
                       ? 'min-h-[44px]'
                       : ''} {active
                       ? 'bg-[#232323] text-white'
@@ -304,7 +304,7 @@
                           {duplicate ? formatNodeDisplayName(node, nodes) : node.name}
                         </span>
                         {#if duplicate}
-                          <span class="block break-all font-mono text-[10px] leading-snug text-[#aaaaaa]">
+                          <span class="block break-all font-mono text-[0.625rem] leading-snug text-[#aaaaaa]">
                             {node.nodeId}
                           </span>
                         {/if}
@@ -312,7 +312,7 @@
                     </span>
                     <span class="mt-0.5 flex shrink-0 items-center gap-1.5">
                       {#if offline}
-                        <span class="text-[11px] text-status-warning">не в сети</span>
+                        <span class="text-[0.6875rem] text-status-warning">не в сети</span>
                       {/if}
                       {#if active}
                         <Icon name="check" size={15} class="text-[#eaeaea]" />
@@ -330,7 +330,7 @@
                   nodeMenuOpen = false;
                   onOpenPeers(nodeTriggerEl);
                 }}
-                class="flex w-full items-center gap-2 rounded-[8px] px-[11px] py-[8px] text-left text-[13px] text-[#dddddd] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left text-[0.8125rem] text-[#dddddd] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >

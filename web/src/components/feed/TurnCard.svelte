@@ -795,7 +795,7 @@
 
 <article
   bind:this={articleEl}
-  class="space-y-[12px] {isFirstTurn ? 'pb-[12px]' : 'pt-[22px] pb-[12px]'}"
+  class="space-y-[0.75rem] {isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]'}"
   data-turn-id={turn.id}
 >
   {#if primaryUserMessageId === null && turn.runtimeSettings}
@@ -970,7 +970,7 @@
             {#if isOffline}
               <span
                 data-testid="active-series-stale"
-                class="shrink-0 text-[12px] text-status-warning"
+                class="shrink-0 text-[0.75rem] text-status-warning"
               >
                 (последнее известное)
               </span>
@@ -988,14 +988,14 @@
                   .map((t) => extractToolDisplayPath(t))}
                 {@const extraCount = entry.tools.length - previewNames.length}
                 <div class="min-w-0" data-testid="read-batch-row">
-                  <div class="flex min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-[12.5px] hover:bg-[#f0ece009]">
+                  <div class="flex min-w-0 items-center gap-2 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem] hover:bg-[#f0ece009]">
                     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
-                      <span class="h-[7px] w-[7px] rounded-full bg-[#5a5a55]"></span>
+                      <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#5a5a55]"></span>
                     </span>
-                    <span class="w-[50px] shrink-0 font-mono text-[11px] tracking-[0.06em] uppercase text-[#8b8b85]">
+                    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-[#8b8b85]">
                       READ
                     </span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-[12px] leading-[1.45]">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[0.75rem] leading-[1.45]">
                       <span class="text-[#e5e4de]">{formatRussianFileCount(entry.tools.length)}</span>
                       <span class="ml-1 text-[#8b8b85]">
                         · {previewNames.join(", ")}{extraCount > 0 ? ` +${extraCount}` : ""}
@@ -1005,7 +1005,7 @@
                       type="button"
                       aria-expanded={batchOpen}
                       onclick={() => toggleReadBatch(entry.id)}
-                      class="shrink-0 font-mono text-[11px] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
+                      class="shrink-0 font-mono text-[0.6875rem] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
                     >
                       {batchOpen ? "less" : "more"}
                     </button>
@@ -1143,14 +1143,14 @@
 
   {#if isActiveTurn && !hasAgentActivity && !isOffline}
     <div class="zavod-active-series" role="status">
-      <span class="h-[7px] w-[7px] shrink-0 rounded-full bg-[#4fd69c] animate-pulse" aria-hidden="true"></span>
+      <span class="h-[0.4375rem] w-[0.4375rem] shrink-0 rounded-full bg-[#4fd69c] animate-pulse" aria-hidden="true"></span>
       <span class="font-normal text-[#bdbeb8]">Думаю</span>
     </div>
   {/if}
 
   <!-- Turn footer (errors / interrupted / uncertain only; usage lives in Usage tab & Work footer) -->
   {#if turn.status === "failed" || turn.status === "interrupted" || turn.status === "uncertain"}
-    <div class="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+    <div class="flex flex-wrap items-center gap-2 text-[0.6875rem] text-text-muted">
       {#if turn.status === "uncertain"}
         <Badge tone="uncertain">
           <AlertTriangle class="h-2.5 w-2.5" />
@@ -1194,7 +1194,7 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    height: 18px;
+    height: 1.125rem;
     max-width: 55%;
     overflow: hidden;
     flex-shrink: 0;
@@ -1236,7 +1236,7 @@
   .zavod-ticks-more {
     font-family: var(--font-mono);
     color: #85837b;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     line-height: 1;
     flex-shrink: 0;
   }
@@ -1256,15 +1256,15 @@
     content: "";
     display: inline-block;
     box-sizing: border-box;
-    width: 7px;
-    height: 7px;
+    width: 0.4375rem;
+    height: 0.4375rem;
     border: solid #aaa9a2;
     border-width: 1px 1px 0 0;
     transform: rotate(45deg);
     opacity: 0.85;
     flex: none;
-    margin-left: 9px;
-    margin-right: 4px;
+    margin-left: 0.5625rem;
+    margin-right: 0.25rem;
     vertical-align: 2px;
     transition: transform 140ms ease;
   }
@@ -1276,8 +1276,8 @@
   .zavod-active-series {
     display: flex;
     align-items: baseline;
-    gap: 10px;
-    height: 24px;
+    gap: 0.625rem;
+    height: 1.5rem;
     min-width: 0;
     margin-top: 2px;
     font: 400 14px/21px var(--font-sans);
@@ -1295,7 +1295,7 @@
   .zavod-active-series-clock {
     flex: none;
     border-left: 1px solid #484842;
-    padding-left: 10px;
+    padding-left: 0.625rem;
     font: 400 13px/21px var(--font-sans);
     font-variant-numeric: tabular-nums;
     color: #aaa9a2;
@@ -1304,11 +1304,11 @@
   .fold-btn {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 0.5625rem;
     width: 100%;
-    padding: 6px 0;
+    padding: 0.375rem 0;
     border: 0;
-    border-radius: 7px;
+    border-radius: 0.4375rem;
     background: transparent;
     color: #a7a8a3;
     font: 14px/22px var(--font-sans, system-ui);
@@ -1321,14 +1321,14 @@
     content: "";
     display: inline-block;
     box-sizing: border-box;
-    width: 7px;
-    height: 7px;
+    width: 0.4375rem;
+    height: 0.4375rem;
     border: solid currentColor;
     border-width: 1px 1px 0 0;
     transform: rotate(45deg);
     opacity: 0.85;
     flex: none;
-    margin-right: 4px;
+    margin-right: 0.25rem;
     color: #aaa9a2;
     transition: transform 140ms ease;
   }
@@ -1358,8 +1358,8 @@
   .msg-tools {
     display: flex;
     align-items: center;
-    gap: 4px;
-    margin-top: 4px;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
     opacity: 0;
     transition: opacity 120ms ease;
   }
@@ -1375,10 +1375,10 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 0.25rem;
     border: 0;
-    border-radius: 6px;
-    padding: 3px 6px;
+    border-radius: 0.375rem;
+    padding: 3px 0.375rem;
     background: transparent;
     color: #999a95;
     font: 400 12px/18px var(--font-sans, system-ui);

@@ -1797,7 +1797,7 @@
     {#if isOptimisticFirstSend}
       <div
         data-testid="optimistic-first-send-feed"
-        class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[20px] pb-[18px]"
+        class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[1.25rem] pb-[1.125rem]"
       >
         <div class="zavod-column-shell pr-[1px]">
           <UserMessageBubble
@@ -1996,7 +1996,7 @@
             onpointermove={moveChangesResize}
             onpointerup={endChangesResize}
             onpointercancel={endChangesResize}
-            class="absolute inset-y-0 left-0 z-20 hidden w-[7px] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
+            class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
           ></div>
         {/if}
         <Dialog.Title class="sr-only">Changes</Dialog.Title>
@@ -2182,8 +2182,8 @@
 
   @container zavod-permission-pane (max-height: 480px) {
     .dialogs-region {
-      max-height: max(80px, min(54%, calc(100% - 224px), 360px));
-      padding-bottom: 8px;
+      max-height: max(5rem, min(54%, calc(100% - 14rem), 22.5rem));
+      padding-bottom: 0.5rem;
       border-bottom: 1px solid var(--zavod-border-strong);
     }
 

@@ -51,12 +51,12 @@
   data-segment-id={series.id}
   data-segment-kind="dialog_series"
   data-testid="dialog-history-card"
-  class="rounded-[14px] border border-border-default bg-bg-surface/80 px-3 py-2 text-xs"
+  class="rounded-[0.875rem] border border-border-default bg-bg-surface/80 px-3 py-2 text-xs"
 >
   {#if isSeries}
     <div
       data-testid="dialog-series-summary"
-      class="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-1.5 text-[11px] font-medium text-text-secondary"
+      class="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-1.5 text-[0.6875rem] font-medium text-text-secondary"
     >
       <span class="inline-flex items-center gap-1.5">
         <Icon name="list-checks" size={13} class="shrink-0 text-focus-ring" />
@@ -81,11 +81,11 @@
       >
         <div class="flex flex-wrap items-start justify-between gap-2">
           {#if useCompactMultiHeader}
-            <p class="min-w-0 flex-1 text-[12px] font-medium text-text-secondary">
+            <p class="min-w-0 flex-1 text-[0.75rem] font-medium text-text-secondary">
               Ответы на вопросы
             </p>
           {:else}
-            <p class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-text-primary">
+            <p class="min-w-0 flex-1 break-words text-[0.8125rem] font-medium leading-snug text-text-primary">
               {entry.prompt}
             </p>
           {/if}
@@ -102,7 +102,7 @@
         </div>
 
         {#if status.note}
-          <p class="text-[11px] leading-snug text-text-secondary">
+          <p class="text-[0.6875rem] leading-snug text-text-secondary">
             {status.note}
           </p>
         {/if}
@@ -110,7 +110,7 @@
         {#if entry.secretRedacted}
           <div
             data-secret-redacted="true"
-            class="inline-flex items-center gap-1.5 text-[11px] text-text-secondary"
+            class="inline-flex items-center gap-1.5 text-[0.6875rem] text-text-secondary"
           >
             <Icon name="lock-keyhole" size={11} class="shrink-0" />
             <span>{SECRET_ANSWER_REDACTED_LABEL}</span>
@@ -118,16 +118,16 @@
         {:else if hasAnyAnswerValue(entry)}
           {#if entry.lines.length === 1}
             {@const line = entry.lines[0]}
-            <div class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[13px] leading-relaxed text-text-secondary">
+            <div class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.8125rem] leading-relaxed text-text-secondary">
               {line.isSecret ? SECRET_ANSWER_REDACTED_LABEL : (line.value ?? "")}
             </div>
           {:else}
             <dl class="space-y-1.5 border-l border-border-subtle pl-2.5">
               {#each entry.lines as line (line.id)}
                 {#if line.isSecret || line.value !== null}
-                  <div class="space-y-0.5 text-[12px]">
+                  <div class="space-y-0.5 text-[0.75rem]">
                     <dt class="font-medium leading-snug text-text-secondary">{line.label}</dt>
-                    <dd class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[13px] leading-snug text-text-primary">
+                    <dd class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.8125rem] leading-snug text-text-primary">
                       {line.isSecret ? SECRET_ANSWER_REDACTED_LABEL : line.value}
                     </dd>
                   </div>

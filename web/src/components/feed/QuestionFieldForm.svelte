@@ -41,15 +41,15 @@
   let isComposing = $state(false);
 
   const inlineTextareaClass = $derived(
-    `min-w-0 flex-1 resize-none border-0 bg-transparent py-1 text-[14px] leading-[22px] text-[#ecebe6] placeholder:text-[#7e7f79] focus:outline-none disabled:opacity-50 ${
-      isPhone ? "min-h-[44px] py-2.5" : "min-h-[30px]"
+    `min-w-0 flex-1 resize-none border-0 bg-transparent py-1 text-[0.875rem] leading-[1.375rem] text-[#ecebe6] placeholder:text-[#7e7f79] focus:outline-none disabled:opacity-50 ${
+      isPhone ? "min-h-[44px] py-2.5" : "min-h-[1.875rem]"
     }`,
   );
   const secondaryPillClass = $derived(
-    `rounded-full border border-[#3a3b36] bg-[#21221f] px-3.5 py-1.5 text-[13px] font-medium text-[#ecebe6] transition-colors hover:bg-[#2b2c28] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
+    `rounded-full border border-[#3a3b36] bg-[#21221f] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#2b2c28] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
   );
   const primaryPillClass = $derived(
-    `rounded-full bg-[#e6e5da] px-4 py-1.5 text-[13px] font-medium text-[#171715] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:bg-[#52524d] disabled:text-[#1a1a18] disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
+    `rounded-full bg-[#e6e5da] px-4 py-1.5 text-[0.8125rem] font-medium text-[#171715] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:bg-[#52524d] disabled:text-[#1a1a18] disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
   );
 
   const selectedValues = $derived(draft.selectedValues ?? []);
@@ -101,9 +101,9 @@
   <div class="space-y-2.5">
     <div class="space-y-0.5">
       {#if question.header && question.header !== question.question}
-        <p class="text-[12px] font-medium text-[#e4bf82]/85">{question.header}</p>
+        <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">{question.header}</p>
       {/if}
-      <p class="text-[15px] font-semibold leading-snug text-[#f2f1ec]">
+      <p class="text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]">
         {question.question}
       </p>
     </div>
@@ -119,7 +119,7 @@
           disabled={!canWrite}
           onkeydown={handleOptionKeydown}
           onclick={(e) => onChooseSingleOption(opt.label, e)}
-          class="flex w-full items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
+          class="flex w-full items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
             ? 'bg-[#25241f] text-white'
             : 'bg-transparent hover:bg-[#242521] hover:text-white'} {isPhone
             ? 'min-h-[44px]'
@@ -128,18 +128,18 @@
           <span
             aria-hidden="true"
             data-question-keycap={idx + 1}
-            class="mt-[1px] inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] border text-[12px] font-medium tabular-nums {selected
+            class="mt-[1px] inline-flex h-[1.375rem] w-[1.375rem] shrink-0 items-center justify-center rounded-[0.375rem] border text-[0.75rem] font-medium tabular-nums {selected
               ? 'border-[#e4bf82]/45 bg-[#2a271f] text-[#e4bf82]'
               : 'border-[#3a3b36] bg-[#21221f] text-[#9e9e97]'}"
           >
             {idx + 1}
           </span>
           <span class="min-w-0 flex-1">
-            <span class="block text-[14px] font-medium leading-[22px] text-[#ecebe6]">
+            <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
               {opt.label}
             </span>
             {#if opt.description}
-              <span class="mt-0.5 block text-[13px] leading-snug text-[#9e9e97]">
+              <span class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]">
                 {opt.description}
               </span>
             {/if}
@@ -217,9 +217,9 @@
   <div class="space-y-2.5">
     <div class="space-y-0.5">
       {#if question.header && question.header !== question.question}
-        <p class="text-[12px] font-medium text-[#e4bf82]/85">{question.header}</p>
+        <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">{question.header}</p>
       {/if}
-      <p class="text-[15px] font-semibold leading-snug text-[#f2f1ec]">
+      <p class="text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]">
         {question.question}
       </p>
     </div>
@@ -232,7 +232,7 @@
           : undefined}
         <label
           data-question-option={opt.label}
-          class="flex w-full items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {checked
+          class="flex w-full items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {checked
             ? 'bg-[#25241f]'
             : 'bg-transparent hover:bg-[#242521]'} {isPhone
             ? 'min-h-[44px]'
@@ -250,13 +250,13 @@
             class="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--color-focus-ring)] cursor-pointer disabled:cursor-not-allowed"
           />
           <span class="min-w-0 flex-1">
-            <span class="block text-[14px] font-medium leading-[22px] text-[#ecebe6]">
+            <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
               {opt.label}
             </span>
             {#if opt.description}
               <span
                 id={descId}
-                class="mt-0.5 block text-[13px] leading-snug text-[#9e9e97]"
+                class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]"
               >
                 {opt.description}
               </span>
@@ -329,13 +329,13 @@
 {:else}
   <div class="space-y-2">
     {#if question.header && question.header !== question.question}
-      <p class="text-[12px] font-medium text-[#e4bf82]/85">
+      <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">
         {question.header}
       </p>
     {/if}
     <label
       for={`q-field-${dialog.requestId}-${question.id}`}
-      class="block text-[15px] font-semibold leading-snug text-[#f2f1ec]"
+      class="block text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]"
     >
       {question.question}
     </label>

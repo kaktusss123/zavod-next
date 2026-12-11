@@ -225,14 +225,14 @@
         {#if sessionDraft.restartRequired && !restartingProcess && !canRestartProcess && restartProcessDisabledReason}
           <p
             data-testid="submission-restart-unavailable-reason"
-            class="pl-5 text-[11px] opacity-90 break-words [overflow-wrap:anywhere]"
+            class="pl-5 text-[0.6875rem] opacity-90 break-words [overflow-wrap:anywhere]"
           >
             Перезапуск недоступен: {restartProcessDisabledReason}
           </p>
         {/if}
 
         {#if pending}
-          <div class="pl-5 text-[11px] opacity-90">
+          <div class="pl-5 text-[0.6875rem] opacity-90">
             <span class="font-medium">{MODE_LABELS[pending.mode]}</span>
             {#if pending.text.trim()}
               <span class="mx-1">·</span>
@@ -246,11 +246,11 @@
         {/if}
 
         {#if sessionDraft.ownerUncertain && pending}
-          <p class="pl-5 text-[11px] opacity-90">
+          <p class="pl-5 text-[0.6875rem] opacity-90">
             Автоматический повтор не выполняется. Сверьте журнал перед новой отправкой — скрытие предупреждения не исключает риск дубля.
           </p>
         {:else if sessionDraft.outcomeUncertain && pending}
-          <p class="pl-5 text-[11px] opacity-90">
+          <p class="pl-5 text-[0.6875rem] opacity-90">
             {#if draftDiffersFromPending}
               Сверьте историю, повторите прошлую отправку с тем же ключом или скройте её (риск дубля при новой отправке). Ваш новый черновик сохранится.
             {:else}

@@ -155,10 +155,10 @@
                   <p class="font-medium break-words [overflow-wrap:anywhere]">
                     Ответ на «{prompt}» не подтверждён
                   </p>
-                  <p class="text-[11px] text-text-primary break-words [overflow-wrap:anywhere]">
+                  <p class="text-[0.6875rem] text-text-primary break-words [overflow-wrap:anywhere]">
                     {op.serverStateNote ?? op.message}
                   </p>
-                  <p class="text-[11px] opacity-90">
+                  <p class="text-[0.6875rem] opacity-90">
                     Повторная отправка с тем же ключом не создаст дубль, но если прошлый запрос не дошёл до узла, ответ будет передан впервые.
                   </p>
                 </div>
@@ -214,7 +214,7 @@
                   <p class="font-medium break-words [overflow-wrap:anywhere]">
                     Неизвестно, получил ли исполнитель ответ на «{prompt}»
                   </p>
-                  <p class="text-[11px] text-text-primary">
+                  <p class="text-[0.6875rem] text-text-primary">
                     Автоматический повтор не выполняется. {DIALOG_UNCERTAIN_STOP_HINT}
                   </p>
                 </div>
@@ -294,7 +294,7 @@
                 <p class="font-medium text-text-primary break-words [overflow-wrap:anywhere]">
                   {op.reason}
                 </p>
-                <p class="text-[11px] text-text-secondary break-words [overflow-wrap:anywhere]">
+                <p class="text-[0.6875rem] text-text-secondary break-words [overflow-wrap:anywhere]">
                   {isPermission ? `Разрешение · ${prompt}` : `Вопрос: ${prompt}`}
                 </p>
               </div>

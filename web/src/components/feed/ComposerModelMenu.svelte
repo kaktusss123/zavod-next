@@ -266,9 +266,9 @@
             disabled={isDisabled}
             data-testid="composer-model"
             aria-label={triggerAriaLabel}
-            class="inline-flex min-w-0 max-w-full items-center gap-[7px] rounded-[7px] text-[14px] leading-[18px] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] text-[0.875rem] leading-[1.125rem] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
-              : 'min-h-[28px] px-2 py-[5px]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
+              : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
           >
             {#if harness}
               <ExecutorIcon
@@ -280,21 +280,21 @@
 
             {#if isPhone}
               <span class="flex min-w-0 flex-col items-start leading-tight">
-                <span class="max-w-full truncate text-[13px] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+                <span class="max-w-full truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                   {modelLabel}
                 </span>
                 {#if thinkingLevel}
-                  <span class="max-w-full truncate text-[11px] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                  <span class="max-w-full truncate text-[0.6875rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                     {thinkingLevel}
                   </span>
                 {/if}
               </span>
             {:else}
-              <span class="max-w-[180px] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+              <span class="max-w-[11.25rem] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                 {modelLabel}
               </span>
               {#if thinkingLevel}
-                <span class="shrink-0 text-[13px] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                <span class="shrink-0 text-[0.8125rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                   {thinkingLevel}
                 </span>
               {/if}
@@ -338,13 +338,13 @@
           style="z-index: var(--zavod-z-menu);"
           class="z-[var(--zavod-z-menu)] flex {showExecutorRail
             ? 'w-[min(442px,calc(100vw-16px))]'
-            : 'w-[min(372px,calc(100vw-16px))]'} max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+            : 'w-[min(372px,calc(100vw-16px))]'} max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {#if hasConflict}
-            <div class="shrink-0 border-b border-[#303030] p-[7px]">
+            <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
               <div
                 role="alert"
-                class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[11px] leading-snug text-status-warning"
+                class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-warning"
               >
                 <div>
                   {#if harnessUnavailable}
@@ -369,7 +369,7 @@
                     data-testid="composer-thinking-clear"
                     disabled={disabled || thinkingSaving}
                     onclick={() => handleClear("thinkingLevel")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -389,7 +389,7 @@
             {#if showExecutorRail}
               <aside
                 aria-label="Среда"
-                class="model-picker-rail flex flex-col gap-1 border-r border-[#303030] p-[7px]"
+                class="model-picker-rail flex flex-col gap-1 border-r border-[#303030] p-[0.4375rem]"
               >
                 {#each capabilitiesList as cap (cap.harness)}
                   {@const active = cap.harness === harness}
@@ -400,9 +400,9 @@
                       aria-pressed={active}
                       disabled={disabled || (capabilitiesList.length <= 1 && active)}
                       onclick={() => onSelectHarness?.(cap.harness)}
-                      class="inline-flex items-center justify-center rounded-[7px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
+                      class="inline-flex items-center justify-center rounded-[0.4375rem] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
                         ? 'min-h-[44px] min-w-[44px]'
-                        : 'h-[38px] w-[37px]'} {active
+                        : 'h-[2.375rem] w-[2.3125rem]'} {active
                         ? 'bg-[#252525] shadow-[inset_0_0_0_1px_#414141]'
                         : 'bg-transparent hover:bg-[#303030]'}"
                     >
@@ -416,13 +416,13 @@
 
             <section
               aria-label="Модель"
-              class="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-[7px]"
+              class="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-[0.4375rem]"
             >
               {#if activeCapability && (models.length > 0 || !modelUnavailable)}
                 {#if modelSavedText}
                   <div
                     data-testid="composer-model-saved-note"
-                    class="mb-1.5 rounded-[7px] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[12px] leading-snug text-[#cccccc]"
+                    class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
                   >
                     {modelSavedText}
                   </div>
@@ -430,9 +430,9 @@
                 {#if models.length === 0}
                   <div
                     data-testid="composer-model-catalog-empty"
-                    class="flex flex-col gap-2 rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[12.5px] leading-snug text-[#aaaaaa]"
+                    class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.78125rem] leading-snug text-[#aaaaaa]"
                   >
-                    <div class="flex items-center gap-[7px]">
+                    <div class="flex items-center gap-[0.4375rem]">
                       {#if !showExecutorRail && harness}
                         <Tooltip
                           text={harness}
@@ -458,7 +458,7 @@
                           data-testid="composer-model-clear"
                           disabled={disabled || modelSaving}
                           onclick={() => handleClear("modelId")}
-                          class="inline-flex items-center rounded-[7px] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[11.5px] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                          class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
                             ? 'min-h-[44px] px-3 text-xs'
                             : ''}"
                         >
@@ -470,7 +470,7 @@
                 {:else}
                   <div
                     data-testid="composer-model-search-row"
-                    class="mb-1 flex shrink-0 items-center gap-[7px]"
+                    class="mb-1 flex shrink-0 items-center gap-[0.4375rem]"
                   >
                     {#if !showExecutorRail && harness}
                       <Tooltip
@@ -482,7 +482,7 @@
                           role="img"
                           data-testid="composer-model-locked-executor"
                           aria-label="{harness}: Среда закреплена за сессией"
-                          class="inline-flex h-[31px] w-[31px] shrink-0 items-center justify-center rounded-[7px] bg-[#1d1d1d]"
+                          class="inline-flex h-[1.9375rem] w-[1.9375rem] shrink-0 items-center justify-center rounded-[0.4375rem] bg-[#1d1d1d]"
                         >
                           <ExecutorIcon {harness} size={18} variant="color" />
                         </span>
@@ -495,13 +495,13 @@
                       placeholder="Поиск моделей"
                       aria-label="Поиск моделей"
                       bind:value={modelSearch}
-                      class="h-[31px] min-w-0 flex-1 rounded-[7px] border-0 bg-[#1d1d1d] px-2 text-[13px] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
+                      class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
                     />
                   </div>
                   {#if filteredModels.length === 0}
                     <div
                       data-testid="composer-model-empty"
-                      class="px-2 py-2 text-[12.5px] text-[#999999]"
+                      class="px-2 py-2 text-[0.78125rem] text-[#999999]"
                     >
                       Модель не найдена
                     </div>
@@ -517,9 +517,9 @@
                           aria-pressed={active}
                           disabled={disabled || modelSaving}
                           onclick={() => void handleModelClick(model)}
-                          class="flex w-full items-center justify-between gap-[5px] rounded-[7px] px-[9px] py-[6px] text-left text-[13.5px] leading-[19px] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                          class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
                             ? 'min-h-[44px]'
-                            : 'min-h-[33px]'} {active
+                            : 'min-h-[2.0625rem]'} {active
                             ? 'bg-[#252525] text-white'
                             : attempted
                               ? attemptedUncertain
@@ -532,7 +532,7 @@
                             <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
                           {:else if attempted}
                             <span
-                              class="shrink-0 text-[10px] {attemptedUncertain
+                              class="shrink-0 text-[0.625rem] {attemptedUncertain
                                 ? 'text-status-uncertain'
                                 : 'text-status-danger'}"
                             >
@@ -545,7 +545,7 @@
                   {/if}
                 {/if}
               {:else if mode === "session" && !activeCapability}
-                <div class="rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[12px] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
+                <div class="rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
                   Каталог моделей недоступен на этом узле.
                   {#if modelId}
                     <div class="mt-0.5 text-[#eeeeee]">
@@ -559,15 +559,15 @@
             {#if showDepthColumn}
               <section
                 aria-label="Глубина"
-                class="flex min-h-0 flex-col overflow-y-auto overscroll-contain border-l border-[#303030] p-[7px]"
+                class="flex min-h-0 flex-col overflow-y-auto overscroll-contain border-l border-[#303030] p-[0.4375rem]"
               >
-                <div class="mb-1 h-[31px] shrink-0 px-2 py-[6px] text-[13px] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
                   Глубина
                 </div>
                 {#if thinkingSavedText}
                   <div
                     data-testid="composer-thinking-saved-note"
-                    class="mb-1.5 rounded-[7px] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[12px] leading-snug text-[#cccccc]"
+                    class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
                   >
                     {thinkingSavedText}
                   </div>
@@ -583,9 +583,9 @@
                       aria-pressed={active}
                       disabled={disabled || thinkingSaving}
                       onclick={() => void handleThinkingClick(level)}
-                      class="flex w-full items-center justify-between gap-[5px] rounded-[7px] border-0 px-[9px] py-[6px] text-left text-[13.5px] leading-[19px] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
+                      class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
                         ? 'min-h-[44px]'
-                        : 'min-h-[33px]'} {active
+                        : 'min-h-[2.0625rem]'} {active
                         ? 'bg-[#252525] text-white'
                         : attempted
                           ? attemptedUncertain
@@ -605,7 +605,7 @@
           </div>
 
           {#if hasRuntimeSection && runtimeComparison && restartAvailability && onRequestApplyRestart}
-            <div class="shrink-0 border-t border-[#303030] bg-[#151515] p-[7px] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">
+            <div class="shrink-0 border-t border-[#303030] bg-[#151515] p-[0.4375rem] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">
               <SessionRuntimeSettingsSection
                 comparison={runtimeComparison}
                 {restartAvailability}

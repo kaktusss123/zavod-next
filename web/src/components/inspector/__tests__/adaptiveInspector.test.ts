@@ -67,7 +67,7 @@ function openSession(
   return subId;
 }
 
-describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nested modal)", () => {
+describe("Adaptive inspector regressions (1256<->1255, phone, close/reopen, nested modal)", () => {
   let mounted: ReturnType<typeof mount> | null = null;
   let stores: AppStores | null = null;
 
@@ -110,7 +110,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
 
   async function mountShell(
     apiOverrides: Partial<ZavodApi> = {},
-    viewportWidth = 1148,
+    viewportWidth = 1256,
   ): Promise<{ stores: AppStores; layout: LayoutStore }> {
     const appStores = createTestStores({
       inspectWorkspace: async (_nodeId, sessionId) => ({
@@ -145,7 +145,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     return { stores: appStores, layout };
   }
 
-  it("preserves attach path, pending protection, and late rejection across 1148<->1147, phone, and Details close/reopen", async () => {
+  it("preserves attach path, pending protection, and late rejection across 1256<->1255, phone, and Details close/reopen", async () => {
     let rejectAttach!: (error: Error) => void;
     const attachProject = vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
       () =>
@@ -171,7 +171,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
           sandboxRestartRequired: false,
         }),
       },
-      1148,
+      1256,
     );
 
     openSession(app, "node-A", "sess-A", [project]);
@@ -192,7 +192,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         (btn) => btn.textContent?.includes("Attach"),
       ) ?? null;
 
-    // Enter draft at 1148 (pinned).
+    // Enter draft at 1256 (pinned).
     await openAttachForm();
     const inputPinned = getInput();
     expect(inputPinned).not.toBeNull();
@@ -200,14 +200,14 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     inputPinned!.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAll();
 
-    // 1148 -> 1147 (overlay) and open overlay Details: draft preserved.
-    layout.setViewportWidth(1147);
+    // 1256 -> 1255 (overlay) and open overlay Details: draft preserved.
+    layout.setViewportWidth(1255);
     await flushAll();
     layout.openRight();
     await flushAll();
     expect(getInput()?.value).toBe("/repo/new-proj");
 
-    // 1147 -> 390 (phone sheet): draft preserved.
+    // 1255 -> 390 (phone sheet): draft preserved.
     layout.setViewportWidth(390);
     await flushAll();
     expect(document.querySelector('[data-testid="details-sheet"]')).not.toBeNull();
@@ -230,8 +230,8 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(getInput()?.disabled).toBe(true);
     expect(getAttachBtn()?.disabled).toBe(true);
 
-    // 390 -> 1148 (pinned), close & reopen Details: pending lock blocks duplicate submit.
-    layout.setViewportWidth(1148);
+    // 390 -> 1256 (pinned), close & reopen Details: pending lock blocks duplicate submit.
+    layout.setViewportWidth(1256);
     await flushAll();
     expect(getInput()?.disabled).toBe(true);
     layout.closeRight();
@@ -252,14 +252,14 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     rejectAttach(new Error("Project path is not readable"));
     await flushAll();
 
-    // Reopen Details at 1148 and switch to 1147: late error and path are visible.
+    // Reopen Details at 1256 and switch to 1255: late error and path are visible.
     layout.openRight();
     await flushAll();
     expect(document.body.textContent).toContain("Project path is not readable");
     expect(getInput()?.value).toBe("/repo/new-proj");
     expect(getInput()?.disabled).toBe(false);
 
-    layout.setViewportWidth(1147);
+    layout.setViewportWidth(1255);
     await flushAll();
     layout.openRight();
     await flushAll();
@@ -276,7 +276,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         }),
     );
 
-    const { stores: app } = await mountShell({ attachProject }, 1148);
+    const { stores: app } = await mountShell({ attachProject }, 1256);
     openSession(app, "node-A", "shared-id");
     await flushAll();
 
@@ -336,7 +336,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(getInput()?.value).toBe("/repo/only-node-a");
   });
 
-  it("keeps FileViewerModal open across 1148<->1147 and phone, handles nested overlay Escape, and restores focus cleanly", async () => {
+  it("keeps FileViewerModal open across 1256<->1255 and phone, handles nested overlay Escape, and restores focus cleanly", async () => {
     const project = makeProject("repo-a", "/repo/a");
     const diffFile = makeDiffFile("src/main.ts", "@@ -1 +1,2 @@\n-old\n+new\n+line");
     const fileContent: FileContent = {
@@ -365,7 +365,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
         readSessionFile,
       },
-      1148,
+      1256,
     );
 
     openSession(app, "node-A", "sess-A", [project]);
@@ -385,15 +385,15 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     const getViewer = () =>
       document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]');
 
-    // Open file viewer in pinned mode (1148).
+    // Open file viewer in pinned mode (1256).
     expect(getFileBtn()).not.toBeNull();
     getFileBtn()!.click();
     await flushAll();
     expect(getViewer()).not.toBeNull();
     expect(getViewer()?.textContent).toContain("export const value = 42;");
 
-    // Resize 1148 -> 1147 -> 390: FileViewerModal stays open.
-    layout.setViewportWidth(1147);
+    // Resize 1256 -> 1255 -> 390: FileViewerModal stays open.
+    layout.setViewportWidth(1255);
     await flushAll();
     expect(getViewer()).not.toBeNull();
 
@@ -419,8 +419,8 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     expect(getViewer()).not.toBeNull();
 
-    // Resize 390 -> 1147 (sheet -> side overlay): both drawer and viewer stay open.
-    layout.setViewportWidth(1147);
+    // Resize 390 -> 1255 (sheet -> side overlay): both drawer and viewer stay open.
+    layout.setViewportWidth(1255);
     await flushAll();
     expect(document.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
     expect(getViewer()).not.toBeNull();
@@ -435,13 +435,13 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(document.querySelector('[data-testid="right-drawer"]')).not.toBeNull();
     expect(document.activeElement).toBe(getFileBtn());
 
-    // Open viewer from overlay drawer at 1147, resize 1147 -> 1148 (pinned open), close viewer ->
+    // Open viewer from overlay drawer at 1255, resize 1255 -> 1256 (pinned open), close viewer ->
     // focus returns to the matching file button inside pinned Details.
     getFileBtn()!.click();
     await flushAll();
     expect(getViewer()).not.toBeNull();
 
-    layout.setViewportWidth(1148);
+    layout.setViewportWidth(1256);
     await flushAll();
     expect(getViewer()).not.toBeNull();
     expect(document.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
@@ -489,7 +489,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
       )
       .mockResolvedValueOnce(freshDiff);
 
-    const { stores: app } = await mountShell({ getLocalDiff }, 1148);
+    const { stores: app } = await mountShell({ getLocalDiff }, 1256);
     const subId = openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
@@ -542,7 +542,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(document.body.textContent).not.toContain("src/stale.ts");
   });
 
-  it("preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1148->1147, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears", async () => {
+  it("preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1256->1255, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears", async () => {
     const project = makeProject("repo-a", "/repo/a");
     const page1Files = Array.from({ length: 50 }, (_, idx) =>
       makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
@@ -596,7 +596,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
 
     const { stores: app, layout } = await mountShell(
       { getLocalDiff, readSessionFile },
-      1148,
+      1256,
     );
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
@@ -653,9 +653,9 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
 
-    // Cross 1148 -> 1147 -> open overlay -> phone 390 -> close/reopen -> 1148 pinned:
+    // Cross 1256 -> 1255 -> open overlay -> phone 390 -> close/reopen -> 1256 pinned:
     // page-2 depth, expansion, and scrollTop are preserved across remounts.
-    layout.setViewportWidth(1147);
+    layout.setViewportWidth(1255);
     await flushAll();
     layout.openRight();
     await flushAll();
@@ -665,7 +665,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     layout.openRight();
     await flushAll();
-    layout.setViewportWidth(1148);
+    layout.setViewportWidth(1256);
     await flushAll();
 
     expect(document.body.textContent).toContain("src/file-52.ts");
@@ -729,7 +729,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(lossNotice?.textContent).toContain("src/file-52.ts");
   });
 
-  it("preserves expanded page-2 patch scrollTop and scrollLeft across 1148->390 remount and Details reopen, isolates by session, and resets on collapse", async () => {
+  it("preserves expanded page-2 patch scrollTop and scrollLeft across 1256->390 remount and Details reopen, isolates by session, and resets on collapse", async () => {
     const project = makeProject("repo-a", "/repo/a");
     const longWidePatch = [
       "@@ -1,2 +1,120 @@",
@@ -761,7 +761,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         return { files: page2Files, truncated: false };
       });
 
-    const { stores: app, layout } = await mountShell({ getLocalDiff }, 1148);
+    const { stores: app, layout } = await mountShell({ getLocalDiff }, 1256);
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
@@ -805,7 +805,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     preBefore.dispatchEvent(new Event("scroll"));
     await flushAll();
 
-    // Resize 1148 -> 390 (closes pinned Details and unmounts ChangesTab) and reopen Details sheet.
+    // Resize 1256 -> 390 (closes pinned Details and unmounts ChangesTab) and reopen Details sheet.
     layout.setViewportWidth(390);
     await flushAll();
     // A late zero-scroll event on the detached pre must not overwrite saved offsets.
@@ -825,8 +825,8 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(prePhone.scrollTop).toBe(1100);
     expect(prePhone.scrollLeft).toBe(210);
 
-    // Returning to 1148 pinned preserves both axes as well.
-    layout.setViewportWidth(1148);
+    // Returning to 1256 pinned preserves both axes as well.
+    layout.setViewportWidth(1256);
     await flushAll();
     const prePinned = getPatchPre()!;
     expect(prePinned.scrollTop).toBe(1100);
@@ -895,7 +895,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
       await flushAll();
     };
 
-    const { stores: app, layout } = await mountShell({ inspectWorkspace }, 1148);
+    const { stores: app, layout } = await mountShell({ inspectWorkspace }, 1256);
     openSession(app, "node-A", "shared-id", projects);
     await flushAll();
     await resolveAllPending();
@@ -908,13 +908,13 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     pinnedList.dispatchEvent(new Event("scroll"));
     await flushAll();
 
-    // Unmount at 1147 and fire late detached zero-scroll -> must not erase saved scrollTop.
-    layout.setViewportWidth(1147);
+    // Unmount at 1255 and fire late detached zero-scroll -> must not erase saved scrollTop.
+    layout.setViewportWidth(1255);
     await flushAll();
     pinnedList.scrollTop = 0;
     pinnedList.dispatchEvent(new Event("scroll"));
 
-    // Reopen at 1147: restores 540, and user scroll during async load (220) survives resolution.
+    // Reopen at 1255: restores 540, and user scroll during async load (220) survives resolution.
     layout.openRight();
     await flushAll();
     expect(getList().scrollTop).toBe(540);
@@ -923,8 +923,8 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await resolveAllPending();
     expect(getList().scrollTop).toBe(220);
 
-    // Return to 1148 pinned -> keeps 220; same sessionId on node-B starts at 0; return to node-A restores 220.
-    layout.setViewportWidth(1148);
+    // Return to 1256 pinned -> keeps 220; same sessionId on node-B starts at 0; return to node-A restores 220.
+    layout.setViewportWidth(1256);
     await flushAll();
     await resolveAllPending();
     expect(getList().scrollTop).toBe(220);
@@ -1028,12 +1028,12 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
         getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
         readSessionFile: async () => fileContent,
       },
-      1148,
+      1256,
     );
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    // Switch to overlay drawer width (1040px) and open right drawer (pinned right stays remembered for 1148 return).
+    // Switch to overlay drawer width (1040px) and open right drawer (pinned right stays remembered for 1256 return).
     layout.setViewportWidth(1040);
     await flushAll();
     layout.openRight();
@@ -1052,7 +1052,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     expect(drawer.contains(overlay)).toBe(false);
     expect(document.getElementById("zavod-details")?.contains(overlay)).toBe(false);
 
-    // Open FileViewerModal on top of Changes, then resize 1040 -> 1148 (remounts RightInspector/Changes under open FileViewerModal):
+    // Open FileViewerModal on top of Changes, then resize 1040 -> 1256 (remounts RightInspector/Changes under open FileViewerModal):
     // Escape must still defer to FileViewerModal and leave Changes open underneath.
     document
       .querySelector<HTMLButtonElement>('button[aria-label="Open file src/app.ts"]')!
@@ -1060,7 +1060,7 @@ describe("Adaptive inspector regressions (1148<->1147, phone, close/reopen, nest
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
 
-    layout.setViewportWidth(1148);
+    layout.setViewportWidth(1256);
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();

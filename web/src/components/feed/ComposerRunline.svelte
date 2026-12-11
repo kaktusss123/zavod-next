@@ -167,5 +167,5 @@
 
 <div bind:this={edgeEl} class="zavod-composer-runline" aria-hidden="true">
   <div bind:this={clockEl} class="zavod-composer-runline-bar"></div>
-  <canvas bind:this={canvasEl} class="block h-[40px] w-full"></canvas>
+  <canvas bind:this={canvasEl} class="block h-[2.5rem] w-full"></canvas>
 </div>

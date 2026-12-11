@@ -115,8 +115,8 @@
   );
   const touchBtnClass = $derived(
     isPhone
-      ? "min-h-[44px] min-w-[44px] px-3 py-2 text-[13px]"
-      : "min-h-[30px] px-2.5 py-1 text-[13px]",
+      ? "min-h-[44px] min-w-[44px] px-3 py-2 text-[0.8125rem]"
+      : "min-h-[1.875rem] px-2.5 py-1 text-[0.8125rem]",
   );
   const bubbleBorderClass = $derived.by(() => {
     if (message.state === "uncertain") {
@@ -243,7 +243,7 @@
   class="zavod-queue-row ml-auto flex w-full max-w-[78%] min-w-0 flex-col items-end gap-1 py-1.5"
 >
   {#if editDraft}
-    <div class="w-full max-w-full min-w-0 rounded-[22px] px-3.5 py-2.5 transition-colors {bubbleBorderClass}">
+    <div class="w-full max-w-full min-w-0 rounded-[1.375rem] px-3.5 py-2.5 transition-colors {bubbleBorderClass}">
       <form
         autocomplete="off"
         onsubmit={(e) => {
@@ -267,7 +267,7 @@
               data-testid="queue-edit-actual"
               class="rounded border border-border-default bg-bg-panel/80 px-2 py-1.5 text-text-primary"
             >
-              <div class="mb-0.5 text-[11px] text-text-secondary">
+              <div class="mb-0.5 text-[0.6875rem] text-text-secondary">
                 Фактическая версия v{message.version}:
               </div>
               <p class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs">
@@ -317,7 +317,7 @@
           }}
           oninput={(e) => onChangeEditText(message.id, e.currentTarget.value)}
           onkeydown={handleEditKeydown}
-          class="block w-full resize-y rounded-lg border border-border-strong bg-bg-field px-2.5 py-2 text-[15px] leading-[1.45] text-text-primary focus:border-accent focus:outline-none disabled:opacity-60"
+          class="block w-full resize-y rounded-lg border border-border-strong bg-bg-field px-2.5 py-2 text-[0.9375rem] leading-[1.45] text-text-primary focus:border-accent focus:outline-none disabled:opacity-60"
         ></textarea>
 
         {#if editDraft.error && !editConflict}
@@ -362,7 +362,7 @@
   {:else}
     <div
       data-queue-bubble="true"
-      class="w-fit max-w-full min-w-0 rounded-[22px] pt-[10px] pr-[14px] pb-[10px] pl-[13px] text-[#f0f5ef] transition-colors {bubbleBorderClass}"
+      class="w-fit max-w-full min-w-0 rounded-[1.375rem] pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-[#f0f5ef] transition-colors {bubbleBorderClass}"
     >
       {#if message.state !== "queued" && message.state !== "paused"}
         <div class="mb-1 flex flex-wrap items-center gap-1.5">
@@ -380,14 +380,14 @@
       {#if suppressDuplicateText}
         <p
           data-testid="queue-uncertain-dedup-note"
-          class="text-[13px] leading-[1.45] text-status-uncertain"
+          class="text-[0.8125rem] leading-[1.45] text-status-uncertain"
         >
           Запись очереди с неизвестным исходом (текст показан в ленте выше).
         </p>
       {:else if message.text}
         <p
           data-testid="queue-item-text"
-          class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] font-normal text-[#f0f5ef]"
+          class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.9375rem] leading-[1.55] font-normal text-[#f0f5ef]"
         >
           {message.text}
         </p>
@@ -427,7 +427,7 @@
     {#if presentation.reason}
       <p
         data-testid="queue-item-reason"
-        class="max-w-full px-1 text-right text-[13px] leading-[1.45] break-words [overflow-wrap:anywhere] {message.state ===
+        class="max-w-full px-1 text-right text-[0.8125rem] leading-[1.45] break-words [overflow-wrap:anywhere] {message.state ===
         'uncertain'
           ? 'text-status-uncertain'
           : message.state === 'dispatching'
@@ -439,7 +439,7 @@
     {:else if showPausedNote}
       <p
         data-testid="queue-item-status-note"
-        class="max-w-full px-1 text-right text-[13px] leading-[1.45] text-[var(--zavod-text-muted)]"
+        class="max-w-full px-1 text-right text-[0.8125rem] leading-[1.45] text-[var(--zavod-text-muted)]"
       >
         На паузе
       </p>
@@ -448,7 +448,7 @@
     {#if deleteState?.phase === "awaiting_sync"}
       <p
         role="status"
-        class="flex items-center justify-end gap-1.5 px-1 text-right text-[13px] leading-[1.45] text-[var(--zavod-text-muted)]"
+        class="flex items-center justify-end gap-1.5 px-1 text-right text-[0.8125rem] leading-[1.45] text-[var(--zavod-text-muted)]"
       >
         <Icon name="loader-circle" size={12} class="motion-safe:animate-spin" />
         <span>Ожидаем подтверждение удаления…</span>
@@ -591,14 +591,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 0.25rem;
     background: none;
     border: 1px solid transparent;
     color: var(--zavod-text-muted);
-    padding: 0 5px;
-    border-radius: 5px;
+    padding: 0 0.3125rem;
+    border-radius: 0.3125rem;
     font: 11px/1.4 system-ui;
-    min-height: 22px;
+    min-height: 1.375rem;
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease;
   }

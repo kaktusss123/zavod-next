@@ -282,7 +282,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 16px;
+    left: 1rem;
     width: 1px;
     background: var(--border-subtle, rgba(240, 236, 224, 0.07));
     pointer-events: none;
@@ -296,7 +296,7 @@
     transform: translateY(-50%);
     background: transparent;
     border: 0;
-    border-radius: 5px;
+    border-radius: 0.3125rem;
     padding: 0;
     cursor: pointer;
     pointer-events: auto;
@@ -308,8 +308,8 @@
 
   .mm-mark::before {
     content: "";
-    margin-left: 8px;
-    width: 24px;
+    margin-left: 0.5rem;
+    width: 1.5rem;
     height: 2px;
     border-radius: 2px;
     background: #5a5852;
@@ -348,11 +348,11 @@
 
   .mm-clip {
     position: absolute;
-    left: 10px;
+    left: 0.625rem;
     min-width: 0;
     color: #85837b;
-    font-size: 9px;
-    line-height: 8px;
+    font-size: 0.5625rem;
+    line-height: 0.5rem;
     pointer-events: none;
   }
 
@@ -370,11 +370,11 @@
     position: absolute;
     left: 0;
     width: 100%;
-    height: 28px;
+    height: 1.75rem;
     box-sizing: border-box;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: transparent;
     color: #b4b2aa;
     opacity: 0;
@@ -388,12 +388,12 @@
 
   .mm-step-prev {
     bottom: calc(100% + 2px);
-    padding-top: 14px;
+    padding-top: 0.875rem;
   }
 
   .mm-step-next {
     top: calc(100% + 2px);
-    padding-bottom: 14px;
+    padding-bottom: 0.875rem;
   }
 
   .feed-minimap:hover .mm-step,
@@ -418,14 +418,14 @@
 
   .mm-preview {
     position: absolute;
-    left: calc(100% + 10px);
+    left: calc(100% + 0.625rem);
     z-index: 10;
-    width: 320px;
+    width: 20rem;
     min-width: 0;
     max-width: min(320px, calc(100vw - 120px));
-    padding: 9px 11px;
+    padding: 0.5625rem 0.6875rem;
     border: 1px solid rgba(240, 236, 224, 0.13);
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: #181816;
     text-align: left;
     pointer-events: none;
@@ -435,7 +435,7 @@
   .mm-preview-q {
     margin: 0;
     color: #ecebe6;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     line-height: 1.35;
     font-weight: 500;
     white-space: nowrap;
@@ -444,9 +444,9 @@
   }
 
   .mm-preview-a {
-    margin: 4px 0 0;
+    margin: 0.25rem 0 0;
     color: #b4b2aa;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     line-height: 1.45;
     display: -webkit-box;
     -webkit-line-clamp: 3;

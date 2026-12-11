@@ -522,7 +522,7 @@
             role="status"
             data-testid="permission-inflight-status"
             data-dialog-id={dialog.requestId}
-            class="mb-[7px] flex items-center gap-2 rounded-[18px] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3 text-[13px] text-[#c6c4ba] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
+            class="mb-[0.4375rem] flex items-center gap-2 rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3 text-[0.8125rem] text-[#c6c4ba] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
           >
             <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin text-[#e4bf82]/80" />
             <span class="min-w-0 break-words [overflow-wrap:anywhere]">
@@ -541,9 +541,9 @@
             tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
-            class="permission-gate-bar mb-[7px] rounded-[18px] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
+            class="permission-gate-bar mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
           >
-            <div class="flex min-w-0 items-center gap-2 text-[13px] font-medium text-[#b8b7b0]">
+            <div class="flex min-w-0 items-center gap-2 text-[0.8125rem] font-medium text-[#b8b7b0]">
               <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
               <span data-testid="permission-waiting-count">
                 {readyPermissions.length === 1
@@ -558,9 +558,9 @@
                 <li
                   data-testid="permission-gate-item"
                   data-dialog-id={dialog.requestId}
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[#21221f] px-3 py-2"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-[0.625rem] bg-[#21221f] px-3 py-2"
                 >
-                  <span class="min-w-0 flex-1 font-mono text-[13px] text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
+                  <span class="min-w-0 flex-1 font-mono text-[0.8125rem] text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -631,11 +631,11 @@
 <style>
   @container zavod-permission-pane (max-height: 480px) {
     .permission-dock-track {
-      padding-top: 4px;
+      padding-top: 0.25rem;
     }
 
     .permission-gate-bar {
-      padding: 10px 12px;
+      padding: 0.625rem 0.75rem;
     }
   }
 </style>

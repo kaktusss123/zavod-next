@@ -158,7 +158,7 @@
       : ''} {isPhone
       ? 'py-1'
       : open || offlineNodes.length > 0
-        ? 'pt-[1px] pb-[6px]'
+        ? 'pt-[1px] pb-[0.375rem]'
         : 'pt-[1px] pb-[2px]'}"
   >
     {#if nodes.length > 1}
@@ -169,9 +169,9 @@
         aria-expanded={open}
         aria-controls="zavod-node-switcher-list"
         onclick={() => onToggleOpen()}
-        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-[0.8125rem] leading-[1.25rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
           ? 'min-h-[44px] py-2'
-          : 'py-[4px]'}"
+          : 'py-[0.25rem]'}"
       >
         <span class="flex min-w-0 items-center gap-1.5">
           <Icon
@@ -183,11 +183,11 @@
             {selectedNode ? selectedNode.name : "Все узлы"}
           </span>
           {#if selectedNode?.state === "offline"}
-            <span class="shrink-0 text-[10px] text-status-warning">нет связи</span>
+            <span class="shrink-0 text-[0.625rem] text-status-warning">нет связи</span>
           {:else if selectedNode && !signals.wsDisconnected && !nodeSummarySynced[selectedNode.nodeId]}
             <span
               data-testid="node-switcher-awaiting-sync"
-              class="shrink-0 text-[10px] text-text-muted"
+              class="shrink-0 text-[0.625rem] text-text-muted"
             >
               сверка...
             </span>
@@ -196,12 +196,12 @@
 
         <span
           data-testid="node-switcher-counters"
-          class="flex shrink-0 items-center gap-2 text-[12px] leading-[18px] tabular-nums text-text-muted"
+          class="flex shrink-0 items-center gap-2 text-[0.75rem] leading-[1.125rem] tabular-nums text-text-muted"
         >
           {#if selectedCounts.waiting > 0}
             <Tooltip text="Ждут ответа: {selectedCounts.waiting}" placement="bottom">
               <span data-signal="waiting" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
                 <span aria-hidden="true">{selectedCounts.waiting}</span>
               </span>
             </Tooltip>
@@ -209,7 +209,7 @@
           {#if selectedCounts.error > 0}
             <Tooltip text="Ошибки: {selectedCounts.error}" placement="bottom">
               <span data-signal="error" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
                 <span aria-hidden="true">{selectedCounts.error}</span>
               </span>
             </Tooltip>
@@ -217,7 +217,7 @@
           {#if selectedCounts.result > 0}
             <Tooltip text="Есть результат: {selectedCounts.result}" placement="bottom">
               <span data-signal="result" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
                 <span aria-hidden="true">{selectedCounts.result}</span>
               </span>
             </Tooltip>
@@ -225,7 +225,7 @@
           {#if selectedCounts.running > 0}
             <Tooltip text="В работе: {selectedCounts.running}" placement="bottom">
               <span data-signal="running" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
                 <span aria-hidden="true">{selectedCounts.running}</span>
               </span>
             </Tooltip>
@@ -264,14 +264,14 @@
             </span>
             <span
               data-testid="node-option-all-counters"
-              class="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums"
+              class="flex shrink-0 items-center gap-1.5 text-[0.6875rem] tabular-nums"
             >
               {#if signals.waiting > 0}
                 <span
                   data-signal="waiting"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
                   <span class="sr-only">Ждут ответа: {signals.waiting}</span>
                   <span aria-hidden="true">{signals.waiting}</span>
                 </span>
@@ -281,7 +281,7 @@
                   data-signal="error"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
                   <span class="sr-only">Ошибки: {signals.error}</span>
                   <span aria-hidden="true">{signals.error}</span>
                 </span>
@@ -291,7 +291,7 @@
                   data-signal="result"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
                   <span class="sr-only">Есть результат: {signals.result}</span>
                   <span aria-hidden="true">{signals.result}</span>
                 </span>
@@ -301,7 +301,7 @@
                   data-signal="running"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
                   <span class="sr-only">В работе: {signals.running}</span>
                   <span aria-hidden="true">{signals.running}</span>
                 </span>
@@ -357,13 +357,13 @@
                   <span class="truncate">{node.name}</span>
                 </span>
 
-                <span class="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
+                <span class="flex shrink-0 items-center gap-1.5 text-[0.6875rem] tabular-nums">
                   {#if node.state === "offline"}
-                    <span class="text-[10px] text-status-warning">нет связи</span>
+                    <span class="text-[0.625rem] text-status-warning">нет связи</span>
                   {:else if !signals.wsDisconnected && !nodeSummarySynced[node.nodeId]}
                     <span
                       data-testid="node-option-awaiting-sync-{node.nodeId}"
-                      class="text-[10px] text-text-muted"
+                      class="text-[0.625rem] text-text-muted"
                     >
                       сверка...
                     </span>
@@ -373,7 +373,7 @@
                         data-signal="waiting"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ffc658]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
                         <span class="sr-only">Ждут ответа: {counts.waiting}</span>
                         <span aria-hidden="true">{counts.waiting}</span>
                       </span>
@@ -383,7 +383,7 @@
                         data-signal="error"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#ff766e]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
                         <span class="sr-only">Ошибки: {counts.error}</span>
                         <span aria-hidden="true">{counts.error}</span>
                       </span>
@@ -393,7 +393,7 @@
                         data-signal="result"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#73b7ff]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
                         <span class="sr-only">Есть результат: {counts.result}</span>
                         <span aria-hidden="true">{counts.result}</span>
                       </span>
@@ -403,7 +403,7 @@
                         data-signal="running"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[5px] w-[5px] rounded-full bg-[#70cf94]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
                         <span class="sr-only">В работе: {counts.running}</span>
                         <span aria-hidden="true">{counts.running}</span>
                       </span>
@@ -431,7 +431,7 @@
           type="button"
           data-testid="offline-node-banner-{offlineNode.nodeId}"
           onclick={(e) => onOpenPeers(e.currentTarget)}
-          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[12px] text-[#e2b376] transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[0.75rem] text-[#e2b376] transition-colors hover:bg-bg-hover cursor-pointer {isPhone
             ? 'min-h-[44px] py-2'
             : 'py-1'}"
         >
@@ -443,7 +443,7 @@
       {:else}
         <div
           data-testid="offline-node-banner-{offlineNode.nodeId}"
-          class="mt-1 truncate px-1.5 text-[12px] text-[#e2b376] {isPhone
+          class="mt-1 truncate px-1.5 text-[0.75rem] text-[#e2b376] {isPhone
             ? 'py-2'
             : 'py-1'}"
         >
@@ -462,7 +462,7 @@
             type="button"
             data-testid="offline-nodes-summary"
             onclick={(e) => onOpenPeers(e.currentTarget)}
-            class="flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[11px] text-status-warning transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+            class="flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[0.6875rem] text-status-warning transition-colors hover:bg-bg-hover cursor-pointer {isPhone
               ? 'min-h-[44px] py-2'
               : 'py-1'}"
           >
@@ -474,7 +474,7 @@
         {:else}
           <div
             data-testid="offline-nodes-summary"
-            class="w-full truncate rounded-md px-1.5 text-[11px] text-status-warning {isPhone
+            class="w-full truncate rounded-md px-1.5 text-[0.6875rem] text-status-warning {isPhone
               ? 'min-h-[44px] py-2'
               : 'py-1'}"
           >

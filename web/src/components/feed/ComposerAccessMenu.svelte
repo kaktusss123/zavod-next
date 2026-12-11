@@ -166,9 +166,9 @@
               : metadataChanged
                 ? ' (требуется подтверждение)'
                 : ''}"
-            class="inline-flex items-center justify-center rounded-[7px] text-[13px] leading-[18px] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-[0.4375rem] text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'h-11 w-11 shrink-0 p-0'
-              : 'min-h-[32px] min-w-0 max-w-[200px] gap-[5px] px-[6px] py-[5px]'} {isWarmAccent
+              : 'min-h-[2rem] min-w-0 max-w-[12.5rem] gap-[0.3125rem] px-[0.375rem] py-[0.3125rem]'} {isWarmAccent
               ? 'text-[#f3ae75] hover:text-[#f8c498]'
               : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
                 ? 'text-[#efb17e] hover:text-[#f5c49b]'
@@ -199,20 +199,20 @@
           }}
           data-testid="composer-access-menu"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(362px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(362px,calc(100vw-16px))] max-h-[min(360px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
               <div
                 data-testid="composer-access-saved-note"
-                class="mx-1 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1.5 text-[11px] leading-snug text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]"
+                class="mx-1 mb-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1.5 text-[0.6875rem] leading-snug text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]"
               >{savedText}</div>
             {/if}
 
             {#if valueUnavailable && value}
               <div
                 role="alert"
-                class="mx-1 mb-1.5 space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
+                class="mx-1 mb-1.5 space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[0.6875rem] leading-snug text-status-warning [overflow-wrap:anywhere]"
               >
                 <div class="whitespace-pre-wrap">{modes.length === 0
                   ? canClearUnavailable
@@ -225,7 +225,7 @@
                     data-testid="composer-access-clear"
                     disabled={disabled || saving}
                     onclick={handleClear}
-                    class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -237,12 +237,12 @@
               <div
                 role="alert"
                 data-testid="composer-access-metadata-changed"
-                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning whitespace-pre-wrap [overflow-wrap:anywhere]"
+                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[0.6875rem] leading-snug text-status-warning whitespace-pre-wrap [overflow-wrap:anywhere]"
               >{`Сведения о режиме «${value}» изменились. Выберите режим ниже, чтобы подтвердить выбор.`}</div>
             {:else if needsExplicitChoice}
               <div
                 data-testid="composer-access-required-note"
-                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[11px] leading-snug text-status-warning [overflow-wrap:anywhere]"
+                class="mx-1 mb-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2 py-1.5 text-[0.6875rem] leading-snug text-status-warning [overflow-wrap:anywhere]"
               >
                 Выберите режим доступа перед отправкой.
               </div>
@@ -261,7 +261,7 @@
                   data-permission-mode={mode}
                   data-elevated={meta.elevated ? "true" : "false"}
                   onclick={() => void handleSelect(mode)}
-                  class="flex w-full min-w-0 items-start gap-[10px] rounded-[8px] px-[11px] py-[9px] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                  class="flex w-full min-w-0 items-start gap-[0.625rem] rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''} {active
                     ? 'bg-[#252525]'
@@ -281,19 +281,19 @@
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
-                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-[19px] font-medium {meta.warmAccent
+                        class="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[0.875rem] leading-[1.1875rem] font-medium {meta.warmAccent
                           ? 'text-[#efb17e]'
                           : 'text-[#f0f0f0]'}"
                       >{modeDisplayLabel}</span>
                       {#if attempted}
                         <span
-                          class="shrink-0 text-[10px] leading-[14px] {failedAttemptUncertain
+                          class="shrink-0 text-[0.625rem] leading-[0.875rem] {failedAttemptUncertain
                             ? 'text-status-uncertain'
                             : 'text-status-danger'}"
                         >{failedAttemptUncertain ? "исход неизвестен" : "отклонено"}</span>
                       {/if}
                     </span>
-                    <span class="mt-[3px] block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-[1.4] font-normal text-[#adadad]">{meta.description}</span>
+                    <span class="mt-[3px] block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[0.78125rem] leading-[1.4] font-normal text-[#adadad]">{meta.description}</span>
                   </span>
                   {#if active}
                     <Icon name="check" size={15} class="mt-[2px] shrink-0 text-[#eaeaea]" />

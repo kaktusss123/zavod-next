@@ -32,7 +32,7 @@
   {#if elicitation.mode === "form"}
     {#each elicitation.fields as field (field.name)}
       <fieldset {disabled} class="min-w-0 space-y-1.5 rounded border border-border-subtle/80 bg-bg-panel/60 p-2.5">
-        <legend class="px-1 text-[11px] font-medium text-text-secondary">
+        <legend class="px-1 text-[0.6875rem] font-medium text-text-secondary">
           {field.title}{field.required ? " (required)" : ""}
         </legend>
         {#if field.description}
@@ -83,7 +83,7 @@
     <p class="text-xs text-text-secondary">
       Destination <strong class="text-text-primary">{elicitation.host}</strong>
     </p>
-    <p class="break-all font-mono text-[11px] text-text-secondary">{elicitation.href}</p>
+    <p class="break-all font-mono text-[0.6875rem] text-text-secondary">{elicitation.href}</p>
   {:else}
     <p class="text-xs text-text-secondary">This request cannot be displayed.</p>
   {/if}

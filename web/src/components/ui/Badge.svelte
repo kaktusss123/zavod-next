@@ -41,7 +41,7 @@
 
 <span
   {title}
-  class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] leading-none font-medium whitespace-nowrap {toneClasses[tone]} {mono ? 'font-mono' : ''} {className}"
+  class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.6875rem] leading-none font-medium whitespace-nowrap {toneClasses[tone]} {mono ? 'font-mono' : ''} {className}"
 >
   {@render children()}
 </span>

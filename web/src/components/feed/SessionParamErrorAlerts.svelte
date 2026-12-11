@@ -75,7 +75,7 @@
   >
     <div class="{isPhone ? 'min-w-0 w-full' : 'min-w-0 flex-1 basis-48'} space-y-0.5 break-words [overflow-wrap:anywhere]">
       <div>{PARAM_FIELD_LABELS[issue.field]}: {issue.message}</div>
-      <div class="text-[11px] text-text-secondary">
+      <div class="text-[0.6875rem] text-text-secondary">
         В настройках: {currentParamValue} · Выбрано: {issue.attemptedValue} ({issue.uncertain
           ? "исход неизвестен"
           : "отклонено"})
@@ -83,7 +83,7 @@
       {#if retryDisabledReason}
         <div
           data-testid="session-param-retry-reason"
-          class="text-[11px] text-text-secondary"
+          class="text-[0.6875rem] text-text-secondary"
         >
           Повтор недоступен: {retryDisabledReason}
         </div>

@@ -96,10 +96,10 @@
   --zavod-diff-hunk-text: #aaa9a2;
 
   /* Shell geometry & motion */
-  --zavod-header-height: 50px;
-  --zavod-column-max: 740px;
-  --zavod-column-gutter: 24px;
-  --zavod-composer-radius: 22px;
+  --zavod-header-height: 3.125rem;
+  --zavod-column-max: 46.25rem;
+  --zavod-column-gutter: 1.5rem;
+  --zavod-composer-radius: 1.375rem;
   --zavod-scrollbar-width: 6px;
   --zavod-panel-duration: 230ms;
   --zavod-panel-ease: cubic-bezier(0.32, 0.05, 0.2, 1);
