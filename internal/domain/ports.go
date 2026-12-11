@@ -88,6 +88,8 @@ type AuthPeerStore interface {
 	CreateAuthLink(ctx context.Context, label, pendingHash string, ttl time.Duration) (AuthSession, error)
 	RedeemAuthLink(ctx context.Context, sessionID, pendingHash, newTokenHash string) (*AuthSession, error)
 	TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
+	ListAuthSessions(ctx context.Context) ([]AuthSession, error)
+	AuthSessionActive(ctx context.Context, sessionID string) (bool, error)
 	RevokeAuthSession(ctx context.Context, sessionID string) error
 }
 

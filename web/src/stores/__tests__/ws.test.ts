@@ -55,6 +55,17 @@ describe("WSStore reconnect & stale socket isolation", () => {
     vi.useRealTimers();
   });
 
+  it("stops reconnecting after the operator session is revoked", () => {
+    const ws = new WSStore({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket });
+    ws.connect();
+    FakeWebSocket.instances[0].emitOpen();
+    FakeWebSocket.instances[0].onclose?.(new CloseEvent("close", { code: 4001 }));
+    vi.advanceTimersByTime(60000);
+    expect(ws.sessionRevoked).toBe(true);
+    expect(ws.status).toBe("disconnected");
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
   it("ignores ghost callbacks from stale sockets after reconnect", () => {
     const frames: WSServerFrame[] = [];
     let connectCount = 0;

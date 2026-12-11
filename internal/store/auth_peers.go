@@ -342,6 +342,41 @@ func (s *Store) TouchAuthSession(
 	return out, err
 }
 
+// ListAuthSessions returns active and pending devices without credential hashes.
+func (s *Store) ListAuthSessions(ctx context.Context) ([]domain.AuthSession, error) {
+	rows, err := s.readers.QueryContext(ctx, `
+        SELECT id, label, created_at, last_used_at, exchange_expires_at_ns
+        FROM auth_sessions
+        WHERE revoked_at IS NULL AND (exchange_expires_at_ns IS NULL OR exchange_expires_at_ns > ?)
+        ORDER BY created_at DESC, id`, s.now().UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("list auth sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.AuthSession
+	for rows.Next() {
+		var row db.AuthSession
+		if err := rows.Scan(&row.ID, &row.Label, &row.CreatedAt, &row.LastUsedAt, &row.ExchangeExpiresAtNs); err != nil {
+			return nil, fmt.Errorf("scan auth session: %w", err)
+		}
+		session, err := authSessionFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, session)
+	}
+	return out, rows.Err()
+}
+
+// AuthSessionActive checks a previously authenticated session without extending it.
+func (s *Store) AuthSessionActive(ctx context.Context, sessionID string) (bool, error) {
+	var active bool
+	err := s.readers.QueryRowContext(ctx, `
+        SELECT EXISTS(SELECT 1 FROM auth_sessions
+            WHERE id = ? AND revoked_at IS NULL AND exchange_expires_at_ns IS NULL)`, sessionID).Scan(&active)
+	return active, err
+}
+
 func (s *Store) RevokeAuthSession(ctx context.Context, sessionID string) error {
 	return s.withWriterTx(ctx, func(q *db.Queries) error {
 		affected, err := q.RevokeAuthSessionByID(ctx, db.RevokeAuthSessionByIDParams{
