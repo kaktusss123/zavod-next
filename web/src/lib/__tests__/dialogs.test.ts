@@ -763,6 +763,104 @@ describe("dialogs helpers", () => {
       expect(isAddressedQuestionDialog(thirdParty)).toBe(false);
       expect(isAgentQuestionElicitation(urlMode)).toBe(false);
       expect(isAgentQuestionElicitation(typedForm)).toBe(false);
+
+      // Required paired fields, *_other on free-text, format/min/max bounds, and duplicate option titles fall back to MCPElicitationForm
+      const constrainedCases = [
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              required: ["q1"],
+              properties: {
+                q1: { type: "string", title: "Pick", oneOf: [{ const: "1", title: "A" }] },
+                q1_other: { type: "string", title: "Other" },
+              },
+            },
+          },
+        }),
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              required: ["q1_other"],
+              properties: {
+                q1: { type: "string", title: "Pick", oneOf: [{ const: "1", title: "A" }] },
+                q1_other: { type: "string", title: "Other" },
+              },
+            },
+          },
+        }),
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: { type: "string", title: "Free text" },
+                q1_other: { type: "string", title: "Other" },
+              },
+            },
+          },
+        }),
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                email: { type: "string", title: "Email", format: "email" },
+              },
+            },
+          },
+        }),
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                note: { type: "string", title: "Note", minLength: 5 },
+              },
+            },
+          },
+        }),
+        makeDialog({
+          kind: "mcp_elicitation",
+          payloadJson: {
+            serverName: "Antigravity",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Dup",
+                  oneOf: [
+                    { const: "1", title: "Same" },
+                    { const: "2", title: "Same" },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      ];
+      for (const candidate of constrainedCases) {
+        expect(isAgentQuestionElicitation(candidate)).toBe(false);
+        expect(isAddressedQuestionDialog(candidate)).toBe(false);
+      }
     });
   });
 

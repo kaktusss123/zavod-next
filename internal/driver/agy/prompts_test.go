@@ -445,6 +445,48 @@ func TestRejectedSteerDoesNotRegisterOtherSteer(t *testing.T) {
 	)
 }
 
+func TestSteerBeforePrimaryDoesNotRegisterQueuedSteer(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+	sendWithAttempt(t, session, "turn-steer-before-primary", "steer-primary", "att-primary")
+	steerWithAttempt(t, session, "turn-steer-before-primary", "steer-hold", "att-steer-hold")
+	steerWithAttempt(t, session, "turn-steer-before-primary", "steer-settle-self", "att-steer-self")
+
+	var preEvents []domain.NewStreamEvent
+	for {
+		ev := receive(t, sink.events)
+		preEvents = append(preEvents, ev)
+		if ev.Kind == domain.StreamEventKindTurn {
+			var payload domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.DeliveryAttemptID == "att-steer-self" && payload.DeliveryEvidence == domain.DeliveryEvidenceCompleted {
+				break
+			}
+		}
+	}
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	end, postEvents := terminal(t, sink, "turn-steer-before-primary")
+	if end.Status != domain.TurnStatusInterrupted {
+		t.Fatalf("terminal status = %+v, want interrupted", end)
+	}
+	allEvidence := extractEvidence(t, append(preEvents, postEvents...))
+	assertEvidenceSequence(t, allEvidence, "turn-steer-before-primary", "att-steer-self",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+	)
+	assertEvidenceSequence(t, allEvidence, "turn-steer-before-primary", "att-steer-hold",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+	)
+}
+
 func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 	t.Run("stop_turn", func(t *testing.T) {
 		cfg, _ := fakeConfig(t, "normal")

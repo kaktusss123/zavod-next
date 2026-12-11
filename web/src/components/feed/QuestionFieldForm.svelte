@@ -99,7 +99,7 @@
     </div>
 
     <div class="space-y-1.5" role="group" aria-label={question.question}>
-      {#each question.options as opt (opt.label)}
+      {#each question.options as opt, idx (`${opt.value ?? opt.label}-${idx}`)}
         {@const selected = !draft.useOther && draft.selected === opt.label}
         <button
           type="button"
@@ -184,7 +184,7 @@
     </div>
 
     <div class="space-y-1.5" role="group" aria-label={question.question}>
-      {#each question.options as opt, idx (opt.label)}
+      {#each question.options as opt, idx (`${opt.value ?? opt.label}-${idx}`)}
         {@const checked = selectedValues.includes(opt.label)}
         {@const descId = opt.description
           ? `q-opt-desc-${dialog.requestId}-${question.id}-${idx}`

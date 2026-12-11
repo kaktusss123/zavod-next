@@ -18,6 +18,7 @@ export interface MCPField {
   defaultValue: unknown;
   min: number | undefined;
   max: number | undefined;
+  format?: string;
 }
 
 export type MCPElicitation =
@@ -49,6 +50,20 @@ function isPairedOtherField(field: MCPField): boolean {
   );
 }
 
+function hasUnsupportedQuestionConstraints(field: MCPField): boolean {
+  if (field.min !== undefined || field.max !== undefined || field.format !== undefined) {
+    return true;
+  }
+  if (field.options.length > 1) {
+    const seen = new Set<string>();
+    for (const opt of field.options) {
+      if (seen.has(opt.label)) return true;
+      seen.add(opt.label);
+    }
+  }
+  return false;
+}
+
 /**
  * Extracts structured agent questions from an Antigravity `ask_question`
  * MCP form elicitation. Genuine third-party MCP servers, URL elicitations,
@@ -65,6 +80,7 @@ export function extractAgentQuestionElicitation(
 
   const byName = new Map<string, MCPField>();
   for (const field of inspected.fields) {
+    if (hasUnsupportedQuestionConstraints(field)) return null;
     byName.set(field.name, field);
   }
 
@@ -74,7 +90,14 @@ export function extractAgentQuestionElicitation(
     if (!field.name.endsWith("_other") || !isPairedOtherField(field)) continue;
     const baseName = field.name.slice(0, -"_other".length);
     const base = byName.get(baseName);
-    if (base && isAgentQuestionBaseField(base) && !isPairedOtherField(base)) {
+    if (
+      base &&
+      isAgentQuestionBaseField(base) &&
+      base.options.length > 0 &&
+      !base.required &&
+      !field.required &&
+      !isPairedOtherField(base)
+    ) {
       otherByBase.set(baseName, field);
       pairedOtherNames.add(field.name);
     }
@@ -140,6 +163,9 @@ export function inspectMCPElicitation(dialog: Dialog): MCPElicitation {
       defaultValue: property["default"],
       min: numberProperty(property, type === "array" ? "minItems" : type === "string" ? "minLength" : "minimum"),
       max: numberProperty(property, type === "array" ? "maxItems" : type === "string" ? "maxLength" : "maximum"),
+      ...(typeof property["format"] === "string" && property["format"].trim() !== ""
+        ? { format: property["format"] }
+        : {}),
     });
   }
   return { mode: "form", fields, serverName };

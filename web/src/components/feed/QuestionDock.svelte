@@ -365,12 +365,12 @@
         useOther: false,
       },
     };
+    updateDraft(dialog, spec.questions, question.id, {
+      selected: optionLabel,
+      useOther: false,
+    });
     const nextStep = findNextUnansweredStep(spec.questions, nextDraft, step);
     if (nextStep >= 0) {
-      updateDraft(dialog, spec.questions, question.id, {
-        selected: optionLabel,
-        useOther: false,
-      });
       advanceToStep(dialog, fromGuardId, guard.coords, nextStep);
       return;
     }
@@ -421,12 +421,12 @@
         otherText: rawText,
       },
     };
+    updateDraft(dialog, spec.questions, question.id, {
+      useOther: true,
+      otherText: rawText,
+    });
     const nextStep = findNextUnansweredStep(spec.questions, nextDraft, step);
     if (nextStep >= 0) {
-      updateDraft(dialog, spec.questions, question.id, {
-        useOther: true,
-        otherText: rawText,
-      });
       advanceToStep(dialog, fromGuardId, guard.coords, nextStep);
       return;
     }

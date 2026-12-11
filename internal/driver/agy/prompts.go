@@ -284,7 +284,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	}
 	var registerNext string
 	var registerNextNeedsWritten bool
-	if outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal {
+	if outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal && turn.primarySettled {
 		for _, entry := range turn.steers {
 			if !entry.settled && !entry.registered {
 				entry.registered = true

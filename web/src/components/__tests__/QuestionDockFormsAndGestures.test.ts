@@ -1159,4 +1159,53 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       unmount(component);
     }
   });
+
+  it("persists final-step selection in draft when final submit fails", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockRejectedValueOnce(new ApiError(500, "internal", "Backend failed"));
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    stores.session.dialogs = [
+      makeQuestionDialog({
+        requestId: "q-final-fail",
+        payloadJson: {
+          questions: [
+            {
+              id: "q1",
+              question: "Первый?",
+              options: [{ label: "Да" }, { label: "Нет" }],
+            },
+            {
+              id: "q2",
+              question: "Второй?",
+              options: [{ label: "Альфа" }, { label: "Бета" }],
+            },
+          ],
+        },
+      }),
+    ];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1200, storage: null }), autoStart: false },
+    });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-question-option="Да"]')!.click();
+      await flushAll();
+      const betaBtn = host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')!;
+      betaBtn.click();
+      await flushAll();
+
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      // Dock stayed open on failure and preserved the final step's chosen option in draft.
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(stores.dialogs.getEdit(NODE_ID, SESSION_ID, "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
+    } finally {
+      unmount(component);
+    }
+  });
 });
