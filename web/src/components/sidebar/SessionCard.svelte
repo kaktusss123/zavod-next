@@ -50,6 +50,7 @@
     reconciling: boolean;
     error?: ScopedArchiveError;
     snooze?: SnoozeStore;
+    statusGroupGap?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
@@ -72,6 +73,7 @@
     reconciling,
     error,
     snooze,
+    statusGroupGap = false,
     onSelect,
     onArchive,
     onRestore,
@@ -304,7 +306,8 @@
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
   data-snooze-menu-open={snoozeMenuOpen ? "true" : undefined}
-  class="zavod-session-card"
+  data-status-group-gap={statusGroupGap ? "true" : undefined}
+  class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
     <BitsTooltip.Root disabled={isPhone}>

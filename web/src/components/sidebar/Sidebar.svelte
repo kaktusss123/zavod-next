@@ -642,7 +642,7 @@
   }
 </script>
 
-{#snippet cardList(items: readonly SessionSummary[])}
+{#snippet cardList(items: readonly SessionSummary[], showStatusGaps = false)}
   <SessionCardList
     {items}
     nodesById={displayNodesById}
@@ -658,6 +658,7 @@
     {isPhone}
     {archive}
     {snooze}
+    {showStatusGaps}
     gapClass="flex flex-col gap-[0.375rem]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
@@ -820,7 +821,7 @@
           </div>
         {:else}
           {#if filteredVisibleActiveSessions.length > 0}
-            {@render cardList(filteredVisibleActiveSessions)}
+            {@render cardList(filteredVisibleActiveSessions, true)}
           {/if}
 
           {#if filteredArchivedSessions.length > 0}
@@ -852,7 +853,7 @@
           Активных задач нет
         </div>
       {:else}
-        {@render cardList(visibleActiveSessions)}
+        {@render cardList(visibleActiveSessions, true)}
       {/if}
     </div>
   {/if}

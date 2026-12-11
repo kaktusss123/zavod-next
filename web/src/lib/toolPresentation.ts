@@ -1410,9 +1410,11 @@ export function formatToolOutputText(raw: string | undefined): string | null {
   // Suppress raw ACP diff JSON dumps in primary preview regardless of key ordering
   // or output truncation (technical details still retain the full raw payload).
   if (trimmed.startsWith("[")) {
+    let parsedArray = false;
     if (trimmed.endsWith("]")) {
       try {
         const parsed: unknown = JSON.parse(trimmed);
+        parsedArray = true;
         if (
           Array.isArray(parsed) &&
           parsed.length > 0 &&
@@ -1431,6 +1433,7 @@ export function formatToolOutputText(raw: string | undefined): string | null {
       }
     }
     if (
+      !parsedArray &&
       /^\[\s*\{/.test(trimmed) &&
       /"type"\s*:\s*"diff"/.test(trimmed) &&
       (/"(?:oldText|newText)"\s*:/.test(trimmed) || /^\[\s*\{\s*"type"\s*:\s*"diff"/.test(trimmed))

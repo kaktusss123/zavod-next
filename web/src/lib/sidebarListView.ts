@@ -3,10 +3,24 @@ import type { ScopedArchiveError } from "../stores/archive.svelte.js";
 import { filterArchiveItems, sortArchivedNewestFirst } from "./archiveList.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import {
+  classifySessionTone,
   matchesSessionFilter,
   sessionAddressKey,
   type SessionStatusFilter,
+  type SessionTone,
 } from "./sessionList.js";
+
+const ACTIVE_TONE_RANK: Readonly<Record<SessionTone, number>> = {
+  error: 0,
+  attention: 1,
+  result: 2,
+  running: 3,
+  calm: 4,
+};
+
+export function activeSessionStatusRank(item: SessionSummary): number {
+  return ACTIVE_TONE_RANK[classifySessionTone(item)];
+}
 
 export interface SidebarSessionLists {
   readonly activeSessions: readonly SessionSummary[];
@@ -60,6 +74,8 @@ export function buildSidebarSessionLists(
   }
 
   activeSessions.sort((a, b) => {
+    const rankDiff = activeSessionStatusRank(a) - activeSessionStatusRank(b);
+    if (rankDiff !== 0) return rankDiff;
     const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
     if (!Number.isNaN(tDiff) && tDiff !== 0) return tDiff;
     const nodeCmp = a.nodeId.localeCompare(b.nodeId);

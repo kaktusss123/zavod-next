@@ -6,6 +6,7 @@
     Stream,
   } from "../../gen/client.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
+  import { activeSessionStatusRank } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
   import SessionCard from "./SessionCard.svelte";
@@ -26,6 +27,7 @@
     archive: ArchiveStore;
     snooze?: SnoozeStore;
     gapClass?: string;
+    showStatusGaps?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
@@ -47,16 +49,65 @@
     archive,
     snooze,
     gapClass = "flex flex-col gap-[0.375rem]",
+    showStatusGaps = false,
     onSelect,
     onArchive,
     onRestore,
   }: Props = $props();
+
+  let listEl: HTMLDivElement | null = $state(null);
+  let prevTops = new Map<string, number>();
+
+  const orderSignature = $derived(
+    items.map((item) => sessionAddressKey(item.nodeId, item.id)).join("\u0001"),
+  );
+
+  $effect.pre(() => {
+    void orderSignature;
+    const snapshot = new Map<string, number>();
+    if (listEl) {
+      for (const el of listEl.querySelectorAll<HTMLElement>("[data-session-card-key]")) {
+        const key = el.getAttribute("data-session-card-key");
+        if (key) snapshot.set(key, el.getBoundingClientRect().top);
+      }
+    }
+    prevTops = snapshot;
+  });
+
+  $effect(() => {
+    void orderSignature;
+    if (!listEl || prevTops.size === 0) return;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    for (const el of listEl.querySelectorAll<HTMLElement>("[data-session-card-key]")) {
+      const key = el.getAttribute("data-session-card-key");
+      if (!key) continue;
+      const oldTop = prevTops.get(key);
+      if (oldTop === undefined) continue;
+      const dy = oldTop - el.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 1 && typeof el.animate === "function") {
+        el.animate(
+          [{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+          { duration: 340, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      }
+    }
+  });
 </script>
 
-<div class={gapClass}>
-  {#each items as item (sessionAddressKey(item.nodeId, item.id))}
+<div bind:this={listEl} class={gapClass}>
+  {#each items as item, idx (sessionAddressKey(item.nodeId, item.id))}
     {@const active =
       activeNodeId === item.nodeId && activeSessionId === item.id}
+    {@const hasGroupGap =
+      showStatusGaps &&
+      idx > 0 &&
+      activeSessionStatusRank(items[idx - 1]) !== activeSessionStatusRank(item)}
     <SessionCard
       {item}
       node={nodesById[item.nodeId]}
@@ -74,6 +125,7 @@
       reconciling={archive.isReconciling(item.nodeId, item.id)}
       error={archive.getError(item.nodeId, item.id)}
       {snooze}
+      statusGroupGap={hasGroupGap}
       {onSelect}
       {onArchive}
       {onRestore}

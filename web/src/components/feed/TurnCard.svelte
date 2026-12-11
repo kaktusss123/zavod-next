@@ -1006,12 +1006,13 @@
             {#each collapsedSubagents as subTool (subTool.id)}
               {@const child = findStream(subTool.childStreamId)}
               {@const desc = extractSubagentDescriptor(subTool, child?.title)}
-              {@const subRunning =
-                (subTool.status === "running" || child?.status === "running") &&
-                isActiveTurn &&
-                !isOffline}
+              {@const rawRunning =
+                subTool.status === "running" || child?.status === "running"}
+              {@const subRunning = rawRunning && isActiveTurn && !isOffline}
               {@const subFailed =
                 subTool.status === "failed" || child?.status === "failed"}
+              {@const subInterrupted = child?.status === "interrupted"}
+              {@const subUnfinished = rawRunning && !subRunning}
               {@const shortId = subTool.childStreamId
                 ? subTool.childStreamId.slice(-8)
                 : null}
@@ -1033,6 +1034,10 @@
                     <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
                   {:else if subFailed}
                     <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
+                  {:else if subInterrupted}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#e6b36b]"></span>
+                  {:else if subUnfinished}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full border border-[#e6b36b] bg-transparent"></span>
                   {:else}
                     <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#73726c]"></span>
                   {/if}
@@ -1051,8 +1056,18 @@
                       ? 'text-[#4fd69c]'
                       : subFailed
                         ? 'text-[#ef6b60]'
-                        : 'text-[#8e8e88]'}">
-                      {subRunning ? "в работе" : subFailed ? "ошибка" : "готово"}
+                        : subInterrupted || subUnfinished
+                          ? 'text-[#e6b36b]'
+                          : 'text-[#8e8e88]'}">
+                      {subRunning
+                        ? "в работе"
+                        : subFailed
+                          ? "ошибка"
+                          : subInterrupted
+                            ? "прервано"
+                            : subUnfinished
+                              ? "не завершено"
+                              : "готово"}
                     </span>
                   </span>
                   {#if desc.task}
