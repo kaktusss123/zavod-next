@@ -249,6 +249,80 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
 
     unmount(doneComp);
 
+    // Failed (red) ticks participate in the active wave animation alongside grey ticks.
+    const failedWaveEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "tool_call",
+        toolCallId: "tc-fail",
+        name: "run_command",
+        category: "bash",
+        status: "failed",
+        exitCode: 1,
+        summary: "go test",
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-run",
+        name: "read_file",
+        category: "read",
+        status: "running",
+        summary: "main.go",
+      }),
+    ];
+    const failedTurns = projectStreamTurns(failedWaveEvents, "sess-1:root", { sessionId: "sess-1" });
+    const failedComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: failedTurns[0],
+        streams: [makeStream()],
+        allEvents: failedWaveEvents,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+    const failedBars = Array.from(target.querySelectorAll<HTMLElement>("[data-tick-kind]"));
+    expect(failedBars.map((el) => el.getAttribute("data-tick-kind"))).toEqual(["fault", "act"]);
+    expect(failedBars[0]?.classList.contains("is-failed")).toBe(true);
+    expect(failedBars.every((el) => el.classList.contains("zavod-tick-active"))).toBe(true);
+
+    // syncTickWave aligns zavod-tick-wave animations to startTime = 0 without touching unrelated animations.
+    const waveAnim = { animationName: "zavod-tick-wave", startTime: 3700 };
+    const otherAnim = { animationName: "other-anim", startTime: 1200 };
+    const transitionAnim = { startTime: 900 };
+    const origGetAnimations = HTMLElement.prototype.getAnimations;
+    const origRAF = globalThis.requestAnimationFrame;
+    HTMLElement.prototype.getAnimations = vi.fn(() => [
+      waveAnim as unknown as Animation,
+      otherAnim as unknown as Animation,
+      transitionAnim as unknown as Animation,
+    ]);
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof requestAnimationFrame;
+    let alignedComp: ReturnType<typeof mount> | null = null;
+    try {
+      alignedComp = mount(TurnCard, {
+        target,
+        props: {
+          turn: failedTurns[0],
+          streams: [makeStream()],
+          allEvents: failedWaveEvents,
+          isActiveTurn: true,
+        },
+      });
+      flushSync();
+      expect(waveAnim.startTime).toBe(0);
+      expect(otherAnim.startTime).toBe(1200);
+      expect(transitionAnim.startTime).toBe(900);
+    } finally {
+      if (alignedComp) unmount(alignedComp);
+      HTMLElement.prototype.getAnimations = origGetAnimations;
+      globalThis.requestAnimationFrame = origRAF;
+    }
+    unmount(failedComp);
+
     // Thinking-only group with empty text still shows clean "Думаю" caption while active.
     const thinkOnlyEvents: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),

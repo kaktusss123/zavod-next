@@ -225,7 +225,7 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       ).toBe("perm-first");
       expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
 
-      // Switching away and returning to sess-2 requires explicit open
+      // Reloading a session with earlier answered permissions and a single pending permission opens it directly in 1 click
       await openSnapshot(stores, {
         session: { id: "sess-3" },
         dialogs: [
@@ -233,15 +233,84 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
           makeVerifiedPermission({ requestId: "perm-after-reload", sessionId: "sess-3" }),
         ],
       });
-      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
-      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-after-reload");
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
 
+      // Returning to sess-2 after switching away keeps its collapsed gate while the same permission stays pending
       await openSnapshot(stores, {
         session: { id: "sess-2" },
         dialogs: [makeVerifiedPermission({ requestId: "perm-first", sessionId: "sess-2" })],
       });
       expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
       expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+
+      // End-to-end single-session flow: P1 auto-opens -> submit -> settles -> later standalone P2 auto-opens in 1 click
+      const subId4 = await openSnapshot(stores, {
+        session: { id: "sess-4" },
+        dialogs: [makeVerifiedPermission({ requestId: "perm-s4-1", sessionId: "sess-4" })],
+      });
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-s4-1");
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+
+      // P1 settles via WS -> burst clears
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: subId4,
+        nodeId: "node-local",
+        sessionId: "sess-4",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-4",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: {
+              kind: "dialog",
+              dialog: makeVerifiedPermission({
+                requestId: "perm-s4-1",
+                sessionId: "sess-4",
+                state: "answered",
+              }),
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      // Later standalone P2 arrives -> auto-opens directly without gate bar
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: subId4,
+        nodeId: "node-local",
+        sessionId: "sess-4",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 3,
+            sessionId: "sess-4",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:03Z",
+            payload: {
+              kind: "dialog",
+              dialog: makeVerifiedPermission({
+                requestId: "perm-s4-2",
+                sessionId: "sess-4",
+              }),
+            },
+          },
+        ],
+      });
+      await flushAll();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-s4-2");
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
     } finally {
       unmount(component);
     }
@@ -381,13 +450,15 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     try {
       await openSnapshot(stores, {
         dialogs: [
-          makeVerifiedPermission({ requestId: "perm-prev", state: "answered" }),
           makeVerifiedPermission({ requestId: "perm-g" }),
+          makeVerifiedPermission({ requestId: "perm-g-2" }),
         ],
       });
 
-      // Open from gate bar at (100, 300)
-      const openBtn = host.querySelector<HTMLButtonElement>('[data-testid="permission-open-btn"]')!;
+      // Open perm-g from gate bar at (100, 300)
+      const openBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-gate-item"][data-dialog-id="perm-g"] [data-testid="permission-open-btn"]',
+      )!;
       openBtn.dispatchEvent(
         new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 300, detail: 1 }),
       );

@@ -783,7 +783,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Waiting on approval");
     unmount(blockedComp);
 
-    // 4. All entries completed/cancelled -> label hidden, title "План закрыт", tone idle
+    // 4. All entries completed/cancelled -> strip hidden (both online and offline)
     const closedComp = mount(FeedPlanStrip, {
       target,
       props: {
@@ -794,10 +794,22 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       },
     });
     flushSync();
-    expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("idle");
-    expect(target.querySelector('[data-testid="feed-plan-label"]')).toBeNull();
-    expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("План закрыт");
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
     unmount(closedComp);
+
+    const closedOfflineComp = mount(FeedPlanStrip, {
+      target,
+      props: {
+        plan: makePlan([
+          { text: "Step 1", status: "completed" },
+          { text: "Step 2", status: "cancelled" },
+        ]),
+        isOffline: true,
+      },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
+    unmount(closedOfflineComp);
 
     // 5. Offline -> "До обрыва связи" (amber, wait)
     const offlineComp = mount(FeedPlanStrip, {
