@@ -1,7 +1,6 @@
 import type { Dialog } from "../gen/client.js";
 import {
   extractUserInputAnswerLines,
-  type DialogDeliveryStatusOptions,
   type DialogState,
   type QuestionAnswerLine,
 } from "./dialogAnswers.js";
@@ -129,22 +128,9 @@ export function summarizeDialogSeries(
 
 export function formatDialogSeriesSummary(
   entries: readonly XRayDialogEntry[],
-  options?: DialogDeliveryStatusOptions,
 ): string {
   const stats = summarizeDialogSeries(entries);
-  const parts: string[] = [];
-  if (stats.answeredCount > 0) {
-    const verb =
-      options?.recordedAckMode === "protocol_acked"
-        ? "подтверждено"
-        : options?.recordedAckMode === "written_to_stdin" ||
-            options?.currentCapabilityMode === "written_to_stdin"
-          ? "записано"
-          : "передано";
-    parts.push(`${verb} ${stats.answeredCount} из ${stats.totalCount}`);
-  } else {
-    parts.push(`ответов 0 из ${stats.totalCount}`);
-  }
+  const parts: string[] = [`${stats.answeredCount} из ${stats.totalCount}`];
   if (stats.answeringCount > 0) {
     parts.push(`отправляется ${stats.answeringCount}`);
   }

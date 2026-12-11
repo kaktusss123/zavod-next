@@ -5,7 +5,6 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
-  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeTurnSettingsTransition,
     type TurnSettingsTransition,
@@ -79,7 +78,6 @@
     events: readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
-    dialogAnswerMode?: DialogAckMode;
     queueFeed?: FeedQueueView | null;
     optimisticPending?: PendingSubmission | null;
     nested?: boolean;
@@ -112,7 +110,6 @@
     events,
     streams,
     sessionStatus,
-    dialogAnswerMode,
     queueFeed = null,
     optimisticPending = null,
     nested = false,
@@ -848,7 +845,6 @@
         {isOffline}
         serverTimeOffsetMs={serverTimeOffsetMs}
         ancestorStreamIds={effectiveAncestorStreamIds}
-        {dialogAnswerMode}
         {readingState}
         {streamAddress}
         {defaultActionGroupExpanded}
@@ -950,7 +946,6 @@
                 {isOffline}
                 serverTimeOffsetMs={serverTimeOffsetMs}
                 ancestorStreamIds={effectiveAncestorStreamIds}
-                {dialogAnswerMode}
                 {readingState}
                 {streamAddress}
                 {defaultActionGroupExpanded}
