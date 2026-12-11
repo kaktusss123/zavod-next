@@ -153,11 +153,12 @@ func diffMiddleLines(oldMid, newMid []string) []diffOp {
 		row := i * width
 		nextRow := (i + 1) * width
 		for j := n - 1; j >= 0; j-- {
-			if oldMid[i] == newMid[j] {
+			switch {
+			case oldMid[i] == newMid[j]:
 				dp[row+j] = dp[nextRow+j+1] + 1
-			} else if dp[nextRow+j] >= dp[row+j+1] {
+			case dp[nextRow+j] >= dp[row+j+1]:
 				dp[row+j] = dp[nextRow+j]
-			} else {
+			default:
 				dp[row+j] = dp[row+j+1]
 			}
 		}
@@ -166,14 +167,15 @@ func diffMiddleLines(oldMid, newMid []string) []diffOp {
 	out := make([]diffOp, 0, m+n)
 	i, j := 0, 0
 	for i < m && j < n {
-		if oldMid[i] == newMid[j] {
+		switch {
+		case oldMid[i] == newMid[j]:
 			out = append(out, diffOp{kind: diffOpEqual, line: oldMid[i]})
 			i++
 			j++
-		} else if dp[(i+1)*width+j] >= dp[i*width+j+1] {
+		case dp[(i+1)*width+j] >= dp[i*width+j+1]:
 			out = append(out, diffOp{kind: diffOpDelete, line: oldMid[i]})
 			i++
-		} else {
+		default:
 			out = append(out, diffOp{kind: diffOpInsert, line: newMid[j]})
 			j++
 		}
