@@ -33,7 +33,10 @@ export class ComposerTransitionController {
         ? columnEl.getBoundingClientRect().top
         : null;
     this.pendingFadeLabels =
-      this.prevLayout?.mode === "draft" && mode !== "draft"
+      (this.prevLayout?.mode === "draft" && mode !== "draft") ||
+      (this.prevLayout?.mode === "draft" &&
+        this.prevLayout.centered === true &&
+        !centered)
         ? captureLaunchBarLabels(columnEl)
         : null;
   }
@@ -53,9 +56,11 @@ export class ComposerTransitionController {
     this.pendingTop = null;
     this.pendingFadeLabels = null;
 
-    if (
+    const exitedCenteredDraft =
       prev?.mode === "draft" &&
-      mode !== "draft" &&
+      ((mode !== "draft") || (prev.centered === true && !centered));
+    if (
+      exitedCenteredDraft &&
       animateFirstSendGlide &&
       fadeLabels &&
       fadeLabels.length > 0 &&
@@ -64,7 +69,7 @@ export class ComposerTransitionController {
       this.clearFade();
       this.fadingLaunchLabels = fadeLabels;
       this.fadeTimer = setTimeout(() => this.clearFade(), 180);
-    } else if (mode === "draft" || prev?.mode === "draft") {
+    } else if (centered || (mode === "draft" && !animateFirstSendGlide)) {
       this.clearFade();
     }
 

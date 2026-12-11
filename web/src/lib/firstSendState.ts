@@ -103,6 +103,14 @@ export interface CompletedSessionNotice {
   readonly deliveryState: Schemas["DeliveryState"] | null;
 }
 
+export interface FirstSendHandoff {
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+  readonly harness: string | null;
+  readonly projectPaths: readonly string[];
+  readonly uploadedCount: number;
+}
+
 export type FirstSendActionResult =
   | {
       readonly kind: "completed";

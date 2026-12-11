@@ -121,6 +121,9 @@ type Engine struct {
 	inputIntakeMu sync.Mutex
 	inputIntakes  map[inputIntakeKey]chan struct{}
 
+	worktreeCacheMu sync.Mutex
+	worktreeCache   map[string]*sessionWorktreeScanCache
+
 	// harnessConfigMu serializes harness launch config reads, atomic disk writes,
 	// and live driver updates. It is independent of commitPublishMu and sessionsMu.
 	harnessConfigMu  sync.Mutex
@@ -176,6 +179,7 @@ func New(cfg Config) (*Engine, error) {
 		deletedRuntimes:    make(map[*sessionRuntime]struct{}),
 		manifests:          make(map[string]*manifestSync),
 		inputIntakes:       make(map[inputIntakeKey]chan struct{}),
+		worktreeCache:      make(map[string]*sessionWorktreeScanCache),
 		baseCtx:            baseCtx,
 		baseCancel:         baseCancel,
 	}, nil
@@ -384,30 +388,12 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 	return firstErr
 }
 
-func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
+// NodeIdentity returns local node identity metadata without probing driver capabilities.
+func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
 		return domain.NodeInfo{}, err
 	}
-
-	names := make([]string, 0, len(e.drivers))
-	for name := range e.drivers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	caps := make([]domain.Capabilities, 0, len(names))
-	for _, name := range names {
-		c, err := e.drivers[name].Capabilities(ctx)
-		if err != nil {
-			return domain.NodeInfo{}, fmt.Errorf("driver %s capabilities: %w", name, err)
-		}
-		if c.Harness == "" {
-			c.Harness = name
-		}
-		caps = append(caps, c)
-	}
-
 	return domain.NodeInfo{
 		SupportsCommandIntake:     e.supportsIntake(),
 		NodeID:                    meta.NodeID,
@@ -419,8 +405,49 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsGuardedDelivery:   true,
 		SupportsGuardedResume:     true,
 		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
-		Capabilities:              caps,
 	}, nil
+}
+
+func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
+	info, err := e.NodeIdentity(ctx)
+	if err != nil {
+		return domain.NodeInfo{}, err
+	}
+
+	names := make([]string, 0, len(e.drivers))
+	for name := range e.drivers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	caps := make([]domain.Capabilities, len(names))
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		drv := e.drivers[name]
+		wg.Add(1)
+		go func(idx int, harness string, d domain.HarnessDriver) {
+			defer wg.Done()
+			c, cErr := d.Capabilities(ctx)
+			if cErr != nil {
+				errs[idx] = fmt.Errorf("driver %s capabilities: %w", harness, cErr)
+				return
+			}
+			if c.Harness == "" {
+				c.Harness = harness
+			}
+			caps[idx] = c
+		}(i, name, drv)
+	}
+	wg.Wait()
+	for _, cErr := range errs {
+		if cErr != nil {
+			return domain.NodeInfo{}, cErr
+		}
+	}
+
+	info.Capabilities = caps
+	return info, nil
 }
 
 func (e *Engine) isShuttingDown() bool {

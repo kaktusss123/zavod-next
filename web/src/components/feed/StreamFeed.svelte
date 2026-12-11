@@ -42,10 +42,12 @@
     type FeedQueueRowEntry,
     type FeedQueueView,
   } from "./FeedQueueSection.svelte";
+  import StartupChecklist from "./StartupChecklist.svelte";
   import TurnCard from "./TurnCard.svelte";
   import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
   import type { PendingSubmission } from "../../lib/sessionSubmission.js";
+  import type { StartupStep } from "../../lib/startupChecklist.js";
 
   type FeedRow =
     | {
@@ -54,6 +56,11 @@
         readonly turn: XRayTurn;
         readonly turnIndex: number;
         readonly settingsTransition?: TurnSettingsTransition;
+      }
+    | {
+        readonly kind: "startup_checklist";
+        readonly id: string;
+        readonly steps: readonly StartupStep[];
       }
     | {
         readonly kind: "optimistic_pending";
@@ -80,6 +87,7 @@
     sessionStatus?: Session["status"];
     queueFeed?: FeedQueueView | null;
     optimisticPending?: PendingSubmission | null;
+    startupSteps?: readonly StartupStep[] | null;
     nested?: boolean;
     hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
@@ -112,6 +120,7 @@
     sessionStatus,
     queueFeed = null,
     optimisticPending = null,
+    startupSteps = null,
     nested = false,
     hidePlanStrip = false,
     reserveScrollbarGutter = false,
@@ -212,6 +221,13 @@
       turnIndex,
       settingsTransition: transitions[turnIndex],
     }));
+    if (!nested && startupSteps && startupSteps.length > 0) {
+      rows.push({
+        kind: "startup_checklist",
+        id: "startup-checklist",
+        steps: startupSteps,
+      });
+    }
     if (
       !nested &&
       optimisticPending &&
@@ -248,6 +264,7 @@
   function estimateRowSize(index: number): number {
     const row = feedRows[index];
     if (!row || row.kind === "turn") return 140;
+    if (row.kind === "startup_checklist") return 112;
     if (row.kind === "optimistic_pending") return 72;
     if (row.kind === "queue_header") return 34;
     if (row.kind === "queue_resume") return 56;
@@ -961,6 +978,10 @@
                 {resolveAttachmentUrl}
                 {onPreviewAttachment}
               />
+            </div>
+          {:else if entry.kind === "startup_checklist"}
+            <div class="pb-2">
+              <StartupChecklist steps={entry.steps} />
             </div>
           {:else if entry.kind === "optimistic_pending"}
             <div class="pt-[0.75rem] pb-[0.75rem]">

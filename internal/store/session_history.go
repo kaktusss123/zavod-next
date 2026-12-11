@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/gob"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +13,8 @@ import (
 )
 
 const (
-	historyPageTarget = 1 << 20
-	historyPageRows   = 128
+	historyPageTarget = 2 << 20
+	historyPageRows   = 1024
 )
 
 var _ domain.SessionHistoryReader = (*Store)(nil)
@@ -96,24 +95,24 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	encoder := gob.NewEncoder(spool)
 	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
 		return scanHistoryStream(rows, secrets)
-	}, func(items []domain.Stream) error {
+	}, estimateStreamBytes, func(items []domain.Stream) error {
 		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
 		return header, 0, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, func(items []domain.QueuedMessage) error {
+	if err := streamHistoryRows(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, func(items []domain.QueuedMessage) error {
 		return encoder.Encode(domain.SessionHistoryPage{Queue: items})
 	}); err != nil {
 		return header, 0, err
 	}
 	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
 		return scanHistoryDialog(rows, secrets)
-	}, func(items []domain.Dialog) error {
+	}, estimateDialogBytes, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
 		return header, 0, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, func(items []domain.ProjectRef) error {
+	if err := streamHistoryRows(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, func(items []domain.ProjectRef) error {
 		return encoder.Encode(domain.SessionHistoryPage{Projects: items})
 	}); err != nil {
 		return header, 0, err
@@ -174,15 +173,12 @@ func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afte
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(event)
-		if err != nil {
-			return nil, err
-		}
-		if len(events) > 0 && size+len(raw) > historyPageTarget {
+		evSize := estimateStreamEventBytes(event)
+		if len(events) > 0 && size+evSize > historyPageTarget {
 			break
 		}
 		events = append(events, event)
-		size += len(raw)
+		size += evSize
 		if size >= historyPageTarget {
 			break
 		}
@@ -190,9 +186,58 @@ func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afte
 	return events, rows.Err()
 }
 
+func estimateStreamEventBytes(ev domain.StreamEvent) int {
+	return len(ev.PayloadJSON) + len(ev.SessionID) + len(ev.StreamID) + len(ev.TurnID) + 128
+}
+
+// ReadToolCallEventsAfter returns sanitized tool_call stream events for sessionID with seq > afterSeq.
+func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, afterSeq int64) ([]domain.StreamEvent, error) {
+	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, toolCallEventsAfterSQL, sessionID, afterSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var events []domain.StreamEvent
+	for rows.Next() {
+		event, err := scanHistoryEvent(rows, secrets)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func estimateStreamBytes(st domain.Stream) int {
+	return len(st.ID) + len(st.SessionID) + len(st.Title) + len(st.Harness) + len(st.ModelID) + 192
+}
+
+func estimateQueuedMessageBytes(qm domain.QueuedMessage) int {
+	return len(qm.Text) + len(qm.ID) + len(qm.Attachments)*160 + len(qm.SecretFiles)*128 + 192
+}
+
+func estimateDialogBytes(d domain.Dialog) int {
+	return len(d.SchemaJSON) + len(d.PayloadJSON) + len(d.AnswerJSON) + len(d.RequestID) + 256
+}
+
+func estimateProjectBytes(p domain.ProjectRef) int {
+	return len(p.Name) + len(p.CanonicalPath) + len(p.AgentKitTaskRef) + 160
+}
+
 // Scan SQLite rows incrementally, allowing one large record to occupy a page
 // by itself. Store each page before scanning the next.
-func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) (T, error), write func([]T) error) (err error) {
+func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) (T, error), sizeOf func(T) int, write func([]T) error) (err error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -205,11 +250,8 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 		if err != nil {
 			return err
 		}
-		raw, err := json.Marshal(item)
-		if err != nil {
-			return err
-		}
-		if len(page) > 0 && (size+len(raw) > historyPageTarget || len(page) == historyPageRows) {
+		itemSize := sizeOf(item)
+		if len(page) > 0 && (size+itemSize > historyPageTarget || len(page) == historyPageRows) {
 			if err := write(page); err != nil {
 				return err
 			}
@@ -217,7 +259,7 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 			size = 0
 		}
 		page = append(page, item)
-		size += len(raw)
+		size += itemSize
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -247,6 +289,8 @@ const (
 	), 0)`
 	historyEventsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`
+	toolCallEventsAfterSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+		FROM stream_events WHERE session_id = ? AND kind = 'tool_call' AND seq > ? ORDER BY seq`
 )
 
 func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.Stream, error) {

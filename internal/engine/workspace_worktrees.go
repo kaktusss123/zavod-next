@@ -59,6 +59,22 @@ func appendProjectRefs(base, extra []domain.ProjectRef) []domain.ProjectRef {
 	return out
 }
 
+type toolCallEventReader interface {
+	ReadToolCallEventsAfter(ctx context.Context, sessionID string, afterSeq int64) ([]domain.StreamEvent, error)
+}
+
+type sessionWorktreeScanCache struct {
+	scannedSeq      int64
+	matchedPaths    map[string]struct{}
+	knownCandidates map[string]struct{}
+}
+
+func (e *Engine) forgetWorktreeScanCache(sessionID string) {
+	e.worktreeCacheMu.Lock()
+	delete(e.worktreeCache, sessionID)
+	e.worktreeCacheMu.Unlock()
+}
+
 func (e *Engine) resolveSessionWorktrees(
 	ctx context.Context,
 	sessionID string,
@@ -122,45 +138,124 @@ func (e *Engine) resolveSessionWorktrees(
 		return empty, nil
 	}
 
-	events, _, err := e.store.ReadEventsAfter(ctx, sessionID, 0, 0)
+	// Check incremental per-session scan cache; any new candidate forces a full rescan.
+	var (
+		scanFromSeq  int64
+		priorMatched map[string]struct{}
+	)
+	e.worktreeCacheMu.Lock()
+	if cached := e.worktreeCache[sessionID]; cached != nil {
+		allKnown := true
+		for _, c := range candidates {
+			if _, known := cached.knownCandidates[c.wt.Path]; !known {
+				allKnown = false
+				break
+			}
+		}
+		if allKnown {
+			scanFromSeq = cached.scannedSeq
+			priorMatched = make(map[string]struct{}, len(cached.matchedPaths))
+			for path := range cached.matchedPaths {
+				priorMatched[path] = struct{}{}
+			}
+		}
+	}
+	e.worktreeCacheMu.Unlock()
+
+	var (
+		events []domain.StreamEvent
+		err    error
+	)
+	if reader, ok := e.store.(toolCallEventReader); ok {
+		events, err = reader.ReadToolCallEventsAfter(ctx, sessionID, scanFromSeq)
+	} else {
+		events, _, err = e.store.ReadEventsAfter(ctx, sessionID, scanFromSeq, 0)
+	}
 	if err != nil {
 		return empty, err
 	}
-	activeTexts, outputTexts := extractToolCallSearchTexts(events)
-	if len(activeTexts) == 0 && len(outputTexts) == 0 {
-		return empty, nil
+
+	maxSeq := scanFromSeq
+	for _, ev := range events {
+		if ev.Seq > maxSeq {
+			maxSeq = ev.Seq
+		}
 	}
 
-	// Output text may contain multi-worktree listings (`git worktree list`,
-	// `agent-kit task status`). Only accept an output-only match when that single
-	// output names exactly one candidate worktree AND that worktree was created
-	// during this session (absorbing coarse filesystem mtime granularity).
-	matchedByOutput := make(map[int]bool)
-	var minOutputModTime time.Time
-	if !sessionCreatedAt.IsZero() {
-		minOutputModTime = sessionCreatedAt.Add(-worktreeCreationClockSlack)
+	matchedPaths := priorMatched
+	if matchedPaths == nil {
+		matchedPaths = make(map[string]struct{}, len(candidates))
 	}
-	for _, out := range outputTexts {
-		normalized := strings.ReplaceAll(out, "\\", "/")
-		matchIdx := -1
-		matchCount := 0
-		for idx, c := range candidates {
-			if textMentionsAnyNeedle(normalized, c.needles) {
-				matchIdx = idx
-				matchCount++
-				if matchCount > 1 {
-					break
+	if len(events) > 0 {
+		activeTexts, outputTexts := extractToolCallSearchTexts(events)
+		if len(outputTexts) > 0 {
+			// Output text may contain multi-worktree listings (`git worktree list`,
+			// `agent-kit task status`). Only accept an output-only match when that single
+			// output names exactly one candidate worktree AND that worktree was created
+			// during this session (absorbing coarse filesystem mtime granularity).
+			var minOutputModTime time.Time
+			if !sessionCreatedAt.IsZero() {
+				minOutputModTime = sessionCreatedAt.Add(-worktreeCreationClockSlack)
+			}
+			for _, out := range outputTexts {
+				normalized := strings.ReplaceAll(out, "\\", "/")
+				matchIdx := -1
+				matchCount := 0
+				for idx, c := range candidates {
+					if textMentionsAnyNeedle(normalized, c.needles) {
+						matchIdx = idx
+						matchCount++
+						if matchCount > 1 {
+							break
+						}
+					}
+				}
+				if matchCount != 1 {
+					continue
+				}
+				modTime := candidates[matchIdx].wt.DotGitModTime
+				if !minOutputModTime.IsZero() && (modTime.IsZero() || modTime.Before(minOutputModTime)) {
+					continue
+				}
+				matchedPaths[candidates[matchIdx].wt.Path] = struct{}{}
+			}
+		}
+		if len(activeTexts) > 0 {
+			for _, c := range candidates {
+				if _, already := matchedPaths[c.wt.Path]; already {
+					continue
+				}
+				if anyTextMentionsPath(activeTexts, c.needles) {
+					matchedPaths[c.wt.Path] = struct{}{}
 				}
 			}
 		}
-		if matchCount != 1 {
-			continue
+	}
+
+	// Persist incremental scan watermark and matched paths (bounded to current candidates).
+	if maxSeq > 0 || len(events) == 0 {
+		nextKnown := make(map[string]struct{}, len(candidates))
+		nextMatched := make(map[string]struct{}, len(matchedPaths))
+		for _, c := range candidates {
+			nextKnown[c.wt.Path] = struct{}{}
+			if _, ok := matchedPaths[c.wt.Path]; ok {
+				nextMatched[c.wt.Path] = struct{}{}
+			}
 		}
-		modTime := candidates[matchIdx].wt.DotGitModTime
-		if !minOutputModTime.IsZero() && (modTime.IsZero() || modTime.Before(minOutputModTime)) {
-			continue
+		e.worktreeCacheMu.Lock()
+		if cur := e.worktreeCache[sessionID]; cur == nil || maxSeq > cur.scannedSeq ||
+			(maxSeq == cur.scannedSeq && scanFromSeq == 0) {
+			e.worktreeCache[sessionID] = &sessionWorktreeScanCache{
+				scannedSeq:      maxSeq,
+				matchedPaths:    nextMatched,
+				knownCandidates: nextKnown,
+			}
 		}
-		matchedByOutput[matchIdx] = true
+		e.worktreeCacheMu.Unlock()
+	}
+
+	if len(matchedPaths) == 0 {
+		return empty, nil
 	}
 
 	res := sessionWorktreeResolution{
@@ -168,8 +263,8 @@ func (e *Engine) resolveSessionWorktrees(
 		parentByChild: make(map[string]domain.ProjectRef, len(candidates)),
 	}
 
-	for idx, c := range candidates {
-		if !matchedByOutput[idx] && !anyTextMentionsPath(activeTexts, c.needles) {
+	for _, c := range candidates {
+		if _, matched := matchedPaths[c.wt.Path]; !matched {
 			continue
 		}
 
