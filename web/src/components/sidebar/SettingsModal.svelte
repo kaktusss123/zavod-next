@@ -203,12 +203,49 @@
 
   $effect(() => {
     const fieldId = highlightedFieldId;
+    const currentNode = selectedNodeId;
+    const isLaunchReady = launchLoaded;
     if (!open || !fieldId || !dialogEl) return;
+    void currentNode;
+    void isLaunchReady;
+    let cancelled = false;
     void tick().then(() => {
-      const target = dialogEl?.querySelector<HTMLElement>(
-        `[data-setting-field="${fieldId}"]`,
+      if (cancelled) return;
+      const scrollTarget = () => {
+        if (cancelled) return;
+        const target = dialogEl?.querySelector<HTMLElement>(
+          `[data-setting-field="${fieldId}"]`,
+        );
+        target?.scrollIntoView?.({ block: "start" });
+      };
+      scrollTarget();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(scrollTarget);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // When searching in the settings rail for Forge keywords (GitHub/GitLab/gh/glab/CRQ/CI),
+  // highlight and scroll directly to the Forge section on the active node.
+  $effect(() => {
+    const q = railNeedle;
+    if (!open || !q) return;
+    const forgeMatch =
+      /(github|gitlab|\bgh\b|\bglab\b|crq|интеграц|токен|token|\bpr\b|\bmr\b|\bci\b)/i.test(
+        q,
       );
-      target?.scrollIntoView?.({ block: "nearest" });
+    if (!forgeMatch) return;
+    untrack(() => {
+      if (activeSection !== "nodes") {
+        activeSection = "nodes";
+      }
+      if (!selectedNodeId && nodes.length > 0) {
+        selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
+      }
+      highlightedFieldId = "nodes.forgeIntegrations";
     });
   });
 
@@ -2313,15 +2350,17 @@
     box-sizing: border-box;
   }
 
-  :global(.zavod-settings-dialog button) {
-    font: inherit;
-    color: inherit;
-    background: none;
-    border: 0;
-    margin: 0;
-    padding: 0;
-    cursor: pointer;
-    text-align: left;
+  @layer base {
+    :global(.zavod-settings-dialog button) {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      margin: 0;
+      padding: 0;
+      cursor: pointer;
+      text-align: left;
+    }
   }
 
   :global(.zavod-settings-dialog :focus-visible) {

@@ -32,6 +32,11 @@
     readonly content: string;
   }
 
+  interface LoadedContextResult {
+    readonly lines: readonly string[];
+    readonly truncated: boolean;
+  }
+
   interface Props {
     file: DiffFile;
     fileKey: string;
@@ -41,10 +46,11 @@
     active: boolean;
     diffLeftRef?: string;
     diffRightRef?: string;
+    hasUnstagedSibling?: boolean;
     onLoadFileLines?: (
       file: DiffFile,
       options: { readonly useOldVersion: boolean; readonly ref?: string },
-    ) => Promise<readonly string[] | null>;
+    ) => Promise<LoadedContextResult | null>;
     onOpenLine?: (
       file: DiffFile,
       target: FileLineTarget,
@@ -62,6 +68,7 @@
     active,
     diffLeftRef = "",
     diffRightRef = "",
+    hasUnstagedSibling = false,
     onLoadFileLines,
     onOpenLine,
   }: Props = $props();
@@ -69,6 +76,7 @@
   let preEl = $state<HTMLElement | null>(null);
   let restoring = false;
   let loadedLines = $state<readonly string[] | null>(null);
+  let loadedTruncated = $state(false);
   let loadingContext = $state(false);
   let contextError = $state<string | null>(null);
   let gapExpanded = $state<Record<number, GapExpansion>>({});
@@ -80,11 +88,15 @@
   const sections = $derived(parseDiffHunkSections(parsedLines));
   const syntaxLang = $derived(detectSyntaxLanguage(file.path));
   const sideLabel = $derived(diffSideLabel(file));
-  const effectiveLeftRef = $derived(file.leftRef || diffLeftRef || "");
-  const effectiveRightRef = $derived(file.rightRef || diffRightRef || "");
   const isDeleted = $derived(file.status === "deleted");
   const isWholeNewFile = $derived(
     file.status === "added" || file.status === "untracked",
+  );
+  const effectiveLeftRef = $derived(
+    file.leftRef || (!isWholeNewFile ? diffLeftRef : "") || "",
+  );
+  const effectiveRightRef = $derived(
+    file.rightRef || (!isDeleted ? diffRightRef : "") || "",
   );
   const canExpandContext = $derived(
     Boolean(
@@ -92,7 +104,8 @@
         !file.binary &&
         !file.truncated &&
         sections.hunks.length > 0 &&
-        (!isDeleted || effectiveLeftRef),
+        (!isDeleted || effectiveLeftRef) &&
+        !(file.staged && hasUnstagedSibling && !effectiveRightRef),
     ),
   );
 
@@ -104,6 +117,7 @@
     void effectiveRightRef;
     loadSeq += 1;
     loadedLines = null;
+    loadedTruncated = false;
     loadingContext = false;
     contextError = null;
     gapExpanded = {};
@@ -202,24 +216,27 @@
     };
   }
 
-  async function ensureLinesLoaded(): Promise<readonly string[] | null> {
-    if (loadedLines !== null) return loadedLines;
+  async function ensureLinesLoaded(): Promise<LoadedContextResult | null> {
+    if (loadedLines !== null) {
+      return { lines: loadedLines, truncated: loadedTruncated };
+    }
     if (!onLoadFileLines) return null;
     const seq = ++loadSeq;
     loadingContext = true;
     contextError = null;
     try {
-      const lines = await onLoadFileLines(file, {
+      const result = await onLoadFileLines(file, {
         useOldVersion: isDeleted,
         ref: isDeleted ? effectiveLeftRef : effectiveRightRef || undefined,
       });
       if (seq !== loadSeq) return null;
-      if (!lines) {
+      if (!result) {
         contextError = "Не удалось загрузить скрытый контекст файла.";
         return null;
       }
-      loadedLines = lines;
-      return lines;
+      loadedLines = result.lines;
+      loadedTruncated = result.truncated;
+      return result;
     } catch (err) {
       if (seq !== loadSeq) return null;
       contextError =
@@ -235,12 +252,46 @@
   async function expandGap(
     gapId: number,
     direction: "up" | "down" | "all",
+    startLine: number,
+    endLine: number | null,
     totalGapSize: number | null,
   ): Promise<void> {
-    const lines = await ensureLinesLoaded();
-    if (!lines) return;
+    const loaded = await ensureLinesLoaded();
+    if (!loaded) return;
     const cur = gapExpanded[gapId] ?? { top: 0, bottom: 0 };
+
+    // Determine whether the lines requested for this expansion exist in the loaded prefix.
+    let neededMaxLine = startLine;
+    if (direction === "all" && endLine !== null) {
+      neededMaxLine = endLine;
+    } else if (direction === "down") {
+      neededMaxLine = startLine + cur.top + CONTEXT_EXPAND_STEP - 1;
+      if (endLine !== null) neededMaxLine = Math.min(endLine, neededMaxLine);
+    } else if (endLine !== null) {
+      neededMaxLine = endLine;
+    }
+
+    if (loaded.truncated && neededMaxLine > loaded.lines.length) {
+      const availableFrom =
+        direction === "down" ? startLine + cur.top : startLine;
+      if (availableFrom > loaded.lines.length) {
+        contextError =
+          "Файл обрезан по лимиту размера — скрытый контекст ниже загруженной части недоступен.";
+        return;
+      }
+      contextError =
+        "Файл обрезан по лимиту размера — показана только доступная часть контекста.";
+    }
+
     if (direction === "all" && totalGapSize !== null) {
+      if (loaded.truncated && endLine !== null && endLine > loaded.lines.length) {
+        const availableCount = Math.max(0, loaded.lines.length - startLine + 1);
+        gapExpanded = {
+          ...gapExpanded,
+          [gapId]: { top: Math.max(cur.top, availableCount), bottom: cur.bottom },
+        };
+        return;
+      }
       gapExpanded = {
         ...gapExpanded,
         [gapId]: { top: totalGapSize, bottom: 0 },
@@ -248,14 +299,18 @@
       return;
     }
     if (direction === "down") {
-      const nextTop =
+      const maxReachable =
         totalGapSize !== null
-          ? Math.min(totalGapSize - cur.bottom, cur.top + CONTEXT_EXPAND_STEP)
-          : cur.top + CONTEXT_EXPAND_STEP;
+          ? totalGapSize - cur.bottom
+          : Math.max(0, loaded.lines.length - startLine + 1);
+      const nextTop = Math.min(maxReachable, cur.top + CONTEXT_EXPAND_STEP);
       gapExpanded = {
         ...gapExpanded,
         [gapId]: { top: Math.max(cur.top, nextTop), bottom: cur.bottom },
       };
+      return;
+    }
+    if (loaded.truncated && endLine !== null && endLine > loaded.lines.length) {
       return;
     }
     const nextBottom =
@@ -351,6 +406,8 @@
       const showControls =
         canExpandContext &&
         !isWholeNewFile &&
+        !isDeleted &&
+        (!loadedTruncated || (loadedLines !== null && startLine + shown <= loadedLines.length)) &&
         (remaining === null || remaining > 0);
       return {
         startLine,
@@ -520,7 +577,7 @@
   </div>
 {/snippet}
 
-{#snippet expandBar(gapId: number, kind: "top" | "middle" | "tail", remaining: number | null, totalSize: number | null)}
+{#snippet expandBar(gapId: number, kind: "top" | "middle" | "tail", startLine: number, endLine: number | null, remaining: number | null, totalSize: number | null)}
   <div
     data-testid="diff-expand-bar"
     data-gap-id={gapId}
@@ -531,7 +588,7 @@
         type="button"
         data-testid="diff-expand-all-gap-btn"
         disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "all", totalSize)}
+        onclick={() => void expandGap(gapId, "all", startLine, endLine, totalSize)}
         class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
       >
         <ChevronsUpDown class="h-3 w-3" />
@@ -542,7 +599,7 @@
         type="button"
         data-testid="diff-expand-up-btn"
         disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "up", totalSize)}
+        onclick={() => void expandGap(gapId, "up", startLine, endLine, totalSize)}
         class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
       >
         <ChevronsUp class="h-3 w-3" />
@@ -556,7 +613,7 @@
         type="button"
         data-testid="diff-expand-down-btn"
         disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "down", totalSize)}
+        onclick={() => void expandGap(gapId, "down", startLine, endLine, totalSize)}
         class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
       >
         <ChevronsDown class="h-3 w-3" />
@@ -570,7 +627,7 @@
         type="button"
         data-testid="diff-expand-down-btn"
         disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "down", totalSize)}
+        onclick={() => void expandGap(gapId, "down", startLine, endLine, totalSize)}
         class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
       >
         <ChevronsDown class="h-3 w-3" />
@@ -580,7 +637,7 @@
         type="button"
         data-testid="diff-expand-up-btn"
         disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "up", totalSize)}
+        onclick={() => void expandGap(gapId, "up", startLine, endLine, totalSize)}
         class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
       >
         <ChevronsUp class="h-3 w-3" />
@@ -636,6 +693,12 @@
 
       {#each sections.hunks as hunk (hunk.hunkIndex)}
         {@const gap = gapInfoForIndex(hunk.hunkIndex)}
+        {@const mergedWithPrev =
+          hunk.hunkIndex > 0 &&
+          gap.totalSize !== null &&
+          gap.totalSize > 0 &&
+          gap.remaining === 0 &&
+          (gap.topRows.length > 0 || gap.bottomRows.length > 0)}
         {#each gap.topRows as row (`gt:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`)}
           {@render expandedRow(row)}
         {/each}
@@ -643,6 +706,8 @@
           {@render expandBar(
             hunk.hunkIndex,
             hunk.hunkIndex === 0 ? "top" : "middle",
+            gap.startLine,
+            gap.endLine,
             gap.remaining,
             gap.totalSize,
           )}
@@ -651,9 +716,11 @@
           {@render expandedRow(row)}
         {/each}
 
-        <div class="mt-1.5 rounded-t-[0.3125rem] bg-[#181817] px-[0.625rem] py-[0.3125rem] font-sans text-[0.75rem] leading-[1.125rem] text-[#8e8e88]">
-          {formatHunkHeader(hunk.headerLine.text)}
-        </div>
+        {#if !mergedWithPrev}
+          <div class="mt-1.5 rounded-t-[0.3125rem] bg-[#181817] px-[0.625rem] py-[0.3125rem] font-sans text-[0.75rem] leading-[1.125rem] text-[#8e8e88]">
+            {formatHunkHeader(hunk.headerLine.text)}
+          </div>
+        {/if}
 
         {#each hunk.lines as line, idx (line.index)}
           {#if line.kind === "meta"}
@@ -748,6 +815,8 @@
           {@render expandBar(
             sections.hunks.length,
             "tail",
+            tailGap.startLine,
+            tailGap.endLine,
             tailGap.remaining,
             tailGap.totalSize,
           )}

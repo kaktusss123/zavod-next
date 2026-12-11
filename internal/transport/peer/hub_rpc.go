@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -310,7 +311,13 @@ func (h *Hub) LocalDiff(ctx context.Context, nodeID, sessionID string, opts doma
 		SessionID: sessionID,
 		Opts:      opts,
 	}, &res)
-	return res, err
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	if opts.Mode != "" && opts.Mode != domain.DiffModeWorking && res.Mode == "" {
+		return domain.WorkspaceDiff{}, domain.ErrUnsupportedCapability
+	}
+	return res, nil
 }
 
 func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error) {
@@ -324,12 +331,18 @@ func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (
 
 func (h *Hub) ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref string) (domain.FileContent, error) {
 	var res domain.FileContent
-	err := h.callRPC(ctx, nodeID, MethodReadFile, readFileReq{
+	err := h.callRPC(ctx, nodeID, MethodReadFileAtRef, readFileReq{
 		SessionID: sessionID,
 		ReqPath:   reqPath,
 		Ref:       ref,
 	}, &res)
-	return res, err
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	if strings.TrimSpace(ref) != "" && strings.TrimSpace(res.Ref) == "" {
+		return domain.FileContent{}, domain.ErrUnsupportedCapability
+	}
+	return res, nil
 }
 
 func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {

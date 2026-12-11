@@ -407,12 +407,15 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.LocalDiff(ctx, req.SessionID, req.Opts)
 
-	case MethodReadFile:
+	case MethodReadFile, MethodReadFileAtRef:
 		var req readFileReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
-		if strings.TrimSpace(req.Ref) != "" {
+		if method == MethodReadFileAtRef || strings.TrimSpace(req.Ref) != "" {
+			if strings.TrimSpace(req.Ref) == "" {
+				return nil, fmt.Errorf("%w: ref is required", domain.ErrBadRequest)
+			}
 			svc, ok := eng.(domain.GitRefFileService)
 			if !ok {
 				return nil, domain.ErrUnsupportedCapability

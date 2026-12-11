@@ -14,13 +14,16 @@ export function formatShortRef(ref: string | null | undefined): string {
 }
 
 export function diffFileKey(
-  file: Pick<DiffFile, "projectName" | "path" | "staged">,
+  file: Pick<DiffFile, "projectName" | "path" | "staged"> & {
+    readonly status?: DiffFile["status"];
+  },
   rootKey?: string,
 ): string {
+  const side = file.status === "untracked" ? 2 : file.staged ? 1 : 0;
   if (rootKey) {
-    return JSON.stringify([rootKey, file.projectName, file.path, file.staged ? 1 : 0]);
+    return JSON.stringify([rootKey, file.projectName, file.path, side]);
   }
-  return JSON.stringify([file.projectName, file.path, file.staged ? 1 : 0]);
+  return JSON.stringify([file.projectName, file.path, side]);
 }
 
 export function projectRootKey(project: Pick<ProjectRef, "bindingId" | "canonicalPath" | "name"> | undefined): string {

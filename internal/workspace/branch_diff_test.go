@@ -306,4 +306,41 @@ func TestBranchDiffModesAndReadFileAtRef(t *testing.T) {
 	if _, err := ins.ReadAuthorizedFileAtRef(ctx, projects, proj.Name+"/keep.txt", "--help"); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("flag ref err = %v, want ErrBadRequest", err)
 	}
+
+	// 6. Working diff: newly staged file deleted on disk must NOT mislabel HEAD as LeftRef on unstaged entry.
+	stagedThenRemoved := filepath.Join(repoDir, "staged-only.txt")
+	if err := os.WriteFile(stagedThenRemoved, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", "staged-only.txt")
+	if err := os.Remove(stagedThenRemoved); err != nil {
+		t.Fatal(err)
+	}
+	stagedRemovedDiff, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Project: proj.Name})
+	if err != nil {
+		t.Fatalf("LocalDiff(staged-then-removed): %v", err)
+	}
+	for _, f := range stagedRemovedDiff.Files {
+		if f.Path == "staged-only.txt" && !f.Staged && f.LeftRef != "" {
+			t.Fatalf("unstaged entry for staged-only file must have empty LeftRef, got %q", f.LeftRef)
+		}
+	}
+	runGitTest(t, repoDir, "reset", "HEAD", "--", "staged-only.txt")
+
+	// 7. Multi-target (clean repo + 1 active linked worktree) still exposes branch commits and aheadCount!
+	wtDir := filepath.Join(tmp, "demo-wt")
+	runGitTest(t, repoDir, "checkout", "--", "revert-me.txt")
+	runGitTest(t, repoDir, "checkout", "main")
+	runGitTest(t, repoDir, "worktree", "add", wtDir, "feat/branch-diff")
+	wtProj, err := ins.CanonicalizeProject(wtDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(wt): %v", err)
+	}
+	combinedDiff, err := ins.LocalDiff(ctx, []domain.ProjectRef{proj, wtProj}, domain.DiffOpts{Mode: domain.DiffModeWorking})
+	if err != nil {
+		t.Fatalf("LocalDiff(repo+wt): %v", err)
+	}
+	if combinedDiff.AheadCount != 2 || len(combinedDiff.Commits) != 2 || combinedDiff.BaseRef != "main" {
+		t.Fatalf("expected repo+wt view to expose sole ahead worktree metadata, got ahead=%d commits=%d base=%q", combinedDiff.AheadCount, len(combinedDiff.Commits), combinedDiff.BaseRef)
+	}
 }

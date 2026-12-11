@@ -62,6 +62,7 @@ const (
 	MethodInspectWorkspace           = "inspect_workspace"
 	MethodLocalDiff                  = "local_diff"
 	MethodReadFile                   = "read_file"
+	MethodReadFileAtRef              = "read_file_at_ref"
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
 	MethodReadUploadContent          = "read_upload_content"

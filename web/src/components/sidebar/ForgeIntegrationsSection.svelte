@@ -538,23 +538,25 @@
                   </div>
 
                   {#if host.message && host.status !== "authenticated"}
-                    <div class="mt-1.5 text-[0.75rem] leading-[1.4] text-[#c2c4be]">
-                      {host.message}
+                    <div class="mt-1.5 space-y-1 text-[0.75rem] leading-[1.4] text-[#c2c4be]">
+                      <div class="break-words">{host.message}</div>
                       {#if host.status === "network_error"}
-                        <span class="ml-1 text-[#f1c076]">
+                        <div class="text-[#f1c076]">
                           Проверьте VPN или задайте/сбросьте прокси в «Бинарь и прокси» (например <code class="font-mono">HTTPS_PROXY=</code>).
-                        </span>
+                        </div>
                       {/if}
                       {#if createUrl && (host.status === "unauthenticated" || host.status === "token_invalid")}
-                        <a
-                          href={createUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="ml-1.5 inline-flex items-center gap-0.5 text-[#8bbafa] hover:underline"
-                        >
-                          <span>Создать токен</span>
-                          <Icon name="external-link" size={11} />
-                        </a>
+                        <div>
+                          <a
+                            href={createUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="inline-flex items-center gap-0.5 text-[#8bbafa] hover:underline"
+                          >
+                            <span>Создать токен</span>
+                            <Icon name="external-link" size={11} />
+                          </a>
+                        </div>
                       {/if}
                     </div>
                   {/if}

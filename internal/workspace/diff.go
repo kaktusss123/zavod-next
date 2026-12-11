@@ -184,37 +184,60 @@ func (i *Inspector) LocalDiff(
 		topMeta       branchDiffMeta
 		topLeftRef    string
 		topRightRef   string
+		aheadTargets  int
+		aheadMeta     branchDiffMeta
 		commitMatched bool
 	)
 
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
-	for _, p := range targets {
-		if err := ctx.Err(); err != nil {
-			return domain.WorkspaceDiff{}, err
+	if mode == domain.DiffModeCommit {
+		matchedTarget, leftTree, rightTree, leftRef, rightRef, meta, found, findErr := i.findCommitTarget(ctx, targets, baseRef, commitRef)
+		if findErr != nil {
+			return domain.WorkspaceDiff{}, findErr
 		}
-		if pag.done() && (mode != domain.DiffModeCommit || commitMatched) {
-			break
+		if !found {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
 		}
-		meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, commitRef, &pag)
-		if err != nil {
-			return domain.WorkspaceDiff{}, err
+		vp, vpErr := verifyProjectDir(matchedTarget)
+		if vpErr != nil {
+			return domain.WorkspaceDiff{}, vpErr
 		}
-		if mode == domain.DiffModeCommit {
-			if matched {
-				commitMatched = true
+		diffErr := i.collectRangeDiffStreaming(ctx, vp, matchedTarget.Name, leftTree, rightTree, leftRef, rightRef, &pag)
+		vp.close()
+		if diffErr != nil {
+			return domain.WorkspaceDiff{}, diffErr
+		}
+		commitMatched = true
+		hasMeta = true
+		topMeta = meta
+		topLeftRef = leftRef
+		topRightRef = rightRef
+	} else {
+		for _, p := range targets {
+			if err := ctx.Err(); err != nil {
+				return domain.WorkspaceDiff{}, err
+			}
+			if pag.done() {
+				break
+			}
+			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, &pag)
+			if err != nil {
+				return domain.WorkspaceDiff{}, err
+			}
+			if !matched {
+				continue
+			}
+			if gitTargets == 1 && !hasMeta {
 				hasMeta = true
 				topMeta = meta
 				topLeftRef = leftRef
 				topRightRef = rightRef
-				break
+			} else if gitTargets > 1 && meta.aheadCount > 0 {
+				aheadTargets++
+				if aheadTargets == 1 {
+					aheadMeta = meta
+				}
 			}
-			continue
-		}
-		if gitTargets == 1 && matched && !hasMeta {
-			hasMeta = true
-			topMeta = meta
-			topLeftRef = leftRef
-			topRightRef = rightRef
 		}
 	}
 
@@ -232,6 +255,15 @@ func (i *Inspector) LocalDiff(
 		res.RightRef = topRightRef
 		res.AheadCount = topMeta.aheadCount
 		res.Commits = topMeta.commits
+	} else if gitTargets > 1 && aheadTargets == 1 {
+		// In multi-target views (e.g. clean primary repo + 1 active linked worktree),
+		// surface branch commits and ahead count from the sole branch ahead of base.
+		// Leave top-level LeftRef/RightRef empty because each DiffFile carries its own refs.
+		res.BaseRef = aheadMeta.baseRef
+		res.MergeBaseSHA = aheadMeta.mergeBaseSHA
+		res.HeadSHA = aheadMeta.headSHA
+		res.AheadCount = aheadMeta.aheadCount
+		res.Commits = aheadMeta.commits
 	}
 	return res, nil
 }
@@ -265,12 +297,81 @@ func selectDiffProjects(projects []domain.ProjectRef, filter string) ([]domain.P
 	return matched, nil
 }
 
+func (i *Inspector) findCommitTarget(
+	ctx context.Context,
+	targets []domain.ProjectRef,
+	explicitBase string,
+	commitRef string,
+) (domain.ProjectRef, string, string, string, string, branchDiffMeta, bool, error) {
+	type candidate struct {
+		project   domain.ProjectRef
+		leftTree  string
+		rightTree string
+		leftRef   string
+		rightRef  string
+		meta      branchDiffMeta
+	}
+	var fallback *candidate
+	for _, p := range targets {
+		if err := ctx.Err(); err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		vp, err := verifyProjectDir(p)
+		if err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		if vp.kind == domain.ProjectKindDir {
+			vp.close()
+			continue
+		}
+		leftTree, rightTree, leftRef, rightRef, found, err := i.resolveCommitEndpoints(ctx, vp, commitRef)
+		if err != nil {
+			vp.close()
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		if !found {
+			vp.close()
+			continue
+		}
+		meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+		vp.close()
+		if err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		onBranch := meta.headSHA == rightTree
+		if !onBranch {
+			for _, c := range meta.commits {
+				if c.SHA == rightTree {
+					onBranch = true
+					break
+				}
+			}
+		}
+		if onBranch {
+			return p, leftTree, rightTree, leftRef, rightRef, meta, true, nil
+		}
+		if fallback == nil {
+			fallback = &candidate{
+				project:   p,
+				leftTree:  leftTree,
+				rightTree: rightTree,
+				leftRef:   leftRef,
+				rightRef:  rightRef,
+				meta:      meta,
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback.project, fallback.leftTree, fallback.rightTree, fallback.leftRef, fallback.rightRef, fallback.meta, true, nil
+	}
+	return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, nil
+}
+
 func (i *Inspector) collectProjectDiffStreaming(
 	ctx context.Context,
 	p domain.ProjectRef,
 	mode domain.DiffMode,
 	explicitBase string,
-	commitRef string,
 	pag *diffPaginator,
 ) (branchDiffMeta, string, string, bool, error) {
 	vp, err := verifyProjectDir(p)
@@ -281,24 +382,6 @@ func (i *Inspector) collectProjectDiffStreaming(
 
 	if vp.kind == domain.ProjectKindDir {
 		return branchDiffMeta{}, "", "", false, nil
-	}
-
-	if mode == domain.DiffModeCommit {
-		leftTree, rightTree, leftRef, rightRef, found, err := i.resolveCommitEndpoints(ctx, vp, commitRef)
-		if err != nil {
-			return branchDiffMeta{}, "", "", false, err
-		}
-		if !found {
-			return branchDiffMeta{}, "", "", false, nil
-		}
-		meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
-		if err != nil {
-			return branchDiffMeta{}, "", "", false, err
-		}
-		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, leftTree, rightTree, leftRef, rightRef, pag); err != nil {
-			return branchDiffMeta{}, "", "", false, err
-		}
-		return meta, leftRef, rightRef, true, nil
 	}
 
 	meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
@@ -353,7 +436,9 @@ func (i *Inspector) collectWorkingDiffStreaming(
 	pag *diffPaginator,
 ) error {
 	// 1. Staged changes: lightweight --name-status -z first, fetching patches only inside the active page window.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, pag); err != nil {
+	// Record staged paths so unstaged diffs for paths already modified in the index do not mislabel HEAD as their left side.
+	stagedPaths := make(map[string]struct{})
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, stagedPaths, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -361,7 +446,7 @@ func (i *Inspector) collectWorkingDiffStreaming(
 	}
 
 	// 2. Unstaged changes.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, pag); err != nil {
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, stagedPaths, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -378,6 +463,7 @@ func (i *Inspector) collectTrackedDiffStreaming(
 	projectName string,
 	staged bool,
 	headSHA string,
+	stagedPaths map[string]struct{},
 	pag *diffPaginator,
 ) error {
 	listArgs := []string{"diff"}
@@ -398,6 +484,14 @@ func (i *Inspector) collectTrackedDiffStreaming(
 	}
 
 	entries := parseNameStatusZ(listRes.stdout, listRes.truncated)
+	if staged && stagedPaths != nil {
+		for _, entry := range entries {
+			stagedPaths[entry.path] = struct{}{}
+			if entry.oldPath != "" {
+				stagedPaths[entry.oldPath] = struct{}{}
+			}
+		}
+	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -414,7 +508,13 @@ func (i *Inspector) collectTrackedDiffStreaming(
 			return nil
 		}
 
-		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, headSHA, entry, i.singleFileGitOutLimit(pag))
+		entryHeadSHA := headSHA
+		if !staged && stagedPaths != nil {
+			if _, isStaged := stagedPaths[entry.path]; isStaged {
+				entryHeadSHA = ""
+			}
+		}
+		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entryHeadSHA, entry, i.singleFileGitOutLimit(pag))
 		if err != nil {
 			return err
 		}

@@ -25,6 +25,7 @@
     matchesDiffPathFilter,
     projectRootKey,
     summarizeDiffFiles,
+    type DiffCommit,
     type DiffMode,
     type FileLineTarget,
   } from "../../lib/diffFiles.js";
@@ -207,11 +208,55 @@
   let diffView = $derived(inspector.changes.getView(diffScope));
   let currentDiff = $derived(diffView.data);
   let files = $derived(currentDiff?.files ?? []);
-  let branchCommits = $derived(currentDiff?.commits ?? []);
-  let branchAheadCount = $derived(
-    currentDiff?.aheadCount ?? branchCommits.length,
+  let branchMetaScopeId = $derived(
+    JSON.stringify([
+      session.activeNodeId ?? "",
+      session.activeSessionId ?? "",
+      projectFilter,
+      session.openGeneration,
+    ]),
   );
-  let branchBaseRef = $derived(currentDiff?.baseRef ?? "");
+  let lastBranchMeta = $state<{
+    readonly scopeId: string;
+    readonly baseRef: string;
+    readonly aheadCount: number;
+    readonly commits: readonly DiffCommit[];
+  } | null>(null);
+  $effect(() => {
+    const scopeId = branchMetaScopeId;
+    const diff = currentDiff;
+    untrack(() => {
+      if (lastBranchMeta && lastBranchMeta.scopeId !== scopeId) {
+        lastBranchMeta = null;
+      }
+      if (!diff) return;
+      const commits = diff.commits ?? [];
+      const aheadCount = diff.aheadCount ?? commits.length;
+      const baseRef = diff.baseRef ?? "";
+      lastBranchMeta = { scopeId, baseRef, aheadCount, commits };
+    });
+  });
+  let retainedBranchMeta = $derived(
+    lastBranchMeta && lastBranchMeta.scopeId === branchMetaScopeId
+      ? lastBranchMeta
+      : null,
+  );
+  let branchCommits = $derived(
+    currentDiff?.commits ?? retainedBranchMeta?.commits ?? [],
+  );
+  let branchAheadCount = $derived(
+    currentDiff
+      ? (currentDiff.aheadCount ?? currentDiff.commits?.length ?? 0)
+      : (retainedBranchMeta?.aheadCount ?? 0),
+  );
+  let branchBaseRef = $derived(
+    currentDiff?.baseRef ?? retainedBranchMeta?.baseRef ?? "",
+  );
+  let selectedCommitMissing = $derived(
+    diffMode === "commit" &&
+      Boolean(selectedCommit) &&
+      !branchCommits.some((c) => c.sha === selectedCommit),
+  );
   let treeVisible = $derived(
     files.length > 0 && (isNarrow ? narrowTreeOpen : desktopTreeOpen),
   );
@@ -933,18 +978,21 @@
   async function loadContextLines(
     file: DiffFile,
     options: { readonly useOldVersion: boolean; readonly ref?: string },
-  ): Promise<readonly string[] | null> {
+  ): Promise<{ readonly lines: readonly string[]; readonly truncated: boolean } | null> {
     const resolved = resolveProjectTargetForFile(file);
     if (!resolved) return null;
     const relPath = options.useOldVersion ? file.oldPath || file.path : file.path;
     const reqPath = `${resolved.baseDir.replace(/\/+$/, "")}/${relPath}`;
     const fc = await session.readSessionFile(reqPath, options.ref);
     if (!fc || fc.binary || fc.content === undefined) return null;
+    if (fc.content === "") {
+      return { lines: [], truncated: Boolean(fc.truncated) };
+    }
     const lines = fc.content.split("\n");
     if (fc.content.endsWith("\n") && lines.length > 0 && lines[lines.length - 1] === "") {
       lines.pop();
     }
-    return lines;
+    return { lines, truncated: Boolean(fc.truncated) };
   }
 
   function openFile(
@@ -958,8 +1006,12 @@
     if (!nodeId || !sessionId) return;
     inspector.changes.setNotice(null);
 
-    const effectiveLeftRef = file.leftRef || currentDiff?.leftRef || "";
-    const effectiveRightRef = file.rightRef || currentDiff?.rightRef || "";
+    const isAddedOrUntracked =
+      file.status === "added" || file.status === "untracked";
+    const effectiveLeftRef =
+      file.leftRef || (!isAddedOrUntracked ? (currentDiff?.leftRef ?? "") : "");
+    const effectiveRightRef =
+      file.rightRef || (file.status !== "deleted" ? (currentDiff?.rightRef ?? "") : "");
     const wantOldVersion = Boolean(options?.useOldVersion || file.status === "deleted");
 
     let targetRelPath = file.path;
@@ -1069,8 +1121,21 @@
   {@const open = Boolean(expandedPaths[key])}
   {@const selected = effectiveSelectedFileKey === key}
   {@const parts = splitPathParts(file.path)}
-  {@const effectiveLeftRef = file.leftRef || currentDiff?.leftRef || ""}
+  {@const isAddedOrUntracked =
+    file.status === "added" || file.status === "untracked"}
+  {@const effectiveLeftRef =
+    file.leftRef || (!isAddedOrUntracked ? (currentDiff?.leftRef ?? "") : "")}
   {@const shortLeftRef = formatShortRef(effectiveLeftRef)}
+  {@const hasUnstagedSibling = Boolean(
+    file.staged &&
+      files.some(
+        (other) =>
+          !other.staged &&
+          other.status !== "untracked" &&
+          other.projectName === file.projectName &&
+          other.path === file.path,
+      ),
+  )}
   {@const canOpenOldVersion = Boolean(
     effectiveLeftRef && (file.status === "modified" || file.status === "renamed"),
   )}
@@ -1170,6 +1235,7 @@
         {active}
         diffLeftRef={currentDiff?.leftRef ?? ""}
         diffRightRef={currentDiff?.rightRef ?? ""}
+        {hasUnstagedSibling}
         onLoadFileLines={loadContextLines}
         onOpenLine={(targetFile, targetLine, triggerEl, opts) =>
           openFile(targetFile, triggerEl, targetLine, opts)}
@@ -1338,18 +1404,23 @@
         </button>
       </div>
 
-      <div class="flex min-w-0 items-center gap-2">
-        {#if branchCommits.length > 0 && (diffMode === "commits" || diffMode === "commit")}
+      <div class="flex min-w-0 items-center gap-2 max-sm:w-full">
+        {#if (branchCommits.length > 0 || selectedCommitMissing) && (diffMode === "commits" || diffMode === "commit")}
           <select
             data-testid="changes-commit-select"
             aria-label="Выбрать коммит ветки"
             value={diffMode === "commit" ? selectedCommit : ""}
             onchange={handleCommitSelectChange}
-            class="max-w-[18rem] truncate rounded-[0.375rem] border border-white/[0.09] bg-[#171716] px-2 py-1 font-mono text-[0.71875rem] text-[#dcdbd4] focus:border-[#4fd69c] focus:outline-none cursor-pointer"
+            class="max-w-[18rem] max-sm:w-full max-sm:max-w-none truncate rounded-[0.375rem] border border-white/[0.09] bg-[#171716] px-2 py-1 font-mono text-[0.71875rem] text-[#dcdbd4] focus:border-[#4fd69c] focus:outline-none cursor-pointer"
           >
             <option value="" class="bg-[#171716] text-[#ecece7]">
               Все коммиты ({branchBaseRef ? `${branchBaseRef}..HEAD` : "ветка"})
             </option>
+            {#if selectedCommitMissing}
+              <option value={selectedCommit} class="bg-[#171716] text-[#ecece7]">
+                {formatShortRef(selectedCommit)} · выбранный коммит
+              </option>
+            {/if}
             {#each branchCommits as commit (commit.sha)}
               <option value={commit.sha} class="bg-[#171716] text-[#ecece7]">
                 {commit.shortSha} · {commit.subject}
@@ -1402,8 +1473,11 @@
           <Badge tone="neutral">{summaryCounts.untrackedEntries} untracked</Badge>
         {/if}
         {#if diffView.incomplete}
-          <span data-testid="changes-incomplete-badge">
-            <Badge tone="warning">incomplete</Badge>
+          <span
+            data-testid="changes-incomplete-badge"
+            title="Показаны не все файлы из-за пагинации или лимита размера"
+          >
+            <Badge tone="warning">часть файлов</Badge>
           </span>
         {/if}
       </div>

@@ -3,7 +3,11 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceDiff } from "../../../gen/client.js";
 import type { ZavodApi } from "../../../lib/api.js";
-import { parseDiffHunkSections, parseUnifiedDiffPatch } from "../../../lib/diffFiles.js";
+import {
+  diffFileKey,
+  parseDiffHunkSections,
+  parseUnifiedDiffPatch,
+} from "../../../lib/diffFiles.js";
 import { createTestStores } from "../../__tests__/shellFixtures.js";
 import ChangesTab from "../ChangesTab.svelte";
 import FileViewerModal from "../FileViewerModal.svelte";
@@ -59,6 +63,17 @@ describe("BranchDiffAndContext", () => {
     expect(sections.hunks[1]!.oldEnd).toBe(42);
     expect(sections.hunks[1]!.newStart).toBe(41);
     expect(sections.hunks[1]!.newEnd).toBe(43);
+
+    // Deleted and recreated untracked entries for the same path must not collide in mode=branch.
+    const delKey = diffFileKey(
+      { projectName: "repo-a", path: "src/foo.ts", staged: false, status: "deleted" },
+      "root-1",
+    );
+    const untrackedKey = diffFileKey(
+      { projectName: "repo-a", path: "src/foo.ts", staged: false, status: "untracked" },
+      "root-1",
+    );
+    expect(delKey).not.toBe(untrackedKey);
   });
 
   it("auto-switches clean working tree with commits ahead, supports mode & commit picker, expands hunk context, and opens deleted files at leftRef", async () => {
