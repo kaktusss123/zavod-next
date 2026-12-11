@@ -81,52 +81,38 @@ function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
 }
 
 describe("dialogAnswers and dialogHistory helpers", () => {
-  it("never upgrades historical dialogs to protocol_acked from current capability alone", () => {
-    // Current capability alone cannot prove historical protocol_acked
-    expect(
-      formatDialogDeliveryStatus("answered", {
-        currentCapabilityMode: "protocol_acked",
-      }),
-    ).toMatchObject({
-      label: "Ответ передан",
-      tone: "neutral",
+  it("omits delivery badge for answered dialogs and flags non-happy states", () => {
+    expect(formatDialogDeliveryStatus("answered")).toBeNull();
+    expect(formatDialogDeliveryStatus("answering")).toEqual({
+      label: "Отправляется…",
+      tone: "running",
       isProblem: false,
     });
-    // Explicit recordedAckMode proves protocol_acked
-    expect(
-      formatDialogDeliveryStatus("answered", {
-        recordedAckMode: "protocol_acked",
-      }),
-    ).toEqual({
-      label: "Подтверждено исполнителем",
-      tone: "online",
+    expect(formatDialogDeliveryStatus("uncertain")).toEqual({
+      label: "Исход не подтверждён",
+      tone: "uncertain",
+      isProblem: true,
+    });
+    expect(formatDialogDeliveryStatus("failed")).toEqual({
+      label: "Не доставлено",
+      tone: "danger",
+      isProblem: true,
+    });
+    expect(formatDialogDeliveryStatus("cancelled")).toEqual({
+      label: "Отменён",
+      tone: "warning",
       isProblem: false,
     });
-    // Current capability ceiling written_to_stdin is honest
-    expect(
-      formatDialogDeliveryStatus("answered", {
-        currentCapabilityMode: "written_to_stdin",
-      }),
-    ).toEqual({
-      label: "Записано в процесс",
-      tone: "neutral",
+    expect(formatDialogDeliveryStatus("expired")).toEqual({
+      label: "Срок истёк",
+      tone: "warning",
       isProblem: false,
     });
-    expect(formatDialogDeliveryStatus("answered")).toMatchObject({
-      label: "Ответ передан",
-      tone: "neutral",
+    expect(formatDialogDeliveryStatus("pending")).toEqual({
+      label: "Ожидает ответа",
+      tone: "warning",
       isProblem: false,
     });
-    expect(
-      formatDialogDeliveryStatus("uncertain", {
-        recordedAckMode: "protocol_acked",
-      }).isProblem,
-    ).toBe(true);
-    expect(
-      formatDialogDeliveryStatus("failed", {
-        currentCapabilityMode: "written_to_stdin",
-      }).isProblem,
-    ).toBe(true);
   });
 
   it("guards newly revealed next question against rapid repeat click at the same point", () => {
@@ -287,21 +273,9 @@ describe("dialogAnswers and dialogHistory helpers", () => {
       lines: [{ id: "tok", value: null, isSecret: true }],
     });
     expect(JSON.stringify(seriesSeg)).not.toContain("super-secret-value");
-    expect(
-      formatDialogSeriesSummary(seriesSeg.entries, {
-        currentCapabilityMode: "written_to_stdin",
-      }),
-    ).toBe("Ответы на вопросы · записано 2 из 2");
-    expect(
-      formatDialogSeriesSummary(seriesSeg.entries, {
-        currentCapabilityMode: "protocol_acked",
-      }),
-    ).toBe("Ответы на вопросы · передано 2 из 2");
-    expect(
-      formatDialogSeriesSummary(seriesSeg.entries, {
-        recordedAckMode: "protocol_acked",
-      }),
-    ).toBe("Ответы на вопросы · подтверждено 2 из 2");
+    expect(formatDialogSeriesSummary(seriesSeg.entries)).toBe(
+      "Ответы на вопросы · 2 из 2",
+    );
   });
 
   it("handles Object.prototype question IDs in history and draft summaries", () => {

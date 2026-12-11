@@ -11,7 +11,6 @@
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { formatMessageTime } from "../../lib/deliveryPresentation.js";
-  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeConfirmedElapsedMs,
     formatElapsedClock,
@@ -237,7 +236,6 @@
     isOffline?: boolean;
     serverTimeOffsetMs?: number;
     ancestorStreamIds?: ReadonlySet<string>;
-    dialogAnswerMode?: DialogAckMode;
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
@@ -258,7 +256,6 @@
     isOffline = false,
     serverTimeOffsetMs = 0,
     ancestorStreamIds,
-    dialogAnswerMode,
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
@@ -1165,7 +1162,6 @@
                       {serverTimeOffsetMs}
                       {isOffline}
                       ancestorStreamIds={nextAncestorStreamIds}
-                      {dialogAnswerMode}
                       {readingState}
                       events={allEvents}
                       {streams}
@@ -1181,7 +1177,7 @@
         {/if}
       </div>
     {:else if segment.kind === "dialog_series"}
-      <DialogHistoryCard series={segment} {dialogAnswerMode} />
+      <DialogHistoryCard series={segment} />
     {:else}
       {@const msg = segment.message}
       {@const isEarlierAssistant = turn.segments

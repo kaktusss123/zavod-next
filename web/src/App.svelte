@@ -1801,7 +1801,6 @@
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
-                dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
                 queueFeed={feedQueue}
                 optimisticPending={activeOptimisticPending}
                 hidePlanStrip={hasDialogSurface}

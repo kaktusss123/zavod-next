@@ -457,9 +457,14 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
-      // History shows series summary with honest written_to_stdin label and redacts secret
+      // History shows neutral series summary without transport-ack badge and redacts secret
       const historyCard = host.querySelector('[data-testid="dialog-history-card"]');
-      expect(historyCard?.textContent).toContain("Записано в процесс");
+      expect(
+        historyCard?.querySelector('[data-testid="dialog-series-summary"]')?.textContent,
+      ).toContain("Ответы на вопросы · 2 из 2");
+      expect(historyCard?.textContent).not.toContain("Записано в процесс");
+      expect(historyCard?.textContent).not.toContain("Подтверждено исполнителем");
+      expect(historyCard?.textContent).not.toContain("Ответ передан");
       expect(historyCard?.textContent).toContain("Скрытый ответ");
       expect(historyCard?.textContent).not.toContain("TOP-SECRET-999");
 
@@ -1485,6 +1490,10 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(historyCard.textContent).toContain("Какой подход выбрать?");
       expect(historyCard.textContent).toContain("Полный рефакторинг");
       expect(historyCard.textContent).not.toContain("The agent has 2 questions.");
+      expect(historyCard.textContent).not.toContain("Ответы на вопросы");
+      expect(historyCard.textContent).not.toContain("Записано в процесс");
+      expect(historyCard.querySelectorAll("dl dt")).toHaveLength(2);
+      expect(historyCard.querySelectorAll("dl dd")).toHaveLength(2);
 
       // Cancel button on ask_question submits { action: "cancel" }
       stores.session.dialogs = [agyCancelDialog];
