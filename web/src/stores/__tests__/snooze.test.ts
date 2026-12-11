@@ -187,7 +187,7 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     // Timed -> forever -> undo restores exact timed timestamp
     store.snoozeTimed("n1", "s1", until);
     store.snoozeForever("n1", "s1");
-    expect(store.undoToast?.message).toBe("Отложена без срока");
+    expect(store.undoToast?.message).toBe("Без срока");
     store.undoLast();
     expect(store.get("n1", "s1")).toEqual({ kind: "timed", untilMs: until });
 
@@ -467,5 +467,35 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     });
     expect(app.snooze.get("local", "sess-a", now)).toBeNull();
     app.destroy();
+  });
+
+  it("defers snooze clicks made while node capability catalog is loading and flushes once server support is confirmed", async () => {
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    let support: boolean | undefined = undefined;
+    const sentOps: Array<{ sessionId: string; mode: string }> = [];
+
+    const store = new SnoozeStore({
+      supportsServerSnooze: () => support,
+      persistSnooze: async (_nodeId, sessionId, patch) => {
+        sentOps.push({ sessionId, mode: patch.mode });
+        return { seq: 15, nodeEpoch: "ep-1" };
+      },
+    });
+
+    // User clicks snooze while catalog is still loading (support === undefined)
+    store.snoozeForever("local", "sess-1");
+    expect(store.get("local", "sess-1", now)).toEqual({ kind: "forever" });
+    expect(sentOps).toEqual([]);
+
+    // Catalog resolves with supportsServerSnooze: true and shell snapshot reconciles
+    support = true;
+    store.syncNodeSnapshot("local", "ep-1", 10, [{ id: "sess-1", nodeId: "local", status: "idle" }], now);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Local optimistic snooze was NOT overwritten by stale snapshot, and mutation flushed to server
+    expect(store.get("local", "sess-1", now)).toEqual({ kind: "forever" });
+    expect(sentOps).toEqual([{ sessionId: "sess-1", mode: "forever" }]);
+    store.destroy();
   });
 });

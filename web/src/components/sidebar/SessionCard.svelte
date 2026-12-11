@@ -789,8 +789,8 @@
               avoidCollisions={true}
               collisionPadding={12}
               data-testid="session-snooze-menu"
-              style="z-index: 65;"
-              class="z-[65] w-[min(15.75rem,calc(100vw-24px))] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              style="z-index: var(--zavod-z-popover-top);"
+              class="w-[min(15.75rem,calc(100vw-24px))] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form

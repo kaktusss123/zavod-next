@@ -104,13 +104,14 @@
   --zavod-panel-duration: 230ms;
   --zavod-panel-ease: cubic-bezier(0.32, 0.05, 0.2, 1);
 
-  /* Layer stack: base(0) < pinned(10) < overlay(30) < menu(40) < modal(50) < tooltip(60) */
+  /* Layer stack: base(0) < pinned(10) < overlay(30) < menu(40) < modal(50) < tooltip(60) < popover-top(65) */
   --zavod-z-pinned: 10;
   --zavod-z-scrim: 25;
   --zavod-z-overlay: 30;
   --zavod-z-menu: 40;
   --zavod-z-modal: 50;
   --zavod-z-tooltip: 60;
+  --zavod-z-popover-top: 65;
 }
 
 @media (prefers-reduced-motion: reduce) {

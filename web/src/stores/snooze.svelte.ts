@@ -630,16 +630,35 @@ export class SnoozeStore {
     nodeId: string,
     sessionId: string,
     patch: SnoozePatchPayload,
-    _previous: SnoozeEntry | null,
     toastId: number | null,
   ): void {
-    if (!this.isServerBacked(nodeId) || !this.persistSnooze) return;
+    if (!this.persistSnooze) return;
+    const support = this.serverSnoozeSupport(nodeId);
+    if (support === false) return;
     const key = sessionAddressKey(nodeId, sessionId);
     delete this.deletedWhileInFlight[key];
     this.desiredMutationByKey[key] = { nodeId, sessionId, patch, toastId };
     this.dismissError();
-    if (!Object.hasOwn(this.activeWorkerByKey, key)) {
+    if (support === true && !Object.hasOwn(this.activeWorkerByKey, key)) {
       void this.drainServerMutations(key);
+    }
+  }
+
+  /**
+   * Clears any deferred server snooze mutations queued while node capabilities
+   * were still loading once the node is confirmed as a legacy peer.
+   */
+  dropDeferredMutationsForLegacyNode(nodeId: string): void {
+    const prefix = `${nodeId}\u0000`;
+    let dropped = false;
+    for (const key of Object.keys(this.desiredMutationByKey)) {
+      if (key.startsWith(prefix)) {
+        delete this.desiredMutationByKey[key];
+        dropped = true;
+      }
+    }
+    if (dropped && this.supportsServerSnoozeFn) {
+      this.saveLocalOnlyEntries();
     }
   }
 
@@ -816,6 +835,11 @@ export class SnoozeStore {
       }
       this.scheduleNextExpiry();
     }
+    for (const key of Object.keys(this.desiredMutationByKey)) {
+      if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
+        void this.drainServerMutations(key);
+      }
+    }
   }
 
   /**
@@ -939,7 +963,6 @@ export class SnoozeStore {
       nodeId,
       sessionId,
       { mode: "timed", until: formatIsoMs(untilMs) },
-      previous,
       toastId,
     );
   }
@@ -959,7 +982,7 @@ export class SnoozeStore {
           nodeId,
           sessionId,
           previous,
-          message: "Отложена без срока",
+          message: "Без срока",
         },
         UNDO_DURATION_MS,
       );
@@ -969,7 +992,6 @@ export class SnoozeStore {
       nodeId,
       sessionId,
       { mode: "forever" },
-      previous,
       toastId,
     );
   }
@@ -1000,7 +1022,6 @@ export class SnoozeStore {
       nodeId,
       sessionId,
       { mode: "none" },
-      previous,
       toastId,
     );
   }

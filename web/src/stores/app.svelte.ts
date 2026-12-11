@@ -126,14 +126,19 @@ export function createAppStores(options?: {
     },
   });
   function reconcileServerSnoozesFromShell(): void {
-    for (const [nodeId, cursor] of Object.entries(shell.shellCursor)) {
-      if (shell.nodes[nodeId]?.supportsServerSnooze === true) {
-        snooze.syncNodeSnapshot(
-          nodeId,
-          cursor.nodeEpoch,
-          cursor.seq,
-          shell.sessionsByNode[nodeId] ?? [],
-        );
+    for (const [nodeId, node] of Object.entries(shell.nodes)) {
+      if (node.supportsServerSnooze === true) {
+        const cursor = shell.shellCursor[nodeId];
+        if (cursor) {
+          snooze.syncNodeSnapshot(
+            nodeId,
+            cursor.nodeEpoch,
+            cursor.seq,
+            shell.sessionsByNode[nodeId] ?? [],
+          );
+        }
+      } else if (!shell.isNodeAwaitingCatalog(nodeId)) {
+        snooze.dropDeferredMutationsForLegacyNode(nodeId);
       }
     }
   }

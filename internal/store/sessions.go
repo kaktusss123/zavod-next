@@ -32,7 +32,8 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 	var res domain.CreateSessionResult
 
 	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeCreate, func(q *db.Queries) error {
-		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash)
+		now := s.now()
+		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash, now)
 		if err != nil {
 			return err
 		}
@@ -41,7 +42,6 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			return nil
 		}
 
-		now := s.now()
 		nowStr := formatTime(now)
 		sessionID := cmd.SessionID
 		if sessionID == "" {
@@ -107,7 +107,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			}
 		}
 
-		sess, err := getSessionTx(ctx, q, sessionID)
+		sess, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -532,7 +532,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
 	var result *domain.CreateSessionResult
 	err := s.withReaderTx(ctx, func(q *db.Queries) error {
-		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash)
+		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash, s.now())
 		result = replay
 		return err
 	})
@@ -553,7 +553,7 @@ func (s *Store) LookupCreateReceipt(ctx context.Context, commandID string) (stri
 	return receipt.SessionID, nil
 }
 
-func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string, now time.Time) (*domain.CreateSessionResult, error) {
 	if commandID == "" {
 		return nil, nil
 	}
@@ -562,7 +562,7 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 		return nil, err
 	}
 	if receipt != nil {
-		sess, err := getSessionTx(ctx, q, receipt.SessionID)
+		sess, err := getSessionAtTx(ctx, q, receipt.SessionID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -582,10 +582,6 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 		return nil, receiptConflict(commandID)
 	}
 	return nil, fmt.Errorf("session for create command %q was deleted: %w", commandID, domain.ErrNotFound)
-}
-
-func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.Session, error) {
-	return getSessionAtTx(ctx, q, sessionID, time.Time{})
 }
 
 func getSessionAtTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.Session, error) {
