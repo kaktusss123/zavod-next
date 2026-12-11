@@ -551,6 +551,39 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.RefreshSessionChangeRequests(ctx, req.SessionID)
 
+	case MethodSearchSessionFiles:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchSessionFilesReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SearchSessionFiles(ctx, req.SessionID, req.Query, req.Limit)
+
+	case MethodSearchProjectFiles:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchProjectFilesReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SearchProjectFiles(ctx, req.ProjectPaths, req.Query, req.Limit)
+
+	case MethodListHarnessCommands:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req listHarnessCommandsReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.ListHarnessCommands(ctx, req.Harness, req.SessionID, req.ProjectPaths)
+
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)
 	}

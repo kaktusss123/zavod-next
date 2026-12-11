@@ -708,3 +708,37 @@ func ForgeAuthLogoutFromAPI(req api.ForgeAuthLogoutRequest) domain.ForgeAuthLogo
 		Host:     req.Host,
 	}
 }
+
+func ProjectFileSearchResultToAPI(r domain.ProjectFileSearchResult) api.ProjectFileSearchResponse {
+	files := make([]api.ProjectFileMatch, 0, len(r.Files))
+	for _, f := range r.Files {
+		files = append(files, api.ProjectFileMatch{
+			ProjectName: f.ProjectName,
+			Path:        f.Path,
+			FullPath:    f.FullPath,
+		})
+	}
+	return api.ProjectFileSearchResponse{
+		Files:     files,
+		Truncated: r.Truncated,
+	}
+}
+
+func HarnessCommandCatalogToAPI(c domain.HarnessCommandCatalog) api.HarnessCommandCatalogResponse {
+	cmds := make([]api.HarnessCommandItem, 0, len(c.Commands))
+	for _, item := range c.Commands {
+		cmds = append(cmds, api.HarnessCommandItem{
+			Name:        item.Name,
+			Command:     item.Command,
+			Kind:        api.HarnessCommandKind(item.Kind),
+			Source:      item.Source,
+			OwnerLabel:  item.OwnerLabel,
+			ActionHint:  item.ActionHint,
+			Description: strPtr(item.Description),
+		})
+	}
+	return api.HarnessCommandCatalogResponse{
+		Harness:  c.Harness,
+		Commands: cmds,
+	}
+}

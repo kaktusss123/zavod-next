@@ -203,6 +203,102 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/projects/files:
+    get:
+      operationId: searchProjectFiles
+      summary: Search files inside selected project directories on the owning node (for draft @ mentions)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: path
+          in: query
+          required: false
+          description: Selected project directory paths on the owning node
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: q
+          in: query
+          required: false
+          description: Optional substring/fuzzy filename or path query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of matching files to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Matching files across selected project directories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectFileSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/commands:
+    get:
+      operationId: listHarnessCommands
+      summary: List live slash commands, skills, and prompt templates for a harness on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: harness
+          in: query
+          required: true
+          description: Target harness identifier (agy, codex, pi)
+          schema:
+            type: string
+            minLength: 1
+        - name: sessionId
+          in: query
+          required: false
+          description: Optional session ID to include project-local skills from attached projects
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          description: Optional selected project paths for draft-mode project-local skills
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Harness slash command and skill catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessCommandCatalogResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/harness-launch-config:
     get:
       operationId: getHarnessLaunchConfig
@@ -1061,6 +1157,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceDiff'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/files:
+    get:
+      operationId: searchSessionFiles
+      summary: Search files inside projects and linked worktrees attached to a session (for @ mentions)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: q
+          in: query
+          required: false
+          description: Optional substring/fuzzy filename or path query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of matching files to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Matching files inside attached session projects and worktrees
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectFileSearchResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3207,6 +3343,62 @@ components:
           type: boolean
         content:
           type: string
+
+    ProjectFileMatch:
+      type: object
+      required: [projectName, path, fullPath]
+      properties:
+        projectName:
+          type: string
+        path:
+          type: string
+        fullPath:
+          type: string
+
+    ProjectFileSearchResponse:
+      type: object
+      required: [files, truncated]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectFileMatch'
+        truncated:
+          type: boolean
+
+    HarnessCommandKind:
+      type: string
+      enum: [command, skill, prompt]
+
+    HarnessCommandItem:
+      type: object
+      required: [name, command, kind, source, ownerLabel, actionHint]
+      properties:
+        name:
+          type: string
+        command:
+          type: string
+        kind:
+          $ref: '#/components/schemas/HarnessCommandKind'
+        source:
+          type: string
+        ownerLabel:
+          type: string
+        actionHint:
+          type: string
+        description:
+          type: string
+
+    HarnessCommandCatalogResponse:
+      type: object
+      required: [harness, commands]
+      properties:
+        harness:
+          type: string
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/HarnessCommandItem'
 
     # -------------------------------------------------------------------------
     # StreamEvent & 8-variant discriminated union (Inline X-Ray + session log)

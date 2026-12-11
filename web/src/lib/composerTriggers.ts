@@ -1,5 +1,9 @@
+import type { Schemas } from "../gen/client.js";
 import type { IconName } from "./icons.js";
 import { matchesProjectQuery } from "./projectPaths.js";
+
+export type ProjectFileMatch = Schemas["ProjectFileMatch"];
+export type HarnessCommandItem = Schemas["HarnessCommandItem"];
 
 export type ComposerTriggerChar = "@" | "/";
 
@@ -13,11 +17,13 @@ export interface CursorTriggerMatch {
 export type ComposerPopupItemKind =
   | "project-submenu"
   | "project-path"
+  | "project-file"
   | "local-file"
   | "jira-link"
   | "mr-link"
   | "secret-files"
-  | "command";
+  | "command"
+  | "harness-command";
 
 export type ComposerCommandId = "model" | "access" | "projects" | "files";
 
@@ -42,6 +48,7 @@ export interface ProjectPathSource {
 export interface BuildMaterialItemsOptions {
   readonly mode: "draft" | "session";
   readonly projects: readonly ProjectPathSource[];
+  readonly projectFiles?: readonly ProjectFileMatch[];
   readonly query: string;
   readonly canPickFile: boolean;
   readonly fileDisabledReason?: string;
@@ -56,6 +63,7 @@ export interface BuildMaterialItemsOptions {
 export interface BuildCommandItemsOptions {
   readonly mode: "draft" | "session";
   readonly query: string;
+  readonly harnessCommands?: readonly HarnessCommandItem[];
   readonly canOpenModel: boolean;
   readonly modelDisabledReason?: string;
   readonly canOpenAccess: boolean;
@@ -262,11 +270,37 @@ export function buildMaterialPopupItems(
       label: "Файл из проекта",
       detail:
         options.projects.length > 0
-          ? "Вставить путь в сообщение"
+          ? "Вставить путь к файлу в сообщение"
           : "Сначала выберите проект",
       disabled: options.projects.length === 0,
     });
   } else {
+    const fileMatches = options.projectFiles ?? [];
+    const distinctProjects = new Set(
+      options.projects.map((p) => p.name?.trim() || pathBasename(p.path)),
+    );
+    const multiProject = distinctProjects.size > 1;
+    for (const file of fileMatches) {
+      const insertValue = multiProject
+        ? `${file.projectName}/${file.path}`
+        : file.path;
+      const key = `file:${file.projectName}:${file.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const slashIdx = file.path.lastIndexOf("/");
+      const fileName = slashIdx >= 0 ? file.path.slice(slashIdx + 1) : file.path;
+      const dirPart = slashIdx >= 0 ? file.path.slice(0, slashIdx) : "";
+      items.push({
+        id: key,
+        kind: "project-file",
+        icon: "file-text",
+        label: fileName,
+        detail: dirPart || file.projectName,
+        badge: multiProject ? file.projectName : undefined,
+        value: insertValue,
+      });
+    }
+
     for (const project of options.projects) {
       if (!project.path || seen.has(project.path)) continue;
       seen.add(project.path);
@@ -282,7 +316,7 @@ export function buildMaterialPopupItems(
         icon: "folder",
         label,
         detail: project.path,
-        badge: "путь",
+        badge: "проект",
         value: project.path,
       });
     }
@@ -425,11 +459,47 @@ export function buildCommandPopupItems(
   });
 
   const specById = new Map(APP_COMMAND_SPECS.map((s) => [s.id, s]));
-  return all.filter((item) => {
+  const appItems = all.filter((item) => {
     const spec = item.commandId ? specById.get(item.commandId) : undefined;
     if (!spec) return false;
     return matchesCommandQuery(spec, item.label, item.detail ?? "", options.query);
   });
+
+  const needle = options.query.trim().toLowerCase();
+  const harnessItems: ComposerPopupItem[] = [];
+  for (const hc of options.harnessCommands ?? []) {
+    const cmdLower = hc.command.toLowerCase();
+    const cmdBare = cmdLower.startsWith("/") ? cmdLower.slice(1) : cmdLower;
+    const nameLower = hc.name.toLowerCase();
+    const descLower = (hc.description ?? "").toLowerCase();
+    const ownerLower = hc.ownerLabel.toLowerCase();
+    const hintLower = hc.actionHint.toLowerCase();
+    const matches =
+      !needle ||
+      cmdBare.includes(needle) ||
+      cmdLower.includes(needle) ||
+      nameLower.includes(needle) ||
+      descLower.includes(needle) ||
+      ownerLower.includes(needle) ||
+      hintLower.includes(needle);
+    if (!matches) continue;
+    harnessItems.push({
+      id: `harness:${hc.source}:${hc.command}`,
+      kind: "harness-command",
+      icon:
+        hc.kind === "skill"
+          ? "sparkles"
+          : hc.kind === "prompt"
+            ? "file-text"
+            : "terminal",
+      label: hc.command,
+      detail: hc.description || `${hc.ownerLabel}: ${hc.actionHint}`,
+      badge: `${hc.ownerLabel} · ${hc.actionHint}`,
+      value: hc.command,
+    });
+  }
+
+  return [...appItems, ...harnessItems];
 }
 
 /**

@@ -627,6 +627,27 @@ func (e GuardedArchiveAction) Valid() bool {
 	}
 }
 
+// Defines values for HarnessCommandKind.
+const (
+	HarnessCommandKindCommand HarnessCommandKind = "command"
+	HarnessCommandKindPrompt  HarnessCommandKind = "prompt"
+	HarnessCommandKindSkill   HarnessCommandKind = "skill"
+)
+
+// Valid indicates whether the value is a known member of the HarnessCommandKind enum.
+func (e HarnessCommandKind) Valid() bool {
+	switch e {
+	case HarnessCommandKindCommand:
+		return true
+	case HarnessCommandKindPrompt:
+		return true
+	case HarnessCommandKindSkill:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InputMode.
 const (
 	InputModeQueue InputMode = "queue"
@@ -2221,6 +2242,26 @@ type GuardedArchive struct {
 // GuardedArchiveAction Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
 type GuardedArchiveAction string
 
+// HarnessCommandCatalogResponse defines model for HarnessCommandCatalogResponse.
+type HarnessCommandCatalogResponse struct {
+	Commands []HarnessCommandItem `json:"commands"`
+	Harness  string               `json:"harness"`
+}
+
+// HarnessCommandItem defines model for HarnessCommandItem.
+type HarnessCommandItem struct {
+	ActionHint  string             `json:"actionHint"`
+	Command     string             `json:"command"`
+	Description *string            `json:"description,omitempty"`
+	Kind        HarnessCommandKind `json:"kind"`
+	Name        string             `json:"name"`
+	OwnerLabel  string             `json:"ownerLabel"`
+	Source      string             `json:"source"`
+}
+
+// HarnessCommandKind defines model for HarnessCommandKind.
+type HarnessCommandKind string
+
 // HarnessLaunchEntry defines model for HarnessLaunchEntry.
 type HarnessLaunchEntry struct {
 	Command       []string          `json:"command"`
@@ -2522,6 +2563,19 @@ type ProjectCatalogResponse struct {
 	HomeDir    *string               `json:"homeDir,omitempty"`
 	Recent     []ProjectCatalogEntry `json:"recent"`
 	Roots      []DirectoryRoot       `json:"roots"`
+}
+
+// ProjectFileMatch defines model for ProjectFileMatch.
+type ProjectFileMatch struct {
+	FullPath    string `json:"fullPath"`
+	Path        string `json:"path"`
+	ProjectName string `json:"projectName"`
+}
+
+// ProjectFileSearchResponse defines model for ProjectFileSearchResponse.
+type ProjectFileSearchResponse struct {
+	Files     []ProjectFileMatch `json:"files"`
+	Truncated bool               `json:"truncated"`
 }
 
 // ProjectKind defines model for ProjectKind.
@@ -3349,6 +3403,18 @@ type PeerOutcomeUncertain = ErrorResponse
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = ErrorResponse
 
+// ListHarnessCommandsParams defines parameters for ListHarnessCommands.
+type ListHarnessCommandsParams struct {
+	// Harness Target harness identifier (agy, codex, pi)
+	Harness string `form:"harness" json:"harness"`
+
+	// SessionId Optional session ID to include project-local skills from attached projects
+	SessionId *string `form:"sessionId,omitempty" json:"sessionId,omitempty"`
+
+	// Path Optional selected project paths for draft-mode project-local skills
+	Path []string `form:"path,omitempty" json:"path,omitempty"`
+}
+
 // AcceptCommandUploadMultipartBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
 type AcceptCommandUploadMultipartBody struct {
 	File openapi_types.File `json:"file"`
@@ -3366,6 +3432,18 @@ type ListNodeDirectoriesParams struct {
 
 	// IncludeHidden Include hidden dot-directories when true (defaults to false).
 	IncludeHidden *bool `form:"includeHidden,omitempty" json:"includeHidden,omitempty"`
+}
+
+// SearchProjectFilesParams defines parameters for SearchProjectFiles.
+type SearchProjectFilesParams struct {
+	// Path Selected project directory paths on the owning node
+	Path []string `form:"path,omitempty" json:"path,omitempty"`
+
+	// Q Optional substring/fuzzy filename or path query
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Limit Maximum number of matching files to return
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // CreateSessionParams defines parameters for CreateSession.
@@ -3408,6 +3486,15 @@ type ReadSessionFileParams struct {
 
 	// Ref Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
 	Ref *string `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// SearchSessionFilesParams defines parameters for SearchSessionFiles.
+type SearchSessionFilesParams struct {
+	// Q Optional substring/fuzzy filename or path query
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Limit Maximum number of matching files to return
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // SubmitInputParams defines parameters for SubmitInput.
@@ -5086,6 +5173,9 @@ type ServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
+	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
+	// (GET /api/nodes/{nodeId}/commands)
+	ListHarnessCommands(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListHarnessCommandsParams)
 	// GetCommandReceipt Get the durable receipt and current outcome by command address
 	// (GET /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
 	GetCommandReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, nodeEpoch IntakeNodeEpoch, commandId IntakeCommandId)
@@ -5125,6 +5215,9 @@ type ServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
+	// (GET /api/nodes/{nodeId}/projects/files)
+	SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams)
@@ -5146,6 +5239,9 @@ type ServerInterface interface {
 	// ReadSessionFile Read an authorized file strictly within sessionDir or session_projects
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams)
+	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
+	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
+	SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams)
 	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams)
@@ -5208,6 +5304,12 @@ type Unimplemented struct{}
 // ListNodes List local node and known peer nodes
 // (GET /api/nodes)
 func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
+// (GET /api/nodes/{nodeId}/commands)
+func (_ Unimplemented) ListHarnessCommands(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListHarnessCommandsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5289,6 +5391,12 @@ func (_ Unimplemented) GetProjectCatalog(w http.ResponseWriter, r *http.Request,
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
+// (GET /api/nodes/{nodeId}/projects/files)
+func (_ Unimplemented) SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // CreateSession Create a new task session (idempotent)
 // (POST /api/nodes/{nodeId}/sessions)
 func (_ Unimplemented) CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams) {
@@ -5328,6 +5436,12 @@ func (_ Unimplemented) GetLocalDiff(w http.ResponseWriter, r *http.Request, node
 // ReadSessionFile Read an authorized file strictly within sessionDir or session_projects
 // (GET /api/nodes/{nodeId}/sessions/{id}/file)
 func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
+// (GET /api/nodes/{nodeId}/sessions/{id}/files)
+func (_ Unimplemented) SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5453,6 +5567,74 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListNodes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListHarnessCommands operation middleware
+func (siw *ServerInterfaceWrapper) ListHarnessCommands(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListHarnessCommandsParams
+
+	// ------------- Required query parameter "harness" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "harness", r.URL.Query(), &params.Harness, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "harness"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "harness", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sessionId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sessionId", r.URL.Query(), &params.SessionId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sessionId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sessionId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListHarnessCommands(w, r, nodeId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5926,6 +6108,74 @@ func (siw *ServerInterfaceWrapper) GetProjectCatalog(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// SearchProjectFiles operation middleware
+func (siw *ServerInterfaceWrapper) SearchProjectFiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SearchProjectFilesParams
+
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SearchProjectFiles(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateSession operation middleware
 func (siw *ServerInterfaceWrapper) CreateSession(w http.ResponseWriter, r *http.Request) {
 
@@ -6328,6 +6578,70 @@ func (siw *ServerInterfaceWrapper) ReadSessionFile(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ReadSessionFile(w, r, nodeId, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SearchSessionFiles operation middleware
+func (siw *ServerInterfaceWrapper) SearchSessionFiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SearchSessionFilesParams
+
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SearchSessionFiles(w, r, nodeId, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7256,6 +7570,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/fs/dirs", wrapper.ListNodeDirectories)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/files", wrapper.SearchProjectFiles)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/commands", wrapper.ListHarnessCommands)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.GetHarnessLaunchConfig)
 	})
 	r.Group(func(r chi.Router) {
@@ -7337,6 +7657,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/diff", wrapper.GetLocalDiff)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/files", wrapper.SearchSessionFiles)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/file", wrapper.ReadSessionFile)
 	})
 	r.Group(func(r chi.Router) {
@@ -7406,6 +7729,101 @@ func (response ListNodes401JSONResponse) VisitListNodesResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommandsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params ListHarnessCommandsParams
+}
+
+type ListHarnessCommandsResponseObject interface {
+	VisitListHarnessCommandsResponse(w http.ResponseWriter) error
+}
+
+type ListHarnessCommands200JSONResponse HarnessCommandCatalogResponse
+
+func (response ListHarnessCommands200JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommands400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListHarnessCommands400JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommands401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListHarnessCommands401JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommands404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListHarnessCommands404JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommands502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListHarnessCommands502JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListHarnessCommands503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListHarnessCommands503JSONResponse) VisitListHarnessCommandsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -8610,6 +9028,101 @@ func (response GetProjectCatalog503JSONResponse) VisitGetProjectCatalogResponse(
 	return err
 }
 
+type SearchProjectFilesRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params SearchProjectFilesParams
+}
+
+type SearchProjectFilesResponseObject interface {
+	VisitSearchProjectFilesResponse(w http.ResponseWriter) error
+}
+
+type SearchProjectFiles200JSONResponse ProjectFileSearchResponse
+
+func (response SearchProjectFiles200JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchProjectFiles400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SearchProjectFiles400JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchProjectFiles401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SearchProjectFiles401JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchProjectFiles404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SearchProjectFiles404JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchProjectFiles502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SearchProjectFiles502JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchProjectFiles503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SearchProjectFiles503JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateSessionRequestObject struct {
 	NodeId NodeId `json:"nodeId"`
 	Params CreateSessionParams
@@ -9327,6 +9840,102 @@ func (response ReadSessionFile502JSONResponse) VisitReadSessionFileResponse(w ht
 type ReadSessionFile503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response ReadSessionFile503JSONResponse) VisitReadSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFilesRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params SearchSessionFilesParams
+}
+
+type SearchSessionFilesResponseObject interface {
+	VisitSearchSessionFilesResponse(w http.ResponseWriter) error
+}
+
+type SearchSessionFiles200JSONResponse ProjectFileSearchResponse
+
+func (response SearchSessionFiles200JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFiles400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SearchSessionFiles400JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFiles401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SearchSessionFiles401JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFiles404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SearchSessionFiles404JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFiles502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SearchSessionFiles502JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchSessionFiles503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SearchSessionFiles503JSONResponse) VisitSearchSessionFilesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -11297,6 +11906,9 @@ type StrictServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
+	// (GET /api/nodes/{nodeId}/commands)
+	ListHarnessCommands(ctx context.Context, request ListHarnessCommandsRequestObject) (ListHarnessCommandsResponseObject, error)
 	// GetCommandReceipt Get the durable receipt and current outcome by command address
 	// (GET /api/nodes/{nodeId}/commands/{nodeEpoch}/{commandId})
 	GetCommandReceipt(ctx context.Context, request GetCommandReceiptRequestObject) (GetCommandReceiptResponseObject, error)
@@ -11336,6 +11948,9 @@ type StrictServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(ctx context.Context, request GetProjectCatalogRequestObject) (GetProjectCatalogResponseObject, error)
+	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
+	// (GET /api/nodes/{nodeId}/projects/files)
+	SearchProjectFiles(ctx context.Context, request SearchProjectFilesRequestObject) (SearchProjectFilesResponseObject, error)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(ctx context.Context, request CreateSessionRequestObject) (CreateSessionResponseObject, error)
@@ -11357,6 +11972,9 @@ type StrictServerInterface interface {
 	// ReadSessionFile Read an authorized file strictly within sessionDir or session_projects
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(ctx context.Context, request ReadSessionFileRequestObject) (ReadSessionFileResponseObject, error)
+	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
+	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
+	SearchSessionFiles(ctx context.Context, request SearchSessionFilesRequestObject) (SearchSessionFilesResponseObject, error)
 	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(ctx context.Context, request SubmitInputRequestObject) (SubmitInputResponseObject, error)
@@ -11472,6 +12090,33 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListHarnessCommands operation middleware
+func (sh *strictHandler) ListHarnessCommands(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListHarnessCommandsParams) {
+	var request ListHarnessCommandsRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListHarnessCommands(ctx, request.(ListHarnessCommandsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListHarnessCommands")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListHarnessCommandsResponseObject); ok {
+		if err := validResponse.VisitListHarnessCommandsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11870,6 +12515,33 @@ func (sh *strictHandler) GetProjectCatalog(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// SearchProjectFiles operation middleware
+func (sh *strictHandler) SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams) {
+	var request SearchProjectFilesRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SearchProjectFiles(ctx, request.(SearchProjectFilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SearchProjectFiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SearchProjectFilesResponseObject); ok {
+		if err := validResponse.VisitSearchProjectFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // CreateSession operation middleware
 func (sh *strictHandler) CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams) {
 	var request CreateSessionRequestObject
@@ -12077,6 +12749,34 @@ func (sh *strictHandler) ReadSessionFile(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ReadSessionFileResponseObject); ok {
 		if err := validResponse.VisitReadSessionFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SearchSessionFiles operation middleware
+func (sh *strictHandler) SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams) {
+	var request SearchSessionFilesRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SearchSessionFiles(ctx, request.(SearchSessionFilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SearchSessionFiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SearchSessionFilesResponseObject); ok {
+		if err := validResponse.VisitSearchSessionFilesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

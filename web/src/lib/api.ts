@@ -283,6 +283,19 @@ export interface ZavodApi {
     path: string,
     ref?: string,
   ): Promise<FileContent>;
+  searchSessionFiles?(
+    nodeId: string,
+    sessionId: string,
+    opts?: { q?: string; limit?: number },
+  ): Promise<Schemas["ProjectFileSearchResponse"]>;
+  searchProjectFiles?(
+    nodeId: string,
+    opts?: { path?: string[]; q?: string; limit?: number },
+  ): Promise<Schemas["ProjectFileSearchResponse"]>;
+  listHarnessCommands?(
+    nodeId: string,
+    opts: { harness: string; sessionId?: string; path?: string[] },
+  ): Promise<Schemas["HarnessCommandCatalogResponse"]>;
   listPeers(): Promise<PeersListResponse>;
   createPeerInvite(body: {
     name: string;
@@ -773,6 +786,45 @@ export function createZavodApi(
             params: {
               path: { nodeId, id: sessionId },
               query: ref ? { path, ref } : { path },
+            },
+          }),
+        ),
+      );
+    },
+
+    searchSessionFiles(nodeId, sessionId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/files", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: opts,
+            },
+          }),
+        ),
+      );
+    },
+
+    searchProjectFiles(nodeId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/projects/files", {
+            params: {
+              path: { nodeId },
+              query: opts,
+            },
+          }),
+        ),
+      );
+    },
+
+    listHarnessCommands(nodeId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/commands", {
+            params: {
+              path: { nodeId },
+              query: opts,
             },
           }),
         ),

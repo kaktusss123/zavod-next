@@ -42,11 +42,14 @@
     replaceTextRange,
     type ComposerCommandId,
     type ComposerPopupItem,
+    type HarnessCommandItem,
+    type ProjectFileMatch,
   } from "../../lib/composerTriggers.js";
   import {
     buildDraftComposerView,
     buildSessionComposerView,
     resolvePopupFooterNote,
+    type HarnessCatalogStatus,
   } from "./composerViewModel.js";
   import type { FirstSendActionResult, FirstSendFile } from "../../lib/firstSendState.js";
   import {
@@ -168,6 +171,15 @@
   let applyRestartSnapshot = $state<SavedSessionSettingsSnapshot | null>(null);
   let applyRestartTriggerEl: HTMLElement | null = null;
   let secretPanelOpen = $state(false);
+  let projectFileMatches = $state<readonly ProjectFileMatch[]>([]);
+  let projectFilesLoading = $state(false);
+  let subviewFileQuery = $state<string | null>(null);
+  let fileSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  let fileSearchSeq = 0;
+  let harnessCommands = $state<readonly HarnessCommandItem[]>([]);
+  let harnessCatalogStatus = $state<HarnessCatalogStatus>("idle");
+  let harnessCatalogKey = "";
+  let harnessCatalogSeq = 0;
 
   const popup = new ComposerPopupController(["@", "/"]);
   const fileDrop = new FileDropTracker();
@@ -192,6 +204,10 @@
   );
 
   onDestroy(() => {
+    if (fileSearchTimer) {
+      clearTimeout(fileSearchTimer);
+      fileSearchTimer = null;
+    }
     transition.destroy(columnEl, onGlideStateChange);
     selectionCache.clear();
   });
@@ -234,6 +250,14 @@
     fileDrop.reset();
     previewTarget = null;
     secretPanelOpen = false;
+    projectFileMatches = [];
+    projectFilesLoading = false;
+    subviewFileQuery = null;
+    fileSearchSeq += 1;
+    if (fileSearchTimer) {
+      clearTimeout(fileSearchTimer);
+      fileSearchTimer = null;
+    }
 
     selectionCache.restoreViewport(
       key,
@@ -556,16 +580,36 @@
       ? firstSend.draft.projectPaths.map((path) => ({ path }))
       : sessionStore.projects.map((p) => ({ path: p.canonicalPath, name: p.name })),
   );
+  const catalogNodeId = $derived(
+    mode === "draft" ? (firstSend.draft.nodeId ?? null) : nodeId,
+  );
+  const catalogNodeOnline = $derived.by(() => {
+    if (!catalogNodeId) return false;
+    const node = nodes.find((n) => n.nodeId === catalogNodeId);
+    return node ? node.state === "online" : wsConnected;
+  });
+  const catalogHarness = $derived(modeView.params.harness);
+  const catalogProjectPathsKey = $derived(
+    materialProjects.map((p) => p.path).join("\u0000"),
+  );
   const isCommandPopup = $derived(popup.activeTrigger === "/");
+  const isAtTriggerPopup = $derived(
+    popup.source === "trigger" && popup.activeTrigger === "@",
+  );
   const allCommandItems = $derived(
     buildCommandPopupItems({ ...modeView.commandBuildBase, query: "" }),
   );
   const activePopupItems = $derived(
     isCommandPopup
-      ? buildCommandPopupItems({ ...modeView.commandBuildBase, query: popup.query })
+      ? buildCommandPopupItems({
+          ...modeView.commandBuildBase,
+          query: popup.query,
+          harnessCommands,
+        })
       : buildMaterialPopupItems({
           mode,
           projects: materialProjects,
+          projectFiles: isAtTriggerPopup ? projectFileMatches : undefined,
           query: popup.query,
           canPickFile: !attachDisabled,
           fileDisabledReason: modeView.attachDisabledReason,
@@ -577,15 +621,152 @@
           selectedSecretCount: sessionDraft.selectedSecretFileIds.length,
         }),
   );
-  const activePopupOpen = $derived(popup.isOpen(activePopupItems));
+  const activePopupOpen = $derived(
+    popup.isOpen(activePopupItems) ||
+      (isAtTriggerPopup && projectFilesLoading) ||
+      (isCommandPopup && harnessCatalogStatus === "loading"),
+  );
   const activePopupTitle = $derived(
-    isCommandPopup ? "Команды приложения" : "Материалы",
+    isCommandPopup ? "Команды и навыки" : "Материалы",
   );
   const activePopupFooterNote = $derived(
-    resolvePopupFooterNote(isCommandPopup),
+    resolvePopupFooterNote(isCommandPopup, harnessCatalogStatus),
+  );
+  const activePopupEmptyText = $derived(
+    isAtTriggerPopup && projectFilesLoading
+      ? "Поиск файлов…"
+      : isCommandPopup && harnessCatalogStatus === "loading"
+        ? "Загрузка команд среды…"
+        : "Ничего не найдено",
   );
   const addButtonDisabled = $derived(textareaReadonly && attachDisabled);
   const popupListId = "composer-material-listbox";
+
+  function requestProjectFileSearch(query: string): void {
+    if (fileSearchTimer) {
+      clearTimeout(fileSearchTimer);
+      fileSearchTimer = null;
+    }
+    const targetNodeId = catalogNodeId;
+    const targetSessionId = mode === "session" ? activeSessionId : null;
+    const projectPaths = materialProjects.map((p) => p.path);
+    if (
+      !targetNodeId ||
+      !catalogNodeOnline ||
+      !composer.hasFileSearchCapability() ||
+      (mode === "draft" && projectPaths.length === 0) ||
+      (mode === "session" && (!targetSessionId || projectPaths.length === 0))
+    ) {
+      fileSearchSeq += 1;
+      projectFileMatches = [];
+      projectFilesLoading = false;
+      return;
+    }
+    const seq = ++fileSearchSeq;
+    projectFilesLoading = true;
+    const delayMs = query.trim() ? 90 : 0;
+    const run = () => {
+      fileSearchTimer = null;
+      const promise =
+        mode === "session" && targetSessionId
+          ? composer.searchSessionFiles(targetNodeId, targetSessionId, query, 25)
+          : composer.searchProjectFiles(targetNodeId, projectPaths, query, 25);
+      void promise
+        .then((files) => {
+          if (seq !== fileSearchSeq) return;
+          projectFileMatches = files;
+          projectFilesLoading = false;
+        })
+        .catch(() => {
+          if (seq !== fileSearchSeq) return;
+          projectFileMatches = [];
+          projectFilesLoading = false;
+        });
+    };
+    if (delayMs === 0) {
+      run();
+    } else {
+      fileSearchTimer = setTimeout(run, delayMs);
+    }
+  }
+
+  // Live `@` file autocomplete and `+ -> Файл из проекта` file search.
+  $effect(() => {
+    const activeAt = isAtTriggerPopup;
+    const subQuery = subviewFileQuery;
+    const triggerQuery = popup.query;
+    void catalogNodeId;
+    void catalogNodeOnline;
+    void activeSessionId;
+    void catalogProjectPathsKey;
+
+    if (!activeAt && subQuery === null) {
+      untrack(() => {
+        if (fileSearchTimer) {
+          clearTimeout(fileSearchTimer);
+          fileSearchTimer = null;
+        }
+        fileSearchSeq += 1;
+        projectFilesLoading = false;
+      });
+      return;
+    }
+    const effectiveQuery = subQuery !== null ? subQuery : triggerQuery;
+    untrack(() => {
+      requestProjectFileSearch(effectiveQuery);
+    });
+  });
+
+  // Live `/` harness slash-command and skill discovery (cached per node/harness/project set).
+  $effect(() => {
+    const wantCommands = isCommandPopup;
+    const targetNodeId = catalogNodeId;
+    const targetHarness = catalogHarness;
+    const targetSessionId = mode === "session" ? activeSessionId : null;
+    const pathsKey = catalogProjectPathsKey;
+    const online = catalogNodeOnline;
+
+    if (!wantCommands) return;
+    if (!targetNodeId || !targetHarness || !online || !composer.hasHarnessCommandsCapability()) {
+      untrack(() => {
+        harnessCommands = [];
+        harnessCatalogStatus = "unavailable";
+        harnessCatalogKey = "";
+      });
+      return;
+    }
+    const nextKey = `${targetNodeId}\u0000${targetHarness}\u0000${targetSessionId ?? ""}\u0000${pathsKey}`;
+    if (nextKey === harnessCatalogKey && harnessCatalogStatus === "loaded") {
+      return;
+    }
+    const projectPaths = materialProjects.map((p) => p.path);
+    const seq = ++harnessCatalogSeq;
+    untrack(() => {
+      harnessCatalogKey = nextKey;
+      harnessCatalogStatus = "loading";
+    });
+    void composer
+      .listHarnessCommands(targetNodeId, {
+        harness: targetHarness,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        ...(!targetSessionId && projectPaths.length > 0 ? { projectPaths } : {}),
+      })
+      .then((items) => {
+        if (seq !== harnessCatalogSeq) return;
+        if (items === null) {
+          harnessCommands = [];
+          harnessCatalogStatus = "unavailable";
+          return;
+        }
+        harnessCommands = items;
+        harnessCatalogStatus = "loaded";
+      })
+      .catch(() => {
+        if (seq !== harnessCatalogSeq) return;
+        harnessCommands = [];
+        harnessCatalogStatus = "unavailable";
+      });
+  });
 
   $effect(() => {
     popup.syncActiveIndex(activePopupItems);
@@ -775,15 +956,33 @@
       return;
     }
 
-    if (item.kind === "project-path" && item.value) {
+    if (item.kind === "harness-command" && item.value) {
       if (textareaReadonly) return;
-      const inserted = formatBacktickPath(item.value);
       const current = textareaValue;
       const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
       const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
+      const needsSpace = end >= current.length || !/^\s/.test(current[end] ?? "");
+      const inserted = needsSpace ? `${item.value} ` : item.value;
       const replaced = replaceTextRange(current, start, end, inserted);
       setActiveDraftText(replaced.text);
       restoreTextareaCursor(replaced.cursor, true);
+      return;
+    }
+
+    if ((item.kind === "project-path" || item.kind === "project-file") && item.value) {
+      if (textareaReadonly) return;
+      const current = textareaValue;
+      const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
+      const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
+      const codeSpan = formatBacktickPath(item.value);
+      const needsTrailingSpace =
+        item.kind === "project-file" &&
+        (end >= current.length || !/^\s/.test(current[end] ?? ""));
+      const inserted = needsTrailingSpace ? `${codeSpan} ` : codeSpan;
+      const replaced = replaceTextRange(current, start, end, inserted);
+      setActiveDraftText(replaced.text);
+      restoreTextareaCursor(replaced.cursor, true);
+      subviewFileQuery = null;
       return;
     }
 
@@ -1091,15 +1290,23 @@
         title={activePopupTitle}
         items={activePopupItems}
         projectPaths={materialProjects}
+        {projectFileMatches}
+        {projectFilesLoading}
+        wideMode={isCommandPopup || isAtTriggerPopup}
         activeIndex={popup.activeIndex}
         anchorEl={popup.source === "button" ? addButtonEl : fieldBoxEl}
+        emptyText={activePopupEmptyText}
         footerNote={activePopupFooterNote}
         {isPhone}
         ignoreOutsideEl={addButtonEl}
         {textareaEl}
         onSelect={applyPopupItem}
+        onProjectFileQueryChange={(q) => {
+          subviewFileQuery = q;
+        }}
         onInsertReference={(refText) => {
           popup.reset();
+          subviewFileQuery = null;
           if (textareaReadonly) return;
           const current = textareaValue;
           const start = textareaEl?.selectionStart ?? current.length;
@@ -1112,7 +1319,10 @@
         onHoverIndex={(idx) => {
           popup.activeIndex = idx;
         }}
-        onClose={() => popup.close({ buttonEl: addButtonEl, textareaEl })}
+        onClose={() => {
+          subviewFileQuery = null;
+          popup.close({ buttonEl: addButtonEl, textareaEl });
+        }}
       />
 
       {#if mode === "draft" && draftVisibleFiles.length > 0}

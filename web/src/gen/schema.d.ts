@@ -132,6 +132,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/projects/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search files inside selected project directories on the owning node (for draft @ mentions) */
+        get: operations["searchProjectFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List live slash commands, skills, and prompt templates for a harness on the owning node */
+        get: operations["listHarnessCommands"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/harness-launch-config": {
         parameters: {
             query?: never;
@@ -544,6 +578,23 @@ export interface paths {
         };
         /** Read local git diff across attached projects (paginated and size-bounded) */
         get: operations["getLocalDiff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search files inside projects and linked worktrees attached to a session (for @ mentions) */
+        get: operations["searchSessionFiles"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1530,6 +1581,30 @@ export interface components {
             truncated: boolean;
             content?: string;
         };
+        ProjectFileMatch: {
+            projectName: string;
+            path: string;
+            fullPath: string;
+        };
+        ProjectFileSearchResponse: {
+            files: components["schemas"]["ProjectFileMatch"][];
+            truncated: boolean;
+        };
+        /** @enum {string} */
+        HarnessCommandKind: "command" | "skill" | "prompt";
+        HarnessCommandItem: {
+            name: string;
+            command: string;
+            kind: components["schemas"]["HarnessCommandKind"];
+            source: string;
+            ownerLabel: string;
+            actionHint: string;
+            description?: string;
+        };
+        HarnessCommandCatalogResponse: {
+            harness: string;
+            commands: components["schemas"]["HarnessCommandItem"][];
+        };
         /** @description Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime). */
         ExecutionSettings: {
             harness?: string;
@@ -2365,6 +2440,76 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    searchProjectFiles: {
+        parameters: {
+            query?: {
+                /** @description Selected project directory paths on the owning node */
+                path?: string[];
+                /** @description Optional substring/fuzzy filename or path query */
+                q?: string;
+                /** @description Maximum number of matching files to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching files across selected project directories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    listHarnessCommands: {
+        parameters: {
+            query: {
+                /** @description Target harness identifier (agy, codex, pi) */
+                harness: string;
+                /** @description Optional session ID to include project-local skills from attached projects */
+                sessionId?: string;
+                /** @description Optional selected project paths for draft-mode project-local skills */
+                path?: string[];
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Harness slash command and skill catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessCommandCatalogResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
@@ -3277,6 +3422,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceDiff"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    searchSessionFiles: {
+        parameters: {
+            query?: {
+                /** @description Optional substring/fuzzy filename or path query */
+                q?: string;
+                /** @description Maximum number of matching files to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching files inside attached session projects and worktrees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileSearchResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

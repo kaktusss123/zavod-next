@@ -345,6 +345,36 @@ func (h *Hub) ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref
 	return res, nil
 }
 
+func (h *Hub) SearchSessionFiles(ctx context.Context, nodeID, sessionID, query string, limit int) (domain.ProjectFileSearchResult, error) {
+	var res domain.ProjectFileSearchResult
+	err := h.callRPC(ctx, nodeID, MethodSearchSessionFiles, searchSessionFilesReq{
+		SessionID: sessionID,
+		Query:     query,
+		Limit:     limit,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) SearchProjectFiles(ctx context.Context, nodeID string, projectPaths []string, query string, limit int) (domain.ProjectFileSearchResult, error) {
+	var res domain.ProjectFileSearchResult
+	err := h.callRPC(ctx, nodeID, MethodSearchProjectFiles, searchProjectFilesReq{
+		ProjectPaths: projectPaths,
+		Query:        query,
+		Limit:        limit,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) ListHarnessCommands(ctx context.Context, nodeID, harness, sessionID string, projectPaths []string) (domain.HarnessCommandCatalog, error) {
+	var res domain.HarnessCommandCatalog
+	err := h.callRPC(ctx, nodeID, MethodListHarnessCommands, listHarnessCommandsReq{
+		Harness:      harness,
+		SessionID:    sessionID,
+		ProjectPaths: projectPaths,
+	}, &res)
+	return res, err
+}
+
 func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
 	if _, ok := h.getPeer(nodeID); !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline

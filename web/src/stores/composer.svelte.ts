@@ -530,4 +530,60 @@ export class ComposerStore {
         : { ...u, status: outcome.status, error: outcome.error },
     );
   }
+
+  hasFileSearchCapability(): boolean {
+    return Boolean(this.api.searchSessionFiles || this.api.searchProjectFiles);
+  }
+
+  hasHarnessCommandsCapability(): boolean {
+    return Boolean(this.api.listHarnessCommands);
+  }
+
+  async searchSessionFiles(
+    nodeId: string,
+    sessionId: string,
+    query: string,
+    limit = 25,
+  ): Promise<readonly import("../gen/client.js").Schemas["ProjectFileMatch"][]> {
+    if (!this.api.searchSessionFiles) return [];
+    const res = await this.api.searchSessionFiles(nodeId, sessionId, {
+      ...(query ? { q: query } : {}),
+      limit,
+    });
+    return res.files ?? [];
+  }
+
+  async searchProjectFiles(
+    nodeId: string,
+    projectPaths: readonly string[],
+    query: string,
+    limit = 25,
+  ): Promise<readonly import("../gen/client.js").Schemas["ProjectFileMatch"][]> {
+    if (!this.api.searchProjectFiles || projectPaths.length === 0) return [];
+    const res = await this.api.searchProjectFiles(nodeId, {
+      path: [...projectPaths],
+      ...(query ? { q: query } : {}),
+      limit,
+    });
+    return res.files ?? [];
+  }
+
+  async listHarnessCommands(
+    nodeId: string,
+    opts: {
+      readonly harness: string;
+      readonly sessionId?: string;
+      readonly projectPaths?: readonly string[];
+    },
+  ): Promise<readonly import("../gen/client.js").Schemas["HarnessCommandItem"][] | null> {
+    if (!this.api.listHarnessCommands) return null;
+    const res = await this.api.listHarnessCommands(nodeId, {
+      harness: opts.harness,
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+      ...(opts.projectPaths && opts.projectPaths.length > 0
+        ? { path: [...opts.projectPaths] }
+        : {}),
+    });
+    return res.commands ?? [];
+  }
 }

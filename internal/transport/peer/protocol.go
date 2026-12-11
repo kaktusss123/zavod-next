@@ -75,6 +75,9 @@ const (
 	MethodLoginForgeHost             = "login_forge_host"
 	MethodLogoutForgeHost            = "logout_forge_host"
 	MethodRefreshSessionCRQs         = "refresh_session_crqs"
+	MethodSearchSessionFiles         = "search_session_files"
+	MethodSearchProjectFiles         = "search_project_files"
+	MethodListHarnessCommands        = "list_harness_commands"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
@@ -161,6 +164,24 @@ type readFileReq struct {
 	SessionID string `json:"sessionId"`
 	ReqPath   string `json:"reqPath"`
 	Ref       string `json:"ref,omitempty"`
+}
+
+type searchSessionFilesReq struct {
+	SessionID string `json:"sessionId"`
+	Query     string `json:"query,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+type searchProjectFilesReq struct {
+	ProjectPaths []string `json:"projectPaths,omitempty"`
+	Query        string   `json:"query,omitempty"`
+	Limit        int      `json:"limit,omitempty"`
+}
+
+type listHarnessCommandsReq struct {
+	Harness      string   `json:"harness"`
+	SessionID    string   `json:"sessionId,omitempty"`
+	ProjectPaths []string `json:"projectPaths,omitempty"`
 }
 
 type saveUploadReq struct {

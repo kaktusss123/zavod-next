@@ -255,9 +255,18 @@ export function buildSessionComposerView(
   };
 }
 
+export type HarnessCatalogStatus = "idle" | "loading" | "loaded" | "unavailable";
+
 export function resolvePopupFooterNote(
   isCommandPopup: boolean,
+  catalogStatus: HarnessCatalogStatus = "unavailable",
 ): string | undefined {
-  if (isCommandPopup) return UNAVAILABLE_SKILLS_NOTE;
-  return undefined;
+  if (!isCommandPopup) return undefined;
+  if (catalogStatus === "loading") {
+    return "Загружаем команды и навыки активной среды…";
+  }
+  if (catalogStatus === "loaded") {
+    return "↑↓ выбор · Tab/Enter вставить · Esc закрыть";
+  }
+  return UNAVAILABLE_SKILLS_NOTE;
 }

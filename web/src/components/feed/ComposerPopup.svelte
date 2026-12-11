@@ -1,7 +1,10 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
-  import type { ComposerPopupItem } from "../../lib/composerTriggers.js";
+  import type {
+    ComposerPopupItem,
+    ProjectFileMatch,
+  } from "../../lib/composerTriggers.js";
   import Icon from "../ui/Icon.svelte";
 
   interface Props {
@@ -10,6 +13,9 @@
     title: string;
     items: readonly ComposerPopupItem[];
     projectPaths?: readonly { readonly path: string; readonly name?: string }[];
+    projectFileMatches?: readonly ProjectFileMatch[];
+    projectFilesLoading?: boolean;
+    wideMode?: boolean;
     activeIndex: number;
     anchorEl: HTMLElement | null;
     emptyText?: string;
@@ -19,6 +25,7 @@
     textareaEl?: HTMLElement | null;
     onSelect: (item: ComposerPopupItem) => void;
     onInsertReference?: (value: string) => void;
+    onProjectFileQueryChange?: (query: string) => void;
     onHoverIndex: (index: number) => void;
     onClose: () => void;
   }
@@ -29,6 +36,9 @@
     title,
     items,
     projectPaths = [],
+    projectFileMatches = [],
+    projectFilesLoading = false,
+    wideMode = false,
     activeIndex,
     anchorEl,
     emptyText = "Ничего не найдено",
@@ -38,26 +48,34 @@
     textareaEl = null,
     onSelect,
     onInsertReference,
+    onProjectFileQueryChange,
     onHoverIndex,
     onClose,
   }: Props = $props();
 
   let subview = $state<null | "projects" | "jira" | "mr">(null);
   let refDraft = $state("");
+  let projectFileQuery = $state("");
   let refInputEl = $state<HTMLInputElement | null>(null);
+  let projectFileInputEl = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
     if (!open) {
       subview = null;
       refDraft = "";
+      projectFileQuery = "";
     }
   });
 
   export function openSubview(next: "projects" | "jira" | "mr"): void {
     subview = next;
     refDraft = "";
+    projectFileQuery = "";
     if (next === "jira" || next === "mr") {
       void tick().then(() => refInputEl?.focus());
+    } else if (next === "projects") {
+      onProjectFileQueryChange?.("");
+      void tick().then(() => projectFileInputEl?.focus());
     }
   }
 
@@ -121,48 +139,124 @@
       style="z-index: var(--zavod-z-menu);"
       class="z-[var(--zavod-z-menu)] flex {subview !== null
         ? 'w-[min(480px,calc(100vw-16px))]'
-        : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+        : wideMode
+          ? 'w-[min(440px,calc(100vw-16px))]'
+          : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(340px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
       {#if subview === "projects"}
-        <div class="flex flex-col gap-0.5">
-          <button
-            type="button"
-            onclick={() => (subview = null)}
-            class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[0.8125rem] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
-          >
-            <Icon name="arrow-left" size={14} class="shrink-0" />
-            <span>Файл из проекта</span>
-          </button>
-          <div class="my-0.5 border-t border-[#303030]"></div>
+        {@const multiProject = projectPaths.length > 1}
+        <div class="flex min-h-0 flex-1 flex-col gap-1">
+          <div class="flex items-center gap-1.5 border-b border-[#303030] pb-1.5">
+            <button
+              type="button"
+              onclick={() => (subview = null)}
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+            >
+              <Icon name="arrow-left" size={14} class="shrink-0" />
+              <span>Файлы</span>
+            </button>
+            {#if projectPaths.length > 0 && onProjectFileQueryChange}
+              <input
+                bind:this={projectFileInputEl}
+                type="text"
+                data-testid="composer-project-file-search"
+                value={projectFileQuery}
+                oninput={(e) => {
+                  projectFileQuery = e.currentTarget.value;
+                  onProjectFileQueryChange?.(projectFileQuery);
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    subview = null;
+                  }
+                }}
+                placeholder="Поиск файла по имени или пути…"
+                class="h-[1.875rem] min-w-0 flex-1 rounded-[0.4375rem] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[0.78125rem] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#9ebce3] focus:outline-none"
+              />
+            {/if}
+          </div>
           {#if projectPaths.length === 0}
             <div class="px-2.5 py-2 text-[0.8125rem] text-[#aaaaaa]">
               Сначала выберите проект
             </div>
           {:else}
-            {#each projectPaths as proj (proj.path)}
-              {@const base = proj.name?.trim() || proj.path.split("/").filter(Boolean).pop() || proj.path}
-              <button
-                type="button"
-                onclick={() => {
-                  onSelect({
-                    id: `project:${proj.path}`,
-                    kind: "project-path",
-                    icon: "folder",
-                    label: base,
-                    detail: proj.path,
-                    value: proj.path,
-                  });
-                  subview = null;
-                }}
-                class="flex w-full items-start gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
-              >
-                <Icon name="folder" size={16} class="mt-[2px] shrink-0 text-[#cccccc]" />
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-[0.84375rem] text-[#ededed]">{base}</span>
-                  <span class="block truncate text-[0.71875rem] text-[#aaaaaa]">{proj.path}</span>
-                </span>
-              </button>
-            {/each}
+            <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
+              {#if projectFileMatches.length > 0}
+                {#each projectFileMatches as file (`${file.projectName}:${file.path}`)}
+                  {@const slashIdx = file.path.lastIndexOf("/")}
+                  {@const fileName = slashIdx >= 0 ? file.path.slice(slashIdx + 1) : file.path}
+                  {@const dirPart = slashIdx >= 0 ? file.path.slice(0, slashIdx) : ""}
+                  {@const insertValue = multiProject ? `${file.projectName}/${file.path}` : file.path}
+                  <button
+                    type="button"
+                    data-testid="composer-project-file-item"
+                    onclick={() => {
+                      onSelect({
+                        id: `file:${file.projectName}:${file.path}`,
+                        kind: "project-file",
+                        icon: "file-text",
+                        label: fileName,
+                        detail: dirPart || file.projectName,
+                        badge: multiProject ? file.projectName : undefined,
+                        value: insertValue,
+                      });
+                      subview = null;
+                    }}
+                    class="flex w-full items-start gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+                  >
+                    <Icon name="file-text" size={15} class="mt-[2px] shrink-0 text-[#9cb8d8]" />
+                    <span class="min-w-0 flex-1">
+                      <span class="block truncate font-mono text-[0.8125rem] text-[#ededed]">{fileName}</span>
+                      {#if dirPart || multiProject}
+                        <span class="block truncate font-mono text-[0.71875rem] text-[#9c9b95]">
+                          {multiProject ? `${file.projectName}${dirPart ? ` / ${dirPart}` : ""}` : dirPart}
+                        </span>
+                      {/if}
+                    </span>
+                  </button>
+                {/each}
+              {:else if projectFilesLoading}
+                <div class="px-2.5 py-2 text-[0.78125rem] text-[#9c9b95]">
+                  Поиск файлов…
+                </div>
+              {:else if projectFileQuery.trim()}
+                <div class="px-2.5 py-2 text-[0.78125rem] text-[#9c9b95]">
+                  Файлы по запросу не найдены
+                </div>
+              {/if}
+
+              {#if !projectFileQuery.trim()}
+                {#if projectFileMatches.length > 0}
+                  <div class="my-1 border-t border-[#2b2b2b]"></div>
+                {/if}
+                {#each projectPaths as proj (proj.path)}
+                  {@const base = proj.name?.trim() || proj.path.split("/").filter(Boolean).pop() || proj.path}
+                  <button
+                    type="button"
+                    onclick={() => {
+                      onSelect({
+                        id: `project:${proj.path}`,
+                        kind: "project-path",
+                        icon: "folder",
+                        label: base,
+                        detail: proj.path,
+                        value: proj.path,
+                      });
+                      subview = null;
+                    }}
+                    class="flex w-full items-start gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+                  >
+                    <Icon name="folder" size={16} class="mt-[2px] shrink-0 text-[#cccccc]" />
+                    <span class="min-w-0 flex-1">
+                      <span class="block truncate text-[0.84375rem] text-[#ededed]">{base}</span>
+                      <span class="block truncate text-[0.71875rem] text-[#aaaaaa]">{proj.path}</span>
+                    </span>
+                  </button>
+                {/each}
+              {/if}
+            </div>
           {/if}
         </div>
       {:else if subview === "jira"}
@@ -328,8 +422,23 @@
                 class="mt-[2px] shrink-0 text-[#cccccc]"
               />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[0.875rem] leading-[1.1875rem] font-[450] text-[#ededed]">
-                  {item.label}
+                <span class="flex items-center justify-between gap-2">
+                  <span
+                    class="min-w-0 truncate text-[0.84375rem] leading-[1.1875rem] font-[450] text-[#ededed] {item.kind ===
+                      'project-file' || item.kind === 'harness-command'
+                      ? 'font-mono text-[0.8125rem]'
+                      : ''}"
+                  >
+                    {item.label}
+                  </span>
+                  {#if item.badge}
+                    <span
+                      data-testid="composer-popup-item-badge"
+                      class="shrink-0 rounded-[0.25rem] bg-[#242423] px-1.5 py-[1px] text-[0.65625rem] leading-[0.95rem] text-[#a5a49c]"
+                    >
+                      {item.badge}
+                    </span>
+                  {/if}
                 </span>
                 {#if item.disabled && item.disabledReason}
                   <span
@@ -344,7 +453,7 @@
                   </span>
                 {/if}
               </span>
-              {#if item.kind !== "local-file" && item.kind !== "secret-files" && !item.disabled}
+              {#if (item.kind === "project-submenu" || item.kind === "jira-link" || item.kind === "mr-link") && !item.disabled}
                 <span
                   aria-hidden="true"
                   class="shrink-0 self-center text-[1.125rem] leading-none text-[#aaaaaa]"
