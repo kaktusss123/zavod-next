@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionAddressKey } from "../../lib/sessionList.js";
+import { createAppStores } from "../app.svelte.js";
 import {
   formatSnoozeRemaining,
   formatSnoozeUntil,
@@ -310,5 +311,161 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(rawSaved).not.toContain("s-timed");
 
     store.destroy();
+  });
+
+  it("reconciles cross-epoch snapshot during in-flight patch and preserves legacy localStorage entries while node catalog is unknown", async () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    vi.setSystemTime(now);
+
+    // Pre-populate localStorage with a legacy peer forever snooze and an expiring timed snooze.
+    const legacyKey = "legacy-node\u0000s-forever";
+    const expiringKey = "modern-node\u0000s-expiring";
+    window.localStorage.setItem(
+      "zavod:snoozed:v1",
+      JSON.stringify({
+        [legacyKey]: { kind: "forever" },
+        [expiringKey]: { kind: "timed", untilMs: now + 100 },
+      }),
+    );
+
+    const catalogSupport: Record<string, boolean | undefined> = {
+      "legacy-node": undefined,
+      "modern-node": undefined,
+    };
+    let resolveEpochPatch: (() => void) | null = null;
+    const store = new SnoozeStore({
+      supportsServerSnooze: (nodeId) => catalogSupport[nodeId],
+      persistSnooze: () =>
+        new Promise((resolve) => {
+          resolveEpochPatch = () => resolve({ seq: 10, nodeEpoch: "ep-1" });
+        }),
+    });
+
+    // Expiry timer fires BEFORE catalog loads -> must preserve legacy-node entry in localStorage.
+    vi.advanceTimersByTime(200);
+    const savedBeforeCatalog = JSON.parse(window.localStorage.getItem("zavod:snoozed:v1") ?? "{}") as Record<string, unknown>;
+    expect(savedBeforeCatalog[legacyKey]).toEqual({ kind: "forever" });
+
+    // Confirm modern-node as server-backed and test cross-epoch snapshot during in-flight PATCH.
+    catalogSupport["modern-node"] = true;
+    catalogSupport["legacy-node"] = false;
+    store.syncNodeSnapshot("modern-node", "ep-1", 5, [{ nodeId: "modern-node", id: "s-ep", status: "idle" }], now + 200);
+    store.snoozeForever("modern-node", "s-ep");
+    // Node restarts (ep-2) with session unsnoozed before ep-1 HTTP PATCH resolves.
+    store.syncNodeSnapshot("modern-node", "ep-2", 1, [{ nodeId: "modern-node", id: "s-ep", status: "idle" }], now + 200);
+    resolveEpochPatch!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get("modern-node", "s-ep", now + 200)).toBeNull();
+
+    store.destroy();
+  });
+
+  it("reconciles server snoozes and keeps subsequent shell.delta working when WS shell.snapshot arrives before GET /api/nodes", async () => {
+    const now = Date.now();
+    const futureIso = new Date(now + 3_600_000).toISOString();
+    class FakeWS {
+      static readonly OPEN = 1;
+      static latest: FakeWS | null = null;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        FakeWS.latest = this;
+      }
+    }
+
+    const mockApi = {
+      listNodes: vi.fn().mockResolvedValue({
+        localNodeId: "local",
+        nodes: [
+          {
+            nodeId: "local",
+            name: "Local",
+            role: "hub",
+            state: "online",
+            nodeEpoch: "ep-1",
+            supportsServerSnooze: true,
+            capabilities: [],
+          },
+        ],
+      }),
+      patchSession: vi.fn(),
+    } as unknown as import("../../lib/api.js").ZavodApi;
+
+    const app = createAppStores({
+      api: mockApi,
+      wsOptions: { WebSocketImpl: FakeWS as unknown as typeof WebSocket },
+      preferencesStorage: null,
+      firstSendStorage: null,
+    });
+    app.ws.connect();
+    expect(FakeWS.latest).not.toBeNull();
+
+    // 1. WS shell.snapshot arrives BEFORE GET /api/nodes resolves.
+    FakeWS.latest!.onmessage?.({
+      data: JSON.stringify({
+        type: "shell.snapshot",
+        nodeId: "local",
+        nodeEpoch: "ep-1",
+        seq: 10,
+        items: [
+          {
+            id: "sess-a",
+            nodeId: "local",
+            title: "Task A",
+            harness: "pi",
+            status: "idle",
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            snoozedUntil: futureIso,
+            createdAt: new Date(now).toISOString(),
+            updatedAt: new Date(now).toISOString(),
+          },
+        ],
+      }),
+    });
+
+    // 2. GET /api/nodes resolves with supportsServerSnooze: true -> must reconcile immediately.
+    await app.shell.loadNodes();
+    expect(app.snooze.get("local", "sess-a", now)).toEqual({
+      kind: "timed",
+      untilMs: Date.parse(futureIso),
+    });
+
+    // 3. Subsequent live shell.delta clearing snooze (server wake) must apply cleanly.
+    FakeWS.latest!.onmessage?.({
+      data: JSON.stringify({
+        type: "shell.delta",
+        nodeId: "local",
+        nodeEpoch: "ep-1",
+        seq: 11,
+        upserts: [
+          {
+            id: "sess-a",
+            nodeId: "local",
+            title: "Task A",
+            harness: "pi",
+            status: "idle",
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            createdAt: new Date(now).toISOString(),
+            updatedAt: new Date(now).toISOString(),
+          },
+        ],
+        removedIds: [],
+      }),
+    });
+    expect(app.snooze.get("local", "sess-a", now)).toBeNull();
+    app.destroy();
   });
 });

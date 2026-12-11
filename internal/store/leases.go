@@ -193,7 +193,7 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 }
 
 func (s *Store) appendSessionUpdateTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.StreamEvent, error) {
-	sess, err := getSessionTx(ctx, q, sessionID)
+	sess, err := getSessionAtTx(ctx, q, sessionID, now)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}

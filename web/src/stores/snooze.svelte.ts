@@ -51,7 +51,13 @@ export interface SnoozeStoreOptions {
     sessionId: string,
     patch: SnoozePatchPayload,
   ) => Promise<SnoozePersistReceipt | void>;
-  readonly supportsServerSnooze?: (nodeId: string) => boolean;
+  /**
+   * Tri-state server snooze capability lookup:
+   * - `true`: confirmed server-backed node
+   * - `false`: confirmed legacy/local-only node
+   * - `undefined`: node catalog not yet loaded (preserve localStorage, await confirmation)
+   */
+  readonly supportsServerSnooze?: (nodeId: string) => boolean | undefined;
 }
 
 export interface AutoWakeSessionSnapshot {
@@ -562,9 +568,13 @@ export class SnoozeStore {
     this.scheduleNextExpiry();
   }
 
-  private isServerBacked(nodeId: string): boolean {
+  private serverSnoozeSupport(nodeId: string): boolean | undefined {
     if (!this.persistSnooze) return false;
     return this.supportsServerSnoozeFn ? this.supportsServerSnoozeFn(nodeId) : true;
+  }
+
+  private isServerBacked(nodeId: string): boolean {
+    return this.serverSnoozeSupport(nodeId) === true;
   }
 
   private saveLocalOnlyEntries(): void {
@@ -572,7 +582,9 @@ export class SnoozeStore {
     for (const [key, entry] of Object.entries(this.entries)) {
       const sepIdx = key.indexOf("\u0000");
       const nodeId = sepIdx >= 0 ? key.slice(0, sepIdx) : "";
-      if (!nodeId || !this.isServerBacked(nodeId)) {
+      // Only exclude confirmed server-backed nodes; preserve both legacy (false)
+      // and not-yet-confirmed (undefined) entries so startup timers never wipe legacy data.
+      if (!nodeId || this.serverSnoozeSupport(nodeId) !== true) {
         out[key] = entry;
       }
     }
@@ -654,7 +666,10 @@ export class SnoozeStore {
           }
           if (receipt && typeof receipt.seq === "number" && receipt.nodeEpoch) {
             const latest = this.lastServerStateByKey[key];
-            if (latest && latest.nodeEpoch === receipt.nodeEpoch && latest.seq >= receipt.seq) {
+            if (
+              latest &&
+              (latest.nodeEpoch !== receipt.nodeEpoch || latest.seq >= receipt.seq)
+            ) {
               delete this.committedBarrierByKey[key];
               if (!sameSnoozeEntry(this.entries[key], latest.entry)) {
                 this.applyEntryLocal(key, latest.entry);
@@ -674,10 +689,13 @@ export class SnoozeStore {
           delete this.deletedWhileInFlight[key];
           if (wasDeleted) {
             this.applyEntryLocal(key, null);
-          } else {
-            const fallback = this.lastServerStateByKey[key]?.entry ?? null;
-            this.applyEntryLocal(key, fallback);
+            if (nextOp.toastId !== null) {
+              this.undoTimer.dismiss(nextOp.toastId);
+            }
+            continue;
           }
+          const fallback = this.lastServerStateByKey[key]?.entry ?? null;
+          this.applyEntryLocal(key, fallback);
           if (nextOp.toastId !== null) {
             this.undoTimer.dismiss(nextOp.toastId);
           }
@@ -1034,7 +1052,7 @@ export class SnoozeStore {
         prevWake === false &&
         wakeNow &&
         !session.archivedAt &&
-        !this.isServerBacked(session.nodeId) &&
+        this.serverSnoozeSupport(session.nodeId) === false &&
         this.get(session.nodeId, session.id) !== null
       ) {
         this.unsnooze(session.nodeId, session.id, { silent: true });

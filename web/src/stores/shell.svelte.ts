@@ -48,6 +48,7 @@ export class ShellStore {
   private readonly transport: ShellTransport;
   private readonly api?: ZavodApi;
   private readonly onSessionsRemoved?: SessionsRemovedHandler;
+  private readonly onNodesLoaded?: () => void;
   private catalogRequest = 0;
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
@@ -58,10 +59,12 @@ export class ShellStore {
     transport: ShellTransport,
     api?: ZavodApi,
     onSessionsRemoved?: SessionsRemovedHandler,
+    onNodesLoaded?: () => void,
   ) {
     this.transport = transport;
     this.api = api;
     this.onSessionsRemoved = onSessionsRemoved;
+    this.onNodesLoaded = onNodesLoaded;
   }
 
   nodeList = $derived.by<NodeInfo[]>(() => {
@@ -138,6 +141,7 @@ export class ShellStore {
       for (const nodeId of Object.keys(nextCatalogNodes)) {
         this.catalogNodes.add(nodeId);
       }
+      this.onNodesLoaded?.();
     } catch (err) {
       if (request === this.catalogRequest) {
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
@@ -293,6 +297,15 @@ export class ShellStore {
 
   isNodeCatalogConfirmed(nodeId: string): boolean {
     return this.catalogNodes.has(nodeId);
+  }
+
+  /**
+   * True when a node's capabilities have not been confirmed by REST `listNodes()`
+   * yet (either unseen or represented only by a WS live placeholder).
+   */
+  isNodeAwaitingCatalog(nodeId: string): boolean {
+    if (this.catalogNodes.has(nodeId)) return false;
+    return !(nodeId in this.nodes) || this.nodeRevisions.has(nodeId);
   }
 
   getNodeEpoch(nodeId: string): string | undefined {

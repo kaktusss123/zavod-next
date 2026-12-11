@@ -90,6 +90,9 @@ func (e *Engine) startSnoozeWakeLoop() {
 			if wakeErr != nil && e.cfg.Logger != nil {
 				e.cfg.Logger.Warn("wake expired snoozes failed", "err", wakeErr)
 			}
+			if err != nil && e.cfg.Logger != nil {
+				e.cfg.Logger.Warn("query next snooze expiry failed", "err", err)
+			}
 
 			var timerCh <-chan time.Time
 			switch {

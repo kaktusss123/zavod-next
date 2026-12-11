@@ -87,9 +87,16 @@ export function createAppStores(options?: {
       dialogs.recordClarificationResult(submission, result);
     },
   });
-  const shell: ShellStore = new ShellStore(ws, api, (nodeId, removedIds) => {
-    clearRemovedSessions(nodeId, removedIds, false);
-  });
+  const shell: ShellStore = new ShellStore(
+    ws,
+    api,
+    (nodeId, removedIds) => {
+      clearRemovedSessions(nodeId, removedIds, false);
+    },
+    () => {
+      reconcileServerSnoozesFromShell();
+    },
+  );
   const projectCatalog = new KnownProjectsCatalog(api, (nodeId) => shell.getNode(nodeId));
   const inspector = new InspectorStore(session, api, {
     onProjectAttached: (nodeId, canonicalPath, kind) => {
@@ -109,15 +116,27 @@ export function createAppStores(options?: {
   const snooze = new SnoozeStore({
     supportsServerSnooze: (nodeId) => {
       const node = shell.nodes[nodeId];
-      // Before GET /api/nodes resolves, accept initial WS shell.snapshot frames as server-backed;
-      // once loaded, fall back to localStorage only for legacy nodes lacking supportsServerSnooze.
-      return node ? Boolean(node.supportsServerSnooze) : true;
+      if (node?.supportsServerSnooze === true) return true;
+      if (shell.isNodeAwaitingCatalog(nodeId)) return undefined;
+      return Boolean(node?.supportsServerSnooze);
     },
     persistSnooze: async (nodeId, sessionId, patch) => {
       const res = await api.patchSession(nodeId, sessionId, { snooze: patch });
       return { seq: res.seq, nodeEpoch: res.nodeEpoch };
     },
   });
+  function reconcileServerSnoozesFromShell(): void {
+    for (const [nodeId, cursor] of Object.entries(shell.shellCursor)) {
+      if (shell.nodes[nodeId]?.supportsServerSnooze === true) {
+        snooze.syncNodeSnapshot(
+          nodeId,
+          cursor.nodeEpoch,
+          cursor.seq,
+          shell.sessionsByNode[nodeId] ?? [],
+        );
+      }
+    }
+  }
   function clearRemovedSessions(
     nodeId: string,
     removedIds: readonly string[],

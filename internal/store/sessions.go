@@ -238,12 +238,11 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 	)
 
 	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakePatch, func(q *db.Queries) error {
-		current, err := getSessionTx(ctx, q, cmd.SessionID)
+		now := s.now()
+		current, err := getSessionAtTx(ctx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
-
-		now := s.now()
 		if cmd.Title != nil {
 			current.Title = *cmd.Title
 		}
@@ -285,7 +284,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			}
 		}
 
-		sess, err = getSessionTx(ctx, q, cmd.SessionID)
+		sess, err = getSessionAtTx(ctx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
@@ -424,7 +423,8 @@ func (s *Store) updateSessionRuntime(
 	)
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		current, err := getSessionTx(ctx, q, sessionID)
+		now := s.now()
+		current, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -440,7 +440,6 @@ func (s *Store) updateSessionRuntime(
 			}
 		}
 
-		now := s.now()
 		affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
 			Status:          string(status),
 			NativeSessionID: nativeID,
@@ -468,7 +467,7 @@ func (s *Store) updateSessionRuntime(
 			}
 		}
 
-		sess, err = getSessionTx(ctx, q, sessionID)
+		sess, err = getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}

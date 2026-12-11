@@ -98,7 +98,7 @@
     }
   });
   let customSnoozeOpen = $state(false);
-  let customSnoozeDraft = $state("2ч");
+  let customSnoozeDraft = $state("");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   const snoozeEntry = $derived(
