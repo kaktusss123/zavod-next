@@ -376,9 +376,12 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         untilMs: start + 3_600_000,
       });
 
-      // Undo toast renders with "До ..." wording and pauses on mouse hover
+      // Undo toast renders above the bottom snooze/archive drawers with "До ..." wording and pauses on hover
       const toast = host.querySelector<HTMLElement>('[data-testid="snooze-undo-toast"]')!;
+      const timedSection = host.querySelector<HTMLElement>('[data-testid="snoozed-timed-section"]')!;
       expect(toast).not.toBeNull();
+      expect(timedSection).not.toBeNull();
+      expect(Boolean(toast.compareDocumentPosition(timedSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
       expect(
         toast.querySelector('[data-testid="snooze-undo-message"]')?.textContent?.trim(),
       ).toMatch(/^До /);

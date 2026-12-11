@@ -237,7 +237,15 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 	if !ok {
 		return meta
 	}
-	path, ok := consistentStringField(sources, "Path", "path")
+	path, ok := consistentStringField(sources, "Path", "path", "TargetFile", "file_path", "filePath")
+	if !ok {
+		return meta
+	}
+	url, ok := consistentStringField(sources, "Url", "url", "uri")
+	if !ok {
+		return meta
+	}
+	actionKind, ok := classifyAgyPermissionAction(toolCall, command)
 	if !ok {
 		return meta
 	}
@@ -246,10 +254,114 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 			summary = strings.TrimSpace(title)
 		}
 	}
+	meta.ActionKind = actionKind
+	if strings.TrimSpace(path) != "" {
+		meta.Target = strings.TrimSpace(path)
+	} else if strings.TrimSpace(url) != "" {
+		meta.Target = strings.TrimSpace(url)
+	}
 	meta.Command = command
 	meta.Cwd = cwd
 	meta.Summary = summary
 	return meta
+}
+
+func classifyAgyPermissionAction(toolCall map[string]any, command string) (domain.PermissionActionKind, bool) {
+	var specific domain.PermissionActionKind
+	addSpecific := func(k domain.PermissionActionKind) bool {
+		if k == "" {
+			return true
+		}
+		if specific == "" {
+			specific = k
+			return true
+		}
+		return specific == k
+	}
+	if metaMap, ok := toolCall["_meta"].(map[string]any); ok {
+		if tn, ok := metaMap["toolName"].(string); ok && strings.TrimSpace(tn) != "" {
+			if !addSpecific(classifyPermissionToolName(tn)) {
+				return "", false
+			}
+		}
+	}
+	if name, ok := toolCall["name"].(string); ok && strings.TrimSpace(name) != "" {
+		if !addSpecific(classifyPermissionToolName(name)) {
+			return "", false
+		}
+	}
+	var acpKind domain.PermissionActionKind
+	if kind, ok := toolCall["kind"].(string); ok && strings.TrimSpace(kind) != "" {
+		acpKind = classifyPermissionACPKind(kind)
+	}
+
+	resolved := specific
+	if resolved == "" {
+		resolved = acpKind
+	} else if acpKind != "" && resolved != acpKind {
+		// Allow only coarse ACP kind refinement where tool name is strictly more specific:
+		// write_file / delete_file with kind="edit", or search tools with kind="read".
+		compatible := ((resolved == domain.PermissionActionKindWrite || resolved == domain.PermissionActionKindDelete) &&
+			acpKind == domain.PermissionActionKindEdit) ||
+			(resolved == domain.PermissionActionKindSearch && acpKind == domain.PermissionActionKindRead)
+		if !compatible {
+			return "", false
+		}
+	}
+	if strings.TrimSpace(command) != "" {
+		if resolved != "" && resolved != domain.PermissionActionKindExecute {
+			return "", false
+		}
+		resolved = domain.PermissionActionKindExecute
+	}
+	return resolved, true
+}
+
+func classifyPermissionToolName(name string) domain.PermissionActionKind {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "read_file", "view_file", "view_file_outline", "view_code_item", "read":
+		return domain.PermissionActionKindRead
+	case "write_file", "write_to_file", "write":
+		return domain.PermissionActionKindWrite
+	case "edit_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "edit":
+		return domain.PermissionActionKindEdit
+	case "delete_file", "remove_file", "delete":
+		return domain.PermissionActionKindDelete
+	case "run_command", "bash", "shell", "terminal", "execute", "command_status", "send_command_input":
+		return domain.PermissionActionKindExecute
+	case "grep_search", "grep", "search_files", "ripgrep", "find_by_name", "list_dir", "list_files", "ls", "glob", "find", "search_web", "web_search", "websearch":
+		return domain.PermissionActionKindSearch
+	case "read_url_content", "fetch_url", "fetch":
+		return domain.PermissionActionKindFetch
+	}
+	if strings.HasPrefix(lower, "mcp_") || strings.HasPrefix(lower, "mcp:") {
+		return domain.PermissionActionKindMCP
+	}
+	return ""
+}
+
+func classifyPermissionACPKind(kind string) domain.PermissionActionKind {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "read":
+		return domain.PermissionActionKindRead
+	case "write":
+		return domain.PermissionActionKindWrite
+	case "edit", "move":
+		return domain.PermissionActionKindEdit
+	case "delete":
+		return domain.PermissionActionKindDelete
+	case "execute":
+		return domain.PermissionActionKindExecute
+	case "search":
+		return domain.PermissionActionKindSearch
+	case "fetch":
+		return domain.PermissionActionKindFetch
+	case "mcp":
+		return domain.PermissionActionKindMCP
+	default:
+		return ""
+	}
 }
 
 func consistentStringField(sources []map[string]any, keys ...string) (string, bool) {

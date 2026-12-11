@@ -435,6 +435,21 @@ type AuthSession struct {
 	ExchangeExpiresAt *time.Time
 }
 
+type WorkspaceWorktreeStatus struct {
+	Name            string
+	Path            string
+	Branch          string
+	BaseBranch      string
+	AheadCount      int
+	HeadSHA         string
+	Dirty           bool
+	StagedCount     int
+	UnstagedCount   int
+	UntrackedCount  int
+	AgentKitTaskRef string
+	Error           string
+}
+
 type WorkspaceProjectStatus struct {
 	Project         ProjectRef
 	Branch          string
@@ -445,6 +460,7 @@ type WorkspaceProjectStatus struct {
 	UntrackedCount  int
 	AgentKitTaskRef string
 	Error           string
+	Worktrees       []WorkspaceWorktreeStatus
 }
 
 type WorkspaceView struct {

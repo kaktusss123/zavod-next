@@ -603,6 +603,45 @@ func (e PatchSessionCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for PermissionActionKind.
+const (
+	PermissionActionKindDelete  PermissionActionKind = "delete"
+	PermissionActionKindEdit    PermissionActionKind = "edit"
+	PermissionActionKindExecute PermissionActionKind = "execute"
+	PermissionActionKindFetch   PermissionActionKind = "fetch"
+	PermissionActionKindMcp     PermissionActionKind = "mcp"
+	PermissionActionKindOther   PermissionActionKind = "other"
+	PermissionActionKindRead    PermissionActionKind = "read"
+	PermissionActionKindSearch  PermissionActionKind = "search"
+	PermissionActionKindWrite   PermissionActionKind = "write"
+)
+
+// Valid indicates whether the value is a known member of the PermissionActionKind enum.
+func (e PermissionActionKind) Valid() bool {
+	switch e {
+	case PermissionActionKindDelete:
+		return true
+	case PermissionActionKindEdit:
+		return true
+	case PermissionActionKindExecute:
+		return true
+	case PermissionActionKindFetch:
+		return true
+	case PermissionActionKindMcp:
+		return true
+	case PermissionActionKindOther:
+		return true
+	case PermissionActionKindRead:
+		return true
+	case PermissionActionKindSearch:
+		return true
+	case PermissionActionKindWrite:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PermissionModeKind.
 const (
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
@@ -1322,6 +1361,7 @@ const (
 	ToolCallCategoryBash     ToolCallCategory = "bash"
 	ToolCallCategoryEdit     ToolCallCategory = "edit"
 	ToolCallCategoryOther    ToolCallCategory = "other"
+	ToolCallCategoryPlan     ToolCallCategory = "plan"
 	ToolCallCategoryRead     ToolCallCategory = "read"
 	ToolCallCategorySearch   ToolCallCategory = "search"
 	ToolCallCategorySubagent ToolCallCategory = "subagent"
@@ -1337,6 +1377,8 @@ func (e ToolCallCategory) Valid() bool {
 	case ToolCallCategoryEdit:
 		return true
 	case ToolCallCategoryOther:
+		return true
+	case ToolCallCategoryPlan:
 		return true
 	case ToolCallCategoryRead:
 		return true
@@ -2109,6 +2151,9 @@ type PeerInviteIssue struct {
 	Token     string    `json:"token"`
 }
 
+// PermissionActionKind Standardized harness-neutral category of the action requiring user permission.
+type PermissionActionKind string
+
 // PermissionDecisionOption Single `anyOf` branch for `properties.decision` pairing an exact answer `const` with `x-zavod-option` semantics.
 type PermissionDecisionOption struct {
 	// Const Exact decision value (string or arbitrary JSON object) expected in `answer.decision`.
@@ -2125,12 +2170,17 @@ type PermissionDecisionSchema struct {
 
 // PermissionMetadata Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision.
 type PermissionMetadata struct {
-	AnswerMode *DialogAckMode `json:"answerMode,omitempty"`
-	Command    *string        `json:"command,omitempty"`
-	Cwd        *string        `json:"cwd,omitempty"`
-	Reason     *string        `json:"reason,omitempty"`
-	Summary    *string        `json:"summary,omitempty"`
-	ToolCallId *string        `json:"toolCallId,omitempty"`
+	// ActionKind Standardized harness-neutral category of the action requiring user permission.
+	ActionKind *PermissionActionKind `json:"actionKind,omitempty"`
+	AnswerMode *DialogAckMode        `json:"answerMode,omitempty"`
+	Command    *string               `json:"command,omitempty"`
+	Cwd        *string               `json:"cwd,omitempty"`
+	Reason     *string               `json:"reason,omitempty"`
+	Summary    *string               `json:"summary,omitempty"`
+
+	// Target Normalized target path, URL, or resource identifier for the requested action.
+	Target     *string `json:"target,omitempty"`
+	ToolCallId *string `json:"toolCallId,omitempty"`
 
 	// TurnId Local turn identifier associated with the permission prompt.
 	TurnId *string `json:"turnId,omitempty"`
@@ -2903,15 +2953,16 @@ type WorkspaceDiff struct {
 
 // WorkspaceProjectStatus defines model for WorkspaceProjectStatus.
 type WorkspaceProjectStatus struct {
-	AgentKitTaskRef *string    `json:"agentKitTaskRef,omitempty"`
-	Branch          *string    `json:"branch,omitempty"`
-	Dirty           bool       `json:"dirty"`
-	Error           *string    `json:"error,omitempty"`
-	HeadSha         *string    `json:"headSha,omitempty"`
-	Project         ProjectRef `json:"project"`
-	StagedCount     int32      `json:"stagedCount"`
-	UnstagedCount   int32      `json:"unstagedCount"`
-	UntrackedCount  int32      `json:"untrackedCount"`
+	AgentKitTaskRef *string                   `json:"agentKitTaskRef,omitempty"`
+	Branch          *string                   `json:"branch,omitempty"`
+	Dirty           bool                      `json:"dirty"`
+	Error           *string                   `json:"error,omitempty"`
+	HeadSha         *string                   `json:"headSha,omitempty"`
+	Project         ProjectRef                `json:"project"`
+	StagedCount     int32                     `json:"stagedCount"`
+	UnstagedCount   int32                     `json:"unstagedCount"`
+	UntrackedCount  int32                     `json:"untrackedCount"`
+	Worktrees       []WorkspaceWorktreeStatus `json:"worktrees,omitempty"`
 }
 
 // WorkspaceView defines model for WorkspaceView.
@@ -2919,6 +2970,26 @@ type WorkspaceView struct {
 	Projects               []WorkspaceProjectStatus `json:"projects"`
 	SandboxRestartRequired bool                     `json:"sandboxRestartRequired"`
 	SessionDir             string                   `json:"sessionDir"`
+}
+
+// WorkspaceWorktreeStatus Read-only status of a verified linked Git worktree belonging to an attached repository and referenced by tool calls in this session.
+type WorkspaceWorktreeStatus struct {
+	AgentKitTaskRef *string `json:"agentKitTaskRef,omitempty"`
+	AheadCount      *int32  `json:"aheadCount,omitempty"`
+	BaseBranch      *string `json:"baseBranch,omitempty"`
+	Branch          *string `json:"branch,omitempty"`
+	Dirty           bool    `json:"dirty"`
+	Error           *string `json:"error,omitempty"`
+	HeadSha         *string `json:"headSha,omitempty"`
+
+	// Name Stable filter identifier matching `DiffFile.projectName` and `/diff?project=<name>`.
+	Name string `json:"name"`
+
+	// Path Canonical filesystem path of the verified linked worktree.
+	Path           string `json:"path"`
+	StagedCount    int32  `json:"stagedCount"`
+	UnstagedCount  int32  `json:"unstagedCount"`
+	UntrackedCount int32  `json:"untrackedCount"`
 }
 
 // AttachmentId defines model for AttachmentId.

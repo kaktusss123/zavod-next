@@ -378,14 +378,45 @@
         if (result) {
           const branches: Record<string, string> = Object.create(null);
           let primaryTaskRef: string | null = null;
+          const linkedWorktrees: Array<{
+            readonly name: string;
+            readonly parentName: string;
+            readonly parentBindingId: string | null;
+            readonly parentCanonicalPath: string;
+            readonly path: string;
+            readonly branch: string;
+          }> = [];
           for (const item of result.projects) {
             if (item.branch) branches[item.project.name] = item.branch;
             if (!primaryTaskRef) {
               const ref = (item.agentKitTaskRef ?? item.project.agentKitTaskRef)?.trim();
               if (ref) primaryTaskRef = ref;
             }
+            if (item.worktrees) {
+              for (const wt of item.worktrees) {
+                if (wt.branch) branches[wt.name] = wt.branch;
+                linkedWorktrees.push({
+                  name: wt.name,
+                  parentName: item.project.name,
+                  parentBindingId: item.project.bindingId ?? null,
+                  parentCanonicalPath: item.project.canonicalPath,
+                  path: wt.path,
+                  branch: wt.branch ?? "",
+                });
+                if (!primaryTaskRef) {
+                  const wtRef = wt.agentKitTaskRef?.trim();
+                  if (wtRef) primaryTaskRef = wtRef;
+                }
+              }
+            }
           }
-          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches, primaryTaskRef);
+          inspector.setWorkspaceProjectBranches(
+            nodeId,
+            sessionId,
+            branches,
+            primaryTaskRef,
+            linkedWorktrees,
+          );
         }
       }
     } catch (err) {
@@ -865,6 +896,73 @@
                     {/if}
                   </button>
                 </div>
+              {/if}
+
+              {#if item.worktrees && item.worktrees.length > 0}
+                {#each item.worktrees as wt (wt.path)}
+                  {@const wtStats = diffStatsByProject[wt.name]}
+                  {@const wtChangedFiles =
+                    wtStats?.uniquePaths ??
+                    wt.stagedCount + wt.unstagedCount + wt.untrackedCount}
+                  {@const wtShowLineStats = Boolean(
+                    wtStats &&
+                      !wtStats.hasCombinedSides &&
+                      (wtStats.additions > 0 || wtStats.deletions > 0),
+                  )}
+                  <div class="zavod-branch-k" data-testid="workspace-linked-worktree">
+                    <button
+                      type="button"
+                      data-testid="workspace-open-changes-btn"
+                      data-project-name={wt.name}
+                      onclick={() => openProjectChanges(wt.name)}
+                      class="zavod-plain-k zavod-branch-btn w-full"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <span
+                            class="h-1.5 w-1.5 shrink-0 rounded-full {wt.dirty || wtChangedFiles > 0
+                              ? 'bg-[#4fd69c]'
+                              : 'bg-[#aaa9a2]'}"
+                          ></span>
+                          <span class="truncate text-[0.8125rem] text-[#ecebe6]">
+                            {wt.branch ?? wt.name}
+                          </span>
+                        </span>
+                        {#if wt.agentKitTaskRef}
+                          <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
+                            {wt.agentKitTaskRef}
+                          </span>
+                        {/if}
+                      </div>
+
+                      {#if wtChangedFiles > 0 || wtShowLineStats || wt.dirty || (wt.aheadCount && wt.aheadCount > 0) || wt.headSha}
+                        <div class="zavod-metrics-k pl-3.5">
+                          {#if wtChangedFiles > 0}
+                            <span>{formatRussianFileCount(wtChangedFiles)}</span>
+                          {:else if wt.dirty}
+                            <span>есть изменения</span>
+                          {/if}
+                          {#if wtShowLineStats && wtStats}
+                            {#if wtStats.additions > 0}
+                              <span class="zavod-plus-k">+{wtStats.additions}</span>
+                            {/if}
+                            {#if wtStats.deletions > 0}
+                              <span class="zavod-minus-k">−{wtStats.deletions}</span>
+                            {/if}
+                          {/if}
+                          {#if wt.aheadCount && wt.aheadCount > 0}
+                            <span>↑{wt.aheadCount}{wt.baseBranch ? ` над ${wt.baseBranch}` : ""}</span>
+                          {/if}
+                          {#if wt.headSha}
+                            <span class="font-mono text-[0.71875rem] text-[#aaa9a2]">
+                              {wt.headSha.slice(0, 7)}
+                            </span>
+                          {/if}
+                        </div>
+                      {/if}
+                    </button>
+                  </div>
+                {/each}
               {/if}
 
               {#if item.error}

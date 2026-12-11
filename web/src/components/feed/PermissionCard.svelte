@@ -7,6 +7,7 @@
     type PermissionDialogSpec,
   } from "../../lib/permissionDialogs.js";
   import { isUsableFocusTarget } from "../../lib/focus.js";
+  import { parseCleanPath } from "../../lib/toolPresentation.js";
   import { formatJsonSafe } from "../../lib/xray.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -140,6 +141,43 @@
       ? "«Разрешить» действует только для этой команды; расширенные варианты требуют отдельного подтверждения."
       : "«Разрешить» действует только для этого действия; расширенные варианты требуют отдельного подтверждения.";
   });
+  const ACTION_KIND_LABELS: Readonly<Record<string, string>> = {
+    read: "Чтение файла",
+    edit: "Редактирование файла",
+    write: "Запись файла",
+    delete: "Удаление файла",
+    execute: "Выполнение команды",
+    search: "Поиск",
+    fetch: "Сетевой запрос",
+    mcp: "Вызов инструмента",
+    other: "Разрешение",
+  };
+
+  const actionKindLabel = $derived(
+    spec.actionKind ? (ACTION_KIND_LABELS[spec.actionKind] ?? "Разрешение") : "Разрешение",
+  );
+  const targetDisplay = $derived.by(() => {
+    if (!spec.target || spec.command) return null;
+    if (
+      spec.actionKind === "read" ||
+      spec.actionKind === "edit" ||
+      spec.actionKind === "write" ||
+      spec.actionKind === "delete"
+    ) {
+      return { full: spec.target, parts: parseCleanPath(spec.target).parts };
+    }
+    return { full: spec.target, parts: [{ text: spec.target, tone: "bright" as const }] };
+  });
+  const showDisplayTitle = $derived.by(() => {
+    if (!targetDisplay) return true;
+    const trimmed = displayTitle.trim();
+    if (!trimmed) return false;
+    // Avoid repeating raw "File ../../path/to/foo.ts" when clean structured target is shown.
+    if (/^File\s+/i.test(trimmed)) return false;
+    if (trimmed === targetDisplay.full) return false;
+    return true;
+  });
+
   const metaSummary = $derived(spec.permissionMeta?.summary?.trim() || null);
   const swapSummaryToHeading = $derived(
     Boolean(
@@ -237,7 +275,7 @@
   <div class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[0.8125rem] text-[#9e9e97]">
     <div class="flex min-w-0 items-center gap-2">
       <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
-      <span class="font-medium text-[#b8b7b0]">Разрешение</span>
+      <span data-testid="permission-action-kind" class="font-medium text-[#b8b7b0]">{actionKindLabel}</span>
     </div>
 
     <div class="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -266,9 +304,26 @@
   </div>
 
   <div class="space-y-2">
-    <h2 class="min-w-0 text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-      {displayTitle}
-    </h2>
+    {#if showDisplayTitle}
+      <h2 class="min-w-0 text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+        {displayTitle}
+      </h2>
+    {/if}
+
+    {#if targetDisplay}
+      <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
+        <div
+          data-testid="permission-target"
+          class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+        >
+          {#each targetDisplay.parts as part, idx (idx)}
+            <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
+              {part.text}
+            </span>
+          {/each}
+        </div>
+      </Tooltip>
+    {/if}
 
     {#if spec.command}
       <pre

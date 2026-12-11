@@ -642,7 +642,7 @@
   }
 </script>
 
-{#snippet cardList(items: readonly SessionSummary[])}
+{#snippet cardList(items: readonly SessionSummary[], showStatusGaps = false)}
   <SessionCardList
     {items}
     nodesById={displayNodesById}
@@ -658,6 +658,7 @@
     {isPhone}
     {archive}
     {snooze}
+    {showStatusGaps}
     gapClass="flex flex-col gap-[0.375rem]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
@@ -820,7 +821,7 @@
           </div>
         {:else}
           {#if filteredVisibleActiveSessions.length > 0}
-            {@render cardList(filteredVisibleActiveSessions)}
+            {@render cardList(filteredVisibleActiveSessions, true)}
           {/if}
 
           {#if filteredArchivedSessions.length > 0}
@@ -852,7 +853,7 @@
           Активных задач нет
         </div>
       {:else}
-        {@render cardList(visibleActiveSessions)}
+        {@render cardList(visibleActiveSessions, true)}
       {/if}
     </div>
   {/if}
@@ -875,6 +876,58 @@
         onHoverChange={(hovered, owner) => archive.setUndoHover(hovered, owner)}
         onFocusChange={(focused, owner) => archive.setUndoFocus(focused, owner)}
       />
+    </div>
+  {/if}
+
+  {#if snooze && snoozeToast}
+    <div
+      bind:this={snoozeToastEl}
+      role="status"
+      aria-live="polite"
+      data-testid="snooze-undo-toast"
+      data-paused={snoozeToast.paused ? "true" : "false"}
+      onpointerenter={handleSnoozeToastPointerEnter}
+      onpointermove={handleSnoozeToastPointerMove}
+      onpointerdown={handleSnoozeToastPointerDown}
+      onpointerleave={handleSnoozeToastPointerLeave}
+      onfocusin={() => snooze.setUndoFocus(true, snoozeToastPauseOwner)}
+      onfocusout={handleSnoozeToastFocusOut}
+      class="zavod-snooze-toast"
+    >
+      <div class="flex items-center justify-between gap-2 {isPhone ? 'min-h-[44px]' : 'min-h-[2.125rem]'}">
+        <span data-testid="snooze-undo-message" class="min-w-0 truncate">
+          {snoozeToast.message}
+        </span>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="snooze-undo-btn"
+            onclick={() => snooze.undoLast()}
+            class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
+              ? 'min-h-[44px]'
+              : 'h-[1.625rem]'}"
+          >
+            Отменить
+          </button>
+          <button
+            type="button"
+            data-testid="snooze-undo-dismiss-btn"
+            aria-label="Закрыть уведомление"
+            onclick={() => snooze.dismissUndo(snoozeToast.id)}
+            class="inline-flex shrink-0 items-center justify-center rounded-[0.25rem] text-[#9b9e9a] transition-colors hover:bg-white/10 hover:text-[#ecebe6] cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-[1.625rem] w-[1.625rem]'}"
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      </div>
+      <div
+        data-testid="snooze-undo-progress"
+        aria-hidden="true"
+        style="--remaining: {snoozeToastRemaining};"
+        class="zavod-snooze-toast-progress"
+      ></div>
     </div>
   {/if}
 
@@ -978,45 +1031,6 @@
       {/if}
     </div>
   {/if}
-
-  {#if snooze && snoozeToast}
-    <div
-      bind:this={snoozeToastEl}
-      role="status"
-      aria-live="polite"
-      data-testid="snooze-undo-toast"
-      data-paused={snoozeToast.paused ? "true" : "false"}
-      onpointerenter={handleSnoozeToastPointerEnter}
-      onpointermove={handleSnoozeToastPointerMove}
-      onpointerdown={handleSnoozeToastPointerDown}
-      onpointerleave={handleSnoozeToastPointerLeave}
-      onfocusin={() => snooze.setUndoFocus(true, snoozeToastPauseOwner)}
-      onfocusout={handleSnoozeToastFocusOut}
-      class="zavod-snooze-toast"
-    >
-      <div class="flex items-center justify-between gap-2 {isPhone ? 'min-h-[44px]' : 'min-h-[2.125rem]'}">
-        <span data-testid="snooze-undo-message" class="min-w-0 truncate">
-          {snoozeToast.message}
-        </span>
-        <button
-          type="button"
-          data-testid="snooze-undo-btn"
-          onclick={() => snooze.undoLast()}
-          class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
-            ? 'min-h-[44px]'
-            : 'h-[1.625rem]'}"
-        >
-          Отменить
-        </button>
-      </div>
-      <div
-        data-testid="snooze-undo-progress"
-        aria-hidden="true"
-        style="--remaining: {snoozeToastRemaining};"
-        class="zavod-snooze-toast-progress"
-      ></div>
-    </div>
-  {/if}
   </div>
 
   <!-- Calm single Settings footer -->
@@ -1074,11 +1088,9 @@
   }
 
   .zavod-snooze-toast {
-    position: absolute;
-    z-index: 20;
-    left: 0.5625rem;
-    right: 0.5625rem;
-    bottom: 0.5rem;
+    position: relative;
+    flex-shrink: 0;
+    margin: 0 0.5rem 0.375rem;
     padding: 0 0.25rem 1px 0.625rem;
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 0.375rem;

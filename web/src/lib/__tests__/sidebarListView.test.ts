@@ -176,6 +176,66 @@ describe("sidebarListView and archiveList", () => {
       ),
     ).toEqual(["Сегодня", "Вчера"]);
   });
+
+  it("sorts active sessions by status priority (error > attention > result > running > calm) then updatedAt", () => {
+    const calmNewest = makeSummary({
+      id: "s-calm",
+      status: "idle",
+      updatedAt: "2026-12-06T10:00:00Z",
+    });
+    const runningNewer = makeSummary({
+      id: "s-running",
+      status: "running",
+      updatedAt: "2026-12-06T09:00:00Z",
+    });
+    const resultOlder = makeSummary({
+      id: "s-result",
+      status: "idle",
+      updatedAt: "2026-12-06T08:00:00Z",
+      result: {
+        turnId: "t-1",
+        status: "completed",
+        text: "Done",
+      },
+    });
+    const attentionOlder = makeSummary({
+      id: "s-attention",
+      status: "waiting_input",
+      pendingDialogsCount: 1,
+      updatedAt: "2026-12-06T07:00:00Z",
+    });
+    const errorOldest = makeSummary({
+      id: "s-error",
+      status: "error",
+      updatedAt: "2026-12-06T06:00:00Z",
+    });
+    const resultNewer = makeSummary({
+      id: "s-result-newer",
+      status: "idle",
+      updatedAt: "2026-12-06T08:30:00Z",
+      result: {
+        turnId: "t-2",
+        status: "completed",
+        text: "Newer done",
+      },
+    });
+
+    const lists = buildSidebarSessionLists(
+      nodes,
+      {
+        "node-a": [calmNewest, runningNewer, resultOlder, attentionOlder, errorOldest, resultNewer],
+      },
+      "all",
+    );
+    expect(lists.activeSessions.map((s) => s.id)).toEqual([
+      "s-error",
+      "s-attention",
+      "s-result-newer",
+      "s-result",
+      "s-running",
+      "s-calm",
+    ]);
+  });
 });
 
 describe("isDisabledControl", () => {

@@ -123,8 +123,19 @@
       : null,
   );
 
+  let linkedWorktrees = $derived(
+    inspector.getLinkedWorktrees(session.activeNodeId, session.activeSessionId),
+  );
+
   let filteredProjects = $derived(
-    session.projects.filter((project) => !projectFilter || project.name === projectFilter),
+    session.projects.filter(
+      (project) =>
+        !projectFilter ||
+        project.name === projectFilter ||
+        linkedWorktrees.some(
+          (wt) => wt.name === projectFilter && wt.parentName === project.name,
+        ),
+    ),
   );
   let hasGitProject = $derived(
     filteredProjects.some((project) => project.kind === "repo" || project.kind === "worktree"),
@@ -812,7 +823,20 @@
       return;
     }
 
-    const project = session.projects.find((p) => p.name === file.projectName);
+    const directProject = session.projects.find((p) => p.name === file.projectName);
+    const linkedWt = directProject
+      ? null
+      : linkedWorktrees.find((wt) => wt.name === file.projectName) ?? null;
+    const parentProject = linkedWt
+      ? session.projects.find(
+          (p) =>
+            p.kind === "repo" &&
+            p.name === linkedWt.parentName &&
+            (!linkedWt.parentBindingId || !p.bindingId || p.bindingId === linkedWt.parentBindingId) &&
+            p.canonicalPath === linkedWt.parentCanonicalPath,
+        )
+      : null;
+    const project = directProject ?? parentProject;
     if (!project) {
       inspector.changes.setNotice(
         `Project "${file.projectName}" is no longer attached — target file ${file.path} is unavailable.`,
@@ -820,7 +844,8 @@
       return;
     }
 
-    const reqPath = `${project.canonicalPath.replace(/\/+$/, "")}/${file.path}`;
+    const baseDir = linkedWt ? linkedWt.path : project.canonicalPath;
+    const reqPath = `${baseDir.replace(/\/+$/, "")}/${file.path}`;
     const root = buildProjectRootIdentity(nodeId, activeNodeEpoch, sessionId, project);
     const key = fileKeyFor(file);
     const effectiveTargetLine =
@@ -1046,6 +1071,11 @@
         <option value="" class="bg-[#171716] text-[#ecece7]">Все проекты</option>
         {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
           <option value={proj.name} class="bg-[#171716] text-[#ecece7]">{proj.name}</option>
+        {/each}
+        {#each linkedWorktrees as wt (wt.path)}
+          <option value={wt.name} class="bg-[#171716] text-[#ecece7]">
+            {wt.branch ? `${wt.parentName} · ${wt.branch}` : wt.name}
+          </option>
         {/each}
       </select>
 

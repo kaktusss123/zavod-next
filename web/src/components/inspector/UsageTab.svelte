@@ -223,12 +223,6 @@
         </div>
       {/if}
 
-      {#if usage.root?.isPartial && usage.root.totalTurnCount > usage.root.turnCountWithUsage}
-        <div data-testid="usage-scope-badge" class="zavod-mu">
-          Частичные данные · {usage.root.turnCountWithUsage} из {usage.root.totalTurnCount} ходов
-        </div>
-      {/if}
-
       {#if usage.children.length > 0}
         <div data-testid="usage-children-section" class="zavod-children">
           <div class="zavod-uk zavod-mu">

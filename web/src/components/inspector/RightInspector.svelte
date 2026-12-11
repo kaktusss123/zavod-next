@@ -121,8 +121,12 @@
 
   function handleOpenChanges(projectName?: string): void {
     if (session.activeNodeId && session.activeSessionId) {
+      const hasLinkedWorktrees =
+        inspector.getLinkedWorktrees(session.activeNodeId, session.activeSessionId).length > 0;
       const nextFilter =
-        projectName && session.projects.length > 1 ? projectName : "";
+        projectName && (session.projects.length > 1 || hasLinkedWorktrees)
+          ? projectName
+          : "";
       inspector.changes.setProjectFilter(
         session.activeNodeId,
         session.activeSessionId,

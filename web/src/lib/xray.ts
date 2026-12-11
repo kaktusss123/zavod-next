@@ -192,6 +192,14 @@ export interface XRayTurn {
 
 export function inferToolCategory(name: string): ToolCallCategory {
   const lower = name.toLowerCase();
+  if (
+    lower === "update_steps" ||
+    lower === "update_plan" ||
+    lower === "todo_write" ||
+    lower === "todowrite"
+  ) {
+    return "plan";
+  }
   if (lower.includes("subagent") || lower.includes("agent") || lower.includes("task")) {
     return "subagent";
   }

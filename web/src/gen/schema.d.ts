@@ -911,8 +911,16 @@ export interface components {
         PermissionDecisionSchema: {
             anyOf: components["schemas"]["PermissionDecisionOption"][];
         };
+        /**
+         * @description Standardized harness-neutral category of the action requiring user permission.
+         * @enum {string}
+         */
+        PermissionActionKind: "read" | "edit" | "write" | "delete" | "execute" | "search" | "fetch" | "mcp" | "other";
         /** @description Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision. */
         PermissionMetadata: {
+            actionKind?: components["schemas"]["PermissionActionKind"];
+            /** @description Normalized target path, URL, or resource identifier for the requested action. */
+            target?: string;
             command?: string;
             cwd?: string;
             reason?: string;
@@ -1341,6 +1349,27 @@ export interface components {
             projectName: string;
             sandboxRestartRequired: boolean;
         };
+        /** @description Read-only status of a verified linked Git worktree belonging to an attached repository and referenced by tool calls in this session. */
+        WorkspaceWorktreeStatus: {
+            /** @description Stable filter identifier matching `DiffFile.projectName` and `/diff?project=<name>`. */
+            name: string;
+            /** @description Canonical filesystem path of the verified linked worktree. */
+            path: string;
+            branch?: string;
+            baseBranch?: string;
+            /** Format: int32 */
+            aheadCount?: number;
+            headSha?: string;
+            dirty: boolean;
+            /** Format: int32 */
+            stagedCount: number;
+            /** Format: int32 */
+            unstagedCount: number;
+            /** Format: int32 */
+            untrackedCount: number;
+            agentKitTaskRef?: string;
+            error?: string;
+        };
         WorkspaceProjectStatus: {
             project: components["schemas"]["ProjectRef"];
             branch?: string;
@@ -1354,6 +1383,7 @@ export interface components {
             untrackedCount: number;
             agentKitTaskRef?: string;
             error?: string;
+            worktrees?: components["schemas"]["WorkspaceWorktreeStatus"][];
         };
         WorkspaceView: {
             sessionDir: string;
@@ -1495,7 +1525,7 @@ export interface components {
             finished?: boolean;
         };
         /** @enum {string} */
-        ToolCallCategory: "read" | "write" | "edit" | "bash" | "web" | "search" | "subagent" | "other";
+        ToolCallCategory: "read" | "write" | "edit" | "bash" | "web" | "search" | "subagent" | "plan" | "other";
         /** @enum {string} */
         ToolCallStatus: "running" | "completed" | "failed";
         /** @description Structured outcome reported for a specific child stream recipient. */

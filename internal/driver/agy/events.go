@@ -395,15 +395,22 @@ func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage
 	if rawOutput.Stderr != "" {
 		output = strings.Join(nonempty(output, rawOutput.Stderr), "\n")
 	}
+	outputTruncated := false
 	if output == "" {
-		output = firstText(blockText(content), rawValue(update.RawOutput))
-		if output == "" && !bytes.Equal(bytes.TrimSpace(content), []byte("[]")) {
+		blockRes := extractBlockText(content)
+		output = firstText(blockRes.text, rawValue(update.RawOutput))
+		if blockRes.text != "" && blockRes.truncated {
+			outputTruncated = true
+		}
+		// Never dump raw ACP diff JSON into Output when a diff block produced
+		// no textual changes (e.g., identical content, empty files, or CRLF-only).
+		if output == "" && !blockRes.sawDiff && !bytes.Equal(bytes.TrimSpace(content), []byte("[]")) {
 			output = rawValue(content)
 		}
 	}
 	if output != "" {
 		p.Output = boundedText(output, maxToolOutputBytes)
-		p.OutputTruncated = len(output) > maxToolOutputBytes
+		p.OutputTruncated = outputTruncated || len(output) > maxToolOutputBytes
 	}
 }
 
@@ -438,17 +445,28 @@ func rawValue(raw json.RawMessage) string {
 	return string(raw)
 }
 
+type blockTextResult struct {
+	text      string
+	sawDiff   bool
+	truncated bool
+}
+
 func blockText(raw json.RawMessage) string {
+	return extractBlockText(raw).text
+}
+
+func extractBlockText(raw json.RawMessage) blockTextResult {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
-		return ""
+		return blockTextResult{}
 	}
 	if raw[0] == '[' {
 		var items []json.RawMessage
 		if json.Unmarshal(raw, &items) != nil {
-			return ""
+			return blockTextResult{}
 		}
 		texts := make([]string, 0, len(items))
+		var sawDiff, truncated bool
 		for _, item := range items {
 			var block struct {
 				Content json.RawMessage `json:"content"`
@@ -456,23 +474,45 @@ func blockText(raw json.RawMessage) string {
 			if json.Unmarshal(item, &block) == nil && len(block.Content) != 0 {
 				item = block.Content
 			}
-			if text := blockText(item); text != "" {
-				texts = append(texts, text)
+			res := extractBlockText(item)
+			if res.sawDiff {
+				sawDiff = true
+			}
+			if res.truncated {
+				truncated = true
+			}
+			if res.text != "" {
+				texts = append(texts, res.text)
 			}
 		}
-		return strings.Join(texts, "\n")
+		return blockTextResult{
+			text:      strings.Join(texts, "\n"),
+			sawDiff:   sawDiff,
+			truncated: truncated,
+		}
 	}
 	var block contentBlock
 	if json.Unmarshal(raw, &block) != nil {
-		return ""
+		return blockTextResult{}
 	}
 	switch block.Type {
 	case "text":
-		return block.Text
+		return blockTextResult{text: block.Text}
 	case "resource_link":
-		return firstText(block.URI, block.Name)
+		return blockTextResult{text: firstText(block.URI, block.Name)}
+	case "diff":
+		var diffBlock struct {
+			Path    string `json:"path"`
+			OldText string `json:"oldText"`
+			NewText string `json:"newText"`
+		}
+		if json.Unmarshal(raw, &diffBlock) == nil && (diffBlock.OldText != "" || diffBlock.NewText != "") {
+			text, truncated := formatCompactUnifiedDiff(diffBlock.Path, diffBlock.OldText, diffBlock.NewText)
+			return blockTextResult{text: text, sawDiff: true, truncated: truncated}
+		}
+		return blockTextResult{sawDiff: true}
 	default:
-		return ""
+		return blockTextResult{}
 	}
 }
 
@@ -492,6 +532,8 @@ func toolCategory(name, kind string) domain.ToolCallCategory {
 		return domain.ToolCallCategorySearch
 	case "invoke_subagent", "subagent", "agent", "task", "spawn_agent":
 		return domain.ToolCallCategorySubagent
+	case "update_steps", "update_plan", "todo_write", "todowrite":
+		return domain.ToolCallCategoryPlan
 	}
 	switch kind {
 	case "read":

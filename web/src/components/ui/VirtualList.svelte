@@ -667,8 +667,8 @@
           <div
             data-index={resolvedIndex}
             use:measureRow={{ index: resolvedIndex, instance: virtualizer }}
-            class="absolute top-0 left-0 w-full"
-            style="transform: translateY({vItem.start}px);"
+            class="absolute left-0 w-full"
+            style="top: {vItem.start}px;"
           >
             {@render row(item, resolvedIndex)}
           </div>

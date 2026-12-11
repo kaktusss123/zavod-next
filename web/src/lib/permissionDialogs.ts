@@ -29,6 +29,7 @@ import {
   schemaAllowsEditableDeniedRejection,
   UNAVAILABLE_RULE_REASON,
   type PermissionMetadata,
+  type PermissionOperationKind,
   type PermissionOptionKind,
   type PermissionOptionMetadata,
   type PermissionSchema,
@@ -86,6 +87,8 @@ export interface PermissionDialogSpec {
   readonly fingerprint: string | null;
   readonly title: string;
   readonly description: string | null;
+  readonly actionKind: PermissionOperationKind | null;
+  readonly target: string | null;
   readonly command: string | null;
   readonly cwd: string | null;
   readonly actionDetails: Readonly<Record<string, unknown>> | null;
@@ -384,6 +387,8 @@ function buildSpec(
     fingerprint: null,
     title,
     description: null,
+    actionKind: null,
+    target: null,
     command: null,
     cwd: null,
     actionDetails: null,
@@ -491,6 +496,8 @@ function inspectVerifiedConfirm(
     // Exhaustive verified const schema: read-only JSON inspection only, no arbitrary JSON bypass.
     canUseRawJson: false,
     description: heading.description,
+    actionKind: meta.actionKind ?? null,
+    target: nonEmptyString(meta.target),
     command: ctx.command,
     cwd: ctx.cwd,
     actionDetails,

@@ -384,6 +384,31 @@ func ProjectRefToAPI(p domain.ProjectRef) api.ProjectRef {
 func WorkspaceViewToAPI(v domain.WorkspaceView) api.WorkspaceView {
 	projects := make([]api.WorkspaceProjectStatus, 0, len(v.Projects))
 	for _, p := range v.Projects {
+		var worktrees []api.WorkspaceWorktreeStatus
+		if len(p.Worktrees) > 0 {
+			worktrees = make([]api.WorkspaceWorktreeStatus, 0, len(p.Worktrees))
+			for _, wt := range p.Worktrees {
+				var ahead *int32
+				if wt.AheadCount > 0 {
+					a := int32(wt.AheadCount)
+					ahead = &a
+				}
+				worktrees = append(worktrees, api.WorkspaceWorktreeStatus{
+					Name:            wt.Name,
+					Path:            wt.Path,
+					Branch:          strPtr(wt.Branch),
+					BaseBranch:      strPtr(wt.BaseBranch),
+					AheadCount:      ahead,
+					HeadSha:         strPtr(wt.HeadSHA),
+					Dirty:           wt.Dirty,
+					StagedCount:     int32(wt.StagedCount),
+					UnstagedCount:   int32(wt.UnstagedCount),
+					UntrackedCount:  int32(wt.UntrackedCount),
+					AgentKitTaskRef: strPtr(wt.AgentKitTaskRef),
+					Error:           strPtr(wt.Error),
+				})
+			}
+		}
 		projects = append(projects, api.WorkspaceProjectStatus{
 			Project:         ProjectRefToAPI(p.Project),
 			Branch:          strPtr(p.Branch),
@@ -394,6 +419,7 @@ func WorkspaceViewToAPI(v domain.WorkspaceView) api.WorkspaceView {
 			UntrackedCount:  int32(p.UntrackedCount),
 			AgentKitTaskRef: strPtr(p.AgentKitTaskRef),
 			Error:           strPtr(p.Error),
+			Worktrees:       worktrees,
 		})
 	}
 	return api.WorkspaceView{

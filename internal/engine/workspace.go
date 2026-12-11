@@ -211,6 +211,25 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, err
 	}
 
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	if err != nil {
+		return domain.WorkspaceView{}, err
+	}
+	if lwi, ok := e.workspace.(linkedWorktreeInspector); ok && len(sessionWTs.byParentKey) > 0 {
+		for idx := range view.Projects {
+			ps := &view.Projects[idx]
+			matched := sessionWTs.byParentKey[projectBindingKey(ps.Project)]
+			if len(matched) == 0 {
+				continue
+			}
+			statuses := make([]domain.WorkspaceWorktreeStatus, 0, len(matched))
+			for _, wt := range matched {
+				statuses = append(statuses, lwi.InspectWorktree(ctx, wt.ref, ps.Branch))
+			}
+			ps.Worktrees = statuses
+		}
+	}
+
 	// Re-verify session existence and active project bindings after I/O so
 	// revoked or rebound projects never leak inspected Git state.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
@@ -252,9 +271,14 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
-	targets := selectDiffTargetProjects(projects, opts.Project)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	effectiveProjects := appendProjectRefs(projects, sessionWTs.allRefs)
+	targets := selectDiffTargetProjects(effectiveProjects, opts.Project)
 
-	diff, err := e.workspace.LocalDiff(ctx, projects, opts)
+	diff, err := e.workspace.LocalDiff(ctx, effectiveProjects, opts)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
@@ -269,7 +293,8 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 		return domain.WorkspaceDiff{}, err
 	}
 	for _, target := range targets {
-		if !hasProjectBinding(currentProjects, target) {
+		required := sessionWTs.parentFor(target)
+		if !hasProjectBinding(currentProjects, required) {
 			return domain.WorkspaceDiff{}, fmt.Errorf("%w: project authorization changed during diff", domain.ErrForbidden)
 		}
 	}
@@ -292,9 +317,14 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	if err != nil {
 		return domain.FileContent{}, err
 	}
-	authRoot := resolveAuthorizedReadRoot(sess.WorkspaceDir, projects, reqPath)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	effectiveProjects := appendProjectRefs(projects, sessionWTs.allRefs)
+	authRoot := resolveAuthorizedReadRoot(sess.WorkspaceDir, effectiveProjects, reqPath)
 
-	fc, err := e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, projects, reqPath)
+	fc, err := e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, effectiveProjects, reqPath)
 	if err != nil {
 		return domain.FileContent{}, err
 	}
@@ -313,7 +343,8 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 		if err != nil {
 			return domain.FileContent{}, err
 		}
-		if !hasProjectBinding(currentProjects, *authRoot.project) {
+		required := sessionWTs.parentFor(*authRoot.project)
+		if !hasProjectBinding(currentProjects, required) {
 			return domain.FileContent{}, fmt.Errorf("%w: project authorization changed during file read", domain.ErrForbidden)
 		}
 	}

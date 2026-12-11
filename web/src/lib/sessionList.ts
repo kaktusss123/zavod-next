@@ -253,6 +253,16 @@ export function formatSyncAge(
  * - For background sessions, distinguishes proven main-turn execution from
  *   unknown child stream count (`knownTotal: false`).
  */
+export function formatRussianWorkingAgents(count: number): string {
+  const n = Math.max(0, Math.floor(count));
+  const mod100 = n % 100;
+  const mod10 = mod100 % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} агентов работают`;
+  if (mod10 === 1) return `${n} агент работает`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} агента работают`;
+  return `${n} агентов работают`;
+}
+
 export function computeActivityBars(
   item: SessionSummary,
   openSessionStreams: readonly Stream[] | null,
@@ -280,12 +290,7 @@ export function computeActivityBars(
     if (total <= 0) {
       return { kind: "none" };
     }
-    const label =
-      runningRoot && runningChildren > 0
-        ? `Активных потоков: ${total} (основной и ${runningChildren} дочерних)`
-        : runningChildren > 0
-          ? `Активных дочерних потоков: ${runningChildren}`
-          : "Выполняется основной ход";
+    const label = formatRussianWorkingAgents(total);
     return {
       kind: "active",
       count: Math.min(total, 6),
@@ -307,12 +312,7 @@ export function computeActivityBars(
     if (total <= 0) {
       return { kind: "none" };
     }
-    const label =
-      runningRoot && runningChildren > 0
-        ? `Активных потоков: ${total} (основной и ${runningChildren} дочерних)`
-        : runningChildren > 0
-          ? `Активных дочерних потоков: ${runningChildren}`
-          : "Выполняется основной ход";
+    const label = formatRussianWorkingAgents(total);
     return {
       kind: "active",
       count: Math.min(total, 6),

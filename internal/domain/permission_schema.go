@@ -40,15 +40,32 @@ type PermissionDecisionOption struct {
 	Option PermissionOptionMetadata `json:"x-zavod-option"`
 }
 
+// PermissionActionKind classifies the harness-neutral action type requiring permission.
+type PermissionActionKind string
+
+const (
+	PermissionActionKindRead    PermissionActionKind = "read"
+	PermissionActionKindEdit    PermissionActionKind = "edit"
+	PermissionActionKindWrite   PermissionActionKind = "write"
+	PermissionActionKindDelete  PermissionActionKind = "delete"
+	PermissionActionKindExecute PermissionActionKind = "execute"
+	PermissionActionKindSearch  PermissionActionKind = "search"
+	PermissionActionKindFetch   PermissionActionKind = "fetch"
+	PermissionActionKindMCP     PermissionActionKind = "mcp"
+	PermissionActionKindOther   PermissionActionKind = "other"
+)
+
 // PermissionMetadata is descriptive metadata emitted at x-zavod-permission.
 type PermissionMetadata struct {
-	Command    string        `json:"command,omitempty"`
-	Cwd        string        `json:"cwd,omitempty"`
-	Reason     string        `json:"reason,omitempty"`
-	Summary    string        `json:"summary,omitempty"`
-	TurnID     string        `json:"turnId,omitempty"`
-	ToolCallID string        `json:"toolCallId,omitempty"`
-	AnswerMode DialogAckMode `json:"answerMode,omitempty"`
+	ActionKind PermissionActionKind `json:"actionKind,omitempty"`
+	Target     string               `json:"target,omitempty"`
+	Command    string               `json:"command,omitempty"`
+	Cwd        string               `json:"cwd,omitempty"`
+	Reason     string               `json:"reason,omitempty"`
+	Summary    string               `json:"summary,omitempty"`
+	TurnID     string               `json:"turnId,omitempty"`
+	ToolCallID string               `json:"toolCallId,omitempty"`
+	AnswerMode DialogAckMode        `json:"answerMode,omitempty"`
 }
 
 // BuildPermissionDialog builds a specialized confirm permission schema and derives the
