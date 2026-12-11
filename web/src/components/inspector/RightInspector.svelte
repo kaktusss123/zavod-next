@@ -195,12 +195,6 @@
             class="zavod-rl-tab {asSheet ? 'is-sheet' : ''}"
           >
             В работе
-            {#if session.sandboxRestartRequired}
-              <span
-                aria-label="Требуется перезапуск"
-                class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e3a33b]"
-              ></span>
-            {/if}
           </Tabs.Trigger>
 
           <Tabs.Trigger

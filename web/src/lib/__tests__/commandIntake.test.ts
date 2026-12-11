@@ -1490,6 +1490,34 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
       await expect(wait3).resolves.toMatchObject({ state: "accepted" });
       expect(t3.lookup).toHaveBeenCalledTimes(1);
       expect(intake3.notices[0]?.status).toBe("stale_epoch");
+
+      // 4. Slow operations (like restart_session) can specify maxWaitMs beyond the default 3.15s budget.
+      const intake4 = new CommandIntake(() => node);
+      const t4 = attachTransport(intake4);
+      const restartAddr = { ...address, commandId: "cmd-restart-slow" };
+      const restartReceipt = (state: "accepted" | "applied"): IntakeReceipt => ({
+        ...restartAddr,
+        operation: "restart_session",
+        state,
+        replayed: false,
+        sessionId: "session-1",
+      });
+      t4.submit.mockResolvedValueOnce(restartReceipt("accepted"));
+      const submittedRestart = await intake4.submit(
+        node.nodeId,
+        { operation: "restart_session", sessionId: "session-1" },
+        restartAddr.commandId,
+      );
+      let lookupCount = 0;
+      t4.lookup.mockImplementation(async () => {
+        lookupCount += 1;
+        return restartReceipt(lookupCount >= 8 ? "applied" : "accepted");
+      });
+      const wait4 = intake4.waitForResult(submittedRestart!, { maxWaitMs: 35_000 });
+      await vi.runAllTimersAsync();
+      await expect(wait4).resolves.toMatchObject({ state: "applied" });
+      expect(lookupCount).toBe(8);
+      expect(intake4.notices).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

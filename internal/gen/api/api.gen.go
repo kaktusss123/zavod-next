@@ -1703,6 +1703,9 @@ type CreateSessionRequest struct {
 	ProjectPaths   []string `json:"projectPaths,omitempty"`
 	ThinkingLevel  *string  `json:"thinkingLevel,omitempty"`
 	Title          *string  `json:"title,omitempty"`
+
+	// WorktreeBranch Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
+	WorktreeBranch *string `json:"worktreeBranch,omitempty"`
 }
 
 // CreateSessionResponse defines model for CreateSessionResponse.

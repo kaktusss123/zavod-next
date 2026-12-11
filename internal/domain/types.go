@@ -449,6 +449,7 @@ type WorkspaceWorktreeStatus struct {
 	UntrackedCount  int
 	AgentKitTaskRef string
 	Error           string
+	DotGitModTime   time.Time
 }
 
 type WorkspaceProjectStatus struct {

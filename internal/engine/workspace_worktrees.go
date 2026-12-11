@@ -6,13 +6,22 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+// worktreeCreationClockSlack absorbs coarse filesystem mtime granularity when a
+// worktree is created immediately after the session starts.
+const worktreeCreationClockSlack = 2 * time.Second
+
 type linkedWorktreeInspector interface {
 	ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error)
 	InspectWorktree(ctx context.Context, wt domain.ProjectRef, baseBranch string) domain.WorkspaceWorktreeStatus
+}
+
+type sessionWorktreeCreator interface {
+	CreateSessionWorktrees(ctx context.Context, sessionDir string, projects []domain.ProjectRef, branch string) ([]domain.ProjectRef, func(), error)
 }
 
 type resolvedWorktree struct {
@@ -53,6 +62,7 @@ func appendProjectRefs(base, extra []domain.ProjectRef) []domain.ProjectRef {
 func (e *Engine) resolveSessionWorktrees(
 	ctx context.Context,
 	sessionID string,
+	sessionCreatedAt time.Time,
 	projects []domain.ProjectRef,
 ) (sessionWorktreeResolution, error) {
 	empty := sessionWorktreeResolution{}
@@ -72,12 +82,13 @@ func (e *Engine) resolveSessionWorktrees(
 		}
 	}
 
-	type candidateGroup struct {
-		parent     domain.ProjectRef
-		candidates []domain.WorkspaceWorktreeStatus
+	type worktreeCandidate struct {
+		parent  domain.ProjectRef
+		wt      domain.WorkspaceWorktreeStatus
+		needles []string
 	}
-	var groups []candidateGroup
-	totalCandidates := 0
+	var candidates []worktreeCandidate
+	seenCandidate := make(map[string]struct{})
 	for _, p := range projects {
 		if p.Kind != domain.ProjectKindRepo {
 			continue
@@ -86,21 +97,28 @@ func (e *Engine) resolveSessionWorktrees(
 		if err != nil {
 			return empty, err
 		}
-		filtered := make([]domain.WorkspaceWorktreeStatus, 0, len(wts))
 		for _, wt := range wts {
 			cleanPath := filepath.Clean(wt.Path)
 			if _, attached := attachedPaths[cleanPath]; attached {
 				continue
 			}
+			if _, dup := seenCandidate[cleanPath]; dup {
+				continue
+			}
+			seenCandidate[cleanPath] = struct{}{}
 			wt.Path = cleanPath
-			filtered = append(filtered, wt)
-		}
-		if len(filtered) > 0 {
-			groups = append(groups, candidateGroup{parent: p, candidates: filtered})
-			totalCandidates += len(filtered)
+			needles := worktreePathNeedles(p.CanonicalPath, wt.Path)
+			if len(needles) == 0 {
+				continue
+			}
+			candidates = append(candidates, worktreeCandidate{
+				parent:  p,
+				wt:      wt,
+				needles: needles,
+			})
 		}
 	}
-	if totalCandidates == 0 {
+	if len(candidates) == 0 {
 		return empty, nil
 	}
 
@@ -108,52 +126,75 @@ func (e *Engine) resolveSessionWorktrees(
 	if err != nil {
 		return empty, err
 	}
-	texts := extractToolCallSearchTexts(events)
-	if len(texts) == 0 {
+	activeTexts, outputTexts := extractToolCallSearchTexts(events)
+	if len(activeTexts) == 0 && len(outputTexts) == 0 {
 		return empty, nil
 	}
 
-	res := sessionWorktreeResolution{
-		byParentKey:   make(map[string][]resolvedWorktree, len(groups)),
-		parentByChild: make(map[string]domain.ProjectRef, totalCandidates),
+	// Output text may contain multi-worktree listings (`git worktree list`,
+	// `agent-kit task status`). Only accept an output-only match when that single
+	// output names exactly one candidate worktree AND that worktree was created
+	// during this session (absorbing coarse filesystem mtime granularity).
+	matchedByOutput := make(map[int]bool)
+	var minOutputModTime time.Time
+	if !sessionCreatedAt.IsZero() {
+		minOutputModTime = sessionCreatedAt.Add(-worktreeCreationClockSlack)
 	}
-	seenMatched := make(map[string]struct{}, totalCandidates)
-
-	for _, g := range groups {
-		parentKey := projectBindingKey(g.parent)
-		for _, wt := range g.candidates {
-			if _, dup := seenMatched[wt.Path]; dup {
-				continue
+	for _, out := range outputTexts {
+		normalized := strings.ReplaceAll(out, "\\", "/")
+		matchIdx := -1
+		matchCount := 0
+		for idx, c := range candidates {
+			if textMentionsAnyNeedle(normalized, c.needles) {
+				matchIdx = idx
+				matchCount++
+				if matchCount > 1 {
+					break
+				}
 			}
-			needles := worktreePathNeedles(g.parent.CanonicalPath, wt.Path)
-			if !anyTextMentionsPath(texts, needles) {
-				continue
-			}
-			seenMatched[wt.Path] = struct{}{}
-
-			// Prefer the porcelain branch or directory name for a human-readable, single-segment filter name
-			// without spawning per-worktree `git status` during resolution.
-			label := strings.TrimSpace(wt.Branch)
-			if label == "" {
-				label = filepath.Base(wt.Path)
-			}
-			wtRef := domain.ProjectRef{
-				Name:          uniqueWorktreeFilterName(g.parent.Name, label, usedNames),
-				CanonicalPath: wt.Path,
-				Kind:          domain.ProjectKindWorktree,
-			}
-
-			entry := resolvedWorktree{ref: wtRef, parent: g.parent}
-			res.byParentKey[parentKey] = append(res.byParentKey[parentKey], entry)
-			res.parentByChild[wtRef.CanonicalPath] = g.parent
-			res.allRefs = append(res.allRefs, wtRef)
 		}
+		if matchCount != 1 {
+			continue
+		}
+		modTime := candidates[matchIdx].wt.DotGitModTime
+		if !minOutputModTime.IsZero() && (modTime.IsZero() || modTime.Before(minOutputModTime)) {
+			continue
+		}
+		matchedByOutput[matchIdx] = true
+	}
+
+	res := sessionWorktreeResolution{
+		byParentKey:   make(map[string][]resolvedWorktree, len(projects)),
+		parentByChild: make(map[string]domain.ProjectRef, len(candidates)),
+	}
+
+	for idx, c := range candidates {
+		if !matchedByOutput[idx] && !anyTextMentionsPath(activeTexts, c.needles) {
+			continue
+		}
+
+		// Prefer the porcelain branch or directory name for a human-readable, single-segment filter name
+		// without spawning per-worktree `git status` during resolution.
+		label := strings.TrimSpace(c.wt.Branch)
+		if label == "" {
+			label = filepath.Base(c.wt.Path)
+		}
+		wtRef := domain.ProjectRef{
+			Name:          uniqueWorktreeFilterName(c.parent.Name, label, usedNames),
+			CanonicalPath: c.wt.Path,
+			Kind:          domain.ProjectKindWorktree,
+		}
+
+		parentKey := projectBindingKey(c.parent)
+		entry := resolvedWorktree{ref: wtRef, parent: c.parent}
+		res.byParentKey[parentKey] = append(res.byParentKey[parentKey], entry)
+		res.parentByChild[wtRef.CanonicalPath] = c.parent
+		res.allRefs = append(res.allRefs, wtRef)
 	}
 	return res, nil
 }
 
-func extractToolCallSearchTexts(events []domain.StreamEvent) []string {
-	var texts []string
+func extractToolCallSearchTexts(events []domain.StreamEvent) (activeTexts, outputTexts []string) {
 	for _, ev := range events {
 		if ev.Kind != domain.StreamEventKindToolCall || len(ev.PayloadJSON) == 0 {
 			continue
@@ -162,13 +203,16 @@ func extractToolCallSearchTexts(events []domain.StreamEvent) []string {
 		if json.Unmarshal(ev.PayloadJSON, &payload) != nil {
 			continue
 		}
-		for _, s := range []string{payload.Cwd, payload.Summary, payload.RawArguments, payload.Output} {
+		for _, s := range []string{payload.Cwd, payload.Summary, payload.RawArguments} {
 			if strings.TrimSpace(s) != "" {
-				texts = append(texts, s)
+				activeTexts = append(activeTexts, s)
 			}
 		}
+		if strings.TrimSpace(payload.Output) != "" {
+			outputTexts = append(outputTexts, payload.Output)
+		}
 	}
-	return texts
+	return activeTexts, outputTexts
 }
 
 func worktreePathNeedles(parentRoot, wtPath string) []string {
@@ -191,10 +235,17 @@ func worktreePathNeedles(parentRoot, wtPath string) []string {
 func anyTextMentionsPath(texts, needles []string) bool {
 	for _, text := range texts {
 		normalized := strings.ReplaceAll(text, "\\", "/")
-		for _, needle := range needles {
-			if containsPathAtBoundary(normalized, needle) {
-				return true
-			}
+		if textMentionsAnyNeedle(normalized, needles) {
+			return true
+		}
+	}
+	return false
+}
+
+func textMentionsAnyNeedle(normalizedText string, needles []string) bool {
+	for _, needle := range needles {
+		if containsPathAtBoundary(normalizedText, needle) {
+			return true
 		}
 	}
 	return false

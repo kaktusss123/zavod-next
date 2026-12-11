@@ -80,6 +80,10 @@ const (
 	// ConflictReasonRestartRequired indicates the live session process must be
 	// restarted before accepting new input or resuming the queue.
 	ConflictReasonRestartRequired ConflictReason = "restart_required"
+
+	// ConflictReasonWorktreeBranchBusy indicates the requested session worktree
+	// branch is already checked out in another worktree or concurrently claimed.
+	ConflictReasonWorktreeBranchBusy ConflictReason = "worktree_branch_busy"
 )
 
 // ConflictError wraps ErrConflict with an optional structured ConflictReason.
@@ -115,6 +119,8 @@ func ParseConflictReason(raw string) (ConflictReason, bool) {
 		return ConflictReasonIdempotencyKeyConflict, true
 	case ConflictReasonRestartRequired:
 		return ConflictReasonRestartRequired, true
+	case ConflictReasonWorktreeBranchBusy:
+		return ConflictReasonWorktreeBranchBusy, true
 	default:
 		return "", false
 	}

@@ -143,6 +143,7 @@ func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequest
 		ThinkingLevel:  derefStr(req.Body.ThinkingLevel),
 		PermissionMode: derefStr(req.Body.PermissionMode),
 		ProjectPaths:   req.Body.ProjectPaths,
+		WorktreeBranch: derefStr(req.Body.WorktreeBranch),
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)

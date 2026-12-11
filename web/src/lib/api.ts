@@ -440,8 +440,12 @@ export function createZavodApi(
     nodeId: string,
     request: IntakeRequest,
     commandId?: string,
+    options?: { readonly maxWaitMs?: number },
   ): Promise<IntakeReceipt> {
-    return intakeAdapter!.applied(await submitCommand(nodeId, request, commandId));
+    return intakeAdapter!.applied(
+      await submitCommand(nodeId, request, commandId),
+      options,
+    );
   }
 
   async function fetchSessionUpload(
@@ -526,7 +530,12 @@ export function createZavodApi(
 
     createSession(nodeId, idempotencyKey, body) {
       return run(async () => {
-        const current = await applyCommand(nodeId, { operation: "create_session", body }, idempotencyKey);
+        const current = await applyCommand(
+          nodeId,
+          { operation: "create_session", body },
+          idempotencyKey,
+          body.worktreeBranch ? { maxWaitMs: 35_000 } : undefined,
+        );
         if (!current.sessionId || current.targetDeleted) {
           throw new ApiError(404, "not_found", "Созданная задача удалена.");
         }
@@ -615,7 +624,12 @@ export function createZavodApi(
 
     restartSession(nodeId, sessionId) {
       return run(async () => {
-        await applyCommand(nodeId, { operation: "restart_session", sessionId });
+        await applyCommand(
+          nodeId,
+          { operation: "restart_session", sessionId },
+          undefined,
+          { maxWaitMs: 35_000 },
+        );
         return { ok: true };
       });
     },

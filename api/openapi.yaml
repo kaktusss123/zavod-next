@@ -2577,6 +2577,9 @@ components:
           type: array
           items:
             type: string
+        worktreeBranch:
+          type: string
+          description: Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
 
     CreateSessionResponse:
       type: object

@@ -3,17 +3,24 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 // maxWorktreeListBytes bounds stdout from `git worktree list --porcelain`
 // (~1500+ worktree entries) while remaining safely capped.
-const maxWorktreeListBytes = 256 * 1024
+const (
+	maxWorktreeListBytes     = 256 * 1024
+	worktreeCreateGitTimeout = 30 * time.Second
+)
 
 type porcelainWorktreeEntry struct {
 	path    string
@@ -86,6 +93,10 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		}
 		wtKind := wtVP.kind
 		wtCanonical := wtVP.canonicalPath
+		var dotGitModTime time.Time
+		if wtVP.dotGitInfo != nil {
+			dotGitModTime = wtVP.dotGitInfo.ModTime().UTC()
+		}
 		ownsParent := false
 		if wtKind == domain.ProjectKindWorktree && wtVP.commonDirFile != nil {
 			if commonInfo, statErr := wtVP.commonDirFile.Stat(); statErr == nil {
@@ -97,10 +108,11 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 			continue
 		}
 		out = append(out, domain.WorkspaceWorktreeStatus{
-			Name:    filepath.Base(wtCanonical),
-			Path:    wtCanonical,
-			Branch:  entry.branch,
-			HeadSHA: entry.headSHA,
+			Name:          filepath.Base(wtCanonical),
+			Path:          wtCanonical,
+			Branch:        entry.branch,
+			HeadSHA:       entry.headSHA,
+			DotGitModTime: dotGitModTime,
 		})
 	}
 	return out, nil
@@ -178,4 +190,237 @@ func parseGitWorktreeListEntries(raw []byte) []porcelainWorktreeEntry {
 	}
 	flush()
 	return entries
+}
+
+type createdSessionWorktree struct {
+	repo          domain.ProjectRef
+	path          string
+	branch        string
+	createdBranch bool
+}
+
+// CreateSessionWorktrees creates a linked Git worktree on rawBranch under
+// <sessionDir>/worktrees/<projectName> for each primary Git repository in
+// projects, leaving non-repository directories and already-linked worktrees
+// attached as-is. If any repository fails, all worktrees and branches created
+// during this call are rolled back atomically.
+func (i *Inspector) CreateSessionWorktrees(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	rawBranch string,
+) ([]domain.ProjectRef, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	branch := strings.TrimSpace(rawBranch)
+	if branch == "" || branch == "@" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "@{") || strings.ContainsAny(branch, " \t\r\n") {
+		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, rawBranch)
+	}
+	switch branch {
+	case "main", "master", "develop":
+		return nil, nil, fmt.Errorf("%w: protected branch %q cannot be used for a session worktree", domain.ErrBadRequest, branch)
+	}
+	cleanSessionDir := filepath.Clean(strings.TrimSpace(sessionDir))
+	if cleanSessionDir == "" || !filepath.IsAbs(cleanSessionDir) {
+		return nil, nil, fmt.Errorf("%w: session workspace directory is required", domain.ErrBadRequest)
+	}
+
+	firstRepoIdx := -1
+	for idx, proj := range projects {
+		if proj.Kind == domain.ProjectKindRepo {
+			firstRepoIdx = idx
+			break
+		}
+	}
+	if firstRepoIdx < 0 {
+		return nil, nil, fmt.Errorf("%w: worktreeBranch requires at least one Git repository project", domain.ErrBadRequest)
+	}
+
+	// Validate the branch name against Git's own ref-format rules before touching disk,
+	// requiring the normalized output to match verbatim so shorthands cannot slip through.
+	firstVP, err := verifyProjectDir(projects[firstRepoIdx])
+	if err != nil {
+		return nil, nil, err
+	}
+	refRes, refErr := i.runGit(ctx, firstVP, maxGitFileBytes, "check-ref-format", "--branch", branch)
+	firstVP.close()
+	if refErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(refErr, &exitErr) {
+			return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
+		}
+		return nil, nil, refErr
+	}
+	if strings.TrimSpace(string(refRes.stdout)) != branch {
+		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
+	}
+
+	worktreesDir := filepath.Join(cleanSessionDir, "worktrees")
+	if err := os.MkdirAll(worktreesDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create session worktrees dir: %w", err)
+	}
+
+	var created []createdSessionWorktree
+	rollback := func() {
+		for idx := len(created) - 1; idx >= 0; idx-- {
+			c := created[idx]
+			cleanCtx, cancel := context.WithTimeout(context.Background(), i.gitTimeout)
+			if vp, vpErr := verifyProjectDir(c.repo); vpErr == nil {
+				if c.path != "" {
+					_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "worktree", "remove", "--force", "--", c.path)
+				}
+				if c.createdBranch {
+					_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "branch", "-D", "--", c.branch)
+				}
+				_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "worktree", "prune")
+				vp.close()
+			}
+			cancel()
+			if c.path != "" {
+				_ = os.RemoveAll(c.path)
+			}
+		}
+		_ = os.Remove(worktreesDir)
+	}
+
+	out := make([]domain.ProjectRef, 0, len(projects))
+	for _, proj := range projects {
+		if proj.Kind != domain.ProjectKindRepo {
+			out = append(out, proj)
+			continue
+		}
+		if !isSafeWorktreeDirName(proj.Name) {
+			rollback()
+			return nil, nil, fmt.Errorf("%w: invalid project name %q for session worktree", domain.ErrBadRequest, proj.Name)
+		}
+		targetPath := filepath.Join(worktreesDir, proj.Name)
+		wtRef, entry, wtErr := i.addSessionWorktree(ctx, proj, targetPath, branch)
+		if entry.path != "" {
+			created = append(created, entry)
+		}
+		if wtErr != nil {
+			rollback()
+			return nil, nil, wtErr
+		}
+		out = append(out, wtRef)
+	}
+
+	return out, rollback, nil
+}
+
+func (i *Inspector) addSessionWorktree(
+	ctx context.Context,
+	repo domain.ProjectRef,
+	targetPath string,
+	branch string,
+) (domain.ProjectRef, createdSessionWorktree, error) {
+	vp, err := verifyProjectDir(repo)
+	if err != nil {
+		return domain.ProjectRef{}, createdSessionWorktree{}, err
+	}
+	defer vp.close()
+
+	_, showRefErr := i.runGit(ctx, vp, maxGitFileBytes, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if showRefErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(showRefErr, &exitErr) {
+			return domain.ProjectRef{}, createdSessionWorktree{}, showRefErr
+		}
+	}
+
+	var (
+		res           gitRunResult
+		addErr        error
+		createdBranch bool
+	)
+	if showRefErr == nil {
+		listRes, listErr := i.runGit(ctx, vp, maxWorktreeListBytes, "worktree", "list", "--porcelain")
+		if listErr != nil {
+			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("list worktrees for %s: %w", repo.Name, listErr)
+		}
+		for _, entry := range parseGitWorktreeListEntries(listRes.stdout) {
+			if entry.branch == branch {
+				return domain.ProjectRef{}, createdSessionWorktree{}, &domain.ConflictError{
+					Reason:  domain.ConflictReasonWorktreeBranchBusy,
+					Message: fmt.Sprintf("branch %q is already checked out in %s (%s)", branch, repo.Name, entry.path),
+				}
+			}
+		}
+		res, addErr = i.runGitWithTimeout(ctx, vp, worktreeCreateGitTimeout, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
+	} else {
+		if _, headErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(headErr, &exitErr) {
+				return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
+					"%w: repository %q has no commits yet", domain.ErrBadRequest, repo.Name,
+				)
+			}
+			return domain.ProjectRef{}, createdSessionWorktree{}, headErr
+		}
+		// Atomically create the branch first so a concurrent creator fails here
+		// without marking createdBranch=true and risking rollback deleting their branch.
+		branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "branch", "--", branch, "HEAD")
+		if branchErr != nil {
+			if ctx.Err() != nil {
+				return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+			}
+			if errors.Is(branchErr, context.DeadlineExceeded) || errors.Is(branchErr, domain.ErrForbidden) {
+				return domain.ProjectRef{}, createdSessionWorktree{}, branchErr
+			}
+			detail := branchRes.stderr
+			if detail == "" {
+				detail = branchErr.Error()
+			}
+			if strings.Contains(strings.ToLower(detail), "already exists") {
+				return domain.ProjectRef{}, createdSessionWorktree{}, &domain.ConflictError{
+					Reason:  domain.ConflictReasonWorktreeBranchBusy,
+					Message: fmt.Sprintf("branch %q already exists in %s", branch, repo.Name),
+				}
+			}
+			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("create branch for %s: %s", repo.Name, detail)
+		}
+		createdBranch = true
+		res, addErr = i.runGitWithTimeout(ctx, vp, worktreeCreateGitTimeout, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
+	}
+	entry := createdSessionWorktree{
+		repo:          repo,
+		path:          targetPath,
+		branch:        branch,
+		createdBranch: createdBranch,
+	}
+	if addErr != nil {
+		if ctx.Err() != nil {
+			return domain.ProjectRef{}, entry, ctx.Err()
+		}
+		if errors.Is(addErr, context.DeadlineExceeded) || errors.Is(addErr, domain.ErrForbidden) {
+			return domain.ProjectRef{}, entry, addErr
+		}
+		detail := res.stderr
+		if detail == "" {
+			detail = addErr.Error()
+		}
+		lowerDetail := strings.ToLower(detail)
+		if strings.Contains(lowerDetail, "already used by worktree") || strings.Contains(lowerDetail, "already checked out") {
+			return domain.ProjectRef{}, entry, &domain.ConflictError{
+				Reason:  domain.ConflictReasonWorktreeBranchBusy,
+				Message: fmt.Sprintf("branch %q is already checked out in %s", branch, repo.Name),
+			}
+		}
+		return domain.ProjectRef{}, entry, fmt.Errorf("create worktree for %s: %s", repo.Name, detail)
+	}
+
+	wtRef, err := i.CanonicalizeProject(targetPath)
+	if err != nil {
+		return domain.ProjectRef{}, entry, err
+	}
+	wtRef.Name = repo.Name
+	return wtRef, entry, nil
+}
+
+func isSafeWorktreeDirName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(name, `/\`) && !strings.ContainsRune(name, '\x00')
 }

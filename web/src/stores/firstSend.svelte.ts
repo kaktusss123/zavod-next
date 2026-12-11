@@ -129,6 +129,8 @@ function loadPersistedDraft(
       selection,
       nodeId: readOptionalString(rawDraft.nodeId),
       projectPaths,
+      worktreeBranch:
+        typeof rawDraft.worktreeBranch === "string" ? rawDraft.worktreeBranch : "",
       harness: readOptionalString(rawDraft.harness),
       modelId: readOptionalString(rawDraft.modelId),
       thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
@@ -272,11 +274,17 @@ export class FirstSendStore {
       this.draft.text.length === 0 &&
       this.draft.title.length === 0 &&
       this.draft.projectPaths.length === 0 &&
+      this.draft.worktreeBranch.length === 0 &&
       this.files.length === 0 &&
       this.pendingAttachmentNames.length === 0;
     this.knownProjects.cancel(this.draft.nodeId);
     const node = nodeId ? this.getNode(nodeId) : undefined;
-    const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
+    const base: FirstSendDraft = {
+      ...this.draft,
+      nodeId,
+      projectPaths: [],
+      worktreeBranch: "",
+    };
     this.draft = node
       ? reconcileDraftWithCapabilities(
           base,
@@ -305,7 +313,19 @@ export class FirstSendStore {
 
   setProjectPaths(paths: readonly string[]): void {
     if (!this.isLaunchLocked) {
-      this.draft = { ...this.draft, projectPaths: deduplicatePaths(paths) };
+      const nextPaths = deduplicatePaths(paths);
+      this.draft = {
+        ...this.draft,
+        projectPaths: nextPaths,
+        worktreeBranch: nextPaths.length === 0 ? "" : this.draft.worktreeBranch,
+      };
+      this.persistDraft();
+    }
+  }
+
+  setWorktreeBranch(branch: string): void {
+    if (!this.isLaunchLocked) {
+      this.draft = { ...this.draft, worktreeBranch: branch };
       this.persistDraft();
     }
   }
