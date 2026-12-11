@@ -703,4 +703,143 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       stores.destroy();
     }
   });
+
+  it("hides snooze and archive actions on green running/stopping cards and disables snoozing running sessions in SessionHeader", async () => {
+    const stores = createTestStores();
+    const runningSummary = makeSummary({
+      id: "sess-running",
+      title: "Long running migration",
+      status: "running",
+      archive: { revision: 1, blockedBy: "running", requiresConfirmation: false },
+    });
+    const stoppingSummary = makeSummary({
+      id: "sess-stopping",
+      title: "Stopping turn",
+      status: "stopping",
+      archive: { revision: 1, blockedBy: "running", requiresConfirmation: false },
+    });
+    const runningDialogSummary = makeSummary({
+      id: "sess-dialog",
+      title: "Running but awaiting permission",
+      status: "running",
+      pendingDialogsCount: 1,
+      archive: { revision: 1, blockedBy: "dialog", requiresConfirmation: false },
+    });
+    const idleSummary = makeSummary({
+      id: "sess-idle",
+      title: "Idle session",
+      status: "idle",
+    });
+    stores.shell.sessionsByNode = {
+      "node-local": [runningSummary, stoppingSummary, runningDialogSummary, idleSummary],
+    };
+
+    const sidebarMount = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      for (const id of ["sess-running", "sess-stopping"]) {
+        const card = host.querySelector<HTMLElement>(
+          `[data-testid="session-card-node-local-${id}"]`,
+        )!;
+        expect(card).not.toBeNull();
+        expect(card.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe(
+          "0",
+        );
+        expect(card.querySelector(".zavod-card-action")).toBeNull();
+        expect(card.querySelector(`[data-testid="session-snooze-btn-node-local-${id}"]`)).toBeNull();
+        expect(card.querySelector(`[data-testid="session-archive-btn-node-local-${id}"]`)).toBeNull();
+      }
+
+      // Running session with a pending dialog has tone="attention" (not green running) and keeps actions
+      const dialogCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-dialog"]',
+      )!;
+      expect(
+        dialogCard.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count"),
+      ).toBe("2");
+      expect(
+        dialogCard.querySelector('[data-testid="session-snooze-btn-node-local-sess-dialog"]'),
+      ).not.toBeNull();
+
+      // Open snooze menu on idle session, then transition it to running -> menu closes and actions disappear
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-snooze-btn-node-local-sess-idle"]')!
+        .click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-snooze-menu"]')).not.toBeNull();
+
+      stores.shell.sessionsByNode = {
+        "node-local": [
+          runningSummary,
+          stoppingSummary,
+          runningDialogSummary,
+          { ...idleSummary, status: "running" },
+        ],
+      };
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-snooze-menu"]')).toBeNull();
+      expect(
+        host.querySelector('[data-testid="session-snooze-btn-node-local-sess-idle"]'),
+      ).toBeNull();
+    } finally {
+      unmount(sidebarMount);
+    }
+
+    // SessionHeader hides "Отложить…" for running sessions, but exposes direct unsnooze if already snoozed
+    stores.session.activeNodeId = "node-local";
+    const runningSession = makeSession({
+      id: "sess-running",
+      title: "Long running migration",
+      status: "running",
+    });
+    const headerMount = mount(SessionHeader, {
+      target: host,
+      props: {
+        session: runningSession,
+        sessionStore: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        summary: runningSummary,
+        wsConnected: true,
+        summarySynced: true,
+        node: stores.shell.nodes["node-local"],
+        writeEnabled: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-header-snooze-btn"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="session-header-unsnooze-btn"]')).toBeNull();
+
+      // If a running session was somehow already snoozed, direct unsnooze is offered instead of re-snooze
+      stores.snooze.snoozeForever("node-local", "sess-running", { silent: true });
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-header-snooze-btn"]')).toBeNull();
+      const unsnoozeBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-unsnooze-btn"]',
+      )!;
+      expect(unsnoozeBtn).not.toBeNull();
+      unsnoozeBtn.click();
+      await flushAll();
+      expect(stores.snooze.get("node-local", "sess-running")).toBeNull();
+    } finally {
+      unmount(headerMount);
+      stores.destroy();
+    }
+  });
 });

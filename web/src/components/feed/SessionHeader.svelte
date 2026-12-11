@@ -14,6 +14,7 @@
     getArchiveBlockReason,
     isLegacyNodeSession,
   } from "../../lib/archivePolicy.js";
+  import { classifySessionTone } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import {
@@ -81,10 +82,22 @@
   }
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
+  const isRunningSession = $derived(
+    summary
+      ? classifySessionTone(summary) === "running"
+      : session.status === "running" || session.status === "stopping",
+  );
   let snoozeNowMs = $state(Date.now());
   const activeSnooze = $derived(
     snooze && activeNodeId ? snooze.get(activeNodeId, session.id) : null,
   );
+
+  $effect(() => {
+    if (isRunningSession && choosingSnooze) {
+      choosingSnooze = false;
+      customSnoozeOpen = false;
+    }
+  });
   const snoozePresets = $derived(buildSnoozePresets(snoozeNowMs));
   const parsedCustomSnooze = $derived(
     parseCustomSnoozeDuration(customSnoozeDraft, snoozeNowMs),
@@ -145,7 +158,14 @@
   }
 
   $effect(() => {
-    if (!menuOpen || !choosingSnooze || customSnoozeOpen || !snooze || !activeNodeId) {
+    if (
+      !menuOpen ||
+      !choosingSnooze ||
+      customSnoozeOpen ||
+      isRunningSession ||
+      !snooze ||
+      !activeNodeId
+    ) {
       return;
     }
     const handleDigitShortcut = (event: KeyboardEvent) => {
@@ -175,6 +195,7 @@
   });
 
   async function openSnoozeSubmenu(): Promise<void> {
+    if (isRunningSession) return;
     snoozeNowMs = Date.now();
     customSnoozeOpen = false;
     choosingSnooze = true;
@@ -678,14 +699,28 @@
               <div class="my-1 border-t border-[#3b3c39]"></div>
 
               {#if !isArchived && snooze && activeNodeId}
-                <button
-                  type="button"
-                  data-testid="session-header-snooze-btn"
-                  onclick={() => void openSnoozeSubmenu()}
-                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
-                >
-                  <span>{activeSnooze ? "Отложено…" : "Отложить…"}</span>
-                </button>
+                {#if !isRunningSession}
+                  <button
+                    type="button"
+                    data-testid="session-header-snooze-btn"
+                    onclick={() => void openSnoozeSubmenu()}
+                    class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                  >
+                    <span>{activeSnooze ? "Отложено…" : "Отложить…"}</span>
+                  </button>
+                {:else if activeSnooze}
+                  <button
+                    type="button"
+                    data-testid="session-header-unsnooze-btn"
+                    onclick={() => {
+                      snooze.unsnooze(activeNodeId, session.id);
+                      menuOpen = false;
+                    }}
+                    class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                  >
+                    <span>Вернуть в список</span>
+                  </button>
+                {/if}
               {/if}
 
               <Tooltip text={archiveTooltipText} placement="bottom" class="w-full">

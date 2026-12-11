@@ -83,11 +83,14 @@
   }: Props = $props();
 
   let snoozeMenuOpen = $state(false);
+  let summaryTooltipOpen = $state(false);
   let snoozeMenuNowMs = $state(Date.now());
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
+  const tone = $derived(classifySessionTone(item));
+  const isRunningTone = $derived(tone === "running");
   const snoozeEntry = $derived(
     snooze ? snooze.get(item.nodeId, item.id) : null,
   );
@@ -99,6 +102,7 @@
   const snoozeWokenLabel = $derived.by(() => {
     if (
       Boolean(item.archivedAt) ||
+      isRunningTone ||
       snoozeEntry !== null ||
       !snooze ||
       typeof snooze.getWokenAt !== "function"
@@ -109,6 +113,13 @@
     return wokenAt !== null ? formatSnoozeWoken(wokenAt) : null;
   });
   const isSnoozeWoken = $derived(snoozeWokenLabel !== null);
+
+  $effect(() => {
+    if (isRunningTone && snoozeMenuOpen) {
+      snoozeMenuOpen = false;
+      customSnoozeOpen = false;
+    }
+  });
   const snoozePresets = $derived(
     buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
   );
@@ -211,7 +222,6 @@
     getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
   );
   const stale = $derived(freshness !== "fresh");
-  const tone = $derived(classifySessionTone(item));
   const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
   const tooltipProjects = $derived(
@@ -245,8 +255,14 @@
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
   );
   const previewVisible = $derived(showPreview && !snoozeEntry);
+  const showSnoozeAction = $derived(
+    !isArchived && Boolean(snooze) && (snoozeEntry !== null || !isRunningTone),
+  );
+  const showArchiveAction = $derived(
+    !snoozeEntry && (isArchived || !isRunningTone),
+  );
   const actionCount = $derived(
-    (!isArchived && Boolean(snooze) ? 1 : 0) + (!snoozeEntry ? 1 : 0),
+    (showSnoozeAction ? 1 : 0) + (showArchiveAction ? 1 : 0),
   );
 
   const archiveBlock = $derived(
@@ -305,7 +321,7 @@
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
-    <BitsTooltip.Root disabled={isPhone}>
+    <BitsTooltip.Root bind:open={summaryTooltipOpen} disabled={isPhone}>
       <BitsTooltip.Trigger>
         {#snippet child({ props })}
           <button
@@ -556,47 +572,48 @@
   </BitsTooltip.Provider>
 
   <!-- Hover/focus/touch Snooze + Archive/Restore actions -->
-  <div
-    class="zavod-card-action {isPhone
-      ? 'zavod-card-action-phone'
-      : 'zavod-card-action-desktop'} {snoozeMenuOpen || isSnoozeWoken
-      ? 'opacity-100! pointer-events-auto!'
-      : ''}"
-  >
-    {#if !isArchived && snooze}
-      {#if snoozeEntry}
-        <Tooltip text="Вернуть в список" placement="top">
-          <button
-            type="button"
-            data-testid="session-unsnooze-btn-{item.nodeId}-{item.id}"
-            aria-label="Вернуть в список: {item.title || item.id}"
-            onclick={(e) => {
-              e.stopPropagation();
-              snooze.unsnooze(item.nodeId, item.id);
+  {#if actionCount > 0}
+    <div
+      class="zavod-card-action {isPhone
+        ? 'zavod-card-action-phone'
+        : 'zavod-card-action-desktop'} {snoozeMenuOpen || isSnoozeWoken
+        ? 'opacity-100! pointer-events-auto!'
+        : ''}"
+    >
+      {#if showSnoozeAction && snooze}
+        {#if snoozeEntry}
+          <Tooltip text="Вернуть в список" placement="top">
+            <button
+              type="button"
+              data-testid="session-unsnooze-btn-{item.nodeId}-{item.id}"
+              aria-label="Вернуть в список: {item.title || item.id}"
+              onclick={(e) => {
+                e.stopPropagation();
+                snooze.unsnooze(item.nodeId, item.id);
+              }}
+              class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
+            >
+              <Icon name="undo-2" size={14} />
+            </button>
+          </Tooltip>
+        {:else}
+          <Popover.Root
+            bind:open={snoozeMenuOpen}
+            onOpenChange={(next) => {
+              if (next) {
+                snoozeMenuNowMs = Date.now();
+                customSnoozeOpen = false;
+              }
             }}
-            class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
           >
-            <Icon name="undo-2" size={14} />
-          </button>
-        </Tooltip>
-      {:else}
-        <Popover.Root
-          bind:open={snoozeMenuOpen}
-          onOpenChange={(next) => {
-            if (next) {
-              snoozeMenuNowMs = Date.now();
-              customSnoozeOpen = false;
-            }
-          }}
-        >
-          <Popover.Trigger>
-            {#snippet child({ props })}
-              <Tooltip
-                text={snoozeWokenLabel ?? ""}
-                placement="top"
-                tone="amber"
-                disabled={snoozeMenuOpen || !snoozeWokenLabel}
-              >
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <Tooltip
+                  text={snoozeWokenLabel ?? ""}
+                  placement="top"
+                  tone="amber"
+                  disabled={snoozeMenuOpen || summaryTooltipOpen || !snoozeWokenLabel}
+                >
                 <button
                   {...props}
                   type="button"
@@ -764,7 +781,7 @@
       {/if}
     {/if}
 
-    {#if !snoozeEntry}
+    {#if showArchiveAction}
       <Tooltip text={actionTooltipText} placement="top">
         <button
           type="button"
@@ -787,7 +804,8 @@
         </button>
       </Tooltip>
     {/if}
-  </div>
+    </div>
+  {/if}
 
   {#if error}
     <ArchiveErrorAlert
