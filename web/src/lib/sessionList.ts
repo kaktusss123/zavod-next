@@ -458,3 +458,134 @@ export function computeSidebarSignals(
     wsDisconnected: !wsConnected,
   };
 }
+
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+/**
+ * Replaces Markdown links/images (`[label](url)`, `![alt](url)`) with their visible label
+ * in strict O(N) time. Also strips unclosed URL tails truncated at the end of a preview
+ * (e.g. `[file.ts](file:///very/long/path...`) without backtracking.
+ */
+export function stripMarkdownLinks(raw: string): string {
+  const n = raw.length;
+  if (n === 0 || !raw.includes("[")) return raw;
+
+  // Precompute matching ')' indices within each whitespace-free run in a single O(N) stack pass,
+  // and track the last whitespace position so truncated EOF URLs are detected in O(1).
+  const closingParen = new Int32Array(n);
+  closingParen.fill(-1);
+  const stack: number[] = [];
+  let lastWs = -1;
+  for (let idx = 0; idx < n; idx += 1) {
+    const c = raw[idx];
+    if (isAsciiWhitespace(c)) {
+      stack.length = 0;
+      lastWs = idx;
+    } else if (c === "(") {
+      stack.push(idx);
+    } else if (c === ")" && stack.length > 0) {
+      closingParen[stack.pop()!] = idx;
+    }
+  }
+
+  let out = "";
+  let i = 0;
+  while (i < n) {
+    const ch = raw[i];
+    const isImage = ch === "!" && i + 1 < n && raw[i + 1] === "[";
+    if (ch !== "[" && !isImage) {
+      const nextBracket = raw.indexOf("[", i + 1);
+      if (nextBracket === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      const nextStop =
+        nextBracket > i && raw[nextBracket - 1] === "!" ? nextBracket - 1 : nextBracket;
+      out += raw.slice(i, nextStop);
+      i = nextStop;
+      continue;
+    }
+
+    const openBracket = isImage ? i + 1 : i;
+    const closeBracket = raw.indexOf("]", openBracket + 1);
+    if (closeBracket === -1) {
+      out += raw.slice(i);
+      break;
+    }
+
+    if (closeBracket === openBracket + 1 || closeBracket + 1 >= n || raw[closeBracket + 1] !== "(") {
+      out += raw.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+
+    const openParen = closeBracket + 1;
+    const matchClose = closingParen[openParen];
+    const label = raw.slice(openBracket + 1, closeBracket);
+    if (matchClose !== -1) {
+      out += label;
+      i = matchClose + 1;
+    } else if (openParen > lastWs && openParen + 1 < n) {
+      // Preview truncated mid-URL before the closing ')': keep only the label.
+      out += label;
+      i = n;
+    } else {
+      out += raw.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+    }
+  }
+
+  return out;
+}
+
+function stripFencedCodeBlocks(raw: string): string {
+  if (!raw.includes("```")) return raw;
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const open = raw.indexOf("```", i);
+    if (open === -1) {
+      out += raw.slice(i);
+      break;
+    }
+    const close = raw.indexOf("```", open + 3);
+    if (close === -1) {
+      out += raw.slice(i);
+      break;
+    }
+    let bodyStart = open + 3;
+    for (let k = open + 3; k < close; k += 1) {
+      if (raw[k] === "\n") {
+        bodyStart = k + 1;
+        break;
+      }
+    }
+    out += raw.slice(i, open);
+    out += raw.slice(bodyStart, close);
+    i = close + 3;
+  }
+  return out;
+}
+
+/**
+ * Strips Markdown formatting from a session result preview in strict linear time.
+ */
+export function sanitizeSessionPreview(
+  raw: string,
+  options?: { readonly preserveNewlines?: boolean },
+): string {
+  const cleaned = stripFencedCodeBlocks(stripMarkdownLinks(raw))
+    .replace(/\[([^[\]]+)\]\[[^[\]]*\]/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~/g, (_, a, b, c) => a ?? b ?? c ?? "");
+
+  if (options?.preserveNewlines) {
+    return cleaned.replace(/[ \t]+/g, " ").trim();
+  }
+  return cleaned
+    .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
