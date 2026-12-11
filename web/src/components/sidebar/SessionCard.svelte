@@ -909,9 +909,7 @@
   }
 
   .zavod-session-select-btn {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
+    display: block;
     width: 100%;
     border: 0;
     border-radius: 0.5rem;
@@ -1312,13 +1310,15 @@
   }
 
   /* Swap desktop activity pips cleanly for transient top-right quick actions */
-  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips {
-    max-width: 0;
-    opacity: 0;
-    overflow: hidden;
+  @media (hover: hover) {
+    .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips {
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+    }
   }
 
   @media (hover: none) {
