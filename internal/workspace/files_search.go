@@ -38,9 +38,10 @@ var skippedWalkDirs = map[string]struct{}{
 }
 
 type scoredFileMatch struct {
-	match domain.ProjectFileMatch
-	score int
-	depth int
+	match         domain.ProjectFileMatch
+	canonicalRoot string
+	score         int
+	depth         int
 }
 
 // SearchProjectFiles lists and ranks files inside the provided authorized project
@@ -74,6 +75,7 @@ func (i *Inspector) SearchProjectFiles(
 		}
 	}
 
+	secretDir, _ := i.SecretFilesDir()
 	seenRoots := make(map[string]struct{}, len(projects))
 	scored := make([]scoredFileMatch, 0, min(limit*2, 128))
 	truncated := false
@@ -86,6 +88,10 @@ func (i *Inspector) SearchProjectFiles(
 		if err != nil {
 			continue
 		}
+		if i.isProtectedSecretPath(vp.canonicalPath) {
+			vp.close()
+			continue
+		}
 		if _, dup := seenRoots[vp.canonicalPath]; dup {
 			vp.close()
 			continue
@@ -95,9 +101,9 @@ func (i *Inspector) SearchProjectFiles(
 		var relPaths []string
 		var projTruncated bool
 		if vp.kind != domain.ProjectKindDir {
-			relPaths, projTruncated, err = i.listGitProjectFiles(ctx, vp)
+			relPaths, projTruncated, err = i.listGitProjectFiles(ctx, vp, secretDir)
 		} else {
-			relPaths, projTruncated, err = i.walkPlainProjectFiles(ctx, vp, includeHidden)
+			relPaths, projTruncated, err = i.walkPlainProjectFiles(ctx, vp, secretDir, includeHidden)
 		}
 		canonicalRoot := vp.canonicalPath
 		vp.close()
@@ -128,8 +134,9 @@ func (i *Inspector) SearchProjectFiles(
 					Path:        rel,
 					FullPath:    filepath.Join(canonicalRoot, filepath.FromSlash(rel)),
 				},
-				score: score,
-				depth: strings.Count(rel, "/"),
+				canonicalRoot: canonicalRoot,
+				score:         score,
+				depth:         strings.Count(rel, "/"),
 			})
 		}
 	}
@@ -150,14 +157,18 @@ func (i *Inspector) SearchProjectFiles(
 		return scored[a].match.Path < scored[b].match.Path
 	})
 
-	if len(scored) > limit {
-		scored = scored[:limit]
-		truncated = true
-	}
-
-	files := make([]domain.ProjectFileMatch, len(scored))
-	for idx, item := range scored {
-		files[idx] = item.match
+	// Run full symlink/inode protected-secret check only on the top ranked candidates
+	// instead of per-entry across tens of thousands of repository files.
+	files := make([]domain.ProjectFileMatch, 0, min(len(scored), limit))
+	for _, item := range scored {
+		if i.isProtectedRootRel(item.canonicalRoot, filepath.FromSlash(item.match.Path)) {
+			continue
+		}
+		if len(files) >= limit {
+			truncated = true
+			break
+		}
+		files = append(files, item.match)
 	}
 	return domain.ProjectFileSearchResult{
 		Files:     files,
@@ -165,7 +176,7 @@ func (i *Inspector) SearchProjectFiles(
 	}, nil
 }
 
-func (i *Inspector) listGitProjectFiles(ctx context.Context, vp *verifiedProject) ([]string, bool, error) {
+func (i *Inspector) listGitProjectFiles(ctx context.Context, vp *verifiedProject, secretDir string) ([]string, bool, error) {
 	args := i.appendProtectedExcludePathspec(
 		[]string{"ls-files", "--cached", "--others", "--exclude-standard", "-z"},
 		vp.canonicalPath,
@@ -194,7 +205,7 @@ func (i *Inspector) listGitProjectFiles(ctx context.Context, vp *verifiedProject
 		if hasTraversalSegment(rel) || strings.HasPrefix(rel, "/") || !utf8.ValidString(rel) {
 			continue
 		}
-		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(rel)) {
+		if secretDir != "" && isSameOrSubpath(filepath.Join(vp.canonicalPath, filepath.FromSlash(rel)), secretDir) {
 			continue
 		}
 		if _, dup := seen[rel]; dup {
@@ -209,6 +220,7 @@ func (i *Inspector) listGitProjectFiles(ctx context.Context, vp *verifiedProject
 func (i *Inspector) walkPlainProjectFiles(
 	ctx context.Context,
 	vp *verifiedProject,
+	secretDir string,
 	includeHidden bool,
 ) ([]string, bool, error) {
 	type queueItem struct {
@@ -255,7 +267,7 @@ func (i *Inspector) walkPlainProjectFiles(
 			if cur.rel != "." {
 				childRel = cur.rel + "/" + name
 			}
-			if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(childRel)) {
+			if secretDir != "" && isSameOrSubpath(filepath.Join(vp.canonicalPath, filepath.FromSlash(childRel)), secretDir) {
 				continue
 			}
 

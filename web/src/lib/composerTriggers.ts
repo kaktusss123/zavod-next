@@ -152,11 +152,12 @@ export function findCursorTrigger(
       if (trigger === "@") {
         const prev = i > 0 ? text[i - 1] : "";
         const validBoundary = i === 0 || AT_BOUNDARY_RE.test(prev);
-        if (!validBoundary) return null;
+        if (!validBoundary) continue;
       } else {
         // Slash commands are recognized only at the leading position of the message.
+        // Keep scanning left so paths inside `@dir/file` still match their leading `@`.
         const before = text.slice(0, i);
-        if (before.length > 0 && !/^\s+$/.test(before)) return null;
+        if (before.length > 0 && !/^\s+$/.test(before)) continue;
       }
 
       let end = clamped;
@@ -276,15 +277,20 @@ export function buildMaterialPopupItems(
     });
   } else {
     const fileMatches = options.projectFiles ?? [];
-    const distinctProjects = new Set(
-      options.projects.map((p) => p.name?.trim() || pathBasename(p.path)),
-    );
+    const distinctProjects = new Set<string>();
+    for (const p of options.projects) {
+      const n = p.name?.trim() || pathBasename(p.path);
+      if (n) distinctProjects.add(n);
+    }
+    for (const file of fileMatches) {
+      if (file.projectName) distinctProjects.add(file.projectName);
+    }
     const multiProject = distinctProjects.size > 1;
     for (const file of fileMatches) {
       const insertValue = multiProject
         ? `${file.projectName}/${file.path}`
         : file.path;
-      const key = `file:${file.projectName}:${file.path}`;
+      const key = `file:${file.fullPath || `${file.projectName}:${file.path}`}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const slashIdx = file.path.lastIndexOf("/");
@@ -407,8 +413,7 @@ export function buildCommandPopupItems(
       commandId: "model",
       icon: "sparkles",
       label: "/model — Модель и рассуждение",
-      detail:
-        "Приложение: уберёт команду из поля и откроет меню выбора модели и глубины рассуждения.",
+      detail: "Приложение: откроет меню модели и глубины рассуждения",
       badge: "приложение",
       disabled: !options.canOpenModel,
       disabledReason: options.modelDisabledReason,
@@ -419,7 +424,7 @@ export function buildCommandPopupItems(
       commandId: "access",
       icon: "shield",
       label: "/access — Режим доступа",
-      detail: "Приложение: уберёт команду из поля и откроет меню режима доступа.",
+      detail: "Приложение: откроет меню режима доступа",
       badge: "приложение",
       disabled: !options.canOpenAccess,
       disabledReason: options.accessDisabledReason,
@@ -435,8 +440,8 @@ export function buildCommandPopupItems(
       label: "/projects — Проекты",
       detail:
         options.mode === "draft"
-          ? "Приложение: уберёт команду из поля и откроет выбор проектов запуска."
-          : "Приложение: уберёт команду из поля и откроет вкладку Workspace в Details.",
+          ? "Приложение: откроет выбор проектов запуска"
+          : "Приложение: откроет вкладку «Проекты» в деталях сессии",
       badge: "приложение",
       disabled: !options.canOpenProjects,
       disabledReason: options.projectsDisabledReason,
@@ -451,8 +456,8 @@ export function buildCommandPopupItems(
     label: "/files — Прикрепить файл",
     detail:
       options.mode === "draft"
-        ? "Приложение: уберёт команду из поля и откроет выбор файла (загрузится при отправке)."
-        : "Приложение: уберёт команду из поля и откроет выбор файла для загрузки в сессию.",
+        ? "Приложение: выбрать файл с устройства (загрузится при отправке)"
+        : "Приложение: выбрать файл с устройства для загрузки в сессию",
     badge: "приложение",
     disabled: !options.canPickFile,
     disabledReason: options.fileDisabledReason,
@@ -466,40 +471,55 @@ export function buildCommandPopupItems(
   });
 
   const needle = options.query.trim().toLowerCase();
-  const harnessItems: ComposerPopupItem[] = [];
-  for (const hc of options.harnessCommands ?? []) {
+  const scoredHarness: Array<{ readonly item: ComposerPopupItem; readonly score: number; readonly order: number }> = [];
+  const rawHarness = options.harnessCommands ?? [];
+  for (let idx = 0; idx < rawHarness.length; idx += 1) {
+    const hc = rawHarness[idx]!;
     const cmdLower = hc.command.toLowerCase();
     const cmdBare = cmdLower.startsWith("/") ? cmdLower.slice(1) : cmdLower;
     const nameLower = hc.name.toLowerCase();
     const descLower = (hc.description ?? "").toLowerCase();
-    const ownerLower = hc.ownerLabel.toLowerCase();
     const hintLower = hc.actionHint.toLowerCase();
-    const matches =
-      !needle ||
-      cmdBare.includes(needle) ||
-      cmdLower.includes(needle) ||
-      nameLower.includes(needle) ||
-      descLower.includes(needle) ||
-      ownerLower.includes(needle) ||
-      hintLower.includes(needle);
-    if (!matches) continue;
-    harnessItems.push({
-      id: `harness:${hc.source}:${hc.command}`,
-      kind: "harness-command",
-      icon:
-        hc.kind === "skill"
-          ? "sparkles"
-          : hc.kind === "prompt"
-            ? "file-text"
-            : "terminal",
-      label: hc.command,
-      detail: hc.description || `${hc.ownerLabel}: ${hc.actionHint}`,
-      badge: `${hc.ownerLabel} · ${hc.actionHint}`,
-      value: hc.command,
+
+    let score = 0;
+    if (!needle) {
+      score = 100;
+    } else if (cmdBare === needle || nameLower === needle || cmdLower === needle) {
+      score = 1000;
+    } else if (cmdBare.startsWith(needle) || nameLower.startsWith(needle)) {
+      score = 800;
+    } else if (cmdBare.includes(needle) || nameLower.includes(needle)) {
+      score = 500;
+    } else if (descLower.includes(needle) || hintLower.includes(needle)) {
+      score = 200;
+    } else {
+      continue;
+    }
+
+    scoredHarness.push({
+      score,
+      order: idx,
+      item: {
+        id: `harness:${hc.source}:${hc.command}`,
+        kind: "harness-command",
+        icon:
+          hc.kind === "skill"
+            ? "sparkles"
+            : hc.kind === "prompt"
+              ? "file-text"
+              : "terminal",
+        label: hc.command,
+        detail: hc.description || `${hc.ownerLabel}: ${hc.actionHint}`,
+        badge: `${hc.ownerLabel} · ${hc.actionHint}`,
+        value: hc.command,
+      },
     });
   }
+  if (needle) {
+    scoredHarness.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
+  }
 
-  return [...appItems, ...harnessItems];
+  return [...appItems, ...scoredHarness.map((entry) => entry.item)];
 }
 
 /**

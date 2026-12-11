@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -119,8 +121,12 @@ func (e *Engine) ListHarnessCommands(
 		return domain.HarnessCommandCatalog{}, domain.ErrUnsupportedCapability
 	}
 
-	var projects []domain.ProjectRef
-	if sid := strings.TrimSpace(sessionID); sid != "" {
+	var (
+		projects   []domain.ProjectRef
+		sessionWTs sessionWorktreeResolution
+		sid        = strings.TrimSpace(sessionID)
+	)
+	if sid != "" {
 		if _, err := e.store.GetSession(ctx, sid); err != nil {
 			return domain.HarnessCommandCatalog{}, err
 		}
@@ -128,34 +134,79 @@ func (e *Engine) ListHarnessCommands(
 		if err != nil {
 			return domain.HarnessCommandCatalog{}, err
 		}
-		projects = attached
+		sessionWTs, err = e.resolveSessionWorktrees(ctx, sid, attached)
+		if err != nil {
+			return domain.HarnessCommandCatalog{}, err
+		}
+		projects = appendProjectRefs(attached, sessionWTs.allRefs)
 	} else if len(projectPaths) > 0 {
 		projects = e.canonicalizeCatalogProjectPaths(projectPaths)
 	}
 
-	return inspector.ListHarnessCommands(ctx, harness, projects)
+	catalog, err := inspector.ListHarnessCommands(ctx, harness, projects)
+	if err != nil {
+		return domain.HarnessCommandCatalog{}, err
+	}
+
+	if sid != "" {
+		if _, err := e.store.GetSession(ctx, sid); err != nil {
+			return domain.HarnessCommandCatalog{}, err
+		}
+		currentProjects, err := e.store.ListProjects(ctx, sid)
+		if err != nil {
+			return domain.HarnessCommandCatalog{}, err
+		}
+		allStillAuthorized := true
+		for _, target := range projects {
+			required := sessionWTs.parentFor(target)
+			if !hasProjectBinding(currentProjects, required) {
+				allStillAuthorized = false
+				break
+			}
+		}
+		if !allStillAuthorized {
+			filtered := make([]domain.HarnessCommandItem, 0, len(catalog.Commands))
+			for _, item := range catalog.Commands {
+				if item.Source != "project" {
+					filtered = append(filtered, item)
+				}
+			}
+			catalog.Commands = filtered
+		}
+	}
+	return catalog, nil
 }
 
 func (e *Engine) canonicalizeCatalogProjectPaths(rawPaths []string) []domain.ProjectRef {
 	if len(rawPaths) == 0 {
 		return nil
 	}
-	limit := min(len(rawPaths), maxDraftProjectPathsForCatalog)
-	out := make([]domain.ProjectRef, 0, limit)
-	seen := make(map[string]struct{}, limit)
-	for _, raw := range rawPaths[:limit] {
+	out := make([]domain.ProjectRef, 0, min(len(rawPaths), maxDraftProjectPathsForCatalog))
+	seenPaths := make(map[string]struct{}, maxDraftProjectPathsForCatalog)
+	usedNames := make(map[string]int, maxDraftProjectPathsForCatalog)
+	for _, raw := range rawPaths {
+		if len(out) >= maxDraftProjectPathsForCatalog {
+			break
+		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
 			continue
 		}
 		ref, err := e.workspace.CanonicalizeProject(trimmed)
 		if err != nil {
 			continue
 		}
-		if _, dup := seen[ref.CanonicalPath]; dup {
+		if _, dup := seenPaths[ref.CanonicalPath]; dup {
 			continue
 		}
-		seen[ref.CanonicalPath] = struct{}{}
+		seenPaths[ref.CanonicalPath] = struct{}{}
+		baseName := ref.Name
+		if baseName != "" {
+			usedNames[baseName]++
+			if usedNames[baseName] > 1 {
+				ref.Name = baseName + "-" + strconv.Itoa(usedNames[baseName])
+			}
+		}
 		out = append(out, ref)
 	}
 	return out

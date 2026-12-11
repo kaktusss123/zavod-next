@@ -103,6 +103,18 @@ func (s *stubTransportServer) RefreshSessionChangeRequests(context.Context, api.
 	return api.RefreshSessionChangeRequests200JSONResponse{ChangeRequests: []api.ChangeRequest{}}, nil
 }
 
+func (s *stubTransportServer) ListHarnessCommands(context.Context, api.ListHarnessCommandsRequestObject) (api.ListHarnessCommandsResponseObject, error) {
+	return api.ListHarnessCommands200JSONResponse{Harness: "pi", Commands: []api.HarnessCommandItem{}}, nil
+}
+
+func (s *stubTransportServer) SearchProjectFiles(context.Context, api.SearchProjectFilesRequestObject) (api.SearchProjectFilesResponseObject, error) {
+	return api.SearchProjectFiles200JSONResponse{Files: []api.ProjectFileMatch{}, Truncated: false}, nil
+}
+
+func (s *stubTransportServer) SearchSessionFiles(context.Context, api.SearchSessionFilesRequestObject) (api.SearchSessionFilesResponseObject, error) {
+	return api.SearchSessionFiles200JSONResponse{Files: []api.ProjectFileMatch{}, Truncated: false}, nil
+}
+
 func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
 	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }

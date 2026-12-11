@@ -209,13 +209,15 @@ export class ComposerPopupController {
     items: readonly ComposerPopupItem[],
     options: {
       readonly isTouchPhone: boolean;
+      readonly isOpenOverride?: boolean;
       readonly onSelect: (item: ComposerPopupItem) => void;
       readonly onDisabledEnter?: (item: ComposerPopupItem | undefined) => void;
       readonly buttonEl?: HTMLElement | null;
       readonly textareaEl?: HTMLElement | null;
     },
   ): boolean {
-    if (!this.isOpen(items) || event.isComposing || event.keyCode === 229) return false;
+    const popupOpen = options.isOpenOverride ?? this.isOpen(items);
+    if (!popupOpen || event.isComposing || event.keyCode === 229) return false;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       this.moveActive(items, 1);
@@ -246,6 +248,10 @@ export class ComposerPopupController {
         event.preventDefault();
         return true;
       }
+      if (items.length === 0) {
+        event.preventDefault();
+        return true;
+      }
       const selected = items[this.activeIndex];
       if (selected && !selected.disabled) {
         event.preventDefault();
@@ -264,7 +270,7 @@ export class ComposerPopupController {
       !event.altKey
     ) {
       event.preventDefault();
-      if (event.repeat) {
+      if (event.repeat || items.length === 0) {
         return true;
       }
       const selected = items[this.activeIndex];

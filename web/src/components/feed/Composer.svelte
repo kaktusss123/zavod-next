@@ -176,9 +176,11 @@
   let subviewFileQuery = $state<string | null>(null);
   let fileSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let fileSearchSeq = 0;
+  let lastFileSearchKey = "";
   let harnessCommands = $state<readonly HarnessCommandItem[]>([]);
   let harnessCatalogStatus = $state<HarnessCatalogStatus>("idle");
   let harnessCatalogKey = "";
+  let harnessCatalogLoaded = false;
   let harnessCatalogSeq = 0;
 
   const popup = new ComposerPopupController(["@", "/"]);
@@ -253,7 +255,13 @@
     projectFileMatches = [];
     projectFilesLoading = false;
     subviewFileQuery = null;
+    lastFileSearchKey = "";
     fileSearchSeq += 1;
+    harnessCommands = [];
+    harnessCatalogStatus = "idle";
+    harnessCatalogKey = "";
+    harnessCatalogLoaded = false;
+    harnessCatalogSeq += 1;
     if (fileSearchTimer) {
       clearTimeout(fileSearchTimer);
       fileSearchTimer = null;
@@ -629,9 +637,18 @@
   const activePopupTitle = $derived(
     isCommandPopup ? "Команды и навыки" : "Материалы",
   );
-  const activePopupFooterNote = $derived(
-    resolvePopupFooterNote(isCommandPopup, harnessCatalogStatus),
-  );
+  const activePopupFooterNote = $derived.by(() => {
+    if (isCommandPopup) {
+      if (harnessCatalogStatus === "loaded") {
+        return `${activePopupItems.length} шт. · ↑↓ выбор · Tab/Enter вставить · Esc закрыть`;
+      }
+      return resolvePopupFooterNote(true, harnessCatalogStatus);
+    }
+    if (isAtTriggerPopup && activePopupItems.length > 0) {
+      return `${activePopupItems.length} шт. · ↑↓ выбор · Tab/Enter вставить · Esc закрыть`;
+    }
+    return undefined;
+  });
   const activePopupEmptyText = $derived(
     isAtTriggerPopup && projectFilesLoading
       ? "Поиск файлов…"
@@ -643,10 +660,6 @@
   const popupListId = "composer-material-listbox";
 
   function requestProjectFileSearch(query: string): void {
-    if (fileSearchTimer) {
-      clearTimeout(fileSearchTimer);
-      fileSearchTimer = null;
-    }
     const targetNodeId = catalogNodeId;
     const targetSessionId = mode === "session" ? activeSessionId : null;
     const projectPaths = materialProjects.map((p) => p.path);
@@ -657,11 +670,25 @@
       (mode === "draft" && projectPaths.length === 0) ||
       (mode === "session" && (!targetSessionId || projectPaths.length === 0))
     ) {
+      if (fileSearchTimer) {
+        clearTimeout(fileSearchTimer);
+        fileSearchTimer = null;
+      }
       fileSearchSeq += 1;
+      lastFileSearchKey = "";
       projectFileMatches = [];
       projectFilesLoading = false;
       return;
     }
+    const searchKey = `${targetNodeId}\u0000${targetSessionId ?? ""}\u0000${catalogProjectPathsKey}\u0000${query}`;
+    if (searchKey === lastFileSearchKey) {
+      return;
+    }
+    if (fileSearchTimer) {
+      clearTimeout(fileSearchTimer);
+      fileSearchTimer = null;
+    }
+    lastFileSearchKey = searchKey;
     const seq = ++fileSearchSeq;
     projectFilesLoading = true;
     const delayMs = query.trim() ? 90 : 0;
@@ -681,6 +708,7 @@
           if (seq !== fileSearchSeq) return;
           projectFileMatches = [];
           projectFilesLoading = false;
+          lastFileSearchKey = "";
         });
     };
     if (delayMs === 0) {
@@ -693,6 +721,7 @@
   // Live `@` file autocomplete and `+ -> Файл из проекта` file search.
   $effect(() => {
     const activeAt = isAtTriggerPopup;
+    const source = popup.source;
     const subQuery = subviewFileQuery;
     const triggerQuery = popup.query;
     void catalogNodeId;
@@ -700,24 +729,33 @@
     void activeSessionId;
     void catalogProjectPathsKey;
 
-    if (!activeAt && subQuery === null) {
+    if (source !== "button" && subQuery !== null) {
+      untrack(() => {
+        subviewFileQuery = null;
+      });
+    }
+
+    const effectiveSubQuery = source === "button" ? subQuery : null;
+    if (!activeAt && effectiveSubQuery === null) {
       untrack(() => {
         if (fileSearchTimer) {
           clearTimeout(fileSearchTimer);
           fileSearchTimer = null;
         }
         fileSearchSeq += 1;
+        lastFileSearchKey = "";
         projectFilesLoading = false;
       });
       return;
     }
-    const effectiveQuery = subQuery !== null ? subQuery : triggerQuery;
+    const effectiveQuery = effectiveSubQuery !== null ? effectiveSubQuery : triggerQuery;
     untrack(() => {
       requestProjectFileSearch(effectiveQuery);
     });
   });
 
   // Live `/` harness slash-command and skill discovery (cached per node/harness/project set).
+  // Uses plain non-reactive cache flags so status transitions never re-trigger this effect.
   $effect(() => {
     const wantCommands = isCommandPopup;
     const targetNodeId = catalogNodeId;
@@ -732,17 +770,22 @@
         harnessCommands = [];
         harnessCatalogStatus = "unavailable";
         harnessCatalogKey = "";
+        harnessCatalogLoaded = false;
       });
       return;
     }
     const nextKey = `${targetNodeId}\u0000${targetHarness}\u0000${targetSessionId ?? ""}\u0000${pathsKey}`;
-    if (nextKey === harnessCatalogKey && harnessCatalogStatus === "loaded") {
+    if (nextKey === harnessCatalogKey && harnessCatalogLoaded) {
       return;
     }
     const projectPaths = materialProjects.map((p) => p.path);
     const seq = ++harnessCatalogSeq;
     untrack(() => {
+      if (nextKey !== harnessCatalogKey) {
+        harnessCommands = [];
+      }
       harnessCatalogKey = nextKey;
+      harnessCatalogLoaded = false;
       harnessCatalogStatus = "loading";
     });
     void composer
@@ -756,15 +799,20 @@
         if (items === null) {
           harnessCommands = [];
           harnessCatalogStatus = "unavailable";
+          harnessCatalogKey = "";
+          harnessCatalogLoaded = false;
           return;
         }
         harnessCommands = items;
+        harnessCatalogLoaded = true;
         harnessCatalogStatus = "loaded";
       })
       .catch(() => {
         if (seq !== harnessCatalogSeq) return;
         harnessCommands = [];
         harnessCatalogStatus = "unavailable";
+        harnessCatalogKey = "";
+        harnessCatalogLoaded = false;
       });
   });
 
@@ -1023,6 +1071,7 @@
   ): boolean {
     return popup.handleKeydown(event, activePopupItems, {
       isTouchPhone: isTouchPhoneInput(isPhone),
+      isOpenOverride: activePopupOpen,
       onSelect: applyPopupItem,
       onDisabledEnter: allowExactCommandFallback
         ? () => {
@@ -1293,6 +1342,7 @@
         {projectFileMatches}
         {projectFilesLoading}
         wideMode={isCommandPopup || isAtTriggerPopup}
+        preferredSide={centered ? "bottom" : "top"}
         activeIndex={popup.activeIndex}
         anchorEl={popup.source === "button" ? addButtonEl : fieldBoxEl}
         emptyText={activePopupEmptyText}

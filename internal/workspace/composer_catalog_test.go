@@ -201,12 +201,60 @@ func TestListHarnessCommandsDiscoveryAndOverridePriority(t *testing.T) {
 	if _, ok := agyByCmd["/plan"]; !ok {
 		t.Errorf("expected builtin /plan in agy catalog")
 	}
-	if cr, ok := agyByCmd["/code-review"]; !ok || cr.Kind != domain.HarnessCommandKindSkill {
-		t.Errorf("expected /code-review skill in agy catalog, got %+v", cr)
+	if cr, ok := agyByCmd["/code-review"]; !ok || cr.Kind != domain.HarnessCommandKindSkill || cr.ActionHint != "навык" {
+		t.Errorf("expected /code-review skill with clean actionHint in agy catalog, got %+v", cr)
 	}
 
 	// Unknown harness rejected with ErrBadRequest.
 	if _, err := ins.ListHarnessCommands(ctx, "unknown-cli", nil); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("ListHarnessCommands(unknown) err = %v, want ErrBadRequest", err)
+	}
+}
+
+func TestListHarnessCommandsRejectsEscapingSymlinks(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	projDir := filepath.Join(tmp, "proj")
+	outsideSecret := filepath.Join(tmp, "outside-secret.md")
+
+	if err := os.MkdirAll(filepath.Join(projDir, ".agents", "skills", "escaped"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretDir := filepath.Join(tmp, "secret-files")
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".gemini", "config", "skills", "secret-leak"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideSecret, []byte("---\nname: escaped\ndescription: SECRET_OUTSIDE\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretSkillFile := filepath.Join(secretDir, "secret_skill.md")
+	if err := os.WriteFile(secretSkillFile, []byte("---\nname: secret-leak\ndescription: PROTECTED_SECRET\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(projDir, ".agents", "skills", "escaped", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretSkillFile, filepath.Join(fakeHome, ".gemini", "config", "skills", "secret-leak", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	ins := New(tmp, WithHomeDir(fakeHome))
+	projRef, err := ins.CanonicalizeProject(projDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject: %v", err)
+	}
+
+	cat, err := ins.ListHarnessCommands(ctx, "agy", []domain.ProjectRef{projRef})
+	if err != nil {
+		t.Fatalf("ListHarnessCommands(agy): %v", err)
+	}
+	for _, item := range cat.Commands {
+		if item.Name == "escaped" || item.Name == "secret-leak" {
+			t.Fatalf("escaping/protected symlink skill must be skipped, got %+v", item)
+		}
 	}
 }
