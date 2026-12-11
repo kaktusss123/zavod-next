@@ -38,7 +38,6 @@
   import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
-  import PermissionHistoryCard from "./PermissionHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
@@ -67,10 +66,6 @@
     for (const seg of turn.segments) {
       if (seg.kind === "dialog_series") {
         if (seg.entries.some((entry) => OPEN_DIALOG_STATES.has(entry.state))) {
-          return true;
-        }
-      } else if (seg.kind === "permission_history") {
-        if (OPEN_DIALOG_STATES.has(seg.entry.state)) {
           return true;
         }
       }
@@ -1034,8 +1029,6 @@
       </div>
     {:else if segment.kind === "dialog_series"}
       <DialogHistoryCard series={segment} {dialogAnswerMode} />
-    {:else if segment.kind === "permission_history"}
-      <PermissionHistoryCard {segment} />
     {:else}
       {@const msg = segment.message}
       {@const isEarlierAssistant = turn.segments

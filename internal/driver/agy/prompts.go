@@ -31,10 +31,18 @@ type promptWrite struct {
 	started bool
 }
 
+type steerEntry struct {
+	attemptID      string
+	writtenEmitted bool
+	registered     bool
+	settled        bool
+}
+
 type activeTurn struct {
 	id                string
 	promptsInFlight   int
 	writes            map[*promptWrite]struct{}
+	steers            []*steerEntry
 	waitCtx           context.Context
 	cancelWait        context.CancelFunc
 	primaryWritten    bool
@@ -168,11 +176,21 @@ func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTu
 	defer writer.cancel()
 	attemptID := strings.TrimSpace(guard.DeliveryAttemptID)
 	var rejection domain.DeliveryOutcome
-	withAttempt, onWriteStart := guard.WithWriteAttempt, guard.OnWriteStart
+	withAttempt, onWriteStart, onWriteComplete := guard.WithWriteAttempt, guard.OnWriteStart, guard.OnWriteComplete
 	guard.OnWriteStart = func() {
 		writer.started = true
 		if onWriteStart != nil {
 			onWriteStart()
+		}
+	}
+	var steer *steerEntry
+	guard.OnWriteComplete = func() {
+		if !primary && attemptID != "" {
+			steer = &steerEntry{attemptID: attemptID}
+			turn.steers = append(turn.steers, steer)
+		}
+		if onWriteComplete != nil {
+			onWriteComplete()
 		}
 	}
 	guard.WithWriteAttempt = func(write func()) error {
@@ -211,26 +229,26 @@ func (s *Session) sendPrompt(tr *transport.JsonRpcStdioTransport, turn *activeTu
 
 	switch {
 	case !written:
-		s.finishPrompt(turn, writer, primary, "", transport.CallResult{})
+		s.finishPrompt(turn, writer, primary, "", nil, transport.CallResult{})
 		if rejection.Err != nil {
 			return rejection
 		}
 	case err != nil:
 		// A partial frame closes the transport. Leave a terminal event for
 		// the uncertain delivery while the engine still owns the turn.
-		go s.finishPrompt(turn, nil, primary, "", transport.CallResult{Written: true, Err: err})
+		go s.finishPrompt(turn, nil, primary, "", nil, transport.CallResult{Written: true, Err: err})
 	default:
 		go func() {
-			s.emitPromptWritten(turn.id, attemptID, primary)
+			s.emitPromptWritten(turn.id, attemptID, primary, steer)
 			// The caller's context ends at delivery. ACP responses belong to
 			// the turn until it settles or the transport is retired.
-			s.finishPrompt(turn, nil, primary, attemptID, pending.Wait(turn.waitCtx))
+			s.finishPrompt(turn, nil, primary, attemptID, steer, pending.Wait(turn.waitCtx))
 		}()
 	}
 	return writeOutcome(written, err)
 }
 
-func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary bool, attemptID string, result transport.CallResult) {
+func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary bool, attemptID string, steer *steerEntry, result transport.CallResult) {
 	defer s.turnWG.Done()
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
@@ -256,6 +274,29 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 		turn.recordOutcome(primary, outcome)
 	}
 	terminal := turn.promptsInFlight == 0
+	var registerSelf string
+	if steer != nil {
+		steer.settled = true
+		if outcome.evidence == domain.DeliveryEvidenceCompleted && !steer.registered {
+			steer.registered = true
+			registerSelf = attemptID
+		}
+	}
+	var registerNext string
+	var registerNextNeedsWritten bool
+	if outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal && turn.primarySettled {
+		for _, entry := range turn.steers {
+			if !entry.settled && !entry.registered {
+				entry.registered = true
+				registerNext = entry.attemptID
+				if !entry.writtenEmitted {
+					entry.writtenEmitted = true
+					registerNextNeedsWritten = true
+				}
+				break
+			}
+		}
+	}
 	var payload domain.TurnEventPayload
 	var dialogs []*pendingDialog
 	if terminal {
@@ -263,8 +304,17 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	}
 	s.mu.Unlock()
 
+	if registerSelf != "" {
+		s.emitDeliveryEvidence(turn.id, registerSelf, domain.DeliveryEvidenceRegistered, "", nil)
+	}
 	if attemptID != "" && outcome.evidence != "" {
 		s.emitDeliveryEvidence(turn.id, attemptID, outcome.evidence, outcome.evidenceErrorCode, nil)
+	}
+	if registerNext != "" {
+		if registerNextNeedsWritten {
+			s.emitDeliveryEvidence(turn.id, registerNext, domain.DeliveryEvidenceWritten, "", nil)
+		}
+		s.emitDeliveryEvidence(turn.id, registerNext, domain.DeliveryEvidenceRegistered, "", nil)
 	}
 	if terminal {
 		s.emitTerminal(turn, payload, dialogs)
@@ -453,18 +503,25 @@ func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload
 	_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindTurn, payload)
 }
 
-func (s *Session) emitPromptWritten(turnID, attemptID string, primary bool) {
+func (s *Session) emitPromptWritten(turnID, attemptID string, primary bool, steer *steerEntry) {
 	if attemptID == "" {
 		return
 	}
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	var rs *domain.RuntimeSettings
-	if primary {
-		s.mu.Lock()
-		rs = s.runtimeSettingsLocked()
-		s.mu.Unlock()
+	s.mu.Lock()
+	if steer != nil {
+		if steer.writtenEmitted {
+			s.mu.Unlock()
+			return
+		}
+		steer.writtenEmitted = true
 	}
+	if primary {
+		rs = s.runtimeSettingsLocked()
+	}
+	s.mu.Unlock()
 	s.emitDeliveryEvidence(turnID, attemptID, domain.DeliveryEvidenceWritten, "", rs)
 }
 

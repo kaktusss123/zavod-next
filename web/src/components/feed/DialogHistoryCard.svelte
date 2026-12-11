@@ -39,6 +39,12 @@
       entry.lines.some((line) => line.value !== null || line.isSecret)
     );
   }
+
+  function isGenericMultiPrompt(prompt: string): boolean {
+    return /^(?:Вопросы агента \(\d+\)|Please answer \d+ questions?|The agent has \d+ questions?\.?)$/i.test(
+      prompt.trim(),
+    );
+  }
 </script>
 
 <div
@@ -62,6 +68,10 @@
   <div class="space-y-2">
     {#each series.entries as entry (entry.requestId)}
       {@const status = formatDialogDeliveryStatus(entry.state, statusOptions)}
+      {@const useCompactMultiHeader =
+        !entry.secretRedacted &&
+        entry.lines.length > 1 &&
+        isGenericMultiPrompt(entry.prompt)}
       <div
         data-dialog-history-id={entry.requestId}
         data-dialog-state={entry.state}
@@ -70,9 +80,15 @@
           : "space-y-1"}
       >
         <div class="flex flex-wrap items-start justify-between gap-2">
-          <p class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-text-primary">
-            {entry.prompt}
-          </p>
+          {#if useCompactMultiHeader}
+            <p class="min-w-0 flex-1 text-[12px] font-medium text-text-secondary">
+              Ответы на вопросы
+            </p>
+          {:else}
+            <p class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-text-primary">
+              {entry.prompt}
+            </p>
+          {/if}
           <Badge tone={mapBadgeTone(status.tone)} class="shrink-0">
             {#if entry.state === "answering"}
               <Icon name="loader-circle" size={10} class="motion-safe:animate-spin" />
@@ -106,12 +122,12 @@
               {line.isSecret ? SECRET_ANSWER_REDACTED_LABEL : (line.value ?? "")}
             </div>
           {:else}
-            <dl class="space-y-0.5 border-l border-border-subtle pl-2">
+            <dl class="space-y-1.5 border-l border-border-subtle pl-2.5">
               {#each entry.lines as line (line.id)}
                 {#if line.isSecret || line.value !== null}
-                  <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px]">
-                    <dt class="font-medium text-text-secondary">{line.label}:</dt>
-                    <dd class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-text-primary">
+                  <div class="space-y-0.5 text-[12px]">
+                    <dt class="font-medium leading-snug text-text-secondary">{line.label}</dt>
+                    <dd class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[13px] leading-snug text-text-primary">
                       {line.isSecret ? SECRET_ANSWER_REDACTED_LABEL : line.value}
                     </dd>
                   </div>

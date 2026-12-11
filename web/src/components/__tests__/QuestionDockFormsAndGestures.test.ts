@@ -263,7 +263,7 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
     }
   });
 
-  it("uses native radios per question, keeps selection on Other focus, has no dangling label, and allows Enter/repeat newlines in JSON editor", async () => {
+  it("steps through multi-question single-choice cards, highlights prior selections on back-nav, keeps inline Other text, has no dangling label, and allows Enter/repeat newlines in JSON editor", async () => {
     const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockResolvedValue({
       commandId: "cmd-radio",
       requestId: "q-radio",
@@ -271,6 +271,9 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       state: "answered",
       deliveryState: "delivered",
     });
+
+    let now = 60_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
 
     const stores = createTestStores({ respondDialog });
     activateSession(stores, [], { status: "waiting_input" });
@@ -323,52 +326,46 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       )!;
       expect(desktopSummary.className).toContain("min-h-[24px]");
 
-      // Native radio groups per question
-      const stagingRadio = host
-        .querySelector<HTMLElement>('[data-question-option="staging"]')!
-        .querySelector<HTMLInputElement>('input[type="radio"]')!;
-      const prodRadio = host
-        .querySelector<HTMLElement>('[data-question-option="prod"]')!
-        .querySelector<HTMLInputElement>('input[type="radio"]')!;
-      const fastRadio = host
-        .querySelector<HTMLElement>('[data-question-option="fast"]')!
-        .querySelector<HTMLInputElement>('input[type="radio"]')!;
-      expect(stagingRadio.name).toBe(prodRadio.name);
-      expect(stagingRadio.name).not.toBe(fastRadio.name);
-
-      stagingRadio.click();
-      fastRadio.click();
+      // Step 1: clicking option records selection and advances to step 2 without submitting
+      const stagingBtn = host.querySelector<HTMLButtonElement>(
+        'button[data-question-option="staging"]',
+      )!;
+      stagingBtn.click();
       await flushAll();
-      expect(stagingRadio.checked).toBe(true);
-      expect(fastRadio.checked).toBe(true);
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
+      ).toContain("Вопрос 2 из 2");
+      expect(host.querySelector('button[data-question-option="fast"]')).not.toBeNull();
 
-      // Focusing Other textarea does NOT switch selection; typing switches and preserves text
+      // Navigate back to step 1: chosen option is highlighted; focusing Other does NOT clear selection
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-prev"]')!.click();
+      await flushAll();
+      const stagingBtnBack = host.querySelector<HTMLButtonElement>(
+        'button[data-question-option="staging"]',
+      )!;
+      expect(stagingBtnBack.getAttribute("aria-pressed")).toBe("true");
+
       const otherTextarea = host.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Свой ответ — Стенд: Куда выкатить?"]',
       )!;
       otherTextarea.focus();
       otherTextarea.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
       await flushAll();
-      expect(stagingRadio.checked).toBe(true);
+      expect(stagingBtnBack.getAttribute("aria-pressed")).toBe("true");
 
+      // Typing custom Other text switches to Other and advances on «Далее»
       await setTextareaValue(otherTextarea, "canary-eu");
-      const otherRadio = host
-        .querySelector<HTMLElement>('[data-question-option-other="true"]')!
-        .querySelector<HTMLInputElement>('input[type="radio"]')!;
-      expect(otherRadio.checked).toBe(true);
-
-      // Switch back to staging -> Other text stays preserved -> explicit Other click reuses it
-      stagingRadio.click();
+      expect(stagingBtnBack.getAttribute("aria-pressed")).toBe("false");
+      const nextBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
+      expect(nextBtn.textContent?.trim()).toBe("Далее");
+      now += 600;
+      nextBtn.click();
       await flushAll();
-      otherTextarea.focus();
-      otherTextarea.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
-      await flushAll();
-      expect(stagingRadio.checked).toBe(true);
-      expect(otherTextarea.value).toBe("canary-eu");
-
-      otherRadio.click();
-      await flushAll();
-      expect(otherRadio.checked).toBe(true);
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
+      ).toContain("Вопрос 2 из 2");
 
       // Switch to JSON mode: Enter and held repeat Enter + IME must NOT be blocked in JSON textarea
       const toggleBtn = host.querySelector<HTMLButtonElement>(
@@ -383,10 +380,11 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       expect(pressKey(jsonArea, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(false);
       expect(pressKey(jsonArea, "keydown", "Enter", { isComposing: true }).defaultPrevented).toBe(false);
 
-      // Switch back to Form and submit compound form via type=button
+      // Switch back to Form (still on step 2) and click option -> submits both answers immediately
       toggleBtn.click();
       await flushAll();
-      host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!.click();
+      now += 600;
+      host.querySelector<HTMLButtonElement>('button[data-question-option="fast"]')!.click();
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(1);
       expect(respondDialog.mock.calls[0][4]).toEqual({
@@ -509,24 +507,26 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
         )?.value,
       ).toBe("from-form");
 
-      // Fill both form and JSON on Q2, verify accessible names, then externally cancel Q2 -> both preserved for copy
+      // Fill both form and JSON on Q2, verify accessible names across steps, then externally cancel Q2 -> both preserved for copy
       host.querySelector<HTMLButtonElement>('button[aria-label="Следующий вопрос"]')!.click();
       await flushAll();
       const noteField = findTextareaByLabel(host, "Комментарий");
       expect(noteField.getAttribute("aria-label")).toBeNull();
-      expect(noteField.closest("fieldset")?.querySelector("legend")?.textContent?.trim()).toBe(
-        "Релиз",
-      );
+      expect(host.querySelector('[data-testid="question-dock-body"]')?.textContent).toContain("Релиз");
+      await setTextareaValue(noteField, "form-note-q2");
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
       const ownerField = findTextareaByLabel(host, "Владелец");
       expect(ownerField.getAttribute("aria-label")).toBeNull();
-      expect(ownerField.closest("fieldset")?.querySelector("legend")).toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
       const ticketField = findTextareaByLabel(host, "Номер задачи");
       expect(ticketField.getAttribute("aria-label")).toBeNull();
-      expect(ticketField.closest("fieldset")?.querySelector("legend")).toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
       expect(
         host.querySelector('textarea[aria-label="Свой ответ: Какой канал?"]'),
       ).not.toBeNull();
-      await setTextareaValue(noteField, "form-note-q2");
       toggleBtn().click();
       await flushAll();
       expect(jsonArea().value).toContain("form-note-q2");
@@ -645,11 +645,13 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       expect(submitBtn.compareDocumentPosition(payloadDetails) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(payloadDetails.querySelector("summary")!.className).toContain("min-h-[44px]");
 
-      // 2. Fill form AND different JSON, submit JSON -> 409 preserves BOTH in question-unaccepted-text
+      // 2. Fill form across steps AND different JSON, submit JSON -> 409 preserves BOTH in question-unaccepted-text
       await setTextareaValue(
         findTextareaByLabel(host, "Какие сценарии важны?"),
         "Оплата и возврат",
       );
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
       await setTextareaValue(
         findTextareaByLabel(host, "Где проверить?"),
         "Chromium 320",
@@ -856,12 +858,17 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
 
       const ctorField = findTextareaByLabel(host, "Поле constructor");
-      const protoField = findTextareaByLabel(host, "Поле proto");
-      const strField = findTextareaByLabel(host, "Поле toString");
-      expect([ctorField.value, protoField.value, strField.value]).toEqual(["", "", ""]);
-
+      expect(ctorField.value).toBe("");
       await setTextareaValue(ctorField, "  ctor-val  \n");
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
+      const protoField = findTextareaByLabel(host, "Поле proto");
+      expect(protoField.value).toBe("");
       await setTextareaValue(protoField, "  proto-val\n  ");
+      host.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
+      const strField = findTextareaByLabel(host, "Поле toString");
+      expect(strField.value).toBe("");
       await setTextareaValue(strField, "\tstr-val ");
 
       const toggleBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="question-mode-toggle-btn"]')!;
@@ -941,13 +948,13 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
 
       // Editing inside a scrolled question keeps scroll and focus
       region.scrollTop = 220;
-      const lastField = findTextareaByLabel(host, "Поле 1B");
-      lastField.focus();
-      await setTextareaValue(lastField, "1B-upd");
-      expect([region.scrollTop, document.activeElement]).toEqual([220, lastField]);
+      const firstField = findTextareaByLabel(host, "Поле 1A");
+      firstField.focus();
+      await setTextareaValue(firstField, "1A-upd");
+      expect([region.scrollTop, document.activeElement]).toEqual([220, firstField]);
 
       // Enter submits Q1, reveals Q2 start, restores safe dock focus, and blocks repeat/fresh Enter/Space
-      pressKey(lastField, "keydown", "Enter", { repeat: false });
+      pressKey(firstField, "keydown", "Enter", { repeat: false });
       await flushAll();
       expect([respondDialog.mock.calls.length, dock().dataset.dialogId, region.scrollTop, document.activeElement, dock().getAttribute("tabindex")])
         .toEqual([1, "q-long-2", 0, dock(), "-1"]);
@@ -1148,6 +1155,60 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
       expect(host.querySelector('[data-testid="question-notices-jump-btn"]')).toBeNull();
       expect(findTextareaByLabel(host, "Второй вопрос").value).toBe("Второй черновик");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("persists final-step selection in draft when final submit fails", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "Validation failed"));
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    stores.session.dialogs = [
+      makeQuestionDialog({
+        requestId: "q-final-fail",
+        payloadJson: {
+          questions: [
+            {
+              id: "q1",
+              question: "Первый?",
+              options: [{ label: "Да" }, { label: "Нет" }],
+            },
+            {
+              id: "q2",
+              question: "Второй?",
+              options: [{ label: "Альфа" }, { label: "Бета" }],
+            },
+          ],
+        },
+      }),
+    ];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1200, storage: null }), autoStart: false },
+    });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-question-option="Да"]')!.click();
+      await flushAll();
+      const betaBtn = host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')!;
+      betaBtn.click();
+      await flushAll();
+
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      // Dock returned on failure and preserved both steps' chosen options in draft.
+      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q1?.selected).toBe("Да");
+      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
+      if (!host.querySelector('[data-question-option="Бета"]')) {
+        host.querySelector<HTMLButtonElement>('[aria-label="Следующий вопрос"]')!.click();
+        await flushAll();
+      }
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
     } finally {
       unmount(component);
     }

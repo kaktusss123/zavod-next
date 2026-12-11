@@ -91,7 +91,7 @@
 
   const quickOptions = $derived(spec.options.filter((o) => !o.requiresConfirmation));
   const confirmOptions = $derived(spec.options.filter((o) => o.requiresConfirmation));
-  const hasQuickMeta = $derived(quickOptions.some((o) => formatOptionMeta(o.meta) !== null));
+  const hasOptionMeta = $derived(spec.options.some((o) => formatOptionMeta(o.meta) !== null));
   const optionIdPrefix = $derived(
     `perm-opt-${dialog.requestId.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
   );
@@ -189,7 +189,7 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card mb-[7px] max-h-[38dvh] overflow-auto rounded-[12px] border border-[#79603c] bg-transparent p-[14px] text-[14px] leading-[1.6] text-[#d8dbd4] transition-colors focus-within:border-[#9e7c4d] focus:outline-none"
+  class="permission-card mb-[7px] rounded-[12px] border border-[#79603c] bg-transparent p-[14px] text-[14px] leading-[1.6] text-[#d8dbd4] transition-colors focus-within:border-[#9e7c4d] focus:outline-none"
 >
   <div class="flex flex-wrap items-start justify-between gap-2">
     <h2 class="min-w-0 flex-1 text-[14px] font-normal leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -337,14 +337,19 @@
       {#if confirmOptions.length > 0}
         <div class="flex flex-wrap items-center gap-2 pt-1">
           {#each confirmOptions as opt (opt.key)}
-            {@const metaText = formatOptionMeta(opt.meta)}
+            {@const hasMeta = formatOptionMeta(opt.meta) !== null}
             {@const prefixText = opt.meta?.prefix ? JSON.stringify(opt.meta.prefix) : null}
             {@const unknownHint =
               opt.kind === "unknown" && !opt.editableRejection
                 ? "неизвестная область · просмотр условий и подтверждение"
                 : null}
-            {@const detailText = [metaText, prefixText, unknownHint].filter(Boolean).join(" · ")}
-            {@const detailId = detailText ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
+            {@const inlineDetail =
+              opt.kind === "allow_rule" || opt.kind === "unknown"
+                ? [prefixText, unknownHint].filter(Boolean).join(" · ")
+                : ""}
+            {@const inlineDetailId = inlineDetail ? `${optionIdPrefix}-${opt.key}-hint` : undefined}
+            {@const metaId = hasMeta ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
+            {@const describedBy = [inlineDetailId, metaId].filter(Boolean).join(" ") || undefined}
             {#if opt.editableRejection}
               {@const rejectionInputId = `${optionIdPrefix}-${opt.key}-rejection`}
               <div
@@ -353,7 +358,7 @@
                 class="w-full space-y-1.5 pt-0.5"
               >
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {@render optionBtn(opt, detailId)}
+                  {@render optionBtn(opt, describedBy)}
                   <label
                     for={rejectionInputId}
                     class="text-xs text-text-secondary"
@@ -379,13 +384,13 @@
                 data-permission-option-kind={opt.kind}
                 class="flex flex-wrap items-center gap-x-2 gap-y-1"
               >
-                {@render optionBtn(opt, detailId)}
-                {#if detailText}
+                {@render optionBtn(opt, describedBy)}
+                {#if inlineDetail}
                   <span
-                    id={detailId}
+                    id={inlineDetailId}
                     data-testid="permission-option-meta"
                     class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                  >{detailText}</span>
+                  >{inlineDetail}</span>
                 {/if}
               </div>
             {/if}
@@ -465,9 +470,9 @@
             {/if}
           </div>
 
-          {#if hasQuickMeta}
+          {#if hasOptionMeta}
             <div class="space-y-1">
-              {#each quickOptions as opt (opt.key)}
+              {#each spec.options as opt (opt.key)}
                 {@const metaText = formatOptionMeta(opt.meta)}
                 {#if metaText}
                   <div

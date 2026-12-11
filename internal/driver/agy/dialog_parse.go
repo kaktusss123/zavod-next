@@ -252,6 +252,15 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 	if !ok {
 		return meta
 	}
+	path, ok := consistentStringField(sources, "Path", "path")
+	if !ok {
+		return meta
+	}
+	if command == "" && summary == "" && strings.TrimSpace(path) != "" {
+		if title, ok := toolCall["title"].(string); ok {
+			summary = strings.TrimSpace(title)
+		}
+	}
 	meta.Command = command
 	meta.Cwd = cwd
 	meta.Summary = summary
