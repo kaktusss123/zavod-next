@@ -1,0 +1,553 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+const (
+	emptyTreeSHA1      = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	emptyTreeSHA256    = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	maxDiffCommitsList = 50
+	maxGitLogBytes     = 256 * 1024
+	maxGitRefLength    = 256
+)
+
+type branchDiffMeta struct {
+	baseRef      string
+	mergeBaseSHA string
+	headSHA      string
+	aheadCount   int
+	commits      []domain.DiffCommit
+}
+
+// ValidateGitRef validates a user-supplied Git revision or branch name against
+// option injection, range expressions, reflog expressions, and unsafe characters.
+func ValidateGitRef(ref string) error {
+	if ref == "" || strings.TrimSpace(ref) != ref {
+		return fmt.Errorf("%w: invalid git ref", domain.ErrBadRequest)
+	}
+	if len(ref) > maxGitRefLength {
+		return fmt.Errorf("%w: git ref is too long", domain.ErrBadRequest)
+	}
+	if strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, ".") || strings.HasSuffix(ref, ".") || strings.HasSuffix(ref, "/") {
+		return fmt.Errorf("%w: invalid git ref %q", domain.ErrBadRequest, ref)
+	}
+	if strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.Contains(ref, "//") || strings.Contains(ref, "/.") || strings.HasSuffix(ref, ".lock") {
+		return fmt.Errorf("%w: invalid git ref %q", domain.ErrBadRequest, ref)
+	}
+	for _, r := range ref {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: invalid git ref %q", domain.ErrBadRequest, ref)
+		}
+		switch r {
+		case ':', '?', '*', '[', '\\', '~', '^':
+			return fmt.Errorf("%w: invalid git ref %q", domain.ErrBadRequest, ref)
+		}
+	}
+	return nil
+}
+
+func normalizeDiffMode(mode domain.DiffMode) (domain.DiffMode, error) {
+	switch mode {
+	case "", domain.DiffModeWorking:
+		return domain.DiffModeWorking, nil
+	case domain.DiffModeCommits, domain.DiffModeBranch, domain.DiffModeCommit:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported diff mode %q", domain.ErrBadRequest, mode)
+	}
+}
+
+func emptyTreeForSHA(sha string) string {
+	if len(sha) == 64 {
+		return emptyTreeSHA256
+	}
+	return emptyTreeSHA1
+}
+
+func (i *Inspector) resolveCommitSHA(ctx context.Context, vp *verifiedProject, ref string) (string, bool, error) {
+	res, err := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	sha := strings.TrimSpace(string(res.stdout))
+	if sha == "" {
+		return "", false, nil
+	}
+	return sha, true, nil
+}
+
+func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, explicitBase string) (branchDiffMeta, error) {
+	if explicitBase != "" {
+		if err := ValidateGitRef(explicitBase); err != nil {
+			return branchDiffMeta{}, err
+		}
+	}
+
+	headSHA, hasHead, err := i.resolveCommitSHA(ctx, vp, "HEAD")
+	if err != nil {
+		return branchDiffMeta{}, err
+	}
+	if !hasHead {
+		return branchDiffMeta{}, nil
+	}
+
+	meta := branchDiffMeta{headSHA: headSHA}
+
+	currentBranch := ""
+	if branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD"); branchErr == nil {
+		currentBranch = strings.TrimSpace(string(branchRes.stdout))
+	} else if errors.Is(branchErr, domain.ErrForbidden) || ctx.Err() != nil {
+		return branchDiffMeta{}, branchErr
+	}
+
+	if explicitBase != "" {
+		if _, ok, resolveErr := i.resolveCommitSHA(ctx, vp, explicitBase); resolveErr != nil {
+			return branchDiffMeta{}, resolveErr
+		} else if !ok {
+			return branchDiffMeta{}, fmt.Errorf("%w: base ref %q not found", domain.ErrBadRequest, explicitBase)
+		}
+		meta.baseRef = explicitBase
+	} else {
+		baseRef, detectErr := i.detectDefaultBaseRef(ctx, vp, currentBranch)
+		if detectErr != nil {
+			return branchDiffMeta{}, detectErr
+		}
+		meta.baseRef = baseRef
+	}
+
+	if meta.baseRef == "" {
+		return meta, nil
+	}
+
+	mbRes, mbErr := i.runGit(ctx, vp, maxGitFileBytes, "merge-base", meta.baseRef, "HEAD")
+	if mbErr != nil {
+		if errors.Is(mbErr, domain.ErrForbidden) || ctx.Err() != nil {
+			return branchDiffMeta{}, mbErr
+		}
+		return meta, nil
+	}
+	meta.mergeBaseSHA = strings.TrimSpace(string(mbRes.stdout))
+	if meta.mergeBaseSHA == "" || meta.mergeBaseSHA == meta.headSHA {
+		return meta, nil
+	}
+
+	rangeSpec := meta.mergeBaseSHA + ".." + meta.headSHA
+	if countRes, countErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-list", "--count", rangeSpec); countErr == nil {
+		if n, parseErr := strconv.Atoi(strings.TrimSpace(string(countRes.stdout))); parseErr == nil && n > 0 {
+			meta.aheadCount = n
+		}
+	} else if errors.Is(countErr, domain.ErrForbidden) || ctx.Err() != nil {
+		return branchDiffMeta{}, countErr
+	}
+
+	if meta.aheadCount == 0 {
+		return meta, nil
+	}
+
+	logRes, logErr := i.runGit(
+		ctx,
+		vp,
+		maxGitLogBytes,
+		"log",
+		fmt.Sprintf("--max-count=%d", maxDiffCommitsList),
+		"--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
+		rangeSpec,
+	)
+	if logErr != nil {
+		if errors.Is(logErr, domain.ErrForbidden) || ctx.Err() != nil {
+			return branchDiffMeta{}, logErr
+		}
+		return meta, nil
+	}
+	meta.commits = parseGitLogCommits(logRes.stdout)
+	return meta, nil
+}
+
+func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProject, currentBranch string) (string, error) {
+	candidates := make([]string, 0, 10)
+	seen := make(map[string]struct{}, 10)
+	addCandidate := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || ValidateGitRef(ref) != nil {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		candidates = append(candidates, ref)
+	}
+
+	if originHeadRes, err := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		addCandidate(string(originHeadRes.stdout))
+	} else if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
+		return "", err
+	}
+
+	switch currentBranch {
+	case "main", "master", "develop":
+		addCandidate("origin/" + currentBranch)
+	}
+
+	defaults := []string{"main", "origin/main", "master", "origin/master", "develop", "origin/develop"}
+	for _, cand := range defaults {
+		if cand != currentBranch {
+			addCandidate(cand)
+		}
+	}
+	for _, cand := range defaults {
+		if cand == currentBranch {
+			addCandidate(cand)
+		}
+	}
+
+	for _, cand := range candidates {
+		_, ok, err := i.resolveCommitSHA(ctx, vp, cand)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return cand, nil
+		}
+	}
+	return "", nil
+}
+
+func parseGitLogCommits(raw []byte) []domain.DiffCommit {
+	if len(raw) == 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
+	commits := make([]domain.DiffCommit, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\x1f")
+		if len(parts) < 5 {
+			continue
+		}
+		authoredAt, _ := time.Parse(time.RFC3339, strings.TrimSpace(parts[4]))
+		commits = append(commits, domain.DiffCommit{
+			SHA:        parts[0],
+			ShortSHA:   parts[1],
+			Subject:    parts[2],
+			AuthorName: parts[3],
+			AuthoredAt: authoredAt,
+		})
+	}
+	return commits
+}
+
+func (i *Inspector) resolveCommitEndpoints(
+	ctx context.Context,
+	vp *verifiedProject,
+	commitRef string,
+) (leftTree, rightTree, leftRef, rightRef string, found bool, err error) {
+	commitSHA, ok, err := i.resolveCommitSHA(ctx, vp, commitRef)
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	if !ok {
+		return "", "", "", "", false, nil
+	}
+	parentSHA, hasParent, err := i.resolveCommitSHA(ctx, vp, commitSHA+"^1")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	if hasParent {
+		return parentSHA, commitSHA, parentSHA, commitSHA, true, nil
+	}
+	return emptyTreeForSHA(commitSHA), commitSHA, "", commitSHA, true, nil
+}
+
+func (i *Inspector) collectRangeDiffStreaming(
+	ctx context.Context,
+	vp *verifiedProject,
+	projectName string,
+	leftTree string,
+	rightTree string,
+	leftRef string,
+	rightRef string,
+	pag *diffPaginator,
+) error {
+	listArgs := []string{"diff", "--name-status", "-z", "--find-renames", "--ignore-submodules=dirty", leftTree}
+	if rightTree != "" {
+		listArgs = append(listArgs, rightTree)
+	}
+	listArgs = i.appendProtectedExcludePathspec(listArgs, vp.canonicalPath)
+
+	listRes, listErr := i.runGit(ctx, vp, i.maxDiffBytes, listArgs...)
+	if listErr != nil {
+		return wrapGitError("git diff", listRes, listErr)
+	}
+	if listRes.truncated {
+		pag.truncated = true
+	}
+
+	entries := parseNameStatusZ(listRes.stdout, listRes.truncated)
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.path)) ||
+			(entry.oldPath != "" && i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.oldPath))) {
+			continue
+		}
+		decision := pag.classifyNext()
+		if decision < 0 {
+			continue
+		}
+		if decision > 0 {
+			return nil
+		}
+
+		df, ok, err := i.fetchRangeFileDiff(ctx, vp, projectName, leftTree, rightTree, leftRef, rightRef, entry, i.singleFileGitOutLimit(pag))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if pag.addLoaded(df) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (i *Inspector) fetchRangeFileDiff(
+	ctx context.Context,
+	vp *verifiedProject,
+	projectName string,
+	leftTree string,
+	rightTree string,
+	leftRef string,
+	rightRef string,
+	entry diffNameStatusEntry,
+	gitOutLimit int,
+) (domain.DiffFile, bool, error) {
+	args := make([]string, 0, 12)
+	args = append(args, "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=dirty", "--unified=3")
+	switch entry.status {
+	case 'A', 'D', 'M', 'T', 'R', 'C':
+		args = append(args, "--diff-filter="+string(entry.status))
+	}
+	args = append(args, leftTree)
+	if rightTree != "" {
+		args = append(args, rightTree)
+	}
+	args = append(args, "--")
+	if (entry.status == 'R' || entry.status == 'C') && entry.oldPath != "" && entry.oldPath != entry.path {
+		args = append(args, ":(literal)"+entry.oldPath, ":(literal)"+entry.path)
+	} else {
+		args = append(args, ":(literal)"+entry.path)
+	}
+
+	res, err := i.runGit(ctx, vp, gitOutLimit, args...)
+	if err != nil {
+		return domain.DiffFile{}, false, wrapGitError("git diff", res, err)
+	}
+
+	file, ok := parseTrackedPatch(projectName, false, entry, string(res.stdout), res.truncated, i.maxFilePatchBytes)
+	if !ok {
+		return domain.DiffFile{}, false, nil
+	}
+	if file.Status != domain.DiffFileStatusAdded {
+		file.LeftRef = leftRef
+	}
+	if file.Status != domain.DiffFileStatusDeleted {
+		file.RightRef = rightRef
+	}
+	return file, true, nil
+}
+
+// ReadAuthorizedFileAtRef reads a regular file blob at a validated Git revision strictly
+// inside one of the attached Git projects' CanonicalPath roots.
+func (i *Inspector) ReadAuthorizedFileAtRef(
+	ctx context.Context,
+	projects []domain.ProjectRef,
+	reqPath string,
+	ref string,
+) (domain.FileContent, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.FileContent{}, err
+	}
+	if err := ValidateGitRef(ref); err != nil {
+		return domain.FileContent{}, err
+	}
+	if strings.TrimSpace(reqPath) == "" {
+		return domain.FileContent{}, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
+	}
+	if strings.ContainsRune(reqPath, '\x00') {
+		return domain.FileContent{}, fmt.Errorf("%w: path contains NUL byte", domain.ErrForbidden)
+	}
+	if hasTraversalSegment(reqPath) {
+		return domain.FileContent{}, fmt.Errorf("%w: path traversal is not allowed", domain.ErrForbidden)
+	}
+
+	project, relSlash, displayPath, err := resolveAuthorizedProjectPath(projects, reqPath)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+
+	vp, err := verifyProjectDir(project)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	defer vp.close()
+
+	if vp.kind == domain.ProjectKindDir {
+		return domain.FileContent{}, fmt.Errorf("%w: project %q is not a git repository", domain.ErrBadRequest, project.Name)
+	}
+	if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(relSlash)) {
+		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	commitSHA, ok, err := i.resolveCommitSHA(ctx, vp, ref)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	if !ok {
+		return domain.FileContent{}, fmt.Errorf("%w: git ref %q not found", domain.ErrNotFound, ref)
+	}
+
+	lsRes, lsErr := i.runGit(ctx, vp, maxGitFileBytes, "ls-tree", "-l", "-z", commitSHA, "--", ":(literal)"+relSlash)
+	if lsErr != nil {
+		return domain.FileContent{}, wrapGitError("git ls-tree", lsRes, lsErr)
+	}
+	entryBytes := bytes.TrimSuffix(lsRes.stdout, []byte{0})
+	if len(entryBytes) == 0 {
+		return domain.FileContent{}, fmt.Errorf("%w: %s not found at ref %s", domain.ErrNotFound, relSlash, ref)
+	}
+	// If multiple records somehow matched, inspect the exact matching path only.
+	var mode, objType, objSHA string
+	var sizeBytes int64
+	foundEntry := false
+	for _, rec := range bytes.Split(entryBytes, []byte{0}) {
+		metaPart, pathPart, hasTab := bytes.Cut(rec, []byte{'\t'})
+		if !hasTab || string(pathPart) != relSlash {
+			continue
+		}
+		fields := strings.Fields(string(metaPart))
+		if len(fields) < 4 {
+			continue
+		}
+		mode = fields[0]
+		objType = fields[1]
+		objSHA = fields[2]
+		sizeBytes, _ = strconv.ParseInt(fields[3], 10, 64)
+		foundEntry = true
+		break
+	}
+	if !foundEntry {
+		return domain.FileContent{}, fmt.Errorf("%w: %s not found at ref %s", domain.ErrNotFound, relSlash, ref)
+	}
+	if mode == "120000" {
+		return domain.FileContent{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
+	if objType != "blob" {
+		return domain.FileContent{}, fmt.Errorf("%w: path is not a regular file at ref %s", domain.ErrBadRequest, ref)
+	}
+
+	blobRes, blobErr := i.runGit(ctx, vp, int(i.maxFileReadBytes), "cat-file", "blob", objSHA)
+	if blobErr != nil {
+		return domain.FileContent{}, wrapGitError("git cat-file", blobRes, blobErr)
+	}
+
+	data := blobRes.stdout
+	truncated := blobRes.truncated
+	if sizeBytes < int64(len(data)) {
+		sizeBytes = int64(len(data))
+	}
+
+	if isBinarySample(data, binarySniffLimit, truncated) {
+		return domain.FileContent{
+			Path:      displayPath,
+			Ref:       ref,
+			SizeBytes: sizeBytes,
+			Binary:    true,
+			Truncated: false,
+			Content:   "",
+		}, nil
+	}
+	if truncated {
+		data = trimIncompleteTrailingUTF8(data)
+	}
+
+	return domain.FileContent{
+		Path:      displayPath,
+		Ref:       ref,
+		SizeBytes: sizeBytes,
+		Binary:    false,
+		Truncated: truncated,
+		Content:   string(data),
+	}, nil
+}
+
+func resolveAuthorizedProjectPath(projects []domain.ProjectRef, reqPath string) (domain.ProjectRef, string, string, error) {
+	if filepath.IsAbs(reqPath) {
+		cleanReq := filepath.Clean(reqPath)
+		var (
+			matchedProj domain.ProjectRef
+			matchedRoot string
+			matchedRel  string
+		)
+		for _, p := range projects {
+			if strings.TrimSpace(p.CanonicalPath) == "" || !filepath.IsAbs(p.CanonicalPath) {
+				continue
+			}
+			cleanRoot := filepath.Clean(p.CanonicalPath)
+			rel, err := filepath.Rel(cleanRoot, cleanReq)
+			if err != nil {
+				continue
+			}
+			if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			if len(cleanRoot) > len(matchedRoot) {
+				matchedProj = p
+				matchedRoot = cleanRoot
+				matchedRel = rel
+			}
+		}
+		if matchedRoot == "" {
+			return domain.ProjectRef{}, "", "", fmt.Errorf("%w: path is outside authorized git projects", domain.ErrForbidden)
+		}
+		if matchedRel == "." {
+			return domain.ProjectRef{}, "", "", fmt.Errorf("%w: path refers to a directory", domain.ErrBadRequest)
+		}
+		return matchedProj, filepath.ToSlash(matchedRel), cleanReq, nil
+	}
+
+	normalized := strings.ReplaceAll(reqPath, "\\", "/")
+	cleanRel := path.Clean(normalized)
+	if cleanRel == "" || cleanRel == "." || cleanRel == ".." ||
+		strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
+		return domain.ProjectRef{}, "", "", fmt.Errorf("%w: invalid relative path", domain.ErrForbidden)
+	}
+	firstSeg, rest, hasSlash := strings.Cut(cleanRel, "/")
+	if !hasSlash || rest == "" {
+		return domain.ProjectRef{}, "", "", fmt.Errorf("%w: path is outside authorized git projects", domain.ErrForbidden)
+	}
+	for _, p := range projects {
+		if p.Name != "" && p.CanonicalPath != "" && p.Name == firstSeg {
+			return p, rest, cleanRel, nil
+		}
+	}
+	return domain.ProjectRef{}, "", "", fmt.Errorf("%w: path is outside authorized git projects", domain.ErrForbidden)
+}

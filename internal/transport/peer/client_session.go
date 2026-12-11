@@ -412,6 +412,13 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
+		if strings.TrimSpace(req.Ref) != "" {
+			svc, ok := eng.(domain.GitRefFileService)
+			if !ok {
+				return nil, domain.ErrUnsupportedCapability
+			}
+			return svc.ReadFileAtRef(ctx, req.SessionID, req.ReqPath, req.Ref)
+		}
 		return eng.ReadFile(ctx, req.SessionID, req.ReqPath)
 
 	case MethodSaveUpload, MethodPutUpload:

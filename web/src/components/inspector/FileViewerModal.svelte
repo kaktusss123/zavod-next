@@ -10,7 +10,7 @@
   import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
-  import type { LineResolution } from "../../lib/diffFiles.js";
+  import { formatShortRef, type LineResolution } from "../../lib/diffFiles.js";
   import { isFocusableElement, restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     detectSyntaxLanguage,
@@ -31,6 +31,7 @@
     error: string | null;
     file: FileContent | null;
     requestedPath: string;
+    requestedRef?: string | null;
     root?: FileRootIdentity | null;
     stale?: boolean;
     lineResolution?: LineResolution | null;
@@ -61,6 +62,7 @@
     error,
     file,
     requestedPath,
+    requestedRef = null,
     root = null,
     stale = false,
     lineResolution = null,
@@ -130,6 +132,8 @@
   let lines = $derived(file?.content ? file.content.split("\n") : []);
 
   let rawPath = $derived(file?.path ?? requestedPath);
+  let activeRef = $derived(file?.ref ?? requestedRef ?? null);
+  let activeShortRef = $derived(formatShortRef(activeRef));
 
   function computeDisplayPath(
     fullPath: string,
@@ -510,6 +514,11 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1">
+              {#if activeShortRef}
+                <span data-testid="file-viewer-ref-badge" title={activeRef ?? undefined}>
+                  <Badge tone="accent">@ {activeShortRef}</Badge>
+                </span>
+              {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="font-mono text-[0.6875rem] text-[#aaa9a2]">
                   {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
@@ -600,6 +609,11 @@
             {/if}
 
             <div class="flex shrink-0 items-center gap-1.5">
+              {#if activeShortRef}
+                <span data-testid="file-viewer-ref-badge" title={activeRef ?? undefined}>
+                  <Badge tone="accent">@ {activeShortRef}</Badge>
+                </span>
+              {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[0.6875rem] text-[#8e8e88]">
                   {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}

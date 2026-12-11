@@ -4,6 +4,7 @@ import {
   createDiffKeySet,
   diffFileKey,
   projectRootKey,
+  type DiffMode,
 } from "../lib/diffFiles.js";
 import type { SessionStore } from "./session.svelte.js";
 
@@ -32,6 +33,9 @@ export interface ChangesScope {
   readonly nodeEpoch?: string | null;
   readonly scopeKey: string;
   readonly project: string;
+  readonly mode?: DiffMode;
+  readonly base?: string;
+  readonly commit?: string;
   readonly revision: number;
 }
 
@@ -144,6 +148,9 @@ export class ChangesDiffStore {
   private bySession = $state<Record<string, ChangesSessionState>>({});
   private pathFilterBySession = $state<Record<string, string>>({});
   private viewModeBySession = $state<Record<string, ChangesViewMode>>({});
+  private diffModeBySession = $state<Record<string, DiffMode>>({});
+  private commitBySession = $state<Record<string, string>>({});
+  private userChoseModeBySession = $state<Record<string, boolean>>({});
   private activeDiff = $state.raw<ActiveDiffEntry | null>(null);
   private requestSeq = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -199,6 +206,46 @@ export class ChangesDiffStore {
     const key = makeSessionKey(nodeId, sessionId);
     if ((this.viewModeBySession[key] ?? "list") === mode) return;
     this.viewModeBySession = { ...this.viewModeBySession, [key]: mode };
+  }
+
+  getDiffMode(nodeId: string | null, sessionId: string | null): DiffMode {
+    if (!nodeId || !sessionId) return "working";
+    return this.diffModeBySession[makeSessionKey(nodeId, sessionId)] ?? "working";
+  }
+
+  getSelectedCommit(nodeId: string | null, sessionId: string | null): string {
+    if (!nodeId || !sessionId) return "";
+    return this.commitBySession[makeSessionKey(nodeId, sessionId)] ?? "";
+  }
+
+  hasUserChosenDiffMode(nodeId: string | null, sessionId: string | null): boolean {
+    if (!nodeId || !sessionId) return false;
+    return Boolean(this.userChoseModeBySession[makeSessionKey(nodeId, sessionId)]);
+  }
+
+  setDiffMode(
+    nodeId: string,
+    sessionId: string,
+    mode: DiffMode,
+    options?: { commit?: string; userInitiated?: boolean },
+  ): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    const nextCommit = mode === "commit" ? (options?.commit ?? "").trim() : "";
+    if (options?.userInitiated !== false) {
+      this.userChoseModeBySession = { ...this.userChoseModeBySession, [key]: true };
+    }
+    if ((this.diffModeBySession[key] ?? "working") !== mode) {
+      this.diffModeBySession = { ...this.diffModeBySession, [key]: mode };
+    }
+    if ((this.commitBySession[key] ?? "") !== nextCommit) {
+      if (!nextCommit) {
+        const next = { ...this.commitBySession };
+        delete next[key];
+        this.commitBySession = next;
+      } else {
+        this.commitBySession = { ...this.commitBySession, [key]: nextCommit };
+      }
+    }
   }
 
   getActiveDiffFiles(nodeId: string | null, sessionId: string | null): readonly WorkspaceDiff["files"][number][] {
@@ -626,6 +673,9 @@ export class ChangesDiffStore {
       for (let page = 1; page <= maxPages; page++) {
         const res = await this.session.getLocalDiff({
           ...(scope.project ? { project: scope.project } : {}),
+          ...(scope.mode && scope.mode !== "working" ? { mode: scope.mode } : {}),
+          ...(scope.base ? { base: scope.base } : {}),
+          ...(scope.mode === "commit" && scope.commit ? { commit: scope.commit } : {}),
           ...(cursor ? { cursor } : {}),
           limit: DIFF_PAGE_LIMIT,
         });
@@ -695,6 +745,30 @@ export class ChangesDiffStore {
     );
     if (nextViewModes) {
       this.viewModeBySession = nextViewModes;
+    }
+    const nextDiffModes = omitSessionEntries(
+      this.diffModeBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextDiffModes) {
+      this.diffModeBySession = nextDiffModes;
+    }
+    const nextCommits = omitSessionEntries(
+      this.commitBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextCommits) {
+      this.commitBySession = nextCommits;
+    }
+    const nextUserChose = omitSessionEntries(
+      this.userChoseModeBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextUserChose) {
+      this.userChoseModeBySession = nextUserChose;
     }
     if (
       this.activeDiff &&

@@ -159,6 +159,7 @@ type localDiffReq struct {
 type readFileReq struct {
 	SessionID string `json:"sessionId"`
 	ReqPath   string `json:"reqPath"`
+	Ref       string `json:"ref,omitempty"`
 }
 
 type saveUploadReq struct {

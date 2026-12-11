@@ -352,6 +352,66 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	return fc, nil
 }
 
+type gitRefWorkspaceReader interface {
+	ReadAuthorizedFileAtRef(ctx context.Context, projects []domain.ProjectRef, reqPath, ref string) (domain.FileContent, error)
+}
+
+func (e *Engine) ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref string) (domain.FileContent, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return e.ReadFile(ctx, sessionID, reqPath)
+	}
+	if sessionID == "" || reqPath == "" {
+		return domain.FileContent{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.FileContent{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+	reader, ok := e.workspace.(gitRefWorkspaceReader)
+	if !ok {
+		return domain.FileContent{}, domain.ErrUnsupportedCapability
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	effectiveProjects := appendProjectRefs(projects, sessionWTs.allRefs)
+	authRoot := resolveAuthorizedReadRoot("", effectiveProjects, reqPath)
+
+	fc, err := reader.ReadAuthorizedFileAtRef(ctx, effectiveProjects, reqPath, ref)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+
+	// Re-verify session existence and the specific project binding that authorized
+	// this historical Git read before returning file contents.
+	currentSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized || authRoot.project == nil {
+		return domain.FileContent{}, fmt.Errorf("%w: workspace authorization changed during file read", domain.ErrForbidden)
+	}
+	currentProjects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	required := sessionWTs.parentFor(*authRoot.project)
+	if !hasProjectBinding(currentProjects, required) {
+		return domain.FileContent{}, fmt.Errorf("%w: project authorization changed during file read", domain.ErrForbidden)
+	}
+	return fc, nil
+}
+
 type authorizedReadRoot struct {
 	project      *domain.ProjectRef
 	unauthorized bool

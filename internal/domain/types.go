@@ -472,10 +472,30 @@ type WorkspaceView struct {
 	ForgeIssues            []WorkspaceForgeIssue
 }
 
+type DiffMode string
+
+const (
+	DiffModeWorking DiffMode = "working"
+	DiffModeCommits DiffMode = "commits"
+	DiffModeBranch  DiffMode = "branch"
+	DiffModeCommit  DiffMode = "commit"
+)
+
 type DiffOpts struct {
 	Project string
 	Cursor  string
 	Limit   int
+	Mode    DiffMode `json:"mode,omitempty"`
+	Base    string   `json:"base,omitempty"`
+	Commit  string   `json:"commit,omitempty"`
+}
+
+type DiffCommit struct {
+	SHA        string
+	ShortSHA   string
+	Subject    string
+	AuthorName string
+	AuthoredAt time.Time
 }
 
 type DiffFile struct {
@@ -489,16 +509,27 @@ type DiffFile struct {
 	Deletions   int
 	Patch       string
 	Truncated   bool
+	LeftRef     string `json:",omitempty"`
+	RightRef    string `json:",omitempty"`
 }
 
 type WorkspaceDiff struct {
-	Files      []DiffFile
-	Truncated  bool
-	NextCursor string
+	Files        []DiffFile
+	Truncated    bool
+	NextCursor   string
+	Mode         DiffMode     `json:",omitempty"`
+	BaseRef      string       `json:",omitempty"`
+	MergeBaseSHA string       `json:",omitempty"`
+	HeadSHA      string       `json:",omitempty"`
+	LeftRef      string       `json:",omitempty"`
+	RightRef     string       `json:",omitempty"`
+	AheadCount   int          `json:",omitempty"`
+	Commits      []DiffCommit `json:",omitempty"`
 }
 
 type FileContent struct {
 	Path      string
+	Ref       string `json:",omitempty"`
 	SizeBytes int64
 	Binary    bool
 	Truncated bool

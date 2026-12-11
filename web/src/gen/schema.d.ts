@@ -1494,14 +1494,36 @@ export interface components {
             deletions: number;
             patch?: string;
             truncated: boolean;
+            leftRef?: string;
+            rightRef?: string;
+        };
+        /** @enum {string} */
+        DiffMode: "working" | "commits" | "branch" | "commit";
+        DiffCommit: {
+            sha: string;
+            shortSha: string;
+            subject: string;
+            authorName: string;
+            /** Format: date-time */
+            authoredAt: string;
         };
         WorkspaceDiff: {
             files: components["schemas"]["DiffFile"][];
             truncated: boolean;
             nextCursor?: string;
+            mode?: components["schemas"]["DiffMode"];
+            baseRef?: string;
+            mergeBaseSha?: string;
+            headSha?: string;
+            leftRef?: string;
+            rightRef?: string;
+            /** Format: int32 */
+            aheadCount?: number;
+            commits?: components["schemas"]["DiffCommit"][];
         };
         FileContent: {
             path: string;
+            ref?: string;
             /** Format: int64 */
             sizeBytes: number;
             binary: boolean;
@@ -3230,6 +3252,12 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of diff files to return */
                 limit?: number;
+                /** @description Diff scope mode (working tree, branch commits, full branch net diff, or single commit) */
+                mode?: components["schemas"]["DiffMode"];
+                /** @description Optional explicit base Git ref for branch/commits modes */
+                base?: string;
+                /** @description Commit SHA or ref when mode=commit */
+                commit?: string;
             };
             header?: never;
             path: {
@@ -3263,6 +3291,8 @@ export interface operations {
             query: {
                 /** @description Relative or canonical path authorized by session_projects or sessionDir */
                 path: string;
+                /** @description Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project */
+                ref?: string;
             };
             header?: never;
             path: {

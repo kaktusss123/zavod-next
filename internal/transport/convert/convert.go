@@ -446,12 +446,45 @@ func WorkspaceDiffToAPI(d domain.WorkspaceDiff) api.WorkspaceDiff {
 			Deletions:   int32(f.Deletions),
 			Patch:       strPtr(f.Patch),
 			Truncated:   f.Truncated,
+			LeftRef:     strPtr(f.LeftRef),
+			RightRef:    strPtr(f.RightRef),
 		})
 	}
+	var mode *api.DiffMode
+	if d.Mode != "" {
+		m := api.DiffMode(d.Mode)
+		mode = &m
+	}
+	var aheadCount *int32
+	if d.AheadCount > 0 {
+		a := int32(d.AheadCount)
+		aheadCount = &a
+	}
+	var commits []api.DiffCommit
+	if len(d.Commits) > 0 {
+		commits = make([]api.DiffCommit, 0, len(d.Commits))
+		for _, c := range d.Commits {
+			commits = append(commits, api.DiffCommit{
+				Sha:        c.SHA,
+				ShortSha:   c.ShortSHA,
+				Subject:    c.Subject,
+				AuthorName: c.AuthorName,
+				AuthoredAt: c.AuthoredAt,
+			})
+		}
+	}
 	return api.WorkspaceDiff{
-		Files:      files,
-		Truncated:  d.Truncated,
-		NextCursor: strPtr(d.NextCursor),
+		Files:        files,
+		Truncated:    d.Truncated,
+		NextCursor:   strPtr(d.NextCursor),
+		Mode:         mode,
+		BaseRef:      strPtr(d.BaseRef),
+		MergeBaseSha: strPtr(d.MergeBaseSHA),
+		HeadSha:      strPtr(d.HeadSHA),
+		LeftRef:      strPtr(d.LeftRef),
+		RightRef:     strPtr(d.RightRef),
+		AheadCount:   aheadCount,
+		Commits:      commits,
 	}
 }
 
@@ -463,6 +496,7 @@ func FileContentToAPI(f domain.FileContent) api.FileContent {
 	}
 	return api.FileContent{
 		Path:      f.Path,
+		Ref:       strPtr(f.Ref),
 		SizeBytes: f.SizeBytes,
 		Binary:    f.Binary,
 		Truncated: f.Truncated,

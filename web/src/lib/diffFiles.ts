@@ -1,6 +1,17 @@
 import type { ProjectRef, Schemas } from "../gen/client.js";
 
 export type DiffFile = Schemas["DiffFile"];
+export type DiffMode = Schemas["DiffMode"];
+export type DiffCommit = Schemas["DiffCommit"];
+
+const HEX_SHA_RE = /^[0-9a-f]{12,64}$/i;
+
+export function formatShortRef(ref: string | null | undefined): string {
+  const trimmed = (ref ?? "").trim();
+  if (!trimmed) return "";
+  if (HEX_SHA_RE.test(trimmed)) return trimmed.slice(0, 7);
+  return trimmed;
+}
 
 export function diffFileKey(
   file: Pick<DiffFile, "projectName" | "path" | "staged">,
@@ -291,8 +302,8 @@ export interface FileLineTarget {
   readonly contextBefore?: string;
   /** Optional immediately following line text for disambiguating shifted matches. */
   readonly contextAfter?: string;
-  /** Optional source side notice (e.g. when opening from a staged patch). */
-  readonly sourceSide?: "working_tree" | "staged_index";
+  /** Optional source side notice (e.g. when opening from a staged patch or historical Git ref). */
+  readonly sourceSide?: "working_tree" | "staged_index" | "git_ref";
 }
 
 export type LineResolution =
@@ -460,4 +471,95 @@ export function resolveTargetLine(
       ? `Строка ${requested} отсутствует в текущей версии файла (всего строк: ${lines.length}). Выберите нужную строку вручную.`
       : `Строка ${requested} изменилась и исходный фрагмент не подтверждён в текущей версии файла. Выберите нужную строку вручную.`,
   };
+}
+
+export interface DiffHunkSection {
+  readonly hunkIndex: number;
+  readonly headerLine: UnifiedDiffLine;
+  readonly oldStart: number;
+  readonly oldCount: number;
+  readonly newStart: number;
+  readonly newCount: number;
+  readonly oldEnd: number;
+  readonly newEnd: number;
+  readonly lines: readonly UnifiedDiffLine[];
+}
+
+export interface ParsedDiffSections {
+  readonly leadingMeta: readonly UnifiedDiffLine[];
+  readonly hunks: readonly DiffHunkSection[];
+}
+
+/**
+ * Groups parsed unified diff lines into leading file metadata and structured
+ * hunk sections with inclusive start/end line bounds on both old and new sides.
+ */
+export function parseDiffHunkSections(
+  parsedLines: readonly UnifiedDiffLine[],
+): ParsedDiffSections {
+  const leadingMeta: UnifiedDiffLine[] = [];
+  const hunks: DiffHunkSection[] = [];
+  let current: {
+    headerLine: UnifiedDiffLine;
+    oldStart: number;
+    oldCount: number;
+    newStart: number;
+    newCount: number;
+    lines: UnifiedDiffLine[];
+  } | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    const oldEnd =
+      current.oldCount > 0 ? current.oldStart + current.oldCount - 1 : current.oldStart;
+    const newEnd =
+      current.newCount > 0 ? current.newStart + current.newCount - 1 : current.newStart;
+    hunks.push({
+      hunkIndex: hunks.length,
+      headerLine: current.headerLine,
+      oldStart: current.oldStart,
+      oldCount: current.oldCount,
+      newStart: current.newStart,
+      newCount: current.newCount,
+      oldEnd,
+      newEnd,
+      lines: current.lines,
+    });
+    current = null;
+  };
+
+  for (const line of parsedLines) {
+    if (line.kind === "hunk") {
+      flush();
+      const match = HUNK_HEADER_RE.exec(line.text.trim());
+      const oldStart = match ? Number.parseInt(match[1]!, 10) : 0;
+      const oldCount = match
+        ? match[2] !== undefined
+          ? Number.parseInt(match[2], 10)
+          : 1
+        : 0;
+      const newStart = match ? Number.parseInt(match[3]!, 10) : 0;
+      const newCount = match
+        ? match[4] !== undefined
+          ? Number.parseInt(match[4], 10)
+          : 1
+        : 0;
+      current = {
+        headerLine: line,
+        oldStart,
+        oldCount,
+        newStart,
+        newCount,
+        lines: [],
+      };
+      continue;
+    }
+    if (!current) {
+      leadingMeta.push(line);
+    } else {
+      current.lines.push(line);
+    }
+  }
+  flush();
+  return { leadingMeta, hunks };
 }

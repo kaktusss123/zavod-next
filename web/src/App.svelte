@@ -516,6 +516,7 @@
       file.filePath,
       {
         root: file.root,
+        ...(file.requestedRef ? { ref: file.requestedRef } : {}),
         targetLine: file.targetLine,
         inFileQuery: file.inFileQuery,
         inFileMatchIndex: file.inFileMatchIndex,
@@ -564,6 +565,9 @@
               root: app.inspector.viewer.root,
               fileKey: app.inspector.viewer.fileKey ?? app.inspector.viewer.requestedPath,
               requestedPath: app.inspector.viewer.requestedPath,
+              ...(app.inspector.viewer.requestedRef
+                ? { requestedRef: app.inspector.viewer.requestedRef }
+                : {}),
               filePath: app.inspector.viewer.filePath,
               targetLine: app.inspector.viewer.targetLine,
               scrollTop: app.inspector.viewer.scrollTop,
@@ -1382,6 +1386,7 @@
         root: request.root,
         fileKey: request.fileKey,
         requestedPath: request.requestedPath,
+        ...(request.ref ? { requestedRef: request.ref } : {}),
         filePath: request.filePath,
         targetLine: request.targetLine,
         scrollTop: 0,
@@ -1398,6 +1403,7 @@
       request.filePath,
       {
         root: request.root,
+        ...(request.ref ? { ref: request.ref } : {}),
         targetLine: request.targetLine,
       },
     );
@@ -2197,6 +2203,7 @@
   error={app.inspector.viewer.error}
   file={app.inspector.viewer.file}
   requestedPath={app.inspector.viewer.requestedPath}
+  requestedRef={app.inspector.viewer.requestedRef}
   root={app.inspector.viewer.root}
   stale={app.inspector.viewer.stale}
   lineResolution={app.inspector.viewer.lineResolution}

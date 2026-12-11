@@ -1,0 +1,358 @@
+// @vitest-environment jsdom
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceDiff } from "../../../gen/client.js";
+import type { ZavodApi } from "../../../lib/api.js";
+import { parseDiffHunkSections, parseUnifiedDiffPatch } from "../../../lib/diffFiles.js";
+import { createTestStores } from "../../__tests__/shellFixtures.js";
+import ChangesTab from "../ChangesTab.svelte";
+import FileViewerModal from "../FileViewerModal.svelte";
+
+async function flushAll(): Promise<void> {
+  flushSync();
+  await tick();
+  await Promise.resolve();
+  flushSync();
+  await tick();
+}
+
+describe("BranchDiffAndContext", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("parses unified diff hunk sections with accurate old/new inclusive bounds", () => {
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,4 +10,5 @@ function alpha()",
+      " line10",
+      "+inserted",
+      " line11",
+      " line12",
+      " line13",
+      "@@ -40,3 +41,3 @@ function beta()",
+      " line40",
+      "-old41",
+      "+new42",
+      " line42",
+    ].join("\n");
+
+    const parsed = parseUnifiedDiffPatch(patch);
+    const sections = parseDiffHunkSections(parsed);
+    expect(sections.leadingMeta).toHaveLength(3);
+    expect(sections.hunks).toHaveLength(2);
+    expect(sections.hunks[0]!.oldStart).toBe(10);
+    expect(sections.hunks[0]!.oldEnd).toBe(13);
+    expect(sections.hunks[0]!.newStart).toBe(10);
+    expect(sections.hunks[0]!.newEnd).toBe(14);
+    expect(sections.hunks[1]!.oldStart).toBe(40);
+    expect(sections.hunks[1]!.oldEnd).toBe(42);
+    expect(sections.hunks[1]!.newStart).toBe(41);
+    expect(sections.hunks[1]!.newEnd).toBe(43);
+  });
+
+  it("auto-switches clean working tree with commits ahead, supports mode & commit picker, expands hunk context, and opens deleted files at leftRef", async () => {
+    const fullFileLines = Array.from({ length: 45 }, (_, idx) => `const line${idx + 1} = ${idx + 1};`);
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    const commit1Sha = "3333333333333333333333333333333333333333";
+
+    const commitsList = [
+      {
+        sha: headSha,
+        shortSha: "2222222",
+        subject: "chore: delete legacy helper",
+        authorName: "Dev",
+        authoredAt: "2026-12-11T10:00:00Z",
+      },
+      {
+        sha: commit1Sha,
+        shortSha: "3333333",
+        subject: "feat: update app.ts",
+        authorName: "Dev",
+        authoredAt: "2026-12-11T09:00:00Z",
+      },
+    ];
+
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockImplementation(async (_node, _sess, opts) => {
+      if (!opts?.mode || opts.mode === "working") {
+        return {
+          files: [],
+          truncated: false,
+          mode: "working",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          leftRef: headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      if (opts.mode === "commits") {
+        return {
+          files: [
+            {
+              projectName: "repo-a",
+              path: "src/app.ts",
+              status: "modified",
+              staged: false,
+              additions: 1,
+              deletions: 1,
+              binary: false,
+              truncated: false,
+              leftRef: baseSha,
+              rightRef: headSha,
+              patch: [
+                "diff --git a/src/app.ts b/src/app.ts",
+                "--- a/src/app.ts",
+                "+++ b/src/app.ts",
+                "@@ -8,3 +8,3 @@",
+                " const line8 = 8;",
+                "-const line9 = 0;",
+                "+const line9 = 9;",
+                " const line10 = 10;",
+                "@@ -35,3 +35,3 @@",
+                " const line35 = 35;",
+                "-const line36 = 0;",
+                "+const line36 = 36;",
+                " const line37 = 37;",
+              ].join("\n"),
+            },
+            {
+              projectName: "repo-a",
+              path: "src/legacy.ts",
+              status: "deleted",
+              staged: false,
+              additions: 0,
+              deletions: 2,
+              binary: false,
+              truncated: false,
+              leftRef: baseSha,
+              patch: "@@ -1,2 +0,0 @@\n-old1\n-old2",
+            },
+          ],
+          truncated: false,
+          mode: "commits",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          leftRef: baseSha,
+          rightRef: headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      if (opts.mode === "commit") {
+        return {
+          files: [
+            {
+              projectName: "repo-a",
+              path: "src/legacy.ts",
+              status: "deleted",
+              staged: false,
+              additions: 0,
+              deletions: 2,
+              binary: false,
+              truncated: false,
+              leftRef: commit1Sha,
+              patch: "@@ -1,2 +0,0 @@\n-old1\n-old2",
+            },
+          ],
+          truncated: false,
+          mode: "commit",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          leftRef: commit1Sha,
+          rightRef: headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      return {
+        files: [],
+        truncated: false,
+        mode: opts.mode,
+        baseRef: "main",
+        mergeBaseSha: baseSha,
+        headSha,
+        aheadCount: 2,
+        commits: commitsList,
+      } satisfies WorkspaceDiff;
+    });
+
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockImplementation(async (_node, _sess, reqPath, ref) => {
+        if (reqPath.endsWith("src/legacy.ts")) {
+          return {
+            path: reqPath,
+            ref,
+            sizeBytes: 10,
+            binary: false,
+            truncated: false,
+            content: "old1\nold2\n",
+          };
+        }
+        return {
+          path: reqPath,
+          ref,
+          sizeBytes: fullFileLines.join("\n").length,
+          binary: false,
+          truncated: false,
+          content: fullFileLines.join("\n") + "\n",
+        };
+      });
+
+    const stores = createTestStores({ getLocalDiff, readSessionFile });
+    stores.session.activeNodeId = "node-local";
+    stores.session.activeSessionId = "sess-1";
+    stores.session.session = {
+      id: "sess-1",
+      title: "Branch diff test",
+      harness: "pi",
+      status: "idle",
+      workspaceDir: "/tmp/sess-1",
+      createdAt: "2026-12-11T00:00:00Z",
+      updatedAt: "2026-12-11T00:00:00Z",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+    };
+    stores.session.projects = [
+      {
+        name: "repo-a",
+        canonicalPath: "/repo/a",
+        kind: "repo",
+        addedAt: "2026-12-11T00:00:00Z",
+      },
+    ];
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      await flushAll();
+
+      // Auto-switched from clean working tree to commits mode!
+      expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", { limit: 50 });
+      expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", {
+        mode: "commits",
+        limit: 50,
+      });
+      expect(host.querySelector('[data-testid="changes-ahead-count"]')?.textContent?.trim()).toBe("2");
+      expect(host.querySelector('[data-testid="changes-commit-select"]')).not.toBeNull();
+
+      // Expand src/app.ts card and expand the top gap (lines 1..7 <= 20 -> single button).
+      const appCard = host.querySelector<HTMLElement>('[data-diff-card-key*="src/app.ts"]')!;
+      appCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      await flushAll();
+
+      const expandAllGapBtn = appCard.querySelector<HTMLButtonElement>(
+        '[data-testid="diff-expand-all-gap-btn"]',
+      );
+      expect(expandAllGapBtn).not.toBeNull();
+      expandAllGapBtn!.click();
+      await flushAll();
+
+      await vi.waitFor(() => {
+        expect(readSessionFile).toHaveBeenCalledWith(
+          "node-local",
+          "sess-1",
+          "/repo/a/src/app.ts",
+          headSha,
+        );
+        const expandedLines = appCard.querySelectorAll('[data-testid="diff-expanded-context-line"]');
+        expect(expandedLines.length).toBe(7);
+        expect(expandedLines[0]!.textContent).toContain("const line1 = 1;");
+      });
+
+      // Clicking Open file on deleted src/legacy.ts opens its historical version at baseSha!
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Open file src/legacy.ts"]')!
+        .click();
+      await flushAll();
+      expect(readSessionFile).toHaveBeenCalledWith(
+        "node-local",
+        "sess-1",
+        "/repo/a/src/legacy.ts",
+        baseSha,
+      );
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedRef).toBe(baseSha);
+
+      // Select a single commit from the commit picker.
+      const commitSelect = host.querySelector<HTMLSelectElement>(
+        '[data-testid="changes-commit-select"]',
+      )!;
+      commitSelect.value = headSha;
+      commitSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
+        mode: "commit",
+        commit: headSha,
+        limit: 50,
+      });
+
+      // Explicitly switch back to working tree -> stays on working tree with 1-click button!
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-mode-working"]')!.click();
+      await flushAll();
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="changes-empty-switch-commits-btn"]')?.textContent,
+      ).toContain("Показать коммиты ветки (2)");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("displays short git ref badge in FileViewerModal when viewing a historical file revision", async () => {
+    const sha = "abcdef1234567890abcdef1234567890abcdef12";
+    const modal = mount(FileViewerModal, {
+      target: host,
+      props: {
+        open: true,
+        loading: false,
+        error: null,
+        requestedPath: "/repo/a/src/legacy.ts",
+        requestedRef: sha,
+        file: {
+          path: "/repo/a/src/legacy.ts",
+          ref: sha,
+          sizeBytes: 10,
+          binary: false,
+          truncated: false,
+          content: "old1\nold2\n",
+        },
+        onClose: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const refBadge = document.body.querySelector('[data-testid="file-viewer-ref-badge"]');
+      expect(refBadge).not.toBeNull();
+      expect(refBadge?.textContent?.trim()).toBe("@ abcdef1");
+    } finally {
+      unmount(modal);
+    }
+  });
+});

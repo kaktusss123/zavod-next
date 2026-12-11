@@ -322,6 +322,16 @@ func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (
 	return res, err
 }
 
+func (h *Hub) ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref string) (domain.FileContent, error) {
+	var res domain.FileContent
+	err := h.callRPC(ctx, nodeID, MethodReadFile, readFileReq{
+		SessionID: sessionID,
+		ReqPath:   reqPath,
+		Ref:       ref,
+	}, &res)
+	return res, err
+}
+
 func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
 	if _, ok := h.getPeer(nodeID); !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline

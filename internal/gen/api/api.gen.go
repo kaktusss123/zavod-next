@@ -432,6 +432,30 @@ func (e DiffFileStatus) Valid() bool {
 	}
 }
 
+// Defines values for DiffMode.
+const (
+	DiffModeBranch  DiffMode = "branch"
+	DiffModeCommit  DiffMode = "commit"
+	DiffModeCommits DiffMode = "commits"
+	DiffModeWorking DiffMode = "working"
+)
+
+// Valid indicates whether the value is a known member of the DiffMode enum.
+func (e DiffMode) Valid() bool {
+	switch e {
+	case DiffModeBranch:
+		return true
+	case DiffModeCommit:
+		return true
+	case DiffModeCommits:
+		return true
+	case DiffModeWorking:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DisconnectPeerCommandOperation.
 const (
 	DisconnectPeerCommandOperationDisconnectPeer DisconnectPeerCommandOperation = "disconnect_peer"
@@ -2001,15 +2025,26 @@ type DialogEventPayloadKind string
 // DialogState defines model for DialogState.
 type DialogState string
 
+// DiffCommit defines model for DiffCommit.
+type DiffCommit struct {
+	AuthorName string    `json:"authorName"`
+	AuthoredAt time.Time `json:"authoredAt"`
+	Sha        string    `json:"sha"`
+	ShortSha   string    `json:"shortSha"`
+	Subject    string    `json:"subject"`
+}
+
 // DiffFile defines model for DiffFile.
 type DiffFile struct {
 	Additions   int32          `json:"additions"`
 	Binary      bool           `json:"binary"`
 	Deletions   int32          `json:"deletions"`
+	LeftRef     *string        `json:"leftRef,omitempty"`
 	OldPath     *string        `json:"oldPath,omitempty"`
 	Patch       *string        `json:"patch,omitempty"`
 	Path        string         `json:"path"`
 	ProjectName string         `json:"projectName"`
+	RightRef    *string        `json:"rightRef,omitempty"`
 	Staged      bool           `json:"staged"`
 	Status      DiffFileStatus `json:"status"`
 	Truncated   bool           `json:"truncated"`
@@ -2017,6 +2052,9 @@ type DiffFile struct {
 
 // DiffFileStatus defines model for DiffFileStatus.
 type DiffFileStatus string
+
+// DiffMode defines model for DiffMode.
+type DiffMode string
 
 // DirectoryEntry defines model for DirectoryEntry.
 type DirectoryEntry struct {
@@ -2108,6 +2146,7 @@ type FileContent struct {
 	Binary    bool    `json:"binary"`
 	Content   *string `json:"content,omitempty"`
 	Path      string  `json:"path"`
+	Ref       *string `json:"ref,omitempty"`
 	SizeBytes int64   `json:"sizeBytes"`
 	Truncated bool    `json:"truncated"`
 }
@@ -3185,9 +3224,17 @@ type WSServerFrame struct {
 
 // WorkspaceDiff defines model for WorkspaceDiff.
 type WorkspaceDiff struct {
-	Files      []DiffFile `json:"files"`
-	NextCursor *string    `json:"nextCursor,omitempty"`
-	Truncated  bool       `json:"truncated"`
+	AheadCount   *int32       `json:"aheadCount,omitempty"`
+	BaseRef      *string      `json:"baseRef,omitempty"`
+	Commits      []DiffCommit `json:"commits,omitempty"`
+	Files        []DiffFile   `json:"files"`
+	HeadSha      *string      `json:"headSha,omitempty"`
+	LeftRef      *string      `json:"leftRef,omitempty"`
+	MergeBaseSha *string      `json:"mergeBaseSha,omitempty"`
+	Mode         *DiffMode    `json:"mode,omitempty"`
+	NextCursor   *string      `json:"nextCursor,omitempty"`
+	RightRef     *string      `json:"rightRef,omitempty"`
+	Truncated    bool         `json:"truncated"`
 }
 
 // WorkspaceForgeIssue defines model for WorkspaceForgeIssue.
@@ -3343,12 +3390,24 @@ type GetLocalDiffParams struct {
 
 	// Limit Maximum number of diff files to return
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Mode Diff scope mode (working tree, branch commits, full branch net diff, or single commit)
+	Mode *DiffMode `form:"mode,omitempty" json:"mode,omitempty"`
+
+	// Base Optional explicit base Git ref for branch/commits modes
+	Base *string `form:"base,omitempty" json:"base,omitempty"`
+
+	// Commit Commit SHA or ref when mode=commit
+	Commit *string `form:"commit,omitempty" json:"commit,omitempty"`
 }
 
 // ReadSessionFileParams defines parameters for ReadSessionFile.
 type ReadSessionFileParams struct {
 	// Path Relative or canonical path authorized by session_projects or sessionDir
 	Path string `form:"path" json:"path"`
+
+	// Ref Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
+	Ref *string `form:"ref,omitempty" json:"ref,omitempty"`
 }
 
 // SubmitInputParams defines parameters for SubmitInput.
@@ -6164,6 +6223,45 @@ func (siw *ServerInterfaceWrapper) GetLocalDiff(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// ------------- Optional query parameter "mode" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mode", r.URL.Query(), &params.Mode, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mode"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mode", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "base" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "base", r.URL.Query(), &params.Base, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "base"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "base", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "commit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "commit", r.URL.Query(), &params.Commit, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "commit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "commit", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetLocalDiff(w, r, nodeId, id, params)
 	}))
@@ -6211,6 +6309,19 @@ func (siw *ServerInterfaceWrapper) ReadSessionFile(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "ref" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "ref", r.URL.Query(), &params.Ref, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "ref"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ref", Err: err})
 		}
 		return
 	}

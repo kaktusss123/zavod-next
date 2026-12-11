@@ -121,8 +121,9 @@ func (p *diffPaginator) result() domain.WorkspaceDiff {
 	}
 }
 
-// LocalDiff reads local git diffs (staged, unstaged, and untracked files) across
-// attached projects or a single filtered project, with streaming pagination and size limits.
+// LocalDiff reads local git diffs across attached projects or a single filtered project,
+// supporting working tree, branch commits, full branch net diff, and single-commit modes
+// with streaming pagination and size limits.
 // It never performs git mutations and never reads workspace.json.
 func (i *Inspector) LocalDiff(
 	ctx context.Context,
@@ -131,6 +132,26 @@ func (i *Inspector) LocalDiff(
 ) (domain.WorkspaceDiff, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.WorkspaceDiff{}, err
+	}
+
+	mode, err := normalizeDiffMode(opts.Mode)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	baseRef := strings.TrimSpace(opts.Base)
+	if baseRef != "" {
+		if err := ValidateGitRef(baseRef); err != nil {
+			return domain.WorkspaceDiff{}, err
+		}
+	}
+	commitRef := strings.TrimSpace(opts.Commit)
+	if mode == domain.DiffModeCommit {
+		if commitRef == "" {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit is required for mode=commit", domain.ErrBadRequest)
+		}
+		if err := ValidateGitRef(commitRef); err != nil {
+			return domain.WorkspaceDiff{}, err
+		}
 	}
 
 	offset, err := parseDiffCursor(opts.Cursor)
@@ -151,20 +172,68 @@ func (i *Inspector) LocalDiff(
 		return domain.WorkspaceDiff{}, err
 	}
 
+	gitTargets := 0
+	for _, p := range targets {
+		if p.Kind != domain.ProjectKindDir {
+			gitTargets++
+		}
+	}
+
+	var (
+		hasMeta       bool
+		topMeta       branchDiffMeta
+		topLeftRef    string
+		topRightRef   string
+		commitMatched bool
+	)
+
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
 	for _, p := range targets {
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
 		}
-		if pag.done() {
+		if pag.done() && (mode != domain.DiffModeCommit || commitMatched) {
 			break
 		}
-		if err := i.collectProjectDiffStreaming(ctx, p, &pag); err != nil {
+		meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, commitRef, &pag)
+		if err != nil {
 			return domain.WorkspaceDiff{}, err
+		}
+		if mode == domain.DiffModeCommit {
+			if matched {
+				commitMatched = true
+				hasMeta = true
+				topMeta = meta
+				topLeftRef = leftRef
+				topRightRef = rightRef
+				break
+			}
+			continue
+		}
+		if gitTargets == 1 && matched && !hasMeta {
+			hasMeta = true
+			topMeta = meta
+			topLeftRef = leftRef
+			topRightRef = rightRef
 		}
 	}
 
-	return pag.result(), nil
+	if mode == domain.DiffModeCommit && !commitMatched {
+		return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
+	}
+
+	res := pag.result()
+	res.Mode = mode
+	if hasMeta {
+		res.BaseRef = topMeta.baseRef
+		res.MergeBaseSHA = topMeta.mergeBaseSHA
+		res.HeadSHA = topMeta.headSHA
+		res.LeftRef = topLeftRef
+		res.RightRef = topRightRef
+		res.AheadCount = topMeta.aheadCount
+		res.Commits = topMeta.commits
+	}
+	return res, nil
 }
 
 func parseDiffCursor(cursor string) (int, error) {
@@ -199,20 +268,92 @@ func selectDiffProjects(projects []domain.ProjectRef, filter string) ([]domain.P
 func (i *Inspector) collectProjectDiffStreaming(
 	ctx context.Context,
 	p domain.ProjectRef,
+	mode domain.DiffMode,
+	explicitBase string,
+	commitRef string,
 	pag *diffPaginator,
-) error {
+) (branchDiffMeta, string, string, bool, error) {
 	vp, err := verifyProjectDir(p)
 	if err != nil {
-		return err
+		return branchDiffMeta{}, "", "", false, err
 	}
 	defer vp.close()
 
 	if vp.kind == domain.ProjectKindDir {
-		return nil
+		return branchDiffMeta{}, "", "", false, nil
 	}
 
+	if mode == domain.DiffModeCommit {
+		leftTree, rightTree, leftRef, rightRef, found, err := i.resolveCommitEndpoints(ctx, vp, commitRef)
+		if err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		if !found {
+			return branchDiffMeta{}, "", "", false, nil
+		}
+		meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+		if err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, leftTree, rightTree, leftRef, rightRef, pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		return meta, leftRef, rightRef, true, nil
+	}
+
+	meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+	if err != nil {
+		return branchDiffMeta{}, "", "", false, err
+	}
+
+	switch mode {
+	case domain.DiffModeCommits:
+		if meta.headSHA == "" || meta.mergeBaseSHA == "" || meta.mergeBaseSHA == meta.headSHA {
+			return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
+		}
+		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, meta.mergeBaseSHA, meta.headSHA, meta.mergeBaseSHA, meta.headSHA, pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
+
+	case domain.DiffModeBranch:
+		if meta.headSHA == "" {
+			if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, "", pag); err != nil {
+				return branchDiffMeta{}, "", "", false, err
+			}
+			return meta, "", "", true, nil
+		}
+		baseTree := meta.mergeBaseSHA
+		if baseTree == "" {
+			baseTree = meta.headSHA
+		}
+		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, baseTree, "", baseTree, "", pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		if !pag.done() {
+			if err := i.collectUntrackedDiffStreaming(ctx, vp, p.Name, pag); err != nil {
+				return branchDiffMeta{}, "", "", false, err
+			}
+		}
+		return meta, baseTree, "", true, nil
+
+	default:
+		if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, meta.headSHA, pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		return meta, meta.headSHA, "", true, nil
+	}
+}
+
+func (i *Inspector) collectWorkingDiffStreaming(
+	ctx context.Context,
+	vp *verifiedProject,
+	projectName string,
+	headSHA string,
+	pag *diffPaginator,
+) error {
 	// 1. Staged changes: lightweight --name-status -z first, fetching patches only inside the active page window.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, p.Name, true, pag); err != nil {
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -220,7 +361,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	}
 
 	// 2. Unstaged changes.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, p.Name, false, pag); err != nil {
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -228,7 +369,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	}
 
 	// 3. Untracked files discovered via porcelain v1 -z and read strictly via os.OpenRoot only inside the page window.
-	return i.collectUntrackedDiffStreaming(ctx, vp, p.Name, pag)
+	return i.collectUntrackedDiffStreaming(ctx, vp, projectName, pag)
 }
 
 func (i *Inspector) collectTrackedDiffStreaming(
@@ -236,6 +377,7 @@ func (i *Inspector) collectTrackedDiffStreaming(
 	vp *verifiedProject,
 	projectName string,
 	staged bool,
+	headSHA string,
 	pag *diffPaginator,
 ) error {
 	listArgs := []string{"diff"}
@@ -272,7 +414,7 @@ func (i *Inspector) collectTrackedDiffStreaming(
 			return nil
 		}
 
-		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entry, i.singleFileGitOutLimit(pag))
+		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, headSHA, entry, i.singleFileGitOutLimit(pag))
 		if err != nil {
 			return err
 		}
@@ -377,6 +519,7 @@ func (i *Inspector) fetchSingleFileDiff(
 	vp *verifiedProject,
 	projectName string,
 	staged bool,
+	headSHA string,
 	entry diffNameStatusEntry,
 	gitOutLimit int,
 ) (domain.DiffFile, bool, error) {
@@ -407,6 +550,9 @@ func (i *Inspector) fetchSingleFileDiff(
 	}
 
 	file, ok := parseTrackedPatch(projectName, staged, entry, string(res.stdout), res.truncated, i.maxFilePatchBytes)
+	if ok && headSHA != "" && file.Status != domain.DiffFileStatusAdded {
+		file.LeftRef = headSHA
+	}
 	return file, ok, nil
 }
 

@@ -771,8 +771,19 @@ export class SessionStore {
     project?: string;
     cursor?: string;
     limit?: number;
+    mode?: Schemas["DiffMode"];
+    base?: string;
+    commit?: string;
   }): Promise<WorkspaceDiff | null> {
     return this.runActiveRequest((api, nodeId, sessionId) => api.getLocalDiff(nodeId, sessionId, opts));
+  }
+
+  readSessionFile(path: string, ref?: string): Promise<Schemas["FileContent"] | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) =>
+      ref
+        ? api.readSessionFile(nodeId, sessionId, path, ref)
+        : api.readSessionFile(nodeId, sessionId, path),
+    );
   }
 
   private async runActiveRequest<T>(

@@ -1036,6 +1036,24 @@ paths:
             format: int32
             minimum: 1
             maximum: 200
+        - name: mode
+          in: query
+          required: false
+          description: Diff scope mode (working tree, branch commits, full branch net diff, or single commit)
+          schema:
+            $ref: '#/components/schemas/DiffMode'
+        - name: base
+          in: query
+          required: false
+          description: Optional explicit base Git ref for branch/commits modes
+          schema:
+            type: string
+        - name: commit
+          in: query
+          required: false
+          description: Commit SHA or ref when mode=commit
+          schema:
+            type: string
       responses:
         '200':
           description: Local git diff
@@ -1065,6 +1083,13 @@ paths:
           in: query
           required: true
           description: Relative or canonical path authorized by session_projects or sessionDir
+          schema:
+            type: string
+            minLength: 1
+        - name: ref
+          in: query
+          required: false
+          description: Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
           schema:
             type: string
             minLength: 1
@@ -3108,6 +3133,30 @@ components:
           type: string
         truncated:
           type: boolean
+        leftRef:
+          type: string
+        rightRef:
+          type: string
+
+    DiffMode:
+      type: string
+      enum: [working, commits, branch, commit]
+
+    DiffCommit:
+      type: object
+      required: [sha, shortSha, subject, authorName, authoredAt]
+      properties:
+        sha:
+          type: string
+        shortSha:
+          type: string
+        subject:
+          type: string
+        authorName:
+          type: string
+        authoredAt:
+          type: string
+          format: date-time
 
     WorkspaceDiff:
       type: object
@@ -3121,12 +3170,33 @@ components:
           type: boolean
         nextCursor:
           type: string
+        mode:
+          $ref: '#/components/schemas/DiffMode'
+        baseRef:
+          type: string
+        mergeBaseSha:
+          type: string
+        headSha:
+          type: string
+        leftRef:
+          type: string
+        rightRef:
+          type: string
+        aheadCount:
+          type: integer
+          format: int32
+        commits:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiffCommit'
 
     FileContent:
       type: object
       required: [path, sizeBytes, binary, truncated]
       properties:
         path:
+          type: string
+        ref:
           type: string
         sizeBytes:
           type: integer

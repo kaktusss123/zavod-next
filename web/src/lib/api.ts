@@ -268,12 +268,20 @@ export interface ZavodApi {
   getLocalDiff(
     nodeId: string,
     sessionId: string,
-    opts?: { project?: string; cursor?: string; limit?: number },
+    opts?: {
+      project?: string;
+      cursor?: string;
+      limit?: number;
+      mode?: Schemas["DiffMode"];
+      base?: string;
+      commit?: string;
+    },
   ): Promise<WorkspaceDiff>;
   readSessionFile(
     nodeId: string,
     sessionId: string,
     path: string,
+    ref?: string,
   ): Promise<FileContent>;
   listPeers(): Promise<PeersListResponse>;
   createPeerInvite(body: {
@@ -758,11 +766,14 @@ export function createZavodApi(
       );
     },
 
-    readSessionFile(nodeId, sessionId, path) {
+    readSessionFile(nodeId, sessionId, path, ref) {
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/file", {
-            params: { path: { nodeId, id: sessionId }, query: { path } },
+            params: {
+              path: { nodeId, id: sessionId },
+              query: ref ? { path, ref } : { path },
+            },
           }),
         ),
       );
