@@ -104,9 +104,6 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		}
 		return domain.CreateSessionResult{}, err
 	}
-	if !res.Created && rollbackWorktrees != nil {
-		rollbackWorktrees()
-	}
 
 	if res.Created {
 		rt := e.getOrCreateRuntime(res.Session.ID)
@@ -122,6 +119,10 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		}
 	}
 	e.commitPublishMu.Unlock()
+
+	if !res.Created && rollbackWorktrees != nil {
+		rollbackWorktrees()
+	}
 
 	finishIntake()
 	e.syncAgentManifest(res.Session.ID)

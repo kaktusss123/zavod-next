@@ -125,7 +125,7 @@ func (i *Inspector) BuildProjectCatalog(ctx context.Context, recent []domain.Rec
 		if !filepath.IsAbs(clean) {
 			continue
 		}
-		if i.isProtectedSecretPath(clean) {
+		if i.isProtectedSecretPath(clean) || i.isSessionWorktreePath(clean) {
 			continue
 		}
 
@@ -543,6 +543,24 @@ func normalizeBrowsePath(rawPath, homeDir string) (string, error) {
 	}
 
 	return trimmed, nil
+}
+
+func (i *Inspector) isSessionWorktreePath(candidatePath string) bool {
+	if strings.TrimSpace(i.dataDir) == "" || strings.TrimSpace(candidatePath) == "" {
+		return false
+	}
+	absDataDir, err := filepath.Abs(i.dataDir)
+	if err != nil {
+		return false
+	}
+	sessionsBase := resolveCanonicalPrefix(filepath.Join(absDataDir, sessionsSubdir))
+	resolvedCandidate := resolveCanonicalPrefix(candidatePath)
+	rel, err := filepath.Rel(sessionsBase, resolvedCandidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 3 && parts[1] == "worktrees"
 }
 
 func displayBaseName(cleanPath string) string {

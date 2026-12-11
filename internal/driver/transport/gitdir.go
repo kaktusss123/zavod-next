@@ -10,7 +10,9 @@ import (
 const maxWorktreePointerBytes = 4096
 
 // ResolveWorktreeCommonGitDir returns the canonical shared Git directory
-// (<primary-repo>/.git) when projectPath is a verified linked Git worktree.
+// (<primary-repo>/.git) when projectPath is a verified linked Git worktree
+// with mutual ownership (forward .git -> gitdir, reverse gitdir/gitdir -> .git,
+// and gitdir/commondir -> parent of gitdir's worktrees/ directory).
 // For regular repositories, non-Git directories, or malformed/untrusted
 // pointers it returns an empty string.
 func ResolveWorktreeCommonGitDir(projectPath string) string {
@@ -19,21 +21,26 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 		return ""
 	}
 	cleanProject := filepath.Clean(trimmed)
-	dotGitPath := filepath.Join(cleanProject, ".git")
-	dotGitInfo, err := os.Lstat(dotGitPath)
-	if err != nil || dotGitInfo.Mode()&os.ModeSymlink != 0 || !dotGitInfo.Mode().IsRegular() {
-		return ""
-	}
-
-	rawDotGit, err := readBoundedFile(dotGitPath, maxWorktreePointerBytes)
+	projRoot, err := os.OpenRoot(cleanProject)
 	if err != nil {
 		return ""
 	}
-	firstLine := strings.TrimSpace(strings.SplitN(string(rawDotGit), "\n", 2)[0])
-	if !strings.HasPrefix(firstLine, "gitdir:") {
+	defer func() { _ = projRoot.Close() }()
+
+	dotGitLstat, err := projRoot.Lstat(".git")
+	if err != nil || dotGitLstat.Mode()&os.ModeSymlink != 0 || !dotGitLstat.Mode().IsRegular() {
 		return ""
 	}
-	rawGitDir := strings.TrimSpace(strings.TrimPrefix(firstLine, "gitdir:"))
+	rawDotGit, dotGitInfo, ok := readRegularFileFromRoot(projRoot, ".git", dotGitLstat)
+	if !ok {
+		return ""
+	}
+
+	firstLine := strings.TrimSpace(strings.SplitN(string(rawDotGit), "\n", 2)[0])
+	if len(firstLine) < len("gitdir:") || !strings.EqualFold(firstLine[:len("gitdir:")], "gitdir:") {
+		return ""
+	}
+	rawGitDir := strings.TrimSpace(firstLine[len("gitdir:"):])
 	if rawGitDir == "" {
 		return ""
 	}
@@ -59,13 +66,48 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 	}
 	expectedCommonDir := filepath.Dir(worktreesDir)
 
-	commonFile := filepath.Join(evalGitDir, "commondir")
-	commonFileInfo, err := os.Lstat(commonFile)
-	if err != nil || commonFileInfo.Mode()&os.ModeSymlink != 0 || !commonFileInfo.Mode().IsRegular() {
+	gitRoot, err := os.OpenRoot(evalGitDir)
+	if err != nil {
 		return ""
 	}
-	rawCommon, err := readBoundedFile(commonFile, maxWorktreePointerBytes)
-	if err != nil {
+	defer func() { _ = gitRoot.Close() }()
+
+	gitRootStat, err := gitRoot.Stat(".")
+	if err != nil || !os.SameFile(gitDirLstat, gitRootStat) {
+		return ""
+	}
+
+	// Verify mutual ownership: <gitdir>/gitdir must point back to this project's .git file.
+	revLstat, err := gitRoot.Lstat("gitdir")
+	if err != nil || revLstat.Mode()&os.ModeSymlink != 0 || !revLstat.Mode().IsRegular() {
+		return ""
+	}
+	rawRev, _, ok := readRegularFileFromRoot(gitRoot, "gitdir", revLstat)
+	if !ok {
+		return ""
+	}
+	revTarget := strings.TrimSpace(strings.SplitN(string(rawRev), "\n", 2)[0])
+	if revTarget == "" {
+		return ""
+	}
+	if !filepath.IsAbs(revTarget) {
+		revTarget = filepath.Join(evalGitDir, revTarget)
+	}
+	revTarget = filepath.Clean(revTarget)
+	revTargetLstat, err := os.Lstat(revTarget)
+	if err != nil || revTargetLstat.Mode()&os.ModeSymlink != 0 || !revTargetLstat.Mode().IsRegular() {
+		return ""
+	}
+	if !os.SameFile(dotGitInfo, revTargetLstat) {
+		return ""
+	}
+
+	commonLstat, err := gitRoot.Lstat("commondir")
+	if err != nil || commonLstat.Mode()&os.ModeSymlink != 0 || !commonLstat.Mode().IsRegular() {
+		return ""
+	}
+	rawCommon, _, ok := readRegularFileFromRoot(gitRoot, "commondir", commonLstat)
+	if !ok {
 		return ""
 	}
 	commonTarget := strings.TrimSpace(strings.SplitN(string(rawCommon), "\n", 2)[0])
@@ -92,11 +134,19 @@ func ResolveWorktreeCommonGitDir(projectPath string) string {
 	return evalCommonDir
 }
 
-func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readRegularFileFromRoot(root *os.Root, name string, expected os.FileInfo) ([]byte, os.FileInfo, bool) {
+	f, err := root.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, false
 	}
 	defer func() { _ = f.Close() }()
-	return io.ReadAll(io.LimitReader(f, maxBytes))
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) {
+		return nil, nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxWorktreePointerBytes))
+	if err != nil {
+		return nil, nil, false
+	}
+	return data, info, true
 }

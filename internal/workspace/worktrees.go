@@ -3,8 +3,10 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -240,10 +242,11 @@ func (i *Inspector) CreateSessionWorktrees(
 	_, refErr := i.runGit(ctx, firstVP, maxGitFileBytes, "check-ref-format", "--branch", branch)
 	firstVP.close()
 	if refErr != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
+		var exitErr *exec.ExitError
+		if errors.As(refErr, &exitErr) {
+			return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
 		}
-		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
+		return nil, nil, refErr
 	}
 
 	worktreesDir := filepath.Join(cleanSessionDir, "worktrees")
@@ -282,11 +285,13 @@ func (i *Inspector) CreateSessionWorktrees(
 		}
 		targetPath := filepath.Join(worktreesDir, proj.Name)
 		wtRef, entry, wtErr := i.addSessionWorktree(ctx, proj, targetPath, branch)
+		if entry.path != "" {
+			created = append(created, entry)
+		}
 		if wtErr != nil {
 			rollback()
 			return nil, nil, wtErr
 		}
-		created = append(created, entry)
 		out = append(out, wtRef)
 	}
 
@@ -306,8 +311,11 @@ func (i *Inspector) addSessionWorktree(
 	defer vp.close()
 
 	_, showRefErr := i.runGit(ctx, vp, maxGitFileBytes, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
-	if ctx.Err() != nil {
-		return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+	if showRefErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(showRefErr, &exitErr) {
+			return domain.ProjectRef{}, createdSessionWorktree{}, showRefErr
+		}
 	}
 
 	var (
@@ -331,33 +339,37 @@ func (i *Inspector) addSessionWorktree(
 		res, addErr = i.runGit(ctx, vp, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
 	} else {
 		if _, headErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
-			if ctx.Err() != nil {
-				return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+			var exitErr *exec.ExitError
+			if errors.As(headErr, &exitErr) {
+				return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
+					"%w: repository %q has no commits yet", domain.ErrBadRequest, repo.Name,
+				)
 			}
-			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
-				"%w: repository %q has no commits yet", domain.ErrBadRequest, repo.Name,
-			)
+			return domain.ProjectRef{}, createdSessionWorktree{}, headErr
 		}
-		res, addErr = i.runGit(ctx, vp, maxGitFileBytes, "worktree", "add", "-b", branch, "--", targetPath, "HEAD")
 		createdBranch = true
+		res, addErr = i.runGit(ctx, vp, maxGitFileBytes, "worktree", "add", "-b", branch, "--", targetPath, "HEAD")
 	}
-	if addErr != nil {
-		if ctx.Err() != nil {
-			return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
-		}
-		detail := res.stderr
-		if detail == "" {
-			detail = addErr.Error()
-		}
-		return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("create worktree for %s: %s", repo.Name, detail)
-	}
-
 	entry := createdSessionWorktree{
 		repo:          repo,
 		path:          targetPath,
 		branch:        branch,
 		createdBranch: createdBranch,
 	}
+	if addErr != nil {
+		if ctx.Err() != nil {
+			return domain.ProjectRef{}, entry, ctx.Err()
+		}
+		if errors.Is(addErr, context.DeadlineExceeded) || errors.Is(addErr, domain.ErrForbidden) {
+			return domain.ProjectRef{}, entry, addErr
+		}
+		detail := res.stderr
+		if detail == "" {
+			detail = addErr.Error()
+		}
+		return domain.ProjectRef{}, entry, fmt.Errorf("create worktree for %s: %s", repo.Name, detail)
+	}
+
 	wtRef, err := i.CanonicalizeProject(targetPath)
 	if err != nil {
 		return domain.ProjectRef{}, entry, err

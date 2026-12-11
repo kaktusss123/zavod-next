@@ -72,4 +72,21 @@ func TestResolveWorktreeCommonGitDir(t *testing.T) {
 	if got := ResolveWorktreeCommonGitDir(forged); got != "" {
 		t.Fatalf("ResolveWorktreeCommonGitDir(forged) = %q, want empty", got)
 	}
+
+	// Cross-repo forged .git pointer targeting another repo's real worktree admin dir
+	// must be rejected because the admin dir's reverse gitdir points to wtDir, not crossForged.
+	crossForged := filepath.Join(tmp, "cross-forged")
+	if err := os.MkdirAll(crossForged, 0o755); err != nil {
+		t.Fatalf("mkdir crossForged: %v", err)
+	}
+	wtPointerBytes, err := os.ReadFile(filepath.Join(wtDir, ".git"))
+	if err != nil {
+		t.Fatalf("read wt .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(crossForged, ".git"), wtPointerBytes, 0o600); err != nil {
+		t.Fatalf("write crossForged .git: %v", err)
+	}
+	if got := ResolveWorktreeCommonGitDir(crossForged); got != "" {
+		t.Fatalf("ResolveWorktreeCommonGitDir(cross-forged) = %q, want empty", got)
+	}
 }

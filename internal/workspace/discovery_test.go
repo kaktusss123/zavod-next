@@ -66,6 +66,8 @@ func TestBuildProjectCatalog_RecentsSiblingsStandardRootsAndSecretExclusion(t *t
 	mustMkdir(t, filepath.Join(home, "Desktop"))
 
 	missingRecent := filepath.Join(base, "deleted-repo")
+	sessionWT := filepath.Join(dataDir, "sessions", "sess-1", "worktrees", "my-app")
+	mustMkdir(t, sessionWT)
 
 	ins := New(dataDir, WithHomeDir(home), WithSecretFilesDir(secretDir))
 	ts1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
@@ -75,6 +77,7 @@ func TestBuildProjectCatalog_RecentsSiblingsStandardRootsAndSecretExclusion(t *t
 		{CanonicalPath: mustCanon(t, recentRepo), Kind: domain.ProjectKindDir, LastUsedAt: ts1},
 		{CanonicalPath: missingRecent, Kind: domain.ProjectKindRepo, LastUsedAt: ts2},
 		{CanonicalPath: mustCanon(t, secretDir), Kind: domain.ProjectKindDir, LastUsedAt: ts1},
+		{CanonicalPath: mustCanon(t, sessionWT), Kind: domain.ProjectKindWorktree, LastUsedAt: ts1},
 	})
 	if err != nil {
 		t.Fatalf("BuildProjectCatalog: %v", err)
