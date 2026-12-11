@@ -151,7 +151,7 @@
 
   $effect.pre(() => {
     const nextDialogKey = activeDialogKey;
-    if (nextDialogKey !== lastDialogKey) {
+    if (nextDialogKey !== null && nextDialogKey !== lastDialogKey) {
       lastDialogKey = nextDialogKey;
       activeStep = 0;
     }
