@@ -263,6 +263,7 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
         canonicalPath: "/srv/zavod",
         kind: "worktree",
         agentKitTaskRef: "WEB-47",
+        addedAt: "2026-12-06T00:00:00Z",
       },
     ];
     stores.session.streams = [

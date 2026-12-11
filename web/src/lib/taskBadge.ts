@@ -1,5 +1,5 @@
 import { cubicOut } from "svelte/easing";
-import { crossfade } from "svelte/transition";
+import { crossfade, type CrossfadeParams, type TransitionConfig } from "svelte/transition";
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -8,7 +8,14 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export const [sendTaskBadge, receiveTaskBadge] = crossfade({
+function canAnimateElement(node: Element): boolean {
+  return (
+    !prefersReducedMotion() &&
+    typeof (node as Element & { animate?: unknown }).animate === "function"
+  );
+}
+
+const [rawSendTaskBadge, rawReceiveTaskBadge] = crossfade({
   duration: () => (prefersReducedMotion() ? 0 : 220),
   easing: cubicOut,
   fallback() {
@@ -19,6 +26,26 @@ export const [sendTaskBadge, receiveTaskBadge] = crossfade({
     };
   },
 });
+
+export function sendTaskBadge(
+  node: Element,
+  params: CrossfadeParams & { key: unknown },
+): () => TransitionConfig {
+  if (!canAnimateElement(node)) {
+    return () => ({ duration: 0 });
+  }
+  return rawSendTaskBadge(node, params);
+}
+
+export function receiveTaskBadge(
+  node: Element,
+  params: CrossfadeParams & { key: unknown },
+): () => TransitionConfig {
+  if (!canAnimateElement(node)) {
+    return () => ({ duration: 0 });
+  }
+  return rawReceiveTaskBadge(node, params);
+}
 
 export function extractPrimaryTaskRef(
   projects: readonly { readonly agentKitTaskRef?: string | null }[] | null | undefined,
