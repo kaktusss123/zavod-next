@@ -751,6 +751,7 @@
     if (!nodeId || !sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
     untrack(() => {
+      app.snooze.clearWoken(nodeId, sessionId);
       if (recentSessionKeys[0] === key) return;
       recentSessionKeys = [
         key,
@@ -1178,6 +1179,7 @@
   });
 
   function handleSelectSession(nodeId: string, sessionId: string): void {
+    app.snooze.clearWoken(nodeId, sessionId);
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
       layout.closeLeft();
@@ -1527,6 +1529,7 @@
     }
     paletteOpen = false;
     app.inspector.closeFile();
+    app.snooze.clearWoken(item.nodeId, item.sessionId);
     if (
       app.session.activeNodeId !== item.nodeId ||
       app.session.activeSessionId !== item.sessionId

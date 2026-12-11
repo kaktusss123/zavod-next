@@ -26,6 +26,7 @@
   import {
     buildSnoozePresets,
     formatSnoozeUntil,
+    formatSnoozeWoken,
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
@@ -94,6 +95,19 @@
       ? formatSnoozeUntil(snoozeEntry.untilMs)
       : null,
   );
+  const snoozeWokenLabel = $derived.by(() => {
+    if (
+      Boolean(item.archivedAt) ||
+      snoozeEntry !== null ||
+      !snooze ||
+      typeof snooze.getWokenAt !== "function"
+    ) {
+      return null;
+    }
+    const wokenAt = snooze.getWokenAt(item.nodeId, item.id);
+    return wokenAt !== null ? formatSnoozeWoken(wokenAt) : null;
+  });
+  const isSnoozeWoken = $derived(snoozeWokenLabel !== null);
   const snoozePresets = $derived(
     buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
   );
@@ -303,6 +317,7 @@
   data-freshness={freshness}
   data-archived={isArchived ? "true" : "false"}
   data-snoozed={snoozeEntry ? "true" : "false"}
+  data-snooze-woken={isSnoozeWoken ? "true" : undefined}
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
   data-snooze-menu-open={snoozeMenuOpen ? "true" : undefined}
@@ -318,7 +333,12 @@
             type="button"
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
-            onclick={() => onSelect(item.nodeId, item.id)}
+            onclick={() => {
+              if (isSnoozeWoken && snooze && typeof snooze.clearWoken === "function") {
+                snooze.clearWoken(item.nodeId, item.id);
+              }
+              onSelect(item.nodeId, item.id);
+            }}
             class="zavod-session-select-btn"
           >
             <!-- Line 1: status-colored executor mark + title (1-line with preview, up to 2 lines without preview) -->
@@ -332,7 +352,9 @@
               >
                 {item.title || item.id}
               </span>
-              <span class="sr-only">{stateLabel}</span>
+              <span class="sr-only">
+                {snoozeWokenLabel ? `${stateLabel}. ${snoozeWokenLabel}` : stateLabel}
+              </span>
             </div>
 
             <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
@@ -509,6 +531,15 @@
                     </span>
                   {/if}
                 </div>
+                {#if snoozeWokenLabel}
+                  <div
+                    data-testid="session-card-tooltip-woken"
+                    class="zavod-card-tooltip-woken"
+                  >
+                    <Icon name="alarm-clock" size={13} class="shrink-0" />
+                    <span>{snoozeWokenLabel}</span>
+                  </div>
+                {/if}
                 {#if tooltipProjects.text}
                   <div
                     data-testid="session-card-tooltip-projects"
@@ -548,7 +579,9 @@
   <div
     class="zavod-card-action {isPhone
       ? 'zavod-card-action-phone'
-      : 'zavod-card-action-desktop'} {snoozeMenuOpen ? 'opacity-100! pointer-events-auto!' : ''}"
+      : 'zavod-card-action-desktop'} {snoozeMenuOpen || isSnoozeWoken
+      ? 'opacity-100! pointer-events-auto!'
+      : ''}"
   >
     {#if !isArchived && snooze}
       {#if snoozeEntry}
@@ -578,24 +611,34 @@
         >
           <Popover.Trigger>
             {#snippet child({ props })}
-              <button
-                {...props}
-                type="button"
-                data-testid="session-snooze-btn-{item.nodeId}-{item.id}"
-                aria-label="Отложить: {item.title || item.id}"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  const nextOpen = !snoozeMenuOpen;
-                  if (nextOpen) {
-                    snoozeMenuNowMs = Date.now();
-                    customSnoozeOpen = false;
-                  }
-                  snoozeMenuOpen = nextOpen;
-                }}
-                class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
+              <Tooltip
+                text={snoozeWokenLabel ?? ""}
+                placement="top"
+                tone="amber"
+                disabled={snoozeMenuOpen || !snoozeWokenLabel}
               >
-                <Icon name="alarm-clock" size={14} />
-              </button>
+                <button
+                  {...props}
+                  type="button"
+                  data-testid="session-snooze-btn-{item.nodeId}-{item.id}"
+                  data-snooze-woken={isSnoozeWoken ? "true" : undefined}
+                  aria-label="Отложить: {item.title || item.id}"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    const nextOpen = !snoozeMenuOpen;
+                    if (nextOpen) {
+                      snoozeMenuNowMs = Date.now();
+                      customSnoozeOpen = false;
+                    }
+                    snoozeMenuOpen = nextOpen;
+                  }}
+                  class="zavod-card-action-btn {isSnoozeWoken
+                    ? 'zavod-card-action-btn-woken'
+                    : ''} {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
+                >
+                  <Icon name="alarm-clock" size={14} />
+                </button>
+              </Tooltip>
             {/snippet}
           </Popover.Trigger>
           <Popover.Portal>
@@ -1074,6 +1117,15 @@
     color: #ffffff;
   }
 
+  .zavod-card-action-btn-woken {
+    color: #ffc658;
+  }
+
+  .zavod-card-action-btn-woken:hover:not(:disabled) {
+    background: rgba(255, 198, 88, 0.14);
+    color: #ffd57e;
+  }
+
   .zavod-card-action-btn:disabled {
     opacity: 0.4;
     cursor: default;
@@ -1122,6 +1174,16 @@
   .zavod-card-tooltip-sync {
     font-size: 0.75rem;
     color: #b0b4ae;
+  }
+
+  .zavod-card-tooltip-woken {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-top: 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: #ffc658;
   }
 
   .zavod-card-tooltip-agents {
@@ -1223,21 +1285,24 @@
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="2"] {
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-title-row[data-action-count="2"] {
     padding-right: 3.5rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="1"] {
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-title-row[data-action-count="1"] {
     padding-right: 1.75rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="0"],
   .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="0"],
   .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="0"] {
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-title-row[data-action-count="0"] {
     padding-right: 0;
   }
 

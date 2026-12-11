@@ -556,4 +556,151 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       unmount(mounted);
     }
   });
+
+  it("keeps card actions visible with amber alarm icon and tooltip text when a timed snooze expires, and clears on card selection", async () => {
+    vi.useFakeTimers();
+    const start = new Date(2026, 11, 10, 16, 30, 0, 0).getTime();
+    const wakeAt = new Date(2026, 11, 10, 19, 30, 0, 0).getTime();
+    vi.setSystemTime(start);
+
+    const stores = createTestStores();
+    const onSelectSession = vi.fn();
+    stores.snooze.snoozeTimed("node-local", "woken-card", wakeAt, { silent: true });
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({
+          id: "woken-card",
+          title: "Snoozed for three hours",
+          status: "idle",
+          result: { turnId: "t1", status: "completed", text: "Done" },
+        }),
+      ],
+    };
+
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession,
+      },
+    });
+
+    try {
+      await flushFake();
+      // While snoozed, card lives in timed drawer (closed), not main active list
+      expect(host.querySelector('[data-testid="session-card-node-local-woken-card"]')).toBeNull();
+
+      // Advance 3 hours -> card returns to active list with woken amber state
+      vi.advanceTimersByTime(3 * 60 * 60 * 1000 + 100);
+      await flushFake();
+
+      const card = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-woken-card"]',
+      )!;
+      expect(card).not.toBeNull();
+      expect(card.dataset.snoozeWoken).toBe("true");
+
+      const actionWrap = card.querySelector<HTMLElement>(".zavod-card-action")!;
+      expect(actionWrap.className).toContain("opacity-100!");
+      expect(actionWrap.className).toContain("pointer-events-auto!");
+
+      const snoozeBtn = card.querySelector<HTMLButtonElement>(
+        '[data-testid="session-snooze-btn-node-local-woken-card"]',
+      )!;
+      const archiveBtn = card.querySelector<HTMLButtonElement>(
+        '[data-testid="session-archive-btn-node-local-woken-card"]',
+      )!;
+      expect(snoozeBtn.dataset.snoozeWoken).toBe("true");
+      expect(snoozeBtn.classList.contains("zavod-card-action-btn-woken")).toBe(true);
+      expect(archiveBtn).not.toBeNull();
+
+      // Accessible tooltip description & rendered amber tooltip on the alarm button carry the exact copy
+      const descId = snoozeBtn.getAttribute("aria-describedby");
+      expect(descId).toBeTruthy();
+      expect(document.getElementById(descId!)?.textContent).toContain(
+        "Напоминание сработало в 19:30",
+      );
+      const tooltipWrapper = snoozeBtn.closest<HTMLElement>(".zavod-tooltip-trigger")!;
+      tooltipWrapper.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10 }),
+      );
+      vi.advanceTimersByTime(200);
+      await flushFake();
+      const amberTooltipEl = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="tooltip"] span'),
+      ).find((el) => el.textContent?.trim() === "Напоминание сработало в 19:30");
+      expect(amberTooltipEl).toBeTruthy();
+      expect(amberTooltipEl?.className).toContain("text-[#ffc658]");
+      tooltipWrapper.dispatchEvent(new MouseEvent("pointerleave", { bubbles: true }));
+      await flushFake();
+
+      // Summary hover tooltip shows the amber woken reminder line
+      const selectBtn = card.querySelector<HTMLButtonElement>(
+        'button[data-session-select-btn="true"]',
+      )!;
+      selectBtn.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 20, clientY: 20 }),
+      );
+      vi.advanceTimersByTime(500);
+      await flushFake();
+      const summaryTooltip = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-card-summary-tooltip"]',
+      );
+      expect(
+        summaryTooltip
+          ?.querySelector('[data-testid="session-card-tooltip-woken"]')
+          ?.textContent?.trim(),
+      ).toBe("Напоминание сработало в 19:30");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushFake();
+
+      // Re-snoozing clears woken, and undo restores woken
+      snoozeBtn.click();
+      await flushFake();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+      await flushFake();
+      expect(stores.snooze.get("node-local", "woken-card")).not.toBeNull();
+      expect(stores.snooze.getWokenAt("node-local", "woken-card")).toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="snooze-undo-btn"]')!.click();
+      await flushFake();
+      expect(stores.snooze.getWokenAt("node-local", "woken-card")).toBe(wakeAt);
+
+      const restoredCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-woken-card"]',
+      )!;
+      expect(restoredCard.dataset.snoozeWoken).toBe("true");
+      const restoredSnoozeBtn = restoredCard.querySelector<HTMLButtonElement>(
+        '[data-testid="session-snooze-btn-node-local-woken-card"]',
+      )!;
+
+      // Selecting the card clears the woken state without detaching the snooze popover trigger
+      restoredCard.querySelector<HTMLButtonElement>('[data-session-select-btn="true"]')!.click();
+      await flushFake();
+      expect(onSelectSession).toHaveBeenCalledWith("node-local", "woken-card");
+      expect(stores.snooze.getWokenAt("node-local", "woken-card")).toBeNull();
+      expect(restoredCard.dataset.snoozeWoken).toBeUndefined();
+      const clearedSnoozeBtn = restoredCard.querySelector<HTMLButtonElement>(
+        '[data-testid="session-snooze-btn-node-local-woken-card"]',
+      )!;
+      expect(clearedSnoozeBtn).toBe(restoredSnoozeBtn);
+      expect(clearedSnoozeBtn.classList.contains("zavod-card-action-btn-woken")).toBe(false);
+
+      // Snooze popover still opens and closes cleanly on the same trigger after woken clears
+      clearedSnoozeBtn.click();
+      await flushFake();
+      expect(document.body.querySelector('[data-testid="session-snooze-menu"]')).not.toBeNull();
+      clearedSnoozeBtn.click();
+      await flushFake();
+      expect(document.body.querySelector('[data-testid="session-snooze-menu"]')).toBeNull();
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
 });
