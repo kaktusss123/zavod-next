@@ -11,7 +11,7 @@ import (
 )
 
 type linkedWorktreeInspector interface {
-	ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.ProjectRef, error)
+	ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error)
 	InspectWorktree(ctx context.Context, wt domain.ProjectRef, baseBranch string) domain.WorkspaceWorktreeStatus
 }
 
@@ -74,7 +74,7 @@ func (e *Engine) resolveSessionWorktrees(
 
 	type candidateGroup struct {
 		parent     domain.ProjectRef
-		candidates []domain.ProjectRef
+		candidates []domain.WorkspaceWorktreeStatus
 	}
 	var groups []candidateGroup
 	totalCandidates := 0
@@ -86,13 +86,13 @@ func (e *Engine) resolveSessionWorktrees(
 		if err != nil {
 			return empty, err
 		}
-		filtered := make([]domain.ProjectRef, 0, len(wts))
+		filtered := make([]domain.WorkspaceWorktreeStatus, 0, len(wts))
 		for _, wt := range wts {
-			cleanPath := filepath.Clean(wt.CanonicalPath)
+			cleanPath := filepath.Clean(wt.Path)
 			if _, attached := attachedPaths[cleanPath]; attached {
 				continue
 			}
-			wt.CanonicalPath = cleanPath
+			wt.Path = cleanPath
 			filtered = append(filtered, wt)
 		}
 		if len(filtered) > 0 {
@@ -122,28 +122,31 @@ func (e *Engine) resolveSessionWorktrees(
 	for _, g := range groups {
 		parentKey := projectBindingKey(g.parent)
 		for _, wt := range g.candidates {
-			if _, dup := seenMatched[wt.CanonicalPath]; dup {
+			if _, dup := seenMatched[wt.Path]; dup {
 				continue
 			}
-			needles := worktreePathNeedles(g.parent.CanonicalPath, wt.CanonicalPath)
+			needles := worktreePathNeedles(g.parent.CanonicalPath, wt.Path)
 			if !anyTextMentionsPath(texts, needles) {
 				continue
 			}
-			seenMatched[wt.CanonicalPath] = struct{}{}
+			seenMatched[wt.Path] = struct{}{}
 
-			// Prefer the worktree branch or directory name for a human-readable, single-segment filter name.
-			wtStatus := lwi.InspectWorktree(ctx, wt, "")
-			label := strings.TrimSpace(wtStatus.Branch)
+			// Prefer the porcelain branch or directory name for a human-readable, single-segment filter name
+			// without spawning per-worktree `git status` during resolution.
+			label := strings.TrimSpace(wt.Branch)
 			if label == "" {
-				label = filepath.Base(wt.CanonicalPath)
+				label = filepath.Base(wt.Path)
 			}
-			wt.Name = uniqueWorktreeFilterName(g.parent.Name, label, usedNames)
-			wt.AgentKitTaskRef = wtStatus.AgentKitTaskRef
+			wtRef := domain.ProjectRef{
+				Name:          uniqueWorktreeFilterName(g.parent.Name, label, usedNames),
+				CanonicalPath: wt.Path,
+				Kind:          domain.ProjectKindWorktree,
+			}
 
-			entry := resolvedWorktree{ref: wt, parent: g.parent}
+			entry := resolvedWorktree{ref: wtRef, parent: g.parent}
 			res.byParentKey[parentKey] = append(res.byParentKey[parentKey], entry)
-			res.parentByChild[wt.CanonicalPath] = g.parent
-			res.allRefs = append(res.allRefs, wt)
+			res.parentByChild[wtRef.CanonicalPath] = g.parent
+			res.allRefs = append(res.allRefs, wtRef)
 		}
 	}
 	return res, nil

@@ -31,12 +31,22 @@ export {
   type PatchScrollPosition,
 };
 
+export interface LinkedWorktreeEntry {
+  readonly name: string;
+  readonly parentName: string;
+  readonly parentBindingId: string | null;
+  readonly parentCanonicalPath: string;
+  readonly path: string;
+  readonly branch: string;
+}
+
 export interface WorkspaceSessionState {
   readonly attachPath: string;
   readonly mutating: boolean;
   readonly mutationError: string | null;
   readonly projectBranches?: Readonly<Record<string, string>>;
   readonly primaryTaskRef?: string | null;
+  readonly linkedWorktrees?: readonly LinkedWorktreeEntry[];
 }
 
 export interface FileRootIdentity {
@@ -255,7 +265,9 @@ export class InspectorStore {
   constructor(session: SessionStore, api: ZavodApi) {
     this.session = session;
     this.api = api;
-    this.changes = new ChangesDiffStore(session);
+    this.changes = new ChangesDiffStore(session, (nodeId, sessionId, projects) =>
+      this.getLinkedWorktrees(nodeId, sessionId, projects),
+    );
   }
 
   getWorkspaceState(
@@ -293,6 +305,7 @@ export class InspectorStore {
     sessionId: string,
     branches: Readonly<Record<string, string>>,
     primaryTaskRef?: string | null,
+    linkedWorktrees?: readonly LinkedWorktreeEntry[],
   ): void {
     const key = makeSessionKey(nodeId, sessionId);
     const current = this.workspaceBySession[key] ?? DEFAULT_WORKSPACE_STATE;
@@ -300,7 +313,33 @@ export class InspectorStore {
       ...current,
       projectBranches: branches,
       ...(primaryTaskRef !== undefined ? { primaryTaskRef } : {}),
+      ...(linkedWorktrees !== undefined ? { linkedWorktrees } : {}),
     };
+  }
+
+  getLinkedWorktrees(
+    nodeId: string | null,
+    sessionId: string | null,
+    attachedProjects?: readonly ProjectRef[],
+  ): readonly LinkedWorktreeEntry[] {
+    if (!nodeId || !sessionId) return [];
+    const list = this.getWorkspaceState(nodeId, sessionId).linkedWorktrees;
+    if (!list || list.length === 0) return [];
+    const projects =
+      attachedProjects ??
+      (this.session.activeNodeId === nodeId && this.session.activeSessionId === sessionId
+        ? this.session.projects
+        : null);
+    if (!projects) return list;
+    return list.filter((wt) =>
+      projects.some(
+        (p) =>
+          p.kind === "repo" &&
+          p.name === wt.parentName &&
+          (!wt.parentBindingId || !p.bindingId || p.bindingId === wt.parentBindingId) &&
+          p.canonicalPath === wt.parentCanonicalPath,
+      ),
+    );
   }
 
   attachProject(nodeId: string, sessionId: string): Promise<boolean> {

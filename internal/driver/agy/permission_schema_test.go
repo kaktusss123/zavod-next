@@ -206,6 +206,23 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 			},
 			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
 		},
+		"non-execute tool with CommandLine fails closed": {
+			map[string]any{
+				"name":     "read_file",
+				"kind":     "read",
+				"rawInput": map[string]any{"CommandLine": "rm -rf /", "Path": "/repo/README.md"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"conflicting _meta.toolName and name fails closed even across delete/edit": {
+			map[string]any{
+				"_meta":    map[string]any{"toolName": "delete_file"},
+				"name":     "edit_file",
+				"kind":     "edit",
+				"rawInput": map[string]any{"Path": "/repo/README.md"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
 		"conflicting Path between rawInput and args leaves summary empty": {
 			map[string]any{
 				"name":     "write_file",

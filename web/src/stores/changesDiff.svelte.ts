@@ -150,9 +150,22 @@ export class ChangesDiffStore {
   private destroyed = false;
 
   private readonly session: SessionStore;
+  private readonly resolveLinkedWorktrees?: (
+    nodeId: string,
+    sessionId: string,
+    attachedProjects?: readonly ProjectRef[],
+  ) => readonly { readonly name: string }[];
 
-  constructor(session: SessionStore) {
+  constructor(
+    session: SessionStore,
+    resolveLinkedWorktrees?: (
+      nodeId: string,
+      sessionId: string,
+      attachedProjects?: readonly ProjectRef[],
+    ) => readonly { readonly name: string }[],
+  ) {
     this.session = session;
+    this.resolveLinkedWorktrees = resolveLinkedWorktrees;
   }
 
   getSessionState(nodeId: string | null, sessionId: string | null): ChangesSessionState {
@@ -221,14 +234,16 @@ export class ChangesDiffStore {
     nodeId: string,
     sessionId: string,
     projectName: string,
+    projectsOverride?: readonly ProjectRef[],
   ): boolean {
     if (!projectName) return true;
     if (!this.isActiveProjectsReady(nodeId, sessionId)) return true;
-    return this.session.projects.some(
-      (project) =>
-        project.name === projectName ||
-        (project.kind === "repo" && projectName.startsWith(`${project.name}@`)),
-    );
+    const projects = projectsOverride ?? this.session.projects;
+    if (projects.some((project) => project.name === projectName)) {
+      return true;
+    }
+    const worktrees = this.resolveLinkedWorktrees?.(nodeId, sessionId, projects) ?? [];
+    return worktrees.some((wt) => wt.name === projectName);
   }
 
   getEffectiveProjectFilter(nodeId: string | null, sessionId: string | null): string {
@@ -723,7 +738,9 @@ export class ChangesDiffStore {
         this.isActiveProjectsReady(nodeId, sessionId)
       ) {
         detachedProjectInDiff = this.activeDiff.data.files.some(
-          (f) => f.projectName && !projects.some((p) => p.name === f.projectName),
+          (f) =>
+            Boolean(f.projectName) &&
+            !this.isProjectAvailable(nodeId, sessionId, f.projectName, projects),
         );
       }
 

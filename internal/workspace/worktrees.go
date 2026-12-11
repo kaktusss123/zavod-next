@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,9 +11,20 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+// maxWorktreeListBytes bounds stdout from `git worktree list --porcelain`
+// (~1500+ worktree entries) while remaining safely capped.
+const maxWorktreeListBytes = 256 * 1024
+
+type porcelainWorktreeEntry struct {
+	path    string
+	headSHA string
+	branch  string
+}
+
 // ListLinkedWorktrees returns verified linked Git worktrees belonging to p
-// (excluding p itself and any worktree whose directory or reverse gitdir check fails).
-func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.ProjectRef, error) {
+// (excluding p itself, protected secret paths, and any worktree whose
+// reverse gitdir or common-dir ownership check against p fails).
+func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -25,11 +37,11 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		return nil, nil
 	}
 	defer vp.close()
-	if vp.kind != domain.ProjectKindRepo {
+	if vp.kind != domain.ProjectKindRepo || vp.gitDirInfo == nil {
 		return nil, nil
 	}
 
-	res, err := i.runGit(ctx, vp, maxGitFileBytes, "worktree", "list", "--porcelain")
+	res, err := i.runGit(ctx, vp, maxWorktreeListBytes, "worktree", "list", "--porcelain")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -37,20 +49,20 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		return nil, nil
 	}
 
-	rawPaths := parseGitWorktreeListPaths(res.stdout)
-	if len(rawPaths) == 0 {
+	entries := parseGitWorktreeListEntries(res.stdout)
+	if len(entries) == 0 {
 		return nil, nil
 	}
 
 	seen := map[string]struct{}{
 		vp.canonicalPath: {},
 	}
-	out := make([]domain.ProjectRef, 0, len(rawPaths))
-	for _, rawPath := range rawPaths {
+	out := make([]domain.WorkspaceWorktreeStatus, 0, len(entries))
+	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		canonical, err := filepath.EvalSymlinks(rawPath)
+		canonical, err := filepath.EvalSymlinks(entry.path)
 		if err != nil {
 			continue
 		}
@@ -59,6 +71,9 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 			continue
 		}
 		seen[canonical] = struct{}{}
+		if i.isProtectedSecretPath(canonical) {
+			continue
+		}
 
 		candidate := domain.ProjectRef{
 			Name:          filepath.Base(canonical),
@@ -71,12 +86,22 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		}
 		wtKind := wtVP.kind
 		wtCanonical := wtVP.canonicalPath
+		ownsParent := false
+		if wtKind == domain.ProjectKindWorktree && wtVP.commonDirFile != nil {
+			if commonInfo, statErr := wtVP.commonDirFile.Stat(); statErr == nil {
+				ownsParent = os.SameFile(vp.gitDirInfo, commonInfo)
+			}
+		}
 		wtVP.close()
-		if wtKind != domain.ProjectKindWorktree {
+		if !ownsParent || i.isProtectedSecretPath(wtCanonical) {
 			continue
 		}
-		candidate.CanonicalPath = wtCanonical
-		out = append(out, candidate)
+		out = append(out, domain.WorkspaceWorktreeStatus{
+			Name:    filepath.Base(wtCanonical),
+			Path:    wtCanonical,
+			Branch:  entry.branch,
+			HeadSHA: entry.headSHA,
+		})
 	}
 	return out, nil
 }
@@ -121,17 +146,36 @@ func (i *Inspector) InspectWorktree(ctx context.Context, wt domain.ProjectRef, b
 	return out
 }
 
-func parseGitWorktreeListPaths(raw []byte) []string {
+func parseGitWorktreeListEntries(raw []byte) []porcelainWorktreeEntry {
 	lines := bytes.Split(raw, []byte("\n"))
-	var paths []string
+	var entries []porcelainWorktreeEntry
+	var cur *porcelainWorktreeEntry
+	flush := func() {
+		if cur != nil && cur.path != "" {
+			entries = append(entries, *cur)
+		}
+		cur = nil
+	}
 	for _, line := range lines {
 		line = bytes.TrimRight(line, "\r")
-		if bytes.HasPrefix(line, []byte("worktree ")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			flush()
+			continue
+		}
+		switch {
+		case bytes.HasPrefix(line, []byte("worktree ")):
+			flush()
 			p := strings.TrimSpace(string(line[len("worktree "):]))
 			if p != "" {
-				paths = append(paths, p)
+				cur = &porcelainWorktreeEntry{path: p}
 			}
+		case cur != nil && bytes.HasPrefix(line, []byte("HEAD ")):
+			cur.headSHA = strings.TrimSpace(string(line[len("HEAD "):]))
+		case cur != nil && bytes.HasPrefix(line, []byte("branch ")):
+			ref := strings.TrimSpace(string(line[len("branch "):]))
+			cur.branch = strings.TrimPrefix(ref, "refs/heads/")
 		}
 	}
-	return paths
+	flush()
+	return entries
 }

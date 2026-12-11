@@ -486,7 +486,9 @@
                         ? 'zavod-card-offline'
                         : ''}"
                     >
-                      Нет связи · {lastSyncAge}
+                      {freshness === "offline"
+                        ? `Нет связи · ${lastSyncAge}`
+                        : `Ожидание сверки · ${lastSyncAge}`}
                     </span>
                   {/if}
                   {#if activityBars.kind === "active"}
@@ -504,17 +506,15 @@
                     </span>
                   {/if}
                 </div>
-                <div
-                  data-testid="session-card-tooltip-projects"
-                  class="zavod-card-tooltip-projects"
-                >
-                  {#if tooltipProjects.text}
+                {#if tooltipProjects.text}
+                  <div
+                    data-testid="session-card-tooltip-projects"
+                    class="zavod-card-tooltip-projects"
+                  >
                     <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
                     <span class="min-w-0 break-words">{tooltipProjects.text}</span>
-                  {:else}
-                    <span class="text-[#999992]">Без привязки к проекту</span>
-                  {/if}
-                </div>
+                  </div>
+                {/if}
                 {#if sanitizedTooltipPreview}
                   <p class="zavod-card-tooltip-answer">
                     {sanitizedTooltipPreview}
@@ -843,7 +843,7 @@
     background: rgba(240, 236, 224, 0.05);
   }
 
-  /* Archived cards stay calm neutral matching 6.html; snoozed cards retain their status fill */
+  /* Archived cards stay calm neutral; snoozed cards retain their status fill */
   .zavod-session-card[data-archived="true"] {
     --sig: #999992;
     background: #171817;
@@ -1076,7 +1076,7 @@
     cursor: default;
   }
 
-  /* Summary hover tooltip matching 6.html sessionInfo */
+  /* Summary hover tooltip popover */
   .zavod-card-tooltip {
     pointer-events: auto;
     position: relative;

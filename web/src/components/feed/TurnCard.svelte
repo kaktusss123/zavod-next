@@ -17,6 +17,7 @@
     formatElapsedClock,
   } from "../../lib/serverClock.js";
   import {
+    extractSubagentDescriptor,
     extractToolDisplayPath,
     formatRussianFileCount,
     groupExpandedActions,
@@ -855,6 +856,13 @@
       {@const isGroupRunningOnline = (segment.hasRunningAction || isSeriesActive) && isActiveTurn && !isOffline}
       {@const firstFailedTickId = stripTicks.find((t) => t.kind === "fault")?.id ?? null}
       {@const expandedEntries = expanded ? groupExpandedActions(segment.actions) : []}
+      {@const collapsedSubagents = !expanded
+        ? segment.actions.filter(
+            (a): a is XRayToolCall =>
+              a.kind === "tool_call" &&
+              (a.category === "subagent" || Boolean(a.childStreamId)),
+          )
+        : []}
       <!-- Inline X-Ray Action Strip (borderless ticks + summary directly on canvas) -->
       <div
         data-segment-id={segment.id}
@@ -869,9 +877,9 @@
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
           onclick={(e) => toggleGroup(segment.id, e.currentTarget)}
-          class="zavod-strip-head inline-flex max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
+          class="zavod-strip-head max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
             ? 'sticky top-0 z-10 flex w-full bg-[#0d0d0c]/95 py-1.5 backdrop-blur-[4px]'
-            : 'bg-transparent px-0 py-0.5'}"
+            : 'inline-flex bg-transparent px-0 py-0.5'}"
         >
           <span
             use:syncTickWave={{ active: isGroupRunningOnline, count: stripTicks.length }}
@@ -990,6 +998,71 @@
                 (последнее известное)
               </span>
             {/if}
+          </div>
+        {/if}
+
+        {#if !expanded && collapsedSubagents.length > 0}
+          <div class="mt-2 space-y-1.5" data-testid="collapsed-subagent-cards">
+            {#each collapsedSubagents as subTool (subTool.id)}
+              {@const child = findStream(subTool.childStreamId)}
+              {@const desc = extractSubagentDescriptor(subTool, child?.title)}
+              {@const subRunning =
+                (subTool.status === "running" || child?.status === "running") &&
+                isActiveTurn &&
+                !isOffline}
+              {@const subFailed =
+                subTool.status === "failed" || child?.status === "failed"}
+              {@const shortId = subTool.childStreamId
+                ? subTool.childStreamId.slice(-8)
+                : null}
+              <button
+                type="button"
+                data-testid="feed-subagent-card"
+                data-tool-call-id={subTool.id}
+                onclick={() => {
+                  if (subTool.childStreamId && onInspectSubagent) {
+                    onInspectSubagent(subTool.childStreamId);
+                  } else {
+                    toggleGroup(segment.id);
+                  }
+                }}
+                class="flex w-full items-start gap-2.5 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#141413] px-3 py-2 text-left transition-colors hover:border-[rgba(240,236,224,0.2)] hover:bg-[#191917] cursor-pointer"
+              >
+                <span class="mt-[0.3125rem] flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
+                  {#if subRunning}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
+                  {:else if subFailed}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
+                  {:else}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#73726c]"></span>
+                  {/if}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="flex items-center gap-2">
+                    <span class="truncate text-[0.8125rem] font-medium text-[#ecebe6]">
+                      {desc.role}
+                    </span>
+                    {#if shortId}
+                      <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.65625rem] text-[#9a9992]">
+                        {shortId}
+                      </span>
+                    {/if}
+                    <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subRunning
+                      ? 'text-[#4fd69c]'
+                      : subFailed
+                        ? 'text-[#ef6b60]'
+                        : 'text-[#8e8e88]'}">
+                      {subRunning ? "в работе" : subFailed ? "ошибка" : "готово"}
+                    </span>
+                  </span>
+                  {#if desc.task}
+                    <span class="mt-0.5 block truncate text-[0.75rem] text-[#9a9992]">
+                      {desc.task}
+                    </span>
+                  {/if}
+                </span>
+              </button>
+            {/each}
           </div>
         {/if}
 

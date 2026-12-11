@@ -322,23 +322,45 @@
         if (result) {
           const branches: Record<string, string> = Object.create(null);
           let primaryTaskRef: string | null = null;
+          const linkedWorktrees: Array<{
+            readonly name: string;
+            readonly parentName: string;
+            readonly parentBindingId: string | null;
+            readonly parentCanonicalPath: string;
+            readonly path: string;
+            readonly branch: string;
+          }> = [];
           for (const item of result.projects) {
             if (item.branch) branches[item.project.name] = item.branch;
             if (!primaryTaskRef) {
               const ref = (item.agentKitTaskRef ?? item.project.agentKitTaskRef)?.trim();
               if (ref) primaryTaskRef = ref;
             }
-            if (!primaryTaskRef && item.worktrees) {
+            if (item.worktrees) {
               for (const wt of item.worktrees) {
-                const wtRef = wt.agentKitTaskRef?.trim();
-                if (wtRef) {
-                  primaryTaskRef = wtRef;
-                  break;
+                if (wt.branch) branches[wt.name] = wt.branch;
+                linkedWorktrees.push({
+                  name: wt.name,
+                  parentName: item.project.name,
+                  parentBindingId: item.project.bindingId ?? null,
+                  parentCanonicalPath: item.project.canonicalPath,
+                  path: wt.path,
+                  branch: wt.branch ?? "",
+                });
+                if (!primaryTaskRef) {
+                  const wtRef = wt.agentKitTaskRef?.trim();
+                  if (wtRef) primaryTaskRef = wtRef;
                 }
               }
             }
           }
-          inspector.setWorkspaceProjectBranches(nodeId, sessionId, branches, primaryTaskRef);
+          inspector.setWorkspaceProjectBranches(
+            nodeId,
+            sessionId,
+            branches,
+            primaryTaskRef,
+            linkedWorktrees,
+          );
         }
       }
     } catch (err) {

@@ -59,9 +59,11 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
     expect(station.subjectParts.map((p) => p.text).join("")).toBe("План 1/3 · Implement UI");
     expect(parsePlanToolSteps(planTool.rawArguments)).toHaveLength(3);
 
-    // Suppresses raw ACP diff JSON dump in formatToolOutputText while extracting compact diff from rawArguments
+    // Suppresses raw ACP diff JSON dump regardless of key order while extracting compact diff from rawArguments
     const legacyAgyOutput = '[{"type":"diff","path":"/repo/src/a.ts","newText":"const x = 2;"}]';
     expect(formatToolOutputText(legacyAgyOutput)).toBeNull();
+    const alphaKeyAgyOutput = '[{"newText":"const x = 2;","oldText":"const x = 1;","path":"/repo/src/a.ts","type":"diff"}]';
+    expect(formatToolOutputText(alphaKeyAgyOutput)).toBeNull();
 
     const editTool: XRayToolCall = {
       kind: "tool_call",
@@ -148,7 +150,15 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
       truncated: false,
     });
 
-    const stores = createTestStores({ inspectWorkspace, getLocalDiff });
+    const readSessionFile = vi.fn<ZavodApi["readSessionFile"]>().mockResolvedValue({
+      path: "/tasks/WEB-47/zavod-next/web/src/App.svelte",
+      content: "const a = 2;\n",
+      truncated: false,
+      binary: false,
+      sizeBytes: 13,
+    });
+
+    const stores = createTestStores({ inspectWorkspace, getLocalDiff, readSessionFile });
     activateSession(
       stores,
       [
@@ -201,9 +211,41 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
             output: '[{"type":"diff","path":"/tasks/WEB-47/zavod-next/web/src/App.svelte","newText":"const a = 2;"}]',
           },
         },
+        {
+          seq: 4,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-11T00:00:03Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-sub",
+            name: "invoke_subagent",
+            category: "subagent",
+            status: "completed",
+            summary: "Run invoke_subagent",
+            childStreamId: "stream-sub-1",
+            rawArguments: JSON.stringify({
+              Role: "Codebase Reviewer",
+              Prompt: "Check worktree diff behavior",
+            }),
+          },
+        },
       ],
       { status: "waiting_input" },
     );
+    stores.session.streams = [
+      ...stores.session.streams,
+      {
+        id: "stream-sub-1",
+        sessionId: "sess-1",
+        role: "subagent",
+        harness: "agy",
+        status: "completed",
+        title: "Codebase Reviewer",
+        startedAt: "2026-12-11T00:00:03Z",
+      },
+    ];
     stores.session.projects = [
       {
         bindingId: "bind-1",
@@ -299,15 +341,23 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
       expect(targetEl?.textContent).toContain("firstSendState.ts");
       expect(host.querySelector('[data-testid="permission-dock"]')?.textContent).not.toContain("File ../../");
 
-      // 2. Action group spoiler becomes sticky ONLY when expanded
+      // 2. Subagent renders as a standalone feed card even while the action group is collapsed
+      const collapsedSubCard = host.querySelector<HTMLButtonElement>('[data-testid="feed-subagent-card"]');
+      expect(collapsedSubCard).not.toBeNull();
+      expect(collapsedSubCard?.textContent).toContain("Codebase Reviewer");
+      expect(collapsedSubCard?.textContent).not.toContain("Run invoke_subagent");
+
+      // 3. Action group spoiler becomes sticky ONLY when expanded (without inline-flex conflict)
       const groupToggle = host.querySelector<HTMLButtonElement>('[data-action-group-toggle="true"]')!;
       expect(groupToggle.getAttribute("data-sticky-spoiler")).toBeNull();
+      expect(groupToggle.className).toContain("inline-flex");
       groupToggle.click();
       await flushAll();
       expect(groupToggle.getAttribute("data-sticky-spoiler")).toBe("true");
       expect(groupToggle.className).toContain("sticky");
+      expect(groupToggle.className).not.toContain("inline-flex");
 
-      // 3. Plan tool renders PLAN + step checklist, Edit tool renders compact diff instead of raw JSON
+      // 4. Plan tool renders PLAN + step checklist, Edit tool renders compact diff instead of raw JSON
       const planRow = host.querySelector<HTMLElement>('[data-tool-call-id="tc-plan"]')!;
       expect(planRow.textContent).toContain("PLAN");
       expect(planRow.textContent).toContain("План 1/2");
@@ -335,13 +385,41 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
       // Task ref from nested worktree propagates to inspector header badge
       expect(host.querySelector('[data-testid="inspector-task-badge"]')?.textContent).toContain("WEB-47");
 
-      // Clicking the nested worktree opens Changes filtered to that worktree
+      // Clicking the nested worktree opens Changes filtered to that worktree, preserves cached diff across sync,
+      // lists the linked worktree in the filter dropdown, and opens worktree files in FileViewerModal
       wtCard!.querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!.click();
       await flushAll();
       expect(getLocalDiff).toHaveBeenCalledWith(
         "node-local",
         "sess-1",
         expect.objectContaining({ project: "zavod-next@feat-WEB-47" }),
+      );
+      const filterSelect = document.querySelector<HTMLSelectElement>('[data-testid="changes-project-filter"]');
+      expect(filterSelect?.value).toBe("zavod-next@feat-WEB-47");
+      expect(
+        Array.from(filterSelect?.options ?? []).some((opt) => opt.value === "zavod-next@feat-WEB-47"),
+      ).toBe(true);
+
+      // Simulate syncActiveSession — cached worktree diff must NOT be wiped while parent repo stays attached
+      stores.inspector.syncActiveSession(
+        "node-local",
+        "sess-1",
+        stores.session.openGeneration,
+        true,
+        { projects: stores.session.projects },
+      );
+      await flushAll();
+      expect(stores.inspector.changes.getActiveDiffFiles("node-local", "sess-1")).toHaveLength(1);
+
+      // Opening a file from the linked worktree reads from the worktree path (not parent repo error)
+      const openFileBtn = document.querySelector<HTMLButtonElement>('[data-file-viewer-key]');
+      expect(openFileBtn).not.toBeNull();
+      openFileBtn!.click();
+      await flushAll();
+      expect(readSessionFile).toHaveBeenCalledWith(
+        "node-local",
+        "sess-1",
+        "/tasks/WEB-47/zavod-next/web/src/App.svelte",
       );
     } finally {
       unmount(component);

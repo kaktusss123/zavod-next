@@ -27,7 +27,8 @@ type diffOp struct {
 // formatCompactUnifiedDiff turns ACP diff blocks (full oldText/newText) into a
 // compact unified diff with +/-3 lines of context so tool_call outputs stay
 // scannable and do not blow through maxToolOutputBytes on unchanged imports.
-func formatCompactUnifiedDiff(path, oldText, newText string) string {
+// The second return value reports whether the diff was truncated due to size.
+func formatCompactUnifiedDiff(path, oldText, newText string) (string, bool) {
 	oldLines := splitDiffLines(oldText)
 	newLines := splitDiffLines(newText)
 
@@ -44,11 +45,17 @@ func formatCompactUnifiedDiff(path, oldText, newText string) string {
 	}
 
 	if prefix == len(oldLines) && prefix == len(newLines) {
-		return ""
+		return "", false
 	}
 
 	oldMid := oldLines[prefix : len(oldLines)-suffix]
 	newMid := newLines[prefix : len(newLines)-suffix]
+
+	// Bound worst-case DP table size on massive rewrites without skewing line
+	// numbers or gluing non-adjacent trailing context after truncated midlines.
+	if len(oldMid)*len(newMid) > maxDiffMatrixCells {
+		return renderTruncatedRewriteDiff(path, oldLines[:prefix], oldMid, newMid), true
+	}
 
 	ops := make([]diffOp, 0, len(oldLines)+len(newLines))
 	for i := 0; i < prefix; i++ {
@@ -59,7 +66,56 @@ func formatCompactUnifiedDiff(path, oldText, newText string) string {
 		ops = append(ops, diffOp{kind: diffOpEqual, line: oldLines[i]})
 	}
 
-	return renderUnifiedHunks(path, ops, diffContextLines)
+	return renderUnifiedHunks(path, ops, diffContextLines), false
+}
+
+func renderTruncatedRewriteDiff(path string, prefixLines, oldMid, newMid []string) string {
+	ctxStart := max(0, len(prefixLines)-diffContextLines)
+	leadCtx := prefixLines[ctxStart:]
+
+	oStart := ctxStart + 1
+	nStart := ctxStart + 1
+	oCount := len(leadCtx) + len(oldMid)
+	nCount := len(leadCtx) + len(newMid)
+	if oCount == 0 {
+		oStart = 0
+	}
+	if nCount == 0 {
+		nStart = 0
+	}
+
+	displayPath := strings.TrimSpace(path)
+	if displayPath == "" {
+		displayPath = "file"
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "--- a/%s\n+++ b/%s\n", displayPath, displayPath)
+	fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", oStart, oCount, nStart, nCount)
+	for _, l := range leadCtx {
+		sb.WriteByte(' ')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	oldLimit := min(len(oldMid), maxFallbackDiffLine)
+	for _, l := range oldMid[:oldLimit] {
+		sb.WriteByte('-')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	if len(oldMid) > oldLimit {
+		fmt.Fprintf(&sb, " ... (%d removed lines omitted)\n", len(oldMid)-oldLimit)
+	}
+	newLimit := min(len(newMid), maxFallbackDiffLine)
+	for _, l := range newMid[:newLimit] {
+		sb.WriteByte('+')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	if len(newMid) > newLimit {
+		fmt.Fprintf(&sb, " ... (%d added lines omitted)\n", len(newMid)-newLimit)
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 func splitDiffLines(s string) []string {
@@ -87,17 +143,6 @@ func diffMiddleLines(oldMid, newMid []string) []diffOp {
 		out := make([]diffOp, 0, m)
 		for _, l := range oldMid {
 			out = append(out, diffOp{kind: diffOpDelete, line: l})
-		}
-		return out
-	}
-	// Bound worst-case DP table size on massive rewrites.
-	if m*n > maxDiffMatrixCells {
-		out := make([]diffOp, 0, min(m, maxFallbackDiffLine)+min(n, maxFallbackDiffLine))
-		for _, l := range oldMid[:min(m, maxFallbackDiffLine)] {
-			out = append(out, diffOp{kind: diffOpDelete, line: l})
-		}
-		for _, l := range newMid[:min(n, maxFallbackDiffLine)] {
-			out = append(out, diffOp{kind: diffOpInsert, line: l})
 		}
 		return out
 	}

@@ -71,3 +71,49 @@ func TestToolCategoryClassifiesPlanTools(t *testing.T) {
 		}
 	}
 }
+
+func TestNoOpDiffDoesNotLeakRawJSONIntoOutput(t *testing.T) {
+	content, err := json.Marshal([]map[string]any{{
+		"type":    "diff",
+		"path":    "/repo/a.txt",
+		"oldText": "same\r\n",
+		"newText": "same\n",
+	}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var snap toolSnapshot
+	snap.apply(toolUpdate{
+		ID:     "tc-noop",
+		Name:   "edit_file",
+		Status: "completed",
+	}, content)
+	if snap.payload.Output != "" {
+		t.Fatalf("expected empty output on CRLF-only no-op diff, got %q", snap.payload.Output)
+	}
+}
+
+func TestHugeRewriteDiffTruncatesWithOmissionNoticeAndAccurateCounts(t *testing.T) {
+	oldLines := make([]string, 700)
+	newLines := make([]string, 700)
+	for i := range oldLines {
+		oldLines[i] = "old line"
+		newLines[i] = "new line"
+	}
+	oldText := "header 1\nheader 2\n" + strings.Join(oldLines, "\n") + "\nfooter 1\nfooter 2\n"
+	newText := "header 1\nheader 2\n" + strings.Join(newLines, "\n") + "\nfooter 1\nfooter 2\n"
+
+	patch, truncated := formatCompactUnifiedDiff("/repo/big.go", oldText, newText)
+	if !truncated {
+		t.Fatalf("expected truncated=true for 700x700 rewrite")
+	}
+	if !strings.Contains(patch, "@@ -1,702 +1,702 @@") {
+		t.Fatalf("expected accurate hunk header for full changed span, got:\n%s", patch)
+	}
+	if !strings.Contains(patch, "removed lines omitted") || !strings.Contains(patch, "added lines omitted") {
+		t.Fatalf("expected omission notices in truncated rewrite diff, got:\n%s", patch)
+	}
+	if strings.Contains(patch, "footer 1") {
+		t.Fatalf("truncated rewrite diff must not glue non-adjacent trailing suffix lines:\n%s", patch)
+	}
+}

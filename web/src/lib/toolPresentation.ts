@@ -829,7 +829,30 @@ function summarizeSingleSegment(seg: AnalyzedSegment): string {
   }
 
   if (family === "script") {
-    const firstArg = args.find((a) => !isFlag(a));
+    const dirValueFlags = new Set([
+      "-C",
+      "--prefix",
+      "--cwd",
+      "--dir",
+      "--directory",
+      "--manifest-path",
+      "--project",
+      "--workspace",
+      "-w",
+      "-f",
+      "--file",
+    ]);
+    const positional: string[] = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const cur = args[i] ?? "";
+      if (cur === "--") break;
+      if (dirValueFlags.has(cur)) {
+        i += 1;
+        continue;
+      }
+      if (!isFlag(cur)) positional.push(cur);
+    }
+    const firstArg = positional[0];
     const inline =
       seg.heredoc ||
       args.includes("-e") ||
@@ -846,10 +869,13 @@ function summarizeSingleSegment(seg: AnalyzedSegment): string {
       return `${prog} script`;
     }
     if (["node", "python", "python3", "tsx", "bash", "sh"].includes(prog)) {
-      return `${prog} · ${truncateText(baseName(firstArg ?? ""))}`;
+      return `${prog} · ${baseName(firstArg ?? "")}`;
     }
-    const sub = args.filter((a) => !isFlag(a)).slice(0, 2).join(" ");
-    return `${prog} · ${truncateText(sub) || prog}`;
+    const sub = positional
+      .slice(0, 3)
+      .map((a) => (a.includes("/") && !a.startsWith("./") ? shortenDirPath(a) : a))
+      .join(" ");
+    return `${prog} · ${truncateText(sub, 72) || prog}`;
   }
 
   if (family === "inspect") {
@@ -1381,9 +1407,36 @@ export function formatToolOutputText(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  // Suppress raw ACP diff JSON dumps in primary preview (technical details keep full payload).
-  if (trimmed.startsWith("[") && /^\[\s*\{\s*"type"\s*:\s*"diff"/.test(trimmed)) {
-    return null;
+  // Suppress raw ACP diff JSON dumps in primary preview regardless of key ordering
+  // or output truncation (technical details still retain the full raw payload).
+  if (trimmed.startsWith("[")) {
+    if (trimmed.endsWith("]")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.every(
+            (item) =>
+              item !== null &&
+              typeof item === "object" &&
+              !Array.isArray(item) &&
+              (item as Record<string, unknown>).type === "diff",
+          )
+        ) {
+          return null;
+        }
+      } catch {
+        // Fall through to truncated-array heuristic below.
+      }
+    }
+    if (
+      /^\[\s*\{/.test(trimmed) &&
+      /"type"\s*:\s*"diff"/.test(trimmed) &&
+      (/"(?:oldText|newText)"\s*:/.test(trimmed) || /^\[\s*\{\s*"type"\s*:\s*"diff"/.test(trimmed))
+    ) {
+      return null;
+    }
   }
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     try {
@@ -1477,7 +1530,74 @@ export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory
  * Projects a single tool call into its calm station-row representation:
  * verb, clean parsed subject segments, quiet context chips, and optional script lines.
  */
-export function formatToolStation(tool: XRayToolCall): ToolStationView {
+export interface SubagentDescriptor {
+  readonly role: string;
+  readonly task: string | null;
+}
+
+const GENERIC_SUBAGENT_NAMES = new Set([
+  "invoke_subagent",
+  "run invoke_subagent",
+  "subagent",
+  "agent",
+  "task",
+  "spawn_agent",
+]);
+
+export function extractSubagentDescriptor(
+  tool: XRayToolCall,
+  childStreamTitle?: string | null,
+): SubagentDescriptor {
+  const fromStream = childStreamTitle?.trim();
+  const fromRole = extractRawArgField(tool.rawArguments, [
+    "Role",
+    "role",
+    "title",
+    "Title",
+    "description",
+    "Description",
+    "TypeName",
+    "typeName",
+    "subagent_type",
+  ]);
+  const summaryClean = tool.summary?.trim();
+  const validSummary =
+    summaryClean && !GENERIC_SUBAGENT_NAMES.has(summaryClean.toLowerCase())
+      ? summaryClean
+      : null;
+
+  const role =
+    (fromStream && !GENERIC_SUBAGENT_NAMES.has(fromStream.toLowerCase()) ? fromStream : null) ??
+    (fromRole && !GENERIC_SUBAGENT_NAMES.has(fromRole.toLowerCase()) ? fromRole : null) ??
+    validSummary ??
+    "Субагент";
+
+  const rawPrompt = extractRawArgField(tool.rawArguments, [
+    "Prompt",
+    "prompt",
+    "brief",
+    "task",
+    "Task",
+    "Description",
+    "description",
+  ]);
+  let task: string | null = null;
+  if (rawPrompt) {
+    const firstLine = rawPrompt
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^[#>*•-]+\s*/, ""))
+      .find((l) => l.length > 0);
+    if (firstLine && firstLine.toLowerCase() !== role.toLowerCase()) {
+      task = collapseWs(redactSecretsInSummary(firstLine));
+    }
+  }
+  return { role: collapseWs(redactSecretsInSummary(role)), task };
+}
+
+export function formatToolStation(
+  tool: XRayToolCall,
+  childStreamTitle?: string | null,
+): ToolStationView {
   const rawInput = resolveToolRawInput(tool);
   const safeSummary = formatToolSummary({ ...tool, summary: rawInput });
   const chips: StationChip[] = [];
@@ -1517,6 +1637,14 @@ export function formatToolStation(tool: XRayToolCall): ToolStationView {
   } else if (tool.category === "search") {
     const cleaned = safeSummary.replace(/^(?:Search|Grep|Find)\s+/i, "").trim();
     subjectParts = [{ text: cleaned || safeSummary, tone: "bright" }];
+  } else if (tool.category === "subagent") {
+    const sub = extractSubagentDescriptor(tool, childStreamTitle);
+    subjectParts = sub.task
+      ? [
+          { text: sub.role, tone: "bright" },
+          { text: ` · ${truncateText(sub.task, 72)}`, tone: "dim" },
+        ]
+      : [{ text: sub.role, tone: "bright" }];
   } else if (tool.category === "plan") {
     const steps = parsePlanToolSteps(tool.rawArguments);
     if (steps && steps.length > 0) {
@@ -1561,10 +1689,22 @@ export function formatToolStation(tool: XRayToolCall): ToolStationView {
     });
   }
 
+  const visibleSubject = subjectParts.map((p) => p.text).join("").trim();
+  const rawTooltip =
+    tool.category === "subagent"
+      ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
+      : safeSummary;
+  const fullTooltip =
+    rawTooltip &&
+    rawTooltip.trim() !== visibleSubject &&
+    !/^Run\s+[\w.-]+$/i.test(rawTooltip.trim())
+      ? rawTooltip
+      : "";
+
   return {
     verb,
     subjectParts,
-    fullTooltip: safeSummary,
+    fullTooltip,
     chips,
     scriptLines,
     moreScriptCount,
@@ -1608,8 +1748,10 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
     case "plan": {
       return { verb: "Обновляю", detail: "план" };
     }
-    case "subagent":
-      return { verb: "Запускаю", detail: truncateText(safeSummary, 48) };
+    case "subagent": {
+      const sub = extractSubagentDescriptor(tool);
+      return { verb: "Запускаю", detail: truncateText(sub.role, 48) };
+    }
     case "bash": {
       const parsed = parseShellCommand(rawInput);
       if (parsed.firstProg === "rg" || parsed.firstProg === "grep") {

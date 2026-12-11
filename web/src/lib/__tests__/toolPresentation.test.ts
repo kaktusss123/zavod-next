@@ -177,6 +177,54 @@ describe("toolPresentation", () => {
         }),
       ),
     ).toEqual({ verb: "Выполняю", detail: "git · status" });
+
+    // Skips directory flags (--prefix, -C) so long worktree paths do not eat the action caption
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "bash",
+          name: "bash",
+          summary: "npm --prefix /Users/vekomarnitskiy/.agent-kit/tasks/feat~2Fworktree_perm_plan_sticky/zavod-next/web run test",
+        }),
+      ),
+    ).toEqual({ verb: "Выполняю", detail: "npm · run test" });
+
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "bash",
+          name: "bash",
+          summary: "go -C /Users/vekomarnitskiy/.agent-kit/tasks/feat/zavod-next test ./internal/engine/...",
+        }),
+      ),
+    ).toEqual({ verb: "Выполняю", detail: "go · test ./internal/engine/..." });
+
+    // Subagent station view replaces useless "Run invoke_subagent" with role + task and suppresses generic tooltips
+    const subStation = formatToolStation(
+      makeTool({
+        category: "subagent",
+        name: "invoke_subagent",
+        summary: "Run invoke_subagent",
+        rawArguments: JSON.stringify({
+          Role: "Codebase Researcher",
+          Prompt: "Inspect worktree layout\nMore details",
+        }),
+      }),
+    );
+    expect(subStation.subjectParts.map((p) => p.text).join("")).toBe(
+      "Codebase Researcher · Inspect worktree layout",
+    );
+    expect(subStation.fullTooltip).toBe("Inspect worktree layout");
+
+    const bareSubStation = formatToolStation(
+      makeTool({
+        category: "subagent",
+        name: "invoke_subagent",
+        summary: "Run invoke_subagent",
+      }),
+    );
+    expect(bareSubStation.subjectParts.map((p) => p.text).join("")).toBe("Субагент");
+    expect(bareSubStation.fullTooltip).toBe("");
   });
 
   it("groups consecutive completed read calls while preserving failed, running, and non-read items", () => {

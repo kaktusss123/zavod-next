@@ -100,7 +100,7 @@
     else localShowInlineSubagent = !localShowInlineSubagent;
   }
 
-  let station = $derived(formatToolStation(tool));
+  let station = $derived(formatToolStation(tool, childStream?.title));
   let isLiveRunning = $derived(tool.status === "running" && isTurnActive && !isOffline);
   let elapsedLabel = $derived(
     isLiveRunning && tool.startedAt
@@ -196,7 +196,12 @@
     </span>
 
     <!-- Clean parsed subject (dim directory + bright filename, or parsed shell command) -->
-    <Tooltip text={station.fullTooltip} placement="top" class="min-w-0 flex-1">
+    <Tooltip
+      text={station.fullTooltip}
+      disabled={!station.fullTooltip}
+      placement="top"
+      class="min-w-0 flex-1"
+    >
       <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[0.75rem] leading-[1.45]">
         {#each station.subjectParts as part, idx (idx)}
           <span
@@ -368,10 +373,13 @@
           data-testid="tool-edit-diff"
           class="overflow-hidden rounded-[0.375rem] border border-[#ffffff12] bg-[#10100f]"
         >
-          {#if editDiff.additions > 0 || editDiff.deletions > 0}
+          {#if editDiff.additions > 0 || editDiff.deletions > 0 || tool.outputTruncated}
             <div class="flex items-center justify-between gap-2 border-b border-[#ffffff0d] bg-[#141413] px-2.5 py-1 font-mono text-[0.65625rem]">
               <span class="truncate text-[#999992]">{editDiff.filePath}</span>
               <span class="flex shrink-0 items-center gap-1.5 tabular-nums">
+                {#if tool.outputTruncated}
+                  <Badge tone="warning">truncated</Badge>
+                {/if}
                 {#if editDiff.additions > 0}
                   <span class="text-[#72d8a6]">+{editDiff.additions}</span>
                 {/if}

@@ -267,42 +267,51 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 }
 
 func classifyAgyPermissionAction(toolCall map[string]any, command string) (domain.PermissionActionKind, bool) {
-	var candidates []domain.PermissionActionKind
+	var specific domain.PermissionActionKind
+	addSpecific := func(k domain.PermissionActionKind) bool {
+		if k == "" {
+			return true
+		}
+		if specific == "" {
+			specific = k
+			return true
+		}
+		return specific == k
+	}
 	if metaMap, ok := toolCall["_meta"].(map[string]any); ok {
 		if tn, ok := metaMap["toolName"].(string); ok && strings.TrimSpace(tn) != "" {
-			if k := classifyPermissionToolName(tn); k != "" {
-				candidates = append(candidates, k)
+			if !addSpecific(classifyPermissionToolName(tn)) {
+				return "", false
 			}
 		}
 	}
 	if name, ok := toolCall["name"].(string); ok && strings.TrimSpace(name) != "" {
-		if k := classifyPermissionToolName(name); k != "" {
-			candidates = append(candidates, k)
-		}
-	}
-	if kind, ok := toolCall["kind"].(string); ok && strings.TrimSpace(kind) != "" {
-		if k := classifyPermissionACPKind(kind); k != "" {
-			candidates = append(candidates, k)
-		}
-	}
-	var resolved domain.PermissionActionKind
-	for _, c := range candidates {
-		if resolved == "" {
-			resolved = c
-		} else if resolved != c {
-			// Allow compatible read/search or edit/write refinement where the tool name
-			// is strictly more specific than the coarse ACP kind (e.g. write_file with kind="edit").
-			if (resolved == domain.PermissionActionKindWrite || resolved == domain.PermissionActionKindDelete) &&
-				c == domain.PermissionActionKindEdit {
-				continue
-			}
-			if resolved == domain.PermissionActionKindSearch && c == domain.PermissionActionKindRead {
-				continue
-			}
+		if !addSpecific(classifyPermissionToolName(name)) {
 			return "", false
 		}
 	}
-	if resolved == "" && strings.TrimSpace(command) != "" {
+	var acpKind domain.PermissionActionKind
+	if kind, ok := toolCall["kind"].(string); ok && strings.TrimSpace(kind) != "" {
+		acpKind = classifyPermissionACPKind(kind)
+	}
+
+	resolved := specific
+	if resolved == "" {
+		resolved = acpKind
+	} else if acpKind != "" && resolved != acpKind {
+		// Allow only coarse ACP kind refinement where tool name is strictly more specific:
+		// write_file / delete_file with kind="edit", or search tools with kind="read".
+		compatible := ((resolved == domain.PermissionActionKindWrite || resolved == domain.PermissionActionKindDelete) &&
+			acpKind == domain.PermissionActionKindEdit) ||
+			(resolved == domain.PermissionActionKindSearch && acpKind == domain.PermissionActionKindRead)
+		if !compatible {
+			return "", false
+		}
+	}
+	if strings.TrimSpace(command) != "" {
+		if resolved != "" && resolved != domain.PermissionActionKindExecute {
+			return "", false
+		}
 		resolved = domain.PermissionActionKindExecute
 	}
 	return resolved, true
