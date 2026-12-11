@@ -1057,8 +1057,8 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     store.setText("Run in worktree");
 
     const res = await store.submit();
-    expect(res.kind).toBe("rejected");
-    expect(res.kind === "rejected" ? res.reason : "").toContain("Ветка уже открыта");
+    expect(res.kind).toBe("needs_action");
+    expect(res.kind === "needs_action" ? res.reason : "").toContain("Ветка уже открыта");
     expect(store.attempt).toBeNull();
     expect(store.isLaunchLocked).toBe(false);
     expect(store.draft.worktreeBranch).toBe("feat/busy");

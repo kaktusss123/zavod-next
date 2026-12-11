@@ -91,12 +91,24 @@ func TestResolveWorktreeCommonGitDir(t *testing.T) {
 	}
 
 	// Self-referential forgery inside <parent>/worktrees/<name> must be rejected
-	// even if the parent directory mimics Git structure.
+	// even when the parent directory mimics a real Git directory (HEAD/objects/refs).
+	makeFakeGitStructure := func(dir string) {
+		t.Helper()
+		for _, sub := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatalf("mkdir %s/%s: %v", dir, sub, err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatalf("write %s/HEAD: %v", dir, err)
+		}
+	}
 	escapeParent := filepath.Join(tmp, "escape-home")
 	selfWorktree := filepath.Join(escapeParent, "worktrees", "repo")
 	if err := os.MkdirAll(selfWorktree, 0o755); err != nil {
 		t.Fatalf("mkdir selfWorktree: %v", err)
 	}
+	makeFakeGitStructure(escapeParent)
 	if err := os.WriteFile(filepath.Join(selfWorktree, ".git"), []byte("gitdir: .\n"), 0o600); err != nil {
 		t.Fatalf("write self .git: %v", err)
 	}
@@ -110,12 +122,15 @@ func TestResolveWorktreeCommonGitDir(t *testing.T) {
 		t.Fatalf("ResolveWorktreeCommonGitDir(self-referential worktrees/<name>) = %q, want empty", got)
 	}
 
-	// Subdirectory forgery inside <parent>/worktrees must also be rejected.
-	worktreesRoot := filepath.Join(tmp, "escape-root", "worktrees")
+	// Subdirectory forgery inside <parent>/worktrees must also be rejected
+	// even when the parent directory mimics a real Git directory.
+	escapeRoot := filepath.Join(tmp, "escape-root")
+	worktreesRoot := filepath.Join(escapeRoot, "worktrees")
 	nestedAdmin := filepath.Join(worktreesRoot, "x")
 	if err := os.MkdirAll(nestedAdmin, 0o755); err != nil {
 		t.Fatalf("mkdir nestedAdmin: %v", err)
 	}
+	makeFakeGitStructure(escapeRoot)
 	if err := os.WriteFile(filepath.Join(worktreesRoot, ".git"), []byte("gitdir: x\n"), 0o600); err != nil {
 		t.Fatalf("write root .git: %v", err)
 	}

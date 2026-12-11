@@ -201,7 +201,7 @@ func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, 
 			return res, ctx.Err()
 		}
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return res, fmt.Errorf("git command timed out after %s: %w", i.gitTimeout, context.DeadlineExceeded)
+			return res, fmt.Errorf("git command timed out after %s: %w", timeout, context.DeadlineExceeded)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
