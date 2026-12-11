@@ -52,7 +52,18 @@ func (s *Store) applyResultProjectionTx(ctx context.Context, q *db.Queries, ev d
 		return err
 	}
 	state.LastProcessedSeq = ev.Seq
-	return upsertSessionResultProjectionTx(ctx, q, ev.SessionID, state)
+	if err := upsertSessionResultProjectionTx(ctx, q, ev.SessionID, state); err != nil {
+		return err
+	}
+	// Auto-wake a snoozed session when a live root turn ends in failure.
+	if ev.Kind == domain.StreamEventKindTurn &&
+		state.ResultStatus == string(domain.SessionResultStatusFailed) &&
+		state.ResultTurnID == ev.TurnID {
+		if _, err := clearSessionSnoozeTx(ctx, q, ev.SessionID, formatTime(ev.CreatedAt)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) backfillSessionResults(ctx context.Context) error {

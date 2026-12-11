@@ -93,6 +93,8 @@ type Engine struct {
 	secretFingerprints secretFingerprintStore
 	secretStorage      domain.SecretFileStorage
 	crqs               changeRequestStore
+	snoozeWake         snoozeWakeStore
+	snoozeNotifyCh     chan struct{}
 	forge              domain.ForgeClient
 	crqSem             chan struct{}
 	crqRefreshMu       sync.Mutex
@@ -163,6 +165,7 @@ func New(cfg Config) (*Engine, error) {
 	secretFingerprints, _ := cfg.Store.(secretFingerprintStore)
 	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
 	crqStore, _ := cfg.Store.(changeRequestStore)
+	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
@@ -176,6 +179,8 @@ func New(cfg Config) (*Engine, error) {
 		secretFingerprints: secretFingerprints,
 		secretStorage:      secretStorage,
 		crqs:               crqStore,
+		snoozeWake:         snoozeWake,
+		snoozeNotifyCh:     make(chan struct{}, 1),
 		forge:              cfg.Forge,
 		crqSem:             make(chan struct{}, 3),
 		crqRefreshing:      make(map[string]bool),
@@ -234,6 +239,10 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.recoverIntakeOnStart(ctx); err != nil {
 		return err
 	}
+	if err := e.wakeExpiredSnoozesOnce(ctx); err != nil {
+		return fmt.Errorf("wake expired snoozes on start: %w", err)
+	}
+	e.startSnoozeWakeLoop()
 	e.startChangeRequestPoller()
 	return nil
 }

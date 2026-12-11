@@ -125,7 +125,10 @@ export class ApiError extends Error {
   }
 }
 
-export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt">;
+export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt"> & {
+  readonly seq?: number;
+  readonly nodeEpoch?: string;
+};
 
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
@@ -640,6 +643,8 @@ export function createZavodApi(
         const current = await applyCommand(nodeId, { operation: "patch_session", sessionId, body });
         return {
           id: sessionId,
+          seq: current.seq,
+          nodeEpoch: current.nodeEpoch,
           ...(body.guardedArchive ? { archiveRevision: current.seq } : {}),
           ...(body.guardedArchive?.action === "hide" ? { archivedAt: current.acceptedAt } : {}),
         };

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type CreateSessionCmd struct {
@@ -43,6 +44,21 @@ type GuardedArchiveCmd struct {
 	Confirm          bool                 `json:"confirm,omitempty"`
 }
 
+type SessionSnoozeMode string
+
+const (
+	SessionSnoozeModeNone    SessionSnoozeMode = "none"
+	SessionSnoozeModeTimed   SessionSnoozeMode = "timed"
+	SessionSnoozeModeForever SessionSnoozeMode = "forever"
+)
+
+const MaxSessionSnoozeDuration = 10 * 365 * 24 * time.Hour
+
+type SessionSnoozePatch struct {
+	Mode  SessionSnoozeMode `json:"mode"`
+	Until *time.Time        `json:"until,omitempty"`
+}
+
 type PatchSessionCmd struct {
 	Intake         *IntakeIdentity `json:"-"`
 	SessionID      string
@@ -50,6 +66,7 @@ type PatchSessionCmd struct {
 	ModelID        *string
 	ThinkingLevel  *string
 	PermissionMode *string
+	Snooze         *SessionSnoozePatch `json:"Snooze,omitempty"`
 	Archived       *bool
 	GuardedArchive *GuardedArchiveCmd `json:"GuardedArchive,omitempty"`
 }
@@ -59,15 +76,33 @@ func (cmd PatchSessionCmd) Validate() error {
 	if cmd.SessionID == "" {
 		return fmt.Errorf("%w: sessionId is required", ErrBadRequest)
 	}
+	if cmd.Snooze != nil {
+		switch cmd.Snooze.Mode {
+		case SessionSnoozeModeNone, SessionSnoozeModeForever:
+			if cmd.Snooze.Until != nil {
+				return fmt.Errorf("%w: snooze.until is only valid for mode timed", ErrBadRequest)
+			}
+		case SessionSnoozeModeTimed:
+			if cmd.Snooze.Until == nil || cmd.Snooze.Until.IsZero() {
+				return fmt.Errorf("%w: snooze.until is required for mode timed", ErrBadRequest)
+			}
+			if cmd.Snooze.Until.Year() > 9999 {
+				return fmt.Errorf("%w: snooze.until is out of range", ErrBadRequest)
+			}
+		default:
+			return fmt.Errorf("%w: unsupported snooze.mode %q", ErrBadRequest, cmd.Snooze.Mode)
+		}
+	}
 	if cmd.GuardedArchive == nil {
 		return nil
 	}
 	if cmd.Archived != nil ||
+		cmd.Snooze != nil ||
 		cmd.Title != nil ||
 		cmd.ModelID != nil ||
 		cmd.ThinkingLevel != nil ||
 		cmd.PermissionMode != nil {
-		return fmt.Errorf("%w: guardedArchive cannot be combined with archived or metadata fields", ErrBadRequest)
+		return fmt.Errorf("%w: guardedArchive cannot be combined with archived, snooze, or metadata fields", ErrBadRequest)
 	}
 	switch cmd.GuardedArchive.Action {
 	case GuardedArchiveActionHide, GuardedArchiveActionRestore:

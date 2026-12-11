@@ -146,7 +146,22 @@ func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchS
 		return res, nil
 	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
-	return res, err
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if cmd.Snooze != nil {
+		switch cmd.Snooze.Mode {
+		case domain.SessionSnoozeModeForever:
+			if !res.SnoozeIndefinite {
+				return domain.Session{}, fmt.Errorf("%w: peer did not confirm indefinite snooze", domain.ErrUnsupportedCapability)
+			}
+		case domain.SessionSnoozeModeTimed:
+			if res.SnoozedUntil == nil {
+				return domain.Session{}, fmt.Errorf("%w: peer did not confirm timed snooze", domain.ErrUnsupportedCapability)
+			}
+		}
+	}
+	return res, nil
 }
 
 func (h *Hub) DeleteSession(ctx context.Context, nodeID, sessionID string) error {

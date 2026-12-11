@@ -191,12 +191,20 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 			Confirm:          confirm,
 		}
 	}
+	var snooze *domain.SessionSnoozePatch
+	if req.Body.Snooze != nil {
+		snooze = &domain.SessionSnoozePatch{
+			Mode:  domain.SessionSnoozeMode(req.Body.Snooze.Mode),
+			Until: req.Body.Snooze.Until,
+		}
+	}
 	cmd := domain.PatchSessionCmd{
 		SessionID:      req.Id,
 		Title:          req.Body.Title,
 		ModelID:        req.Body.ModelId,
 		ThinkingLevel:  req.Body.ThinkingLevel,
 		PermissionMode: req.Body.PermissionMode,
+		Snooze:         snooze,
 		Archived:       req.Body.Archived,
 		GuardedArchive: guarded,
 	}

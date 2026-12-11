@@ -163,7 +163,7 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 		if err != nil {
 			return mapSQLiteErr(err, "get shell session")
 		}
-		summary, err = shellSummaryFromRow(nodeID, row)
+		summary, err = shellSummaryFromRow(nodeID, row, s.now())
 		if err != nil {
 			return err
 		}
@@ -203,9 +203,10 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
+		now := s.now()
 		items := make([]domain.SessionSummary, 0, len(rows))
 		for _, r := range rows {
-			summary, err := shellSummaryFromRow(meta.NodeID, r)
+			summary, err := shellSummaryFromRow(meta.NodeID, r, now)
 			if err != nil {
 				return err
 			}
@@ -258,14 +259,18 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if err := applyArchivePatchTx(ctx, q, cmd, &current, now); err != nil {
 			return err
 		}
+		if err := applySnoozePatch(cmd, &current, now); err != nil {
+			return err
+		}
 
+		nowStr := formatTime(now)
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
 			Title:          current.Title,
 			ModelID:        current.ModelID,
 			ThinkingLevel:  current.ThinkingLevel,
 			PermissionMode: current.PermissionMode,
 			ArchivedAt:     ptrTimeToNull(current.ArchivedAt),
-			UpdatedAt:      formatTime(now),
+			UpdatedAt:      nowStr,
 			ID:             cmd.SessionID,
 		})
 		if err != nil {
@@ -273,6 +278,11 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		}
 		if affected == 0 {
 			return fmt.Errorf("patch session %q: %w", cmd.SessionID, domain.ErrNotFound)
+		}
+		if cmd.Snooze != nil || current.ArchivedAt != nil {
+			if err := syncSessionSnoozeTx(ctx, q, current, nowStr); err != nil {
+				return err
+			}
 		}
 
 		sess, err = getSessionTx(ctx, q, cmd.SessionID)
@@ -444,6 +454,14 @@ func (s *Store) updateSessionRuntime(
 			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
 		}
 
+		// Auto-wake a snoozed (non-archived) session when it transitions into
+		// waiting_input or error. Sessions already in those states when snoozed stay snoozed.
+		if current.ArchivedAt == nil && isWakeSessionStatus(status) && !isWakeSessionStatus(current.Status) {
+			if _, err := clearSessionSnoozeTx(ctx, q, sessionID, formatTime(now)); err != nil {
+				return err
+			}
+		}
+
 		if recordOrigin {
 			if err := q.RecordOpenedNativeSession(ctx, db.RecordOpenedNativeSessionParams{
 				SessionID: sessionID, NativeSessionID: nativeID,
@@ -574,7 +592,14 @@ func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.
 	if err != nil {
 		return domain.Session{}, mapSQLiteErr(err, "get session")
 	}
-	return sessionFromRow(row)
+	sess, err := sessionFromRow(row)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if err := attachSessionSnoozeTx(ctx, q, &sess); err != nil {
+		return domain.Session{}, err
+	}
+	return sess, nil
 }
 
 func getSessionInputSettingsTx(

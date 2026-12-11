@@ -106,6 +106,12 @@ export function createAppStores(options?: {
       : {}),
     knownProjects: projectCatalog,
   });
+  const snooze = new SnoozeStore({
+    persistSnooze: async (nodeId, sessionId, patch) => {
+      const res = await api.patchSession(nodeId, sessionId, { snooze: patch });
+      return { seq: res.seq, nodeEpoch: res.nodeEpoch };
+    },
+  });
   function clearRemovedSessions(
     nodeId: string,
     removedIds: readonly string[],
@@ -120,16 +126,27 @@ export function createAppStores(options?: {
       dialogs.clearSessions(nodeId, removedIds);
       queue.clearSessions(nodeId, removedIds);
       firstSend.clearSessions(nodeId, removedIds);
+      snooze.clearForNodeSessions(nodeId, removedIds);
     } else {
       composer.sessionParams.clearSessions(nodeId, removedIds);
       firstSend.clearCompletedSessions(nodeId, removedIds);
     }
   }
   const archive = new ArchiveStore(api, shell, ws);
-  const snooze = new SnoozeStore();
 
   const offFrame = ws.onFrame((frame) => {
     shell.handleFrame(frame);
+    if (frame.type === "shell.snapshot") {
+      snooze.syncNodeSnapshot(frame.nodeId, frame.nodeEpoch, frame.seq, frame.items);
+    } else if (frame.type === "shell.delta") {
+      snooze.syncNodeDelta(
+        frame.nodeId,
+        frame.nodeEpoch,
+        frame.seq,
+        frame.upserts,
+        frame.removedIds,
+      );
+    }
     session.handleFrame(frame);
   });
 

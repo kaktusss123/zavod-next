@@ -1299,6 +1299,27 @@ func (e SessionSnapshotFrameType) Valid() bool {
 	}
 }
 
+// Defines values for SessionSnoozeMode.
+const (
+	SessionSnoozeModeForever SessionSnoozeMode = "forever"
+	SessionSnoozeModeNone    SessionSnoozeMode = "none"
+	SessionSnoozeModeTimed   SessionSnoozeMode = "timed"
+)
+
+// Valid indicates whether the value is a known member of the SessionSnoozeMode enum.
+func (e SessionSnoozeMode) Valid() bool {
+	switch e {
+	case SessionSnoozeModeForever:
+		return true
+	case SessionSnoozeModeNone:
+		return true
+	case SessionSnoozeModeTimed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionStatus.
 const (
 	SessionStatusError        SessionStatus = "error"
@@ -2414,8 +2435,8 @@ type NodeStatusFrameType string
 
 // PatchSessionCommand defines model for PatchSessionCommand.
 type PatchSessionCommand struct {
-	// Body Metadata and archive patch payload.
-	// `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+	// Body Metadata, snooze, and archive patch payload.
+	// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
 	// Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
 	// Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
 	// Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -2428,8 +2449,8 @@ type PatchSessionCommand struct {
 // PatchSessionCommandOperation defines model for PatchSessionCommand.Operation.
 type PatchSessionCommandOperation string
 
-// PatchSessionRequest Metadata and archive patch payload.
-// `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+// PatchSessionRequest Metadata, snooze, and archive patch payload.
+// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
 // Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
 // Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
 // Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -2442,11 +2463,12 @@ type PatchSessionRequest struct {
 	// Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
 	// `confirm: true` is valid only when `action` is `hide`.
 	// Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
-	GuardedArchive *GuardedArchive `json:"guardedArchive,omitempty"`
-	ModelId        *string         `json:"modelId,omitempty"`
-	PermissionMode *string         `json:"permissionMode,omitempty"`
-	ThinkingLevel  *string         `json:"thinkingLevel,omitempty"`
-	Title          *string         `json:"title,omitempty"`
+	GuardedArchive *GuardedArchive     `json:"guardedArchive,omitempty"`
+	ModelId        *string             `json:"modelId,omitempty"`
+	PermissionMode *string             `json:"permissionMode,omitempty"`
+	Snooze         *SessionSnoozePatch `json:"snooze,omitempty"`
+	ThinkingLevel  *string             `json:"thinkingLevel,omitempty"`
+	Title          *string             `json:"title,omitempty"`
 }
 
 // PeerInviteIssue defines model for PeerInviteIssue.
@@ -2768,22 +2790,28 @@ type SecretFileSourceKind string
 // Session defines model for Session.
 type Session struct {
 	// ArchiveRevision Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
-	ArchiveRevision        *int64        `json:"archiveRevision,omitempty"`
-	ArchivedAt             *time.Time    `json:"archivedAt,omitempty"`
-	CreatedAt              time.Time     `json:"createdAt"`
-	Harness                string        `json:"harness"`
-	HasUncertain           bool          `json:"hasUncertain"`
-	Id                     string        `json:"id"`
-	ModelId                *string       `json:"modelId,omitempty"`
-	NativeSessionId        *string       `json:"nativeSessionId,omitempty"`
-	PermissionMode         *string       `json:"permissionMode,omitempty"`
-	QueuePaused            bool          `json:"queuePaused"`
-	SandboxRestartRequired bool          `json:"sandboxRestartRequired"`
-	Status                 SessionStatus `json:"status"`
-	ThinkingLevel          *string       `json:"thinkingLevel,omitempty"`
-	Title                  string        `json:"title"`
-	UpdatedAt              time.Time     `json:"updatedAt"`
-	WorkspaceDir           string        `json:"workspaceDir"`
+	ArchiveRevision        *int64     `json:"archiveRevision,omitempty"`
+	ArchivedAt             *time.Time `json:"archivedAt,omitempty"`
+	CreatedAt              time.Time  `json:"createdAt"`
+	Harness                string     `json:"harness"`
+	HasUncertain           bool       `json:"hasUncertain"`
+	Id                     string     `json:"id"`
+	ModelId                *string    `json:"modelId,omitempty"`
+	NativeSessionId        *string    `json:"nativeSessionId,omitempty"`
+	PermissionMode         *string    `json:"permissionMode,omitempty"`
+	QueuePaused            bool       `json:"queuePaused"`
+	SandboxRestartRequired bool       `json:"sandboxRestartRequired"`
+
+	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
+	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
+
+	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
+	SnoozedUntil  *time.Time    `json:"snoozedUntil,omitempty"`
+	Status        SessionStatus `json:"status"`
+	ThinkingLevel *string       `json:"thinkingLevel,omitempty"`
+	Title         string        `json:"title"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+	WorkspaceDir  string        `json:"workspaceDir"`
 }
 
 // SessionEventPayload defines model for SessionEventPayload.
@@ -2905,6 +2933,17 @@ type SessionSnapshotState struct {
 	Streams                []Stream        `json:"streams"`
 }
 
+// SessionSnoozeMode defines model for SessionSnoozeMode.
+type SessionSnoozeMode string
+
+// SessionSnoozePatch defines model for SessionSnoozePatch.
+type SessionSnoozePatch struct {
+	Mode SessionSnoozeMode `json:"mode"`
+
+	// Until Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+	Until *time.Time `json:"until,omitempty"`
+}
+
 // SessionStatus defines model for SessionStatus.
 type SessionStatus string
 
@@ -2950,10 +2989,16 @@ type SessionSummary struct {
 	Result *SessionResultPreview `json:"result,omitempty"`
 
 	// RunningSubagentCount Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
-	RunningSubagentCount *int32        `json:"runningSubagentCount,omitempty"`
-	Status               SessionStatus `json:"status"`
-	Title                string        `json:"title"`
-	UpdatedAt            time.Time     `json:"updatedAt"`
+	RunningSubagentCount *int32 `json:"runningSubagentCount,omitempty"`
+
+	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
+	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
+
+	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
+	SnoozedUntil *time.Time    `json:"snoozedUntil,omitempty"`
+	Status       SessionStatus `json:"status"`
+	Title        string        `json:"title"`
+	UpdatedAt    time.Time     `json:"updatedAt"`
 }
 
 // ShellDeltaFrame defines model for ShellDeltaFrame.

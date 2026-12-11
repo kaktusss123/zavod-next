@@ -251,7 +251,9 @@ type Session struct {
 	HasUncertain           bool
 	SandboxRestartRequired bool
 	ArchivedAt             *time.Time
-	ArchiveRevision        *int64 `json:"ArchiveRevision,omitempty"`
+	SnoozedUntil           *time.Time `json:"SnoozedUntil,omitempty"`
+	SnoozeIndefinite       bool       `json:"SnoozeIndefinite,omitempty"`
+	ArchiveRevision        *int64     `json:"ArchiveRevision,omitempty"`
 	DeletedAt              *time.Time
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
@@ -268,6 +270,8 @@ type SessionSummary struct {
 	PendingDialogsCount  int
 	QueuedCount          int
 	ArchivedAt           *time.Time
+	SnoozedUntil         *time.Time            `json:"SnoozedUntil,omitempty"`
+	SnoozeIndefinite     bool                  `json:"SnoozeIndefinite,omitempty"`
 	Archive              *ArchivePolicy        `json:",omitempty"`
 	ProjectCount         *int                  `json:",omitempty"`
 	FirstProjectName     *string               `json:",omitempty"`

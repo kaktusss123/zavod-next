@@ -1905,6 +1905,13 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozedUntil:
+          type: string
+          format: date-time
+          description: UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
+        snoozeIndefinite:
+          type: boolean
+          description: True when the session is snoozed indefinitely without an expiration timer.
         archiveRevision:
           type: integer
           format: int64
@@ -2006,6 +2013,13 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozedUntil:
+          type: string
+          format: date-time
+          description: UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
+        snoozeIndefinite:
+          type: boolean
+          description: True when the session is snoozed indefinitely without an expiration timer.
         archive:
           $ref: '#/components/schemas/ArchivePolicy'
         projectCount:
@@ -2933,11 +2947,26 @@ components:
           type: boolean
           description: Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`.
 
+    SessionSnoozeMode:
+      type: string
+      enum: [none, timed, forever]
+
+    SessionSnoozePatch:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          $ref: '#/components/schemas/SessionSnoozeMode'
+        until:
+          type: string
+          format: date-time
+          description: Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+
     PatchSessionRequest:
       type: object
       description: |
-        Metadata and archive patch payload.
-        `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+        Metadata, snooze, and archive patch payload.
+        `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
         Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
         Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
         Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -2951,6 +2980,8 @@ components:
           type: string
         permissionMode:
           type: string
+        snooze:
+          $ref: '#/components/schemas/SessionSnoozePatch'
         archived:
           type: boolean
           description: |

@@ -846,6 +846,13 @@ export interface components {
             /** Format: date-time */
             archivedAt?: string;
             /**
+             * Format: date-time
+             * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
+             */
+            snoozedUntil?: string;
+            /** @description True when the session is snoozed indefinitely without an expiration timer. */
+            snoozeIndefinite?: boolean;
+            /**
              * Format: int64
              * @description Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
              */
@@ -904,6 +911,13 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
+             */
+            snoozedUntil?: string;
+            /** @description True when the session is snoozed indefinitely without an expiration timer. */
+            snoozeIndefinite?: boolean;
             archive?: components["schemas"]["ArchivePolicy"];
             /**
              * Format: int32
@@ -1379,9 +1393,19 @@ export interface components {
             /** @description Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`. */
             confirm?: boolean;
         };
+        /** @enum {string} */
+        SessionSnoozeMode: "none" | "timed" | "forever";
+        SessionSnoozePatch: {
+            mode: components["schemas"]["SessionSnoozeMode"];
+            /**
+             * Format: date-time
+             * @description Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+             */
+            until?: string;
+        };
         /**
-         * @description Metadata and archive patch payload.
-         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+         * @description Metadata, snooze, and archive patch payload.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
          *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
          *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -1392,6 +1416,7 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
             permissionMode?: string;
+            snooze?: components["schemas"]["SessionSnoozePatch"];
             /** @description Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
             guardedArchive?: components["schemas"]["GuardedArchive"];

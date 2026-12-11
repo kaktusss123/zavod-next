@@ -202,4 +202,78 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(store.undoToast).toBeNull();
     store.destroy();
   });
+
+  it("persists snooze mutations to the server, reconciles server snapshots, rolls back on failure, and falls back on 501 peers", async () => {
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    let resolvePending: (() => void) | null = null;
+    const persistSnooze = vi.fn().mockImplementation(
+      (nodeId: string, sessionId: string) => {
+        if (nodeId === "old-peer") {
+          return Promise.reject({ status: 501, code: "unsupported_capability" });
+        }
+        if (sessionId === "s-fail") {
+          return Promise.reject(new Error("offline"));
+        }
+        if (sessionId === "s-inflight") {
+          return new Promise<{ seq: number; nodeEpoch: string }>((resolve) => {
+            resolvePending = () => resolve({ seq: 20, nodeEpoch: "ep-1" });
+          });
+        }
+        return Promise.resolve({ seq: 10, nodeEpoch: "ep-1" });
+      },
+    );
+
+    const store = new SnoozeStore({ persistSnooze });
+    const futureIso = new Date(now + 3_600_000).toISOString();
+
+    // 1. Server snapshot syncs timed & forever snoozes across devices.
+    store.syncNodeSnapshot(
+      "n1",
+      "ep-1",
+      5,
+      [
+        { nodeId: "n1", id: "s-timed", status: "idle", snoozedUntil: futureIso },
+        { nodeId: "n1", id: "s-forever", status: "idle", snoozeIndefinite: true },
+      ],
+      now,
+    );
+    expect(store.get("n1", "s-timed", now)).toEqual({
+      kind: "timed",
+      untilMs: Date.parse(futureIso),
+    });
+    expect(store.get("n1", "s-forever", now)).toEqual({ kind: "forever" });
+
+    // 2. Optimistic write is protected while in-flight AND against lagging WS frames (seq < 20).
+    store.snoozeForever("n1", "s-inflight");
+    expect(persistSnooze).toHaveBeenCalledWith("n1", "s-inflight", { mode: "forever" });
+    store.syncNodeDelta("n1", "ep-1", 12, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
+    expect(store.get("n1", "s-inflight", now)).toEqual({ kind: "forever" });
+    resolvePending!();
+    await Promise.resolve();
+    await Promise.resolve();
+    // Lagging delta with seq=15 (< committed seq=20) must NOT wipe the committed snooze.
+    store.syncNodeDelta("n1", "ep-1", 15, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
+    expect(store.get("n1", "s-inflight", now)).toEqual({ kind: "forever" });
+    // Authoritative delta with seq=21 (>= 20) clearing snooze (e.g. from another device) applies.
+    store.syncNodeDelta("n1", "ep-1", 21, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
+    expect(store.get("n1", "s-inflight", now)).toBeNull();
+
+    // 3. Server rejection rolls back optimistic snooze, clears toast, and exposes errorNotice.
+    store.snoozeForever("n1", "s-fail");
+    expect(store.get("n1", "s-fail", now)).toEqual({ kind: "forever" });
+    await vi.waitFor(() => {
+      expect(store.get("n1", "s-fail", now)).toBeNull();
+    });
+    expect(store.undoToast).toBeNull();
+    expect(store.errorNotice).toContain("Не удалось сохранить");
+
+    // 4. Legacy 501 peer falls back to local snooze without rolling back.
+    store.snoozeForever("old-peer", "s-legacy");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get("old-peer", "s-legacy", now)).toEqual({ kind: "forever" });
+    expect(store.errorNotice).toBeNull();
+
+    store.destroy();
+  });
 });

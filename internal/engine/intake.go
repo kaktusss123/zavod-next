@@ -195,17 +195,19 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 	case domain.IntakePatch:
 		var payload struct {
 			Title, ModelID, ThinkingLevel, PermissionMode *string
+			Snooze                                        *domain.SessionSnoozePatch
 			GuardedArchive                                *domain.GuardedArchiveCmd
 		}
 		if err := decodeIntakeObject(r.Body, &payload); err != nil {
 			return err
 		}
-		if payload.Title == nil && payload.ModelID == nil && payload.ThinkingLevel == nil && payload.PermissionMode == nil && payload.GuardedArchive == nil {
+		if payload.Title == nil && payload.ModelID == nil && payload.ThinkingLevel == nil && payload.PermissionMode == nil && payload.Snooze == nil && payload.GuardedArchive == nil {
 			return fmt.Errorf("%w: no session changes were requested", domain.ErrBadRequest)
 		}
 		_, err := e.PatchSession(ctx, domain.PatchSessionCmd{
 			Intake: identity, SessionID: r.SessionID, Title: payload.Title, ModelID: payload.ModelID,
-			ThinkingLevel: payload.ThinkingLevel, PermissionMode: payload.PermissionMode, GuardedArchive: payload.GuardedArchive,
+			ThinkingLevel: payload.ThinkingLevel, PermissionMode: payload.PermissionMode,
+			Snooze: payload.Snooze, GuardedArchive: payload.GuardedArchive,
 		})
 		return err
 	case domain.IntakeDelete:
