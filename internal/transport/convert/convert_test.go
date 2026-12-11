@@ -469,6 +469,23 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 	if _, exists := obj["permissionModeKinds"]; exists {
 		t.Fatalf("expected permissionModeKinds omitted for legacy capabilities, got %s", rawLegacy)
 	}
+	for _, field := range []string{"defaultModelId", "defaultThinkingLevel", "defaultPermissionMode"} {
+		if _, exists := obj[field]; exists {
+			t.Fatalf("expected %s omitted when empty, got %s", field, rawLegacy)
+		}
+	}
+
+	withDefaults := convert.CapabilitiesToAPI(domain.Capabilities{
+		Harness:               "agy",
+		DefaultModelID:        "gemini-4-neon",
+		DefaultThinkingLevel:  "high",
+		DefaultPermissionMode: "auto",
+	})
+	if withDefaults.DefaultModelId == nil || *withDefaults.DefaultModelId != "gemini-4-neon" ||
+		withDefaults.DefaultThinkingLevel == nil || *withDefaults.DefaultThinkingLevel != "high" ||
+		withDefaults.DefaultPermissionMode == nil || *withDefaults.DefaultPermissionMode != "auto" {
+		t.Fatalf("unexpected converted capability defaults: %+v", withDefaults)
+	}
 }
 
 func TestDialogToAPIExactNumericSidecar(t *testing.T) {

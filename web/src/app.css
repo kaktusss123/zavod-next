@@ -1,6 +1,16 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+html {
+  font-size: 16px;
+}
+
+@media (min-width: 961px) {
+  html {
+    font-size: 20px;
+  }
+}
+
 html,
 body,
 #app {
@@ -12,13 +22,13 @@ body,
   overflow: hidden;
   font-family: var(--font-sans);
 
-  line-height: 21px;
+  line-height: 1.5;
   background-color: var(--zavod-bg-canvas);
   color: var(--zavod-text-primary);
   -webkit-font-smoothing: antialiased;
 }
 
-body { font-size: 14px; }
+body { font-size: 0.875rem; }
 
 /* Firefox / non-WebKit fallback: avoid setting scrollbar-width in Chromium so ::-webkit-scrollbar stays active */
 @supports not selector(::-webkit-scrollbar) {
@@ -74,7 +84,7 @@ body { font-size: 14px; }
 
 /* Shared reading and composer column container */
 .zavod-column-shell {
-  width: var(--zavod-col-width, min(740px, 100%));
+  width: var(--zavod-col-width, min(var(--zavod-column-max), 100%));
   max-width: 100%;
   margin-inline: auto;
 }

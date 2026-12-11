@@ -143,8 +143,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       stores.session.dialogs = [q1, q2];
       await flushAll();
       expect(
-        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
-      ).toContain("Вопрос 1 из 2");
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim(),
+      ).toBe("1 из 2");
 
       // Click Q1 option -> immediately advances to Q2 without waiting for Q1 network response
       const q1Opt = host.querySelector<HTMLButtonElement>(
@@ -254,8 +254,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
 
       // Step 1 of 2: renders one question per card
       expect(
-        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
-      ).toContain("Вопрос 1 из 2");
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim(),
+      ).toBe("1 из 2");
       const field1 = findTextareaByLabel(host, "Какие сценарии важны?");
 
       // Dialogs live in their own bounded scroll region separate from composer-region
@@ -287,12 +287,12 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
       expect(
-        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
-      ).toContain("Вопрос 2 из 2");
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim(),
+      ).toBe("2 из 2");
 
       const field2 = findTextareaByLabel(host, "Где проверить?");
       const submitBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
-      expect(submitBtn.textContent?.trim()).toBe("Ответить");
+      expect(submitBtn.textContent?.trim()).toBe("Отправить");
       submitBtn.click();
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
@@ -1407,8 +1407,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
 
       const dock = host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
       expect(dock.dataset.dialogId).toBe("agy-ask-1");
-      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent).toContain(
-        "Вопрос 1 из 2",
+      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim()).toBe(
+        "1 из 2",
       );
       expect(dock.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
         "Есть ли тикет для этой задачи?",
@@ -1421,8 +1421,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
         .click();
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
-      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent).toContain(
-        "Вопрос 2 из 2",
+      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim()).toBe(
+        "2 из 2",
       );
       expect(dock.textContent).toContain("Какой подход выбрать?");
 
@@ -1495,6 +1495,111 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(respondDialog).toHaveBeenCalledTimes(2);
       expect(respondDialog.mock.calls[1][2]).toBe("agy-ask-cancel");
       expect(respondDialog.mock.calls[1][4]).toEqual({ action: "cancel" });
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("replaces FeedPlanStrip while an active question popup is open, restores it on defer/answer, and supports 1-9 digit shortcuts outside editable fields", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockResolvedValue({
+        commandId: "cmd-digit-1",
+        requestId: "q-digit",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+
+    const stores = createTestStores({ respondDialog });
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-plan",
+          createdAt: "2026-12-07T00:00:01Z",
+          payload: {
+            kind: "plan",
+            entries: [
+              { stepId: "step-1", text: "Prepare migration", status: "in_progress" },
+              { stepId: "step-2", text: "Verify tests", status: "pending" },
+            ],
+          },
+        },
+      ],
+      { status: "waiting_input" },
+    );
+
+    const qDigit = makeQuestionDialog({
+      requestId: "q-digit",
+      payloadJson: {
+        questions: [
+          {
+            id: "evening",
+            question: "Как бы ты провёл свободный вечер?",
+            options: [
+              { label: "Почитал бы книгу" },
+              { label: "Посмотрел бы фильм" },
+              { label: "Пошёл бы гулять" },
+            ],
+            isOther: true,
+          },
+        ],
+      },
+    });
+    stores.session.dialogs = [qDigit];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1340, storage: null }), autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Active question popup hides FeedPlanStrip (no double strip, clean floating card above composer)
+      expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
+      expect(host.querySelectorAll("[data-question-keycap]").length).toBe(3);
+
+      // Deferring via × restores FeedPlanStrip cleanly
+      host.querySelector<HTMLButtonElement>('[data-testid="question-defer-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-dock"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="feed-plan-strip"]').length).toBe(1);
+
+      // Restoring question hides FeedPlanStrip again
+      host.querySelector<HTMLButtonElement>('[data-testid="question-restore-btn"]')!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
+
+      // Typing "2" while focus is in the composer textarea must NOT trigger option 2
+      const composerTextarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      composerTextarea.focus();
+      composerTextarea.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+
+      // Blurring editable element and pressing "2" selects option 2 and submits immediately
+      composerTextarea.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][4]).toEqual({
+        answers: { evening: { answers: ["Посмотрел бы фильм"] } },
+      });
+
+      // Once answered, FeedPlanStrip returns cleanly (and only once)
+      stores.session.dialogs = [{ ...qDigit, state: "answered" }];
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-dock"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="feed-plan-strip"]').length).toBe(1);
     } finally {
       unmount(component);
     }

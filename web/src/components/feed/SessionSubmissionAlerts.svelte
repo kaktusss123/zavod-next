@@ -27,9 +27,6 @@
     restartPhase?: RestartPhase;
     restartError?: string | null;
     resyncing?: boolean;
-    confirmedStop?: boolean;
-    canPromiseContinue?: boolean;
-    queuePaused?: boolean;
     canRestartProcess?: boolean;
     restartProcessDisabledReason?: string | null;
     restartingProcess?: boolean;
@@ -64,9 +61,6 @@
     restartPhase = "idle",
     restartError = null,
     resyncing = false,
-    confirmedStop = false,
-    canPromiseContinue = false,
-    queuePaused = false,
     canRestartProcess = false,
     restartProcessDisabledReason = null,
     restartingProcess = false,
@@ -115,19 +109,6 @@
       ? "flex w-full flex-wrap items-center gap-1.5"
       : "flex shrink-0 flex-wrap items-center gap-1.5",
   );
-
-  const continueHintText = $derived.by(() => {
-    const lead =
-      stopPhase === "completed"
-        ? "Процесс сессии остановлен"
-        : "Работа сессии прервана";
-    if (!canPromiseContinue) {
-      return queuePaused ? `${lead}, очередь на паузе.` : `${lead}.`;
-    }
-    return queuePaused
-      ? `${lead}. Стрелка отправит «Продолжай» и сохранит паузу очереди.`
-      : `${lead}. Стрелка отправит «Продолжай».`;
-  });
 </script>
 
 <div
@@ -244,14 +225,14 @@
         {#if sessionDraft.restartRequired && !restartingProcess && !canRestartProcess && restartProcessDisabledReason}
           <p
             data-testid="submission-restart-unavailable-reason"
-            class="pl-5 text-[11px] opacity-90 break-words [overflow-wrap:anywhere]"
+            class="pl-5 text-[0.6875rem] opacity-90 break-words [overflow-wrap:anywhere]"
           >
             Перезапуск недоступен: {restartProcessDisabledReason}
           </p>
         {/if}
 
         {#if pending}
-          <div class="pl-5 text-[11px] opacity-90">
+          <div class="pl-5 text-[0.6875rem] opacity-90">
             <span class="font-medium">{MODE_LABELS[pending.mode]}</span>
             {#if pending.text.trim()}
               <span class="mx-1">·</span>
@@ -265,11 +246,11 @@
         {/if}
 
         {#if sessionDraft.ownerUncertain && pending}
-          <p class="pl-5 text-[11px] opacity-90">
+          <p class="pl-5 text-[0.6875rem] opacity-90">
             Автоматический повтор не выполняется. Сверьте журнал перед новой отправкой — скрытие предупреждения не исключает риск дубля.
           </p>
         {:else if sessionDraft.outcomeUncertain && pending}
-          <p class="pl-5 text-[11px] opacity-90">
+          <p class="pl-5 text-[0.6875rem] opacity-90">
             {#if draftDiffersFromPending}
               Сверьте историю, повторите прошлую отправку с тем же ключом или скройте её (риск дубля при новой отправке). Ваш новый черновик сохранится.
             {:else}
@@ -346,31 +327,6 @@
 
   {@render children?.()}
 </div>
-
-{#if confirmedStop && (stopPhase === "completed" || canPromiseContinue)}
-  <div
-    role="status"
-    data-testid="session-continue-hint"
-    data-stop-phase={stopPhase === "completed" ? "completed" : "continue-hint"}
-    class="flex items-center justify-between gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
-  >
-    <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-      {continueHintText}
-    </span>
-    {#if stopPhase === "completed" && onDismissStopError}
-      <button
-        type="button"
-        aria-label="Скрыть уведомление об остановке"
-        onclick={onDismissStopError}
-        class="inline-flex shrink-0 items-center justify-center rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'h-11 w-11'
-          : ''}"
-      >
-        <Icon name="x" size={12} />
-      </button>
-    {/if}
-  </div>
-{/if}
 
 <style>
   /* Hide the persistent scroll container when Svelte leaves only comment/whitespace nodes. */

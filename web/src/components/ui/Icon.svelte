@@ -32,10 +32,11 @@
           ? "-rotate-90"
           : "",
   );
+  let sizeRem = $derived(`${size / 16}rem`);
 </script>
 
 <IconComponent
-  {size}
+  size={sizeRem}
   {strokeWidth}
   fill={filled ? "currentColor" : "none"}
   aria-hidden={decorative ? "true" : undefined}

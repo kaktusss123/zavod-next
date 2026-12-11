@@ -60,7 +60,7 @@ func TestRuntimeSettingsAcrossTurnsAndChildStream(t *testing.T) {
 	}
 
 	wantLaunch := domain.ExecutionSettings{Harness: "codex", ModelID: "gpt-5.4"}
-	wantSent := domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "on-request"}
+	wantSent := domain.ExecutionSettings{ModelID: "gpt-5.4"}
 	wantObs1 := domain.ExecutionSettings{ModelID: "gpt-5.4", ThinkingLevel: "high", PermissionMode: "on-request"}
 	wantObs3 := domain.ExecutionSettings{ModelID: "gpt-5.4-mini"}
 

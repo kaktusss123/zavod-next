@@ -46,7 +46,7 @@
     isPhone,
     archive,
     snooze,
-    gapClass = "flex flex-col gap-[6px]",
+    gapClass = "flex flex-col gap-[0.375rem]",
     onSelect,
     onArchive,
     onRestore,

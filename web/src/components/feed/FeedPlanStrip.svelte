@@ -78,7 +78,7 @@
       data-testid="feed-plan-strip"
       data-tone={stripState.tone}
       data-previous-turn={plan.isFromPreviousTurn ? "true" : "false"}
-      class="zavod-column-shell flex flex-col gap-0.5 text-[13px] leading-[19px]"
+      class="zavod-column-shell flex flex-col gap-0.5 text-[0.8125rem] leading-[1.1875rem]"
     >
       <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
         {#if plan.explanation}
@@ -88,14 +88,14 @@
         {/if}
         <span
           data-testid="feed-plan-counter"
-          class="shrink-0 tabular-nums text-[12px] text-[#8e8e88]"
+          class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]"
         >
           {plan.closedCount}/{plan.totalCount}
         </span>
         {#if plan.isFromPreviousTurn}
           <span
             data-testid="feed-plan-stale-turn"
-            class="shrink-0 text-[12px] text-[#d7a461]"
+            class="shrink-0 text-[0.75rem] text-[#d7a461]"
           >
             прошлый ход
           </span>

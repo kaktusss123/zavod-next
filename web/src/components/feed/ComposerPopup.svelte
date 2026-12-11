@@ -121,21 +121,21 @@
       style="z-index: var(--zavod-z-menu);"
       class="z-[var(--zavod-z-menu)] flex {subview !== null
         ? 'w-[min(480px,calc(100vw-16px))]'
-        : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[13px] border border-[#383838] bg-[#151515] p-[5px] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+        : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(330px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
     >
       {#if subview === "projects"}
         <div class="flex flex-col gap-0.5">
           <button
             type="button"
             onclick={() => (subview = null)}
-            class="flex w-full items-center gap-2 rounded-[8px] px-[10px] py-[7px] text-left text-[13px] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+            class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[0.8125rem] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
           >
             <Icon name="arrow-left" size={14} class="shrink-0" />
             <span>Файл из проекта</span>
           </button>
           <div class="my-0.5 border-t border-[#303030]"></div>
           {#if projectPaths.length === 0}
-            <div class="px-2.5 py-2 text-[13px] text-[#aaaaaa]">
+            <div class="px-2.5 py-2 text-[0.8125rem] text-[#aaaaaa]">
               Сначала выберите проект
             </div>
           {:else}
@@ -154,12 +154,12 @@
                   });
                   subview = null;
                 }}
-                class="flex w-full items-start gap-2.5 rounded-[8px] px-[10px] py-[7px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+                class="flex w-full items-start gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.4375rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
               >
                 <Icon name="folder" size={16} class="mt-[2px] shrink-0 text-[#cccccc]" />
                 <span class="min-w-0 flex-1">
-                  <span class="block truncate text-[13.5px] text-[#ededed]">{base}</span>
-                  <span class="block truncate text-[11.5px] text-[#aaaaaa]">{proj.path}</span>
+                  <span class="block truncate text-[0.84375rem] text-[#ededed]">{base}</span>
+                  <span class="block truncate text-[0.71875rem] text-[#aaaaaa]">{proj.path}</span>
                 </span>
               </button>
             {/each}
@@ -172,7 +172,7 @@
             <button
               type="button"
               onclick={() => (subview = null)}
-              class="inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+              class="inline-flex items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
             >
               <Icon name="chevron-left" size={14} class="shrink-0" />
               <span>Задачи</span>
@@ -192,7 +192,7 @@
                   submitReference();
                 }
               }}
-              class="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[12.5px] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#9ebce3] focus:outline-none"
+              class="h-[1.875rem] min-w-0 flex-1 rounded-[0.4375rem] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[0.78125rem] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#9ebce3] focus:outline-none"
             />
           </div>
           <button
@@ -208,13 +208,13 @@
               });
               subview = null;
             }}
-            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
           >
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[13.5px] text-[#ededed]">{jiraKey}</span>
-              <span class="block truncate text-[12px] text-[#aaaaaa]">Вставить ключ или ссылку на задачу</span>
+              <span class="block truncate text-[0.84375rem] text-[#ededed]">{jiraKey}</span>
+              <span class="block truncate text-[0.75rem] text-[#aaaaaa]">Вставить ключ или ссылку на задачу</span>
             </span>
-            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">Только ссылка</span>
+            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">Только ссылка</span>
           </button>
           <button
             type="button"
@@ -229,13 +229,13 @@
               });
               subview = null;
             }}
-            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
           >
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[13.5px] text-[#ededed]">{jiraKey} с описанием</span>
-              <span class="block truncate text-[12px] text-[#aaaaaa]">Сохранить текст задачи с сообщением</span>
+              <span class="block truncate text-[0.84375rem] text-[#ededed]">{jiraKey} с описанием</span>
+              <span class="block truncate text-[0.75rem] text-[#aaaaaa]">Сохранить текст задачи с сообщением</span>
             </span>
-            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">Добавить снимок</span>
+            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">Добавить снимок</span>
           </button>
         </div>
       {:else if subview === "mr"}
@@ -244,7 +244,7 @@
             <button
               type="button"
               onclick={() => (subview = null)}
-              class="inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+              class="inline-flex items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
             >
               <Icon name="chevron-left" size={14} class="shrink-0" />
               <span>MR и PR</span>
@@ -256,19 +256,19 @@
               subview = null;
               onClose();
             }}
-            class="flex w-full items-center justify-between gap-3 rounded-[8px] px-[10px] py-[8px] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
           >
             <span class="min-w-0 flex-1">
-              <span class="block text-[13.5px] text-[#ededed]">Вставьте адрес в сообщение</span>
-              <span class="block text-[12px] leading-[17px] text-[#aaaaaa]">
+              <span class="block text-[0.84375rem] text-[#ededed]">Вставьте адрес в сообщение</span>
+              <span class="block text-[0.75rem] leading-[1.0625rem] text-[#aaaaaa]">
                 Содержимое запроса не загружается. Отдельный синтаксис пока не выбран.
               </span>
             </span>
-            <span class="shrink-0 text-[11.5px] text-[#aaaaaa]">К тексту</span>
+            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">К тексту</span>
           </button>
         </div>
       {:else if items.length === 0}
-        <div class="px-2.5 py-2 text-[13px] text-[#aaaaaa]">
+        <div class="px-2.5 py-2 text-[0.8125rem] text-[#aaaaaa]">
           {emptyText}
         </div>
       {:else}
@@ -318,7 +318,7 @@
                 }
                 onSelect(item);
               }}
-              class="flex w-full items-start gap-2.5 rounded-[8px] px-[10px] py-[8px] text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+              class="flex w-full items-start gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
                 ? 'min-h-[44px]'
                 : ''} {active ? 'bg-[#282828] text-[#eeeeee]' : 'text-[#eeeeee] hover:bg-[#313131]'}"
             >
@@ -328,18 +328,18 @@
                 class="mt-[2px] shrink-0 text-[#cccccc]"
               />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[14px] leading-[19px] font-[450] text-[#ededed]">
+                <span class="block truncate text-[0.875rem] leading-[1.1875rem] font-[450] text-[#ededed]">
                   {item.label}
                 </span>
                 {#if item.disabled && item.disabledReason}
                   <span
                     id={reasonId}
-                    class="block text-[12px] leading-[16px] text-[#efb17e]"
+                    class="block text-[0.75rem] leading-[1rem] text-[#efb17e]"
                   >
                     {item.disabledReason}
                   </span>
                 {:else if item.detail}
-                  <span class="block break-words text-[12px] leading-[16px] text-[#aaaaaa]">
+                  <span class="block break-words text-[0.75rem] leading-[1rem] text-[#aaaaaa]">
                     {item.detail}
                   </span>
                 {/if}
@@ -347,7 +347,7 @@
               {#if item.kind !== "local-file" && item.kind !== "secret-files" && !item.disabled}
                 <span
                   aria-hidden="true"
-                  class="shrink-0 self-center text-[18px] leading-none text-[#aaaaaa]"
+                  class="shrink-0 self-center text-[1.125rem] leading-none text-[#aaaaaa]"
                 >›</span>
               {/if}
             </button>
@@ -356,7 +356,7 @@
       {/if}
 
       {#if footerNote}
-        <div class="mt-1 shrink-0 border-t border-[#333333] px-2.5 pt-1.5 pb-1 text-[12px] leading-snug text-[#bfbfbf]">
+        <div class="mt-1 shrink-0 border-t border-[#333333] px-2.5 pt-1.5 pb-1 text-[0.75rem] leading-snug text-[#bfbfbf]">
           {footerNote}
         </div>
       {/if}

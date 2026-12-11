@@ -190,7 +190,7 @@
   class="zavod-center-header relative z-[var(--zavod-z-pinned)] flex shrink-0 items-center"
 >
   {#if showLeftToggle}
-    <div class="absolute top-1/2 left-[10px] z-20 -translate-y-1/2">
+    <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
       <Tooltip
         text="Open sessions sidebar"
         detail={leftToggleDetail}
@@ -223,14 +223,14 @@
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-status-waiting px-1 text-[10px] font-semibold leading-[16px] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-status-danger px-1 text-[10px] font-semibold leading-[16px] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
@@ -281,7 +281,7 @@
           />
         {/key}
       {:else if isSessionRoute}
-        <div class="inline-flex min-w-0 max-w-full items-center px-[9px] py-[7px]">
+        <div class="inline-flex min-w-0 max-w-full items-center px-[0.5625rem] py-[0.4375rem]">
           <h1
             data-testid="pending-session-title"
             class="zavod-conv-title font-semibold truncate"
@@ -311,7 +311,7 @@
                 cancelDraftTitleEdit();
               }
             }}
-            class="zavod-conv-title-input min-w-0 flex-1 rounded-[7px] border border-accent bg-bg-field px-2 py-1 placeholder:text-text-muted focus:outline-none"
+            class="zavod-conv-title-input min-w-0 flex-1 rounded-[0.4375rem] border border-accent bg-bg-field px-2 py-1 placeholder:text-text-muted focus:outline-none"
           />
           <Button
             type="submit"
@@ -349,7 +349,7 @@
             data-testid="draft-title"
             disabled={!firstSend || firstSend.isLaunchLocked}
             onclick={() => void startDraftTitleEdit()}
-            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center rounded-[7px] px-[9px] py-[7px] text-left disabled:cursor-default cursor-pointer"
+            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center rounded-[0.4375rem] px-[0.5625rem] py-[0.4375rem] text-left disabled:cursor-default cursor-pointer"
           >
             <h1
               data-testid="new-session-title"
@@ -364,7 +364,7 @@
   </div>
 
   {#if showRightToggle}
-    <div class="absolute top-1/2 right-[6px] z-20 -translate-y-1/2">
+    <div class="absolute top-1/2 right-[0.375rem] z-20 -translate-y-1/2">
       <Tooltip
         text={layout.rightOpen ? "Hide session details" : "Open session details"}
         placement="left"
@@ -397,7 +397,7 @@
 <style>
   .zavod-center-header {
     height: var(--zavod-header-height, 50px);
-    min-height: 50px;
+    min-height: 3.125rem;
     background: var(--bench, #111110);
     color: var(--chalk, #ecebe6);
     border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
@@ -407,9 +407,9 @@
   .zavod-conv-title,
   .zavod-conv-title-input {
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 600;
-    line-height: 22.5px;
+    line-height: 1.40625rem;
     color: var(--chalk, #ecebe6);
   }
 

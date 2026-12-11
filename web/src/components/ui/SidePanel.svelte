@@ -349,7 +349,7 @@
           ? ''
           : `width: min(${layout.isPhone && left ? `max(${width}px, 248px)` : `${width}px`}, 88vw);`}"
         class="drawer fixed flex flex-col overflow-hidden bg-[#111110] text-[#ecebe6] {sheet
-          ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-[16px] border-t border-[rgba(240,236,224,0.13)] shadow-[0_-18px_45px_rgba(0,0,0,0.45)]'
+          ? 'sheet inset-x-0 bottom-0 h-[82dvh] rounded-t-[1rem] border-t border-[rgba(240,236,224,0.13)] shadow-[0_-18px_45px_rgba(0,0,0,0.45)]'
           : left
             ? 'left inset-y-0 left-0 border-r border-[rgba(240,236,224,0.07)] shadow-[18px_0_45px_rgba(0,0,0,0.4)] touch-pan-y'
             : 'right inset-y-0 right-0 border-l border-[rgba(240,236,224,0.07)] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] touch-pan-y'}"
@@ -370,14 +370,14 @@
             data-testid="overlay-width-reset-bar"
             class="flex shrink-0 items-center justify-between gap-2 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-3 py-2"
           >
-            <span class="truncate text-[11px] text-[#999992]">
+            <span class="truncate text-[0.6875rem] text-[#999992]">
               Custom panel widths ({layout.leftWidth} / {layout.rightWidth}px)
             </span>
             <button
               type="button"
               data-testid="reset-panel-widths-btn"
               onclick={handleResetAllWidths}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[rgba(240,236,224,0.13)] bg-[#1c1c1a] px-2.5 text-xs font-medium text-[#ecebe6] transition-colors hover:bg-[#2a2a27] cursor-pointer {layout.isPhone
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] border border-[rgba(240,236,224,0.13)] bg-[#1c1c1a] px-2.5 text-xs font-medium text-[#ecebe6] transition-colors hover:bg-[#2a2a27] cursor-pointer {layout.isPhone
                 ? 'min-h-[44px]'
                 : 'py-1'}"
             >

@@ -31,7 +31,7 @@
   data-node-id={error.nodeId}
   data-session-id={error.sessionId}
   data-error-kind={error.kind}
-  class="flex items-start justify-between gap-1.5 rounded-md border border-status-danger/35 bg-status-danger-soft px-2 py-1.5 text-[11px] leading-snug text-status-danger {className}"
+  class="flex items-start justify-between gap-1.5 rounded-md border border-status-danger/35 bg-status-danger-soft px-2 py-1.5 text-[0.6875rem] leading-snug text-status-danger {className}"
 >
   <div class="min-w-0 flex-1 [overflow-wrap:anywhere]">
     {#if contextLabel}

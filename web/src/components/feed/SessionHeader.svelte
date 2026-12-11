@@ -431,7 +431,7 @@
                 e.preventDefault();
                 void saveTitle();
               }}
-              class="flex flex-col gap-[6px]"
+              class="flex flex-col gap-[0.375rem]"
             >
               <input
                 autocomplete="off"
@@ -451,15 +451,15 @@
                     void cancelEditTitle();
                   }
                 }}
-                class="h-[37px] w-full rounded-[8px] border {renameError
+                class="h-[2.3125rem] w-full rounded-[0.5rem] border {renameError
                   ? 'border-status-danger'
-                  : 'border-[#73716a]'} bg-[#0b0b0a] px-2.5 text-[14px] text-[#ecebe6] focus:border-[#76dcb0] focus:outline-none"
+                  : 'border-[#73716a]'} bg-[#0b0b0a] px-2.5 text-[0.875rem] text-[#ecebe6] focus:border-[#76dcb0] focus:outline-none"
               />
               {#if renameError}
                 <span
                   id={renameErrorId}
                   role="alert"
-                  class="text-[12px] leading-snug text-status-danger"
+                  class="text-[0.75rem] leading-snug text-status-danger"
                 >
                   {renameError}
                 </span>
@@ -468,7 +468,7 @@
                 type="submit"
                 variant="secondary"
                 size="md"
-                class="h-[35px] w-full justify-start px-3 !border-0 !bg-[#383936] !text-[14px] !font-normal !text-[#eeeeee] hover:!bg-[#464744]"
+                class="h-[2.1875rem] w-full justify-start px-3 !border-0 !bg-[#383936] !text-[0.875rem] !font-normal !text-[#eeeeee] hover:!bg-[#464744]"
                 disabled={!writeEnabled || busy}
               >
                 Сохранить
@@ -485,7 +485,7 @@
                   submitCustomSnooze();
                 }}
               >
-                <label class="text-[12px] text-[#aaa9a2]">
+                <label class="text-[0.75rem] text-[#aaa9a2]">
                   Когда вернуть
                   <input
                     bind:this={customSnoozeInputEl}
@@ -507,22 +507,22 @@
                         void tick().then(() => focusSnoozeMenuButton(0));
                       }
                     }}
-                    class="mt-1 w-full rounded-[6px] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                    class="mt-1 w-full rounded-[0.375rem] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
                       ? 'border-status-danger'
-                      : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[13px] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                      : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[0.8125rem] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
                   />
                 </label>
                 {#if customSnoozePreview}
                   <div
                     data-testid="session-header-snooze-custom-preview"
-                    class="text-[12px] text-[#9bc6b2]"
+                    class="text-[0.75rem] text-[#9bc6b2]"
                   >
                     {customSnoozePreview}
                   </div>
                 {:else if customSnoozeDraft.trim().length > 0}
                   <div
                     data-testid="session-header-snooze-custom-error"
-                    class="text-[12px] text-[#aaa9a2]"
+                    class="text-[0.75rem] text-[#aaa9a2]"
                   >
                     Например: 45м, 2ч, 18:00, завтра, пн 10:00, 15.05
                   </div>
@@ -535,7 +535,7 @@
                       customSnoozeOpen = false;
                       void tick().then(() => focusSnoozeMenuButton(0));
                     }}
-                    class="rounded-[6px] px-2 py-1 text-[12px] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                    class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
                   >
                     Назад
                   </button>
@@ -543,7 +543,7 @@
                     type="submit"
                     data-testid="session-header-snooze-custom-submit"
                     disabled={parsedCustomSnooze === null}
-                    class="rounded-[6px] bg-[#e6e5da] px-2.5 py-1 text-[12px] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                    class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
                   >
                     Отложить
                   </button>
@@ -594,7 +594,7 @@
                     class="zavod-session-menu-item justify-between"
                   >
                     <span>{preset.label}</span>
-                    <span class="text-[12px] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
+                    <span class="text-[0.75rem] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
                   </button>
                 {/each}
                 <div class="my-1 border-t border-[#3b3c39]"></div>
@@ -632,7 +632,7 @@
               {#if renameError}
                 <div
                   role="alert"
-                  class="px-2.5 py-1.5 text-[12px] leading-snug text-status-danger"
+                  class="px-2.5 py-1.5 text-[0.75rem] leading-snug text-status-danger"
                 >
                   {renameError}
                 </div>
@@ -720,27 +720,27 @@
 <style>
   .zavod-session-title-input {
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 600;
-    line-height: 22.5px;
+    line-height: 1.40625rem;
     color: var(--chalk, #ecebe6);
   }
 
   .zavod-session-title-btn {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
+    gap: 0.5625rem;
     min-width: 0;
     max-width: 100%;
-    padding: 7px 9px;
+    padding: 0.4375rem 0.5625rem;
     border: 0;
-    border-radius: 7px;
+    border-radius: 0.4375rem;
     background: transparent;
     color: var(--chalk, #ecebe6);
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 550;
-    line-height: 21px;
+    line-height: 1.3125rem;
     text-align: left;
     cursor: pointer;
     transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -761,30 +761,30 @@
     width: min(259px, calc(100vw - 16px));
     max-height: calc(100dvh - 68px);
     overflow-y: auto;
-    padding: 6px;
+    padding: 0.375rem;
     border: 1px solid #42433f;
-    border-radius: 10px;
+    border-radius: 0.625rem;
     background: #232421;
     color: #eeeeee;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
     font-family: var(--sans, system-ui, sans-serif);
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.5;
   }
 
   .zavod-session-menu-body {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 0.25rem;
   }
 
   .zavod-session-menu-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 0.375rem;
     border-bottom: 1px solid #40413d;
-    padding: 5px 8px 9px;
+    padding: 0.3125rem 0.5rem 0.5625rem;
     margin-bottom: 2px;
   }
 
@@ -795,10 +795,10 @@
   }
 
   .zavod-session-menu-full-title {
-    padding: 6px 10px 8px;
+    padding: 0.375rem 0.625rem 0.5rem;
     margin-bottom: 2px;
     border-bottom: 1px solid #3b3c39;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     line-height: 1.4;
     color: var(--chalk, #ecebe6);
@@ -809,14 +809,14 @@
     display: flex;
     width: 100%;
     align-items: center;
-    gap: 8px;
+    gap: 0.5rem;
     border: 0;
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: transparent;
-    padding: 7px 10px;
+    padding: 0.4375rem 0.625rem;
     color: #eeeeee;
     font-family: inherit;
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.45;
     text-align: left;
     cursor: pointer;
@@ -845,11 +845,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 0.5rem;
     border: 1px solid rgba(239, 107, 96, 0.35);
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: rgba(239, 107, 96, 0.14);
-    padding: 7px 10px;
+    padding: 0.4375rem 0.625rem;
   }
 
   @media (max-width: 600px), (pointer: coarse) {

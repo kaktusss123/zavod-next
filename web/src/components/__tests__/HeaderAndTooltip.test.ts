@@ -336,9 +336,9 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
         expect(headerTrack.style.paddingRight).toBe("");
       }
 
-      // At 1148px with left closed and Details open, natural left edge is 31px < 46px,
+      // At pinThreshold (1256px) with left closed and Details open, natural left edge is < 46px,
       // so header reserves 46px on the left to avoid overlapping the sidebar toggle button.
-      layout.setViewportWidth(1148);
+      layout.setViewportWidth(1256);
       layout.closeLeft();
       layout.openRight();
       await flushAll();

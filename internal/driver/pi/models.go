@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -47,14 +48,29 @@ func (m modelWire) levels() []string {
 }
 
 type stateWire struct {
-	SessionFile string    `json:"sessionFile"`
-	Model       modelWire `json:"model"`
+	SessionFile   string    `json:"sessionFile"`
+	Model         modelWire `json:"model"`
+	ThinkingLevel string    `json:"thinkingLevel"`
+}
+
+type catalogResult struct {
+	models               []domain.ModelInfo
+	defaultModelID       string
+	defaultThinkingLevel string
+}
+
+func (c catalogResult) clone() catalogResult {
+	return catalogResult{
+		models:               cloneModels(c.models),
+		defaultModelID:       c.defaultModelID,
+		defaultThinkingLevel: c.defaultThinkingLevel,
+	}
 }
 
 type catalogCache struct {
 	mu         sync.Mutex
 	generation uint64
-	models     []domain.ModelInfo
+	result     catalogResult
 	expires    time.Time
 	inflight   chan struct{}
 }
@@ -62,7 +78,7 @@ type catalogCache struct {
 func (d *Driver) invalidateCatalogCache() {
 	d.catalog.mu.Lock()
 	d.catalog.generation++
-	d.catalog.models = nil
+	d.catalog.result = catalogResult{}
 	d.catalog.expires = time.Time{}
 	d.catalog.inflight = nil
 	d.catalog.mu.Unlock()
@@ -76,20 +92,21 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 	return models
 }
 
-func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
+func (d *Driver) resolveCatalog(ctx context.Context) catalogResult {
 	if d.cfg.Models != nil {
-		return cloneModels(d.cfg.Models)
+		return catalogResult{models: cloneModels(d.cfg.Models)}
 	}
 	for {
 		d.catalog.mu.Lock()
 		if time.Now().Before(d.catalog.expires) {
-			models := cloneModels(d.catalog.models)
+			res := d.catalog.result.clone()
 			d.catalog.mu.Unlock()
-			return models
+			return res
 		}
 		if ctx.Err() != nil {
+			res := d.catalog.result.clone()
 			d.catalog.mu.Unlock()
-			return nil
+			return res
 		}
 		inflight := d.catalog.inflight
 		if inflight == nil {
@@ -103,7 +120,10 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 		select {
 		case <-inflight:
 		case <-ctx.Done():
-			return nil
+			d.catalog.mu.Lock()
+			res := d.catalog.result.clone()
+			d.catalog.mu.Unlock()
+			return res
 		}
 	}
 }
@@ -111,16 +131,21 @@ func (d *Driver) resolveModels(ctx context.Context) []domain.ModelInfo {
 func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ModelListTimeout)
 	defer cancel()
-	models, binary, err := d.fetchModels(ctx)
+	fetched, binary, err := d.fetchModels(ctx)
+	failed := err != nil || len(fetched.models) == 0
 	ttl := d.cfg.ModelListCacheTTL
 	if err != nil {
 		slog.Warn("Pi model discovery failed", "binary", binary, "error", err)
+	}
+	if failed {
 		ttl = d.cfg.ModelListFailureCooldown
 	}
 	d.catalog.mu.Lock()
 	defer d.catalog.mu.Unlock()
 	if d.catalog.generation == fetchGen {
-		d.catalog.models = models
+		if !failed || len(d.catalog.result.models) == 0 {
+			d.catalog.result = fetched
+		}
 		d.catalog.expires = time.Now().Add(ttl)
 	}
 	if d.catalog.inflight == inflight {
@@ -129,12 +154,12 @@ func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 	close(inflight)
 }
 
-func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, binary string, err error) {
+func (d *Driver) fetchModels(ctx context.Context) (res catalogResult, binary string, err error) {
 	cfg := d.transportConfig("", "--no-session")
 	binary = cfg.Binary
 	cwd, err := os.MkdirTemp("", "zavod-pi-probe-*")
 	if err != nil {
-		return nil, binary, err
+		return catalogResult{}, binary, err
 	}
 	defer func() { _ = os.RemoveAll(cwd) }()
 	cfg.Dir = cwd
@@ -143,7 +168,7 @@ func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, bi
 	if rpc != nil {
 		defer func() {
 			if closeErr := d.closeTransport(rpc); closeErr != nil {
-				models = nil
+				res = catalogResult{}
 				err = errors.Join(err, closeErr)
 			}
 			if execErr := rpc.stdio.ProcessStartError(); execErr != nil {
@@ -152,22 +177,124 @@ func (d *Driver) fetchModels(ctx context.Context) (models []domain.ModelInfo, bi
 		}()
 	}
 	if err != nil {
-		return nil, binary, err
+		return catalogResult{}, binary, err
 	}
 	var state stateWire
 	if err := rpc.request(ctx, "get_state", nil, &state); err != nil {
-		return nil, binary, err
+		return catalogResult{}, binary, err
 	}
 	var catalog struct {
 		Models []modelWire `json:"models"`
 	}
 	if err := rpc.request(ctx, "get_available_models", nil, &catalog); err != nil {
-		return nil, binary, err
+		return catalogResult{}, binary, err
 	}
 	if catalog.Models == nil {
-		return nil, binary, fmt.Errorf("pi model discovery response has no models array")
+		return catalogResult{}, binary, fmt.Errorf("pi model discovery response has no models array")
 	}
-	return modelCatalog(catalog.Models, state.Model.modelID()), binary, nil
+	stateModelID := state.Model.modelID()
+	return catalogResult{
+		models:               modelCatalog(catalog.Models, stateModelID),
+		defaultModelID:       stateModelID,
+		defaultThinkingLevel: strings.TrimSpace(state.ThinkingLevel),
+	}, binary, nil
+}
+
+type piUserSettings struct {
+	DefaultProvider      string `json:"defaultProvider"`
+	DefaultModel         string `json:"defaultModel"`
+	DefaultThinkingLevel string `json:"defaultThinkingLevel"`
+}
+
+func (s piUserSettings) modelID() string {
+	provider := strings.TrimSpace(s.DefaultProvider)
+	model := strings.TrimSpace(s.DefaultModel)
+	if provider == "" || model == "" {
+		return ""
+	}
+	return provider + "/" + model
+}
+
+func (d *Driver) piSettingsPath() string {
+	spec := d.currentLaunchSpec()
+	dir := strings.TrimSpace(spec.Env["PI_CODING_AGENT_DIR"])
+	if dir == "" {
+		dir = strings.TrimSpace(d.cfg.ExtraEnv["PI_CODING_AGENT_DIR"])
+	}
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
+	}
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".pi", "agent")
+	}
+	return filepath.Join(dir, "settings.json")
+}
+
+func (d *Driver) readUserSettings() piUserSettings {
+	path := d.piSettingsPath()
+	if path == "" {
+		return piUserSettings{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return piUserSettings{}
+	}
+	var s piUserSettings
+	if err := json.Unmarshal(data, &s); err != nil {
+		return piUserSettings{}
+	}
+	return s
+}
+
+func resolveCapabilityDefaults(cat catalogResult, settings piUserSettings) (modelID, thinkingLevel string) {
+	modelCandidates := []string{settings.modelID(), strings.TrimSpace(cat.defaultModelID)}
+	thinkingCandidates := []string{strings.TrimSpace(settings.DefaultThinkingLevel), strings.TrimSpace(cat.defaultThinkingLevel)}
+
+	if len(cat.models) == 0 {
+		for _, candidate := range modelCandidates {
+			if candidate != "" {
+				modelID = candidate
+				break
+			}
+		}
+		for _, candidate := range thinkingCandidates {
+			if candidate != "" {
+				thinkingLevel = candidate
+				break
+			}
+		}
+		return modelID, thinkingLevel
+	}
+
+	var selected *domain.ModelInfo
+	for _, candidate := range modelCandidates {
+		if candidate == "" {
+			continue
+		}
+		for i := range cat.models {
+			if cat.models[i].ID == candidate {
+				selected = &cat.models[i]
+				modelID = selected.ID
+				break
+			}
+		}
+		if selected != nil {
+			break
+		}
+	}
+	if selected != nil {
+		for _, candidate := range thinkingCandidates {
+			if candidate != "" && slices.Contains(selected.ThinkingLevels, candidate) {
+				thinkingLevel = candidate
+				break
+			}
+		}
+	}
+	return modelID, thinkingLevel
 }
 
 func modelCatalog(items []modelWire, defaultID string) []domain.ModelInfo {

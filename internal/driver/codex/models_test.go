@@ -276,3 +276,164 @@ func TestCapabilitiesStaticModelsOverrideSkipsSpawnAndDeepCopies(t *testing.T) {
 		t.Fatalf("static Models ThinkingLevels was mutated: %+v", caps2.Models[0].ThinkingLevels)
 	}
 }
+
+func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "stale.log")
+	controlPath := filepath.Join(dir, "state")
+	if err := os.WriteFile(controlPath, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := dynamicFakeDriver("model_list_control", map[string]string{
+		"ZAVOD_CODEX_LOG_FILE":     logPath,
+		"ZAVOD_CODEX_RELEASE_FILE": controlPath,
+	}, func(cfg *codex.Config) {
+		cfg.ModelListCacheTTL = 120 * time.Millisecond
+		cfg.ModelListFailureCooldown = 200 * time.Millisecond
+	})
+
+	// 1. Populate cache.
+	caps1, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("initial Capabilities failed: %v", err)
+	}
+	if len(caps1.Models) != 1 || caps1.Models[0].ID != "gpt-6.2-sol" ||
+		caps1.DefaultModelID != "gpt-6.2-sol" || caps1.DefaultThinkingLevel != "low" {
+		t.Fatalf("unexpected initial capabilities: %+v", caps1)
+	}
+	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 1 {
+		t.Fatalf("initial initialize count = %d, want 1", got)
+	}
+
+	// 2. Expire TTL and fail refresh -> previously cached models and defaults survive during cooldown.
+	if err := os.WriteFile(controlPath, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	caps2, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("stale-while-error Capabilities failed: %v", err)
+	}
+	if len(caps2.Models) != 1 || caps2.Models[0].ID != "gpt-6.2-sol" ||
+		caps2.DefaultModelID != "gpt-6.2-sol" || caps2.DefaultThinkingLevel != "low" {
+		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
+	}
+	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 2 {
+		t.Fatalf("initialize count after failed refresh = %d, want 2", got)
+	}
+
+	// Call during cooldown must not re-spawn and must keep preserved models.
+	caps3, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("cooldown Capabilities failed: %v", err)
+	}
+	if len(caps3.Models) != 1 || caps3.Models[0].ID != "gpt-6.2-sol" {
+		t.Fatalf("expected preserved models during cooldown, got %+v", caps3.Models)
+	}
+	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 2 {
+		t.Fatalf("cooldown call unexpectedly re-spawned CLI (initialize count = %d)", got)
+	}
+
+	// 3. Empty model/list also preserves stale cache.
+	if err := os.WriteFile(controlPath, []byte("empty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(230 * time.Millisecond)
+	capsEmpty, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("empty refresh Capabilities failed: %v", err)
+	}
+	if len(capsEmpty.Models) != 1 || capsEmpty.Models[0].ID != "gpt-6.2-sol" {
+		t.Fatalf("expected preserved models on empty refresh, got %+v", capsEmpty.Models)
+	}
+
+	// 4. Subsequent refresh succeeds and updates cache.
+	if err := os.WriteFile(controlPath, []byte("updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		caps, err := d.Capabilities(context.Background())
+		return err == nil && len(caps.Models) == 1 && caps.Models[0].ID == "gpt-7.0-next" &&
+			caps.DefaultModelID == "gpt-7.0-next" && caps.DefaultThinkingLevel == "high"
+	})
+
+	// 5. ApplyLaunchSpec invalidates cache so a failure falls back to DefaultModels instead of old models.
+	if err := os.WriteFile(controlPath, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+		Env: map[string]string{"ZAVOD_CODEX_RELEASE_FILE": controlPath},
+	})
+	capsAfterApply, err := d.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("Capabilities after ApplyLaunchSpec failed: %v", err)
+	}
+	if !reflect.DeepEqual(capsAfterApply.Models, codex.DefaultModels()) {
+		t.Fatalf("ApplyLaunchSpec must clear stale models, got %+v", capsAfterApply.Models)
+	}
+}
+
+func TestCapabilitiesDefaultsFromUserConfigAndModelList(t *testing.T) {
+	t.Run("user config overrides model list defaults when valid", func(t *testing.T) {
+		codexHome := t.TempDir()
+		toml := strings.Join([]string{
+			`# comment`,
+			`model = "gpt-6.2-astra" # inline comment`,
+			`model_reasoning_effort = 'high'`,
+			`approval_policy = "untrusted"`,
+			`[profiles.other]`,
+			`model = "fallback-model-id"`,
+			`approval_policy = "never"`,
+		}, "\n")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+
+		d := dynamicFakeDriver("model_list_paginated", nil, nil)
+		caps, err := d.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities failed: %v", err)
+		}
+		if caps.DefaultModelID != "gpt-6.2-astra" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "untrusted" {
+			t.Fatalf("unexpected defaults: model=%q effort=%q mode=%q", caps.DefaultModelID, caps.DefaultThinkingLevel, caps.DefaultPermissionMode)
+		}
+	})
+
+	t.Run("falls back to model list isDefault and defaultReasoningEffort", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", t.TempDir())
+		d := dynamicFakeDriver("model_list_paginated", nil, nil)
+		caps, err := d.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities failed: %v", err)
+		}
+		if caps.DefaultModelID != "gpt-6.2-sol" || caps.DefaultThinkingLevel != "low" || caps.DefaultPermissionMode != "" {
+			t.Fatalf("unexpected fallback defaults: model=%q effort=%q mode=%q", caps.DefaultModelID, caps.DefaultThinkingLevel, caps.DefaultPermissionMode)
+		}
+	})
+
+	t.Run("invalid user config falls back cleanly", func(t *testing.T) {
+		codexHome := t.TempDir()
+		toml := strings.Join([]string{
+			`model = "unknown-model"`,
+			`model_reasoning_effort = "unsupported"`,
+			`approval_policy = { reject = { sandbox_approval = true } }`,
+		}, "\n")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+
+		d := dynamicFakeDriver("model_list_paginated", nil, nil)
+		caps, err := d.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities failed: %v", err)
+		}
+		if caps.DefaultModelID != "gpt-6.2-sol" || caps.DefaultThinkingLevel != "low" || caps.DefaultPermissionMode != "" {
+			t.Fatalf("unexpected defaults with invalid config: model=%q effort=%q mode=%q", caps.DefaultModelID, caps.DefaultThinkingLevel, caps.DefaultPermissionMode)
+		}
+	})
+}

@@ -63,6 +63,7 @@
     if (cardEl?.contains(active) || !isUsableFocusTarget(active)) onCloseFocus();
   });
 
+  let detailsOpen = $state(false);
   let showRawProposal = $state(false);
   let rejectionText = $state("");
   let trackedDialogKey: string | null = null;
@@ -80,6 +81,7 @@
     const nextDialogKey = active.dialogKey;
     if (nextDialogKey !== trackedDialogKey) {
       trackedDialogKey = nextDialogKey;
+      detailsOpen = false;
       showRawProposal = false;
     }
     const nextProposalKey = `${nextDialogKey}:${spec.fingerprint ?? ""}`;
@@ -89,7 +91,21 @@
     }
   });
 
-  const quickOptions = $derived(spec.options.filter((o) => !o.requiresConfirmation));
+  const QUICK_OPTION_ORDER: Readonly<Record<string, number>> = {
+    cancel: 0,
+    deny_always: 1,
+    deny_once: 2,
+    allow_always: 3,
+    allow_once: 4,
+  };
+  const quickOptions = $derived(
+    spec.options
+      .filter((o) => !o.requiresConfirmation)
+      .sort(
+        (a, b) =>
+          (QUICK_OPTION_ORDER[a.kind] ?? 3) - (QUICK_OPTION_ORDER[b.kind] ?? 3),
+      ),
+  );
   const confirmOptions = $derived(spec.options.filter((o) => o.requiresConfirmation));
   const hasOptionMeta = $derived(spec.options.some((o) => formatOptionMeta(o.meta) !== null));
   const optionIdPrefix = $derived(
@@ -104,6 +120,10 @@
         spec.actionDetails !== null,
     ),
   );
+  const BOILERPLATE_SCOPE_NOTES = new Set([
+    "Решение действует только для этой команды.",
+    "Решение действует только для этого действия.",
+  ]);
   const scopeNoteText = $derived.by<string | null>(() => {
     if (
       spec.mode !== "verified_confirm" ||
@@ -113,13 +133,11 @@
       return null;
     }
     if (confirmOptions.length === 0) {
-      return spec.command
-        ? "Решение действует только для этой команды."
-        : "Решение действует только для этого действия.";
+      return null;
     }
     return spec.command
-      ? "«Разрешить один раз» действует только для этой команды; расширенные варианты требуют отдельного подтверждения."
-      : "«Разрешить один раз» действует только для этого действия; расширенные варианты требуют отдельного подтверждения.";
+      ? "«Разрешить» действует только для этой команды; расширенные варианты требуют отдельного подтверждения."
+      : "«Разрешить» действует только для этого действия; расширенные варианты требуют отдельного подтверждения.";
   });
   const metaSummary = $derived(spec.permissionMeta?.summary?.trim() || null);
   const swapSummaryToHeading = $derived(
@@ -131,7 +149,10 @@
   );
   const displayTitle = $derived.by(() => {
     if (swapSummaryToHeading) return spec.description!;
-    if (scopeNoteText && spec.title.trim() === scopeNoteText) {
+    if (
+      BOILERPLATE_SCOPE_NOTES.has(spec.title.trim()) ||
+      (scopeNoteText && spec.title.trim() === scopeNoteText)
+    ) {
       if (spec.description) return spec.description;
       return spec.command ? "Разрешить выполнение команды?" : "Разрешить действие?";
     }
@@ -140,15 +161,23 @@
   const displayReasonBelow = $derived.by<string | null>(() => {
     const candidate = swapSummaryToHeading
       ? spec.title
-      : scopeNoteText && spec.title.trim() === scopeNoteText
+      : BOILERPLATE_SCOPE_NOTES.has(spec.title.trim()) ||
+          (scopeNoteText && spec.title.trim() === scopeNoteText)
         ? null
         : spec.description;
     if (!candidate) return null;
     const trimmed = candidate.trim();
     if (!trimmed || trimmed === displayTitle.trim()) return null;
+    if (BOILERPLATE_SCOPE_NOTES.has(trimmed)) return null;
     if (scopeNoteText && trimmed === scopeNoteText) return null;
     return candidate;
   });
+
+  function optionTooltip(opt: PermissionActionOption): string | undefined {
+    const nativeName = opt.meta?.name?.trim();
+    if (!nativeName || nativeName === opt.label) return undefined;
+    return nativeName;
+  }
 
   function triggerOption(opt: PermissionActionOption, event: MouseEvent): void {
     const resolved = opt.editableRejection
@@ -166,13 +195,17 @@
 </script>
 
 {#snippet optionBtn(opt: PermissionActionOption, describedBy?: string)}
+  {@const isPrimaryPill = opt.tone === "primary" && !opt.requiresConfirmation}
   <Button
     variant={opt.tone}
     size="md"
     data-testid={`permission-option-${opt.kind}`}
     data-permission-option={opt.key}
     aria-describedby={describedBy}
-    class="!rounded-[8px] !border-[#40463d] !bg-[#21251f] !px-[10px] !py-[7px] !text-[13px] !font-normal !text-[#e1e5dd] hover:!bg-[#343c31] hover:!text-[#e1e5dd] {opt.exactAnswerJson === undefined
+    title={optionTooltip(opt)}
+    class="{isPrimaryPill
+      ? '!rounded-full !border-transparent !bg-[#e6e5da] !px-4 !py-1.5 !text-[0.8125rem] !font-medium !text-[#171715] hover:!bg-white'
+      : '!rounded-full !border-[#3a3b36] !bg-[#21221f] !px-3.5 !py-1.5 !text-[0.8125rem] !font-medium !text-[#ecebe6] hover:!bg-[#2b2c28] hover:!text-white'} {opt.exactAnswerJson === undefined
       ? touchBtnClass
       : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
     disabled={!canWrite}
@@ -189,48 +222,64 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card mb-[7px] rounded-[12px] border border-[#79603c] bg-transparent p-[14px] text-[14px] leading-[1.6] text-[#d8dbd4] transition-colors focus-within:border-[#9e7c4d] focus:outline-none"
+  class="permission-card mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[0.875rem] leading-[1.55] text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none"
 >
-  <div class="flex flex-wrap items-start justify-between gap-2">
-    <h2 class="min-w-0 flex-1 text-[14px] font-normal leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-      {displayTitle}
-    </h2>
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[0.8125rem] text-[#9e9e97]">
+    <div class="flex min-w-0 items-center gap-2">
+      <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
+      <span class="font-medium text-[#b8b7b0]">Разрешение</span>
+    </div>
 
-    <div class="flex shrink-0 flex-wrap items-center gap-1">
+    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
       {#if remainingCount > 0}
         <button
           type="button"
           data-testid="permission-remaining-btn"
           onclick={actions.onCollapseToGate}
-          class="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-[#594b2f] bg-[#1d1c18] px-2 py-0.5 text-xs font-medium tabular-nums text-[#e4bf82] hover:bg-[#2c2a22] cursor-pointer {touchBtnClass}"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#e4bf82]/30 bg-[#23211b] px-2.5 py-0.5 text-[0.75rem] font-medium tabular-nums text-[#e4bf82] hover:bg-[#2c2920] cursor-pointer {touchBtnClass}"
         >
           Ещё {remainingCount}
+        </button>
+      {/if}
+      {#if !spec.secretBlocked}
+        <button
+          type="button"
+          data-testid="permission-details-toggle-btn"
+          aria-expanded={detailsOpen || isJsonMode || showRawProposal}
+          onclick={() => (detailsOpen = !detailsOpen)}
+          class="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[0.75rem] font-normal text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
+        >
+          Детали
         </button>
       {/if}
     </div>
   </div>
 
-  <div class="mt-1.5 space-y-1.5">
+  <div class="space-y-2">
+    <h2 class="min-w-0 text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+      {displayTitle}
+    </h2>
+
     {#if spec.command}
       <pre
         data-testid="permission-command"
-        class="m-0 max-h-40 overflow-y-auto bg-transparent p-0 font-sans text-[14px] leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{spec.command}</pre>
     {/if}
 
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
-        class="text-[14px] leading-[1.6] text-[#d8dbd4] break-words [overflow-wrap:anywhere]"
+        class="text-[0.8125rem] leading-snug text-[#9e9e97] break-words [overflow-wrap:anywhere]"
       >
-        Каталог · <span class="whitespace-pre-wrap">{spec.cwd}</span>
+        Каталог · <span class="whitespace-pre-wrap text-[#c6c4ba]">{spec.cwd}</span>
       </p>
     {/if}
 
     {#if displayReasonBelow}
       <p
         data-testid="permission-description"
-        class="text-[14px] leading-[1.6] text-[#d8dbd4] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="text-[0.84375rem] leading-snug text-[#c6c4ba] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >
         {displayReasonBelow}
       </p>
@@ -263,9 +312,7 @@
     {#if scopeNoteText}
       <p
         data-testid="permission-scope-note"
-        class={confirmOptions.length === 0
-          ? "text-[14px] leading-[1.6] text-[#d8dbd4]"
-          : "text-xs leading-snug text-text-secondary"}
+        class="text-xs leading-snug text-text-secondary"
       >
         {scopeNoteText}
       </p>
@@ -304,7 +351,7 @@
           value={rawText}
           oninput={(e) => actions.onRawInput(e.currentTarget.value)}
           disabled={!canWrite}
-          class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
+          class="w-full rounded-[0.5rem] border border-[#716752] bg-[#181817] p-[0.4375rem] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
         ></textarea>
         <Button
           variant="secondary"
@@ -325,7 +372,7 @@
       {/if}
 
       {#if quickOptions.length > 0}
-        <div class="flex flex-wrap items-center gap-2 pt-1.5">
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-1.5">
           {#each quickOptions as opt (opt.key)}
             {@const quickMeta = formatOptionMeta(opt.meta)}
             {@const quickDetailId = quickMeta ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
@@ -375,7 +422,7 @@
                   data-testid="permission-rejection-input"
                   bind:value={rejectionText}
                   disabled={!canWrite}
-                  class="w-full rounded-[8px] border border-[#716752] bg-[#181817] p-[7px] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
+                  class="w-full rounded-[0.5rem] border border-[#716752] bg-[#181817] p-[0.4375rem] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
                 ></textarea>
               </div>
             {:else}
@@ -437,79 +484,74 @@
     {/if}
 
     {#if !spec.secretBlocked}
-      <details
+      <div
         data-testid="permission-technical-details"
-        open={isJsonMode || showRawProposal}
-        class="pt-1 text-xs text-[#999992]"
+        hidden={!detailsOpen && !isJsonMode && !showRawProposal}
+        class="space-y-1.5 border-t border-[#2b2c28] pt-2.5 text-xs text-[#999992]"
       >
-        <summary class="inline-flex cursor-pointer select-none items-center gap-1.5 text-[12px] text-[#999992] hover:text-[#ecebe6]">
-          Технические детали
-        </summary>
-        <div class="mt-1.5 space-y-1.5">
-          <div class="flex flex-wrap items-center gap-2">
-            {#if spec.canUseRawJson && spec.mode !== "raw_fallback"}
-              <button
-                type="button"
-                data-testid="permission-mode-toggle-btn"
-                aria-pressed={isJsonMode}
-                onclick={actions.onToggleJsonMode}
-                class="rounded-[7px] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
-              >
-                {isJsonMode ? "Форма" : "JSON"}
-              </button>
-            {:else if !spec.canUseRawJson}
-              <button
-                type="button"
-                data-testid="permission-raw-view-btn"
-                aria-expanded={showRawProposal}
-                onclick={() => (showRawProposal = !showRawProposal)}
-                class="rounded-[7px] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
-              >
-                JSON
-              </button>
-            {/if}
-          </div>
-
-          {#if hasOptionMeta}
-            <div class="space-y-1">
-              {#each spec.options as opt (opt.key)}
-                {@const metaText = formatOptionMeta(opt.meta)}
-                {#if metaText}
-                  <div
-                    id={`${optionIdPrefix}-${opt.key}-meta`}
-                    data-testid="permission-option-meta"
-                    class="font-mono text-xs text-[#aaa9a2] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                  >{opt.label} · {metaText}</div>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-
-          {#if spec.actionDetails}
-            <pre
-              data-testid="permission-details"
-              class="max-h-40 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-            >{formatJsonSafe(spec.actionDetails)}</pre>
-          {/if}
-
-          {#if spec.permissionsPayload}
-            <pre
-              data-testid="permission-requested-json"
-              class="max-h-36 overflow-y-auto rounded-[8px] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[9px] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-            >{formatJsonSafe(spec.permissionsPayload)}</pre>
-          {/if}
-
-          {#if showRawProposal && !isJsonMode}
-            <pre
-              data-testid="permission-raw-proposal"
-              class="max-h-44 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code p-2.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-            >{formatJsonSafe({
-                payloadJson: dialog.payloadJson,
-                schemaJson: dialog.schemaJson,
-              })}</pre>
+        <div class="flex flex-wrap items-center gap-2">
+          {#if spec.canUseRawJson && spec.mode !== "raw_fallback"}
+            <button
+              type="button"
+              data-testid="permission-mode-toggle-btn"
+              aria-pressed={isJsonMode}
+              onclick={actions.onToggleJsonMode}
+              class="rounded-[0.4375rem] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+            >
+              {isJsonMode ? "Форма" : "JSON"}
+            </button>
+          {:else if !spec.canUseRawJson}
+            <button
+              type="button"
+              data-testid="permission-raw-view-btn"
+              aria-expanded={showRawProposal}
+              onclick={() => (showRawProposal = !showRawProposal)}
+              class="rounded-[0.4375rem] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+            >
+              JSON
+            </button>
           {/if}
         </div>
-      </details>
+
+        {#if hasOptionMeta}
+          <div class="space-y-1">
+            {#each spec.options as opt (opt.key)}
+              {@const metaText = formatOptionMeta(opt.meta)}
+              {#if metaText}
+                <div
+                  id={`${optionIdPrefix}-${opt.key}-meta`}
+                  data-testid="permission-option-meta"
+                  class="font-mono text-xs text-[#aaa9a2] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >{opt.label} · {metaText}</div>
+              {/if}
+            {/each}
+          </div>
+        {/if}
+
+        {#if spec.actionDetails}
+          <pre
+            data-testid="permission-details"
+            class="max-h-40 overflow-y-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[0.5625rem] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >{formatJsonSafe(spec.actionDetails)}</pre>
+        {/if}
+
+        {#if spec.permissionsPayload}
+          <pre
+            data-testid="permission-requested-json"
+            class="max-h-36 overflow-y-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[0.5625rem] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >{formatJsonSafe(spec.permissionsPayload)}</pre>
+        {/if}
+
+        {#if showRawProposal && !isJsonMode}
+          <pre
+            data-testid="permission-raw-proposal"
+            class="max-h-44 overflow-y-auto rounded-lg border border-border-subtle bg-bg-code p-2.5 font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >{formatJsonSafe({
+              payloadJson: dialog.payloadJson,
+              schemaJson: dialog.schemaJson,
+            })}</pre>
+        {/if}
+      </div>
     {/if}
   </div>
 </section>
@@ -522,7 +564,7 @@
 
   @container zavod-permission-pane (max-height: 480px) {
     .permission-card {
-      padding: 10px 12px;
+      padding: 0.625rem 0.75rem;
     }
   }
 </style>

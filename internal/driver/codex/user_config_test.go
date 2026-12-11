@@ -1,0 +1,133 @@
+package codex
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func TestParseCodexUserConfig(t *testing.T) {
+	input := "\xef\xbb\xbf" + `
+# Leading comment
+model = "gpt-5.4" # preferred model
+model_reasoning_effort = 'xhigh' # literal string
+approval_policy = "on-request"
+
+[profiles.fast]
+model = "o3"
+model_reasoning_effort = "low"
+approval_policy = "never"
+`
+	got := parseCodexUserConfig([]byte(input))
+	want := codexUserConfig{
+		model:                "gpt-5.4",
+		modelReasoningEffort: "xhigh",
+		approvalPolicy:       "on-request",
+	}
+	if got != want {
+		t.Fatalf("parseCodexUserConfig = %+v, want %+v", got, want)
+	}
+
+	// Hash inside quotes is preserved; structured inline tables and multiline strings are ignored.
+	edge := `
+model = "custom#model" # trailing comment
+approval_policy = { reject = { sandbox_approval = true } }
+model_reasoning_effort = """
+high
+"""
+`
+	gotEdge := parseCodexUserConfig([]byte(edge))
+	if gotEdge.model != "custom#model" || gotEdge.approvalPolicy != "" || gotEdge.modelReasoningEffort != "" {
+		t.Fatalf("parseCodexUserConfig edge = %+v", gotEdge)
+	}
+}
+
+func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
+	wsDir := t.TempDir()
+	proj1 := t.TempDir()
+	proj2 := t.TempDir()
+
+	t.Run("empty mode workspace only omits overrides", func(t *testing.T) {
+		spec := domain.LaunchSpec{WorkspaceDir: wsDir}
+		cwd := effectiveCodexCwd(spec)
+		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" || policy != nil {
+			t.Fatalf("got (%q, %q, %+v), want empty/nil", ap, sb, policy)
+		}
+
+		params := newTurnStartParams(spec, nil, "thr-1", "msg-1", "gpt-5.4")
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasAP := obj["approvalPolicy"]; hasAP {
+			t.Fatalf("turn/start unexpectedly included approvalPolicy: %s", raw)
+		}
+		if _, hasSP := obj["sandboxPolicy"]; hasSP {
+			t.Fatalf("turn/start unexpectedly included sandboxPolicy: %s", raw)
+		}
+	})
+
+	t.Run("empty mode single project covered by cwd omits overrides", func(t *testing.T) {
+		spec := domain.LaunchSpec{
+			WorkspaceDir: wsDir,
+			Projects:     []domain.ProjectRef{{CanonicalPath: proj1}},
+		}
+		cwd := effectiveCodexCwd(spec)
+		if cwd != proj1 {
+			t.Fatalf("effectiveCodexCwd = %q, want %q", cwd, proj1)
+		}
+		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" || policy != nil {
+			t.Fatalf("got (%q, %q, %+v), want empty/nil", ap, sb, policy)
+		}
+	})
+
+	t.Run("empty mode multiple projects keeps workspaceWrite roots on turn start", func(t *testing.T) {
+		spec := domain.LaunchSpec{
+			WorkspaceDir: wsDir,
+			Projects: []domain.ProjectRef{
+				{CanonicalPath: proj1},
+				{CanonicalPath: proj2},
+			},
+		}
+		cwd := effectiveCodexCwd(spec)
+		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" {
+			t.Fatalf("expected empty thread approval/sandbox, got (%q, %q)", ap, sb)
+		}
+		wantPolicy := &sandboxPolicy{
+			Type:          "workspaceWrite",
+			WritableRoots: []string{wsDir, proj1, proj2},
+		}
+		if !reflect.DeepEqual(policy, wantPolicy) {
+			t.Fatalf("sandboxPolicy = %+v, want %+v", policy, wantPolicy)
+		}
+	})
+
+	t.Run("explicit modes keep exact existing behavior", func(t *testing.T) {
+		cases := []struct {
+			mode       string
+			wantAP     string
+			wantSB     string
+			wantPolicy string
+		}{
+			{"on-request", "on-request", "workspace-write", "workspaceWrite"},
+			{"untrusted", "untrusted", "workspace-write", "workspaceWrite"},
+			{"never", "never", "danger-full-access", "dangerFullAccess"},
+			{"read-only", "untrusted", "read-only", "readOnly"},
+		}
+		for _, tc := range cases {
+			ap, sb, policy := resolveApprovalAndSandbox(tc.mode, wsDir, wsDir, nil)
+			if ap != tc.wantAP || sb != tc.wantSB || policy == nil || policy.Type != tc.wantPolicy {
+				t.Fatalf("mode %q: got (%q, %q, %+v), want (%q, %q, %q)", tc.mode, ap, sb, policy, tc.wantAP, tc.wantSB, tc.wantPolicy)
+			}
+		}
+	})
+}

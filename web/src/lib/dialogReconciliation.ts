@@ -14,6 +14,7 @@ import {
   type DialogEditDraft,
 } from "./dialogRecoveryText.js";
 import { isUserInputSecretBlocked } from "./dialogs.js";
+import { isMCPElicitation } from "./mcp-elicitation.js";
 import {
   isPermissionDialog,
   isPermissionSecretBlocked,
@@ -572,6 +573,35 @@ export function reconcileMissingDialog(
     default:
       return NO_CHANGE;
   }
+}
+
+/**
+ * Returns true when an active interactive dialog popup (non-deferred Question
+ * card, Permission card/gate, or MCP elicitation) is visible above the composer.
+ */
+export function hasActiveDialogPopup(input: {
+  readonly dialogs: readonly Dialog[];
+  readonly openDialogs: readonly Dialog[];
+  readonly questionDeferred: boolean;
+  readonly getOperation: (requestId: string) => DialogOperation | null;
+}): boolean {
+  if (hasActivePermissionSurface(input.dialogs, input.getOperation)) {
+    return true;
+  }
+  if (
+    !input.questionDeferred &&
+    input.dialogs.some(
+      (d) =>
+        isAddressedQuestionDialog(d) &&
+        isDialogReadyForDecision(d, input.getOperation(d.requestId)),
+    )
+  ) {
+    return true;
+  }
+  return input.openDialogs.some((d) => {
+    if (!isMCPElicitation(d) || isAddressedQuestionDialog(d)) return false;
+    return input.getOperation(d.requestId)?.kind !== "accepted";
+  });
 }
 
 export function hasVisibleDialogSurface(input: {

@@ -862,7 +862,7 @@
         <div
           role="status"
           data-testid="offline-snapshot-banner"
-          class="zavod-column-shell flex items-center gap-2 rounded-[8px] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[13px] leading-[18px] text-[#ffdf9f]"
+          class="zavod-column-shell flex items-center gap-2 rounded-[0.5rem] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[0.8125rem] leading-[1.125rem] text-[#ffdf9f]"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span>
@@ -927,7 +927,7 @@
           planJumpToken += 1;
           controller.onUserScroll();
         }}
-        class="zavod-feed-scroll h-full pt-[20px] pb-[18px] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
+        class="zavod-feed-scroll h-full pt-[1.25rem] pb-[1.125rem] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
         contentClass="zavod-column-shell pr-[1px]"
@@ -965,7 +965,7 @@
               />
             </div>
           {:else if entry.kind === "optimistic_pending"}
-            <div class="pt-[12px] pb-[12px]">
+            <div class="pt-[0.75rem] pb-[0.75rem]">
               <UserMessageBubble
                 segmentId={entry.id}
                 message={{
@@ -1025,15 +1025,15 @@
 
   .zavod-plan-return-pill {
     position: absolute;
-    bottom: 56px;
+    bottom: 3.5rem;
     left: 50%;
     transform: translateX(-50%);
     background: #292927;
     color: #ffffff;
-    padding: 9px 14px;
-    border-radius: 20px;
+    padding: 0.5625rem 0.875rem;
+    border-radius: 1.25rem;
     z-index: 34;
-    font-size: 13px;
+    font-size: 0.8125rem;
     border: 1px solid rgba(255, 255, 255, 0.12);
     cursor: pointer;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);

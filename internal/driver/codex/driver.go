@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,17 +84,65 @@ func (d *Driver) baseTransportConfig() transport.Config {
 
 // Capabilities reports the real capabilities of the Codex app-server driver.
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
+	cat := d.resolveCatalog(ctx)
+	modes := DefaultPermissionModes()
+	defaultModelID, defaultThinkingLevel, defaultPermissionMode := resolveCapabilityDefaults(cat, d.readUserConfig(), modes)
 	return domain.Capabilities{
-		Harness:              HarnessName,
-		SupportsSteer:        true,
-		SupportsThinking:     true,
-		SupportsNativeResume: true,
-		SupportsSubagents:    true,
-		DialogAnswerMode:     domain.DialogAckModeWrittenToStdin,
-		Models:               d.resolveModels(ctx),
-		PermissionModes:      DefaultPermissionModes(),
-		PermissionModeKinds:  DefaultPermissionModeKinds(),
+		Harness:               HarnessName,
+		SupportsSteer:         true,
+		SupportsThinking:      true,
+		SupportsNativeResume:  true,
+		SupportsSubagents:     true,
+		DialogAnswerMode:      domain.DialogAckModeWrittenToStdin,
+		Models:                cat.models,
+		PermissionModes:       modes,
+		PermissionModeKinds:   DefaultPermissionModeKinds(),
+		DefaultModelID:        defaultModelID,
+		DefaultThinkingLevel:  defaultThinkingLevel,
+		DefaultPermissionMode: defaultPermissionMode,
 	}, nil
+}
+
+func resolveCapabilityDefaults(cat modelCatalog, userCfg codexUserConfig, modes []string) (modelID, thinkingLevel, permissionMode string) {
+	findModel := func(id string) *domain.ModelInfo {
+		if id == "" {
+			return nil
+		}
+		for i := range cat.models {
+			if cat.models[i].ID == id {
+				return &cat.models[i]
+			}
+		}
+		return nil
+	}
+
+	selected := findModel(userCfg.model)
+	if selected == nil {
+		selected = findModel(cat.defaultModelID)
+	}
+	if selected != nil {
+		modelID = selected.ID
+	}
+
+	if effort := strings.TrimSpace(userCfg.modelReasoningEffort); effort != "" {
+		if selected != nil {
+			if slices.Contains(selected.ThinkingLevels, effort) {
+				thinkingLevel = effort
+			}
+		} else if len(cat.models) > 0 && slices.Contains(cat.models[0].ThinkingLevels, effort) {
+			thinkingLevel = effort
+		}
+	}
+	if thinkingLevel == "" && selected != nil {
+		if effort := cat.defaultEfforts[selected.ID]; effort != "" && slices.Contains(selected.ThinkingLevels, effort) {
+			thinkingLevel = effort
+		}
+	}
+
+	if policy := strings.ToLower(strings.TrimSpace(userCfg.approvalPolicy)); policy != "" && slices.Contains(modes, policy) {
+		permissionMode = policy
+	}
+	return modelID, thinkingLevel, permissionMode
 }
 
 // Codex thread, model and turn IDs read from the CLI are limited independently
@@ -234,7 +283,7 @@ func (d *Driver) handshake(
 	}
 
 	cwd := effectiveCodexCwd(spec)
-	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, spec.WorkspaceDir, spec.Projects)
+	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
 
 	var openRes transport.CallResult
 	if spec.NativeSessionID != "" {

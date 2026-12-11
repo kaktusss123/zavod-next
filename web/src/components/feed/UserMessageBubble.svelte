@@ -97,7 +97,7 @@
   <div
     data-user-bubble="true"
     data-delivery-waiting={isWaitingBubble ? "true" : undefined}
-    class="w-fit max-w-full min-w-0 rounded-[22px] pt-[10px] pr-[14px] pb-[10px] pl-[13px] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
+    class="w-fit max-w-full min-w-0 rounded-[1.375rem] pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
   >
     {#if isWaitingBubble}
       <span class="sr-only">{view.headline ?? "Ожидает подтверждения"}</span>
@@ -105,7 +105,7 @@
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
       <div
         data-message-body="true"
-        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] font-normal text-[#f0f5ef]"
+        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.9375rem] leading-[1.55] font-normal text-[#f0f5ef]"
       >
         {message.text}
       </div>
@@ -126,7 +126,7 @@
                 data-attachment-id={att.id}
                 aria-label="Открыть изображение {att.name}"
                 onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
-                class="group/thumb relative overflow-hidden rounded-[10px] border border-[rgba(240,236,224,0.16)] bg-[#1a2924] transition-colors hover:border-[#ffffff48] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer"
+                class="group/thumb relative overflow-hidden rounded-[0.625rem] border border-[rgba(240,236,224,0.16)] bg-[#1a2924] transition-colors hover:border-[#ffffff48] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer"
               >
                 <img
                   src={thumbUrl}
@@ -135,7 +135,7 @@
                   onerror={() => {
                     brokenThumbs = { ...brokenThumbs, [att.id]: true };
                   }}
-                  class="block max-h-[120px] max-w-[180px] min-h-[44px] min-w-[44px] object-cover"
+                  class="block max-h-[7.5rem] max-w-[11.25rem] min-h-[44px] min-w-[44px] object-cover"
                 />
               </button>
             {:else}
@@ -144,7 +144,7 @@
                 data-testid="user-message-attachment-btn"
                 data-attachment-id={att.id}
                 onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
-                class="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[11px] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
+                class="inline-flex max-w-full items-center gap-1.5 rounded-[0.4375rem] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
               >
                 <Icon name="paperclip" size={11} class="shrink-0 opacity-80" />
                 <span>{att.name}</span>
@@ -168,7 +168,7 @@
   </div>
 
   <div
-    class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
+    class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[0.6875rem] text-text-muted transition-opacity {copyState !==
     'idle'
       ? 'opacity-100'
       : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
@@ -176,7 +176,7 @@
     {#if formattedTime}
       <time
         datetime={message.createdAt}
-        class="text-[13px] leading-[20px] tabular-nums text-[#999a95]"
+        class="text-[0.8125rem] leading-[1.25rem] tabular-nums text-[#999a95]"
       >
         {formattedTime}
       </time>
@@ -231,7 +231,7 @@
         </div>
 
         {#if view.details.length > 0}
-          <div class="mt-1 space-y-0.5 pl-5 text-[11px] opacity-90">
+          <div class="mt-1 space-y-0.5 pl-5 text-[0.6875rem] opacity-90">
             {#each view.details as detail (detail)}
               <p>{detail}</p>
             {/each}
@@ -243,7 +243,7 @@
         role={view.role}
         data-delivery-notice="true"
         data-delivery-tone={view.tone}
-        class="flex max-w-full min-w-0 items-center gap-1.5 px-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-text-secondary"
+        class="flex max-w-full min-w-0 items-center gap-1.5 px-1 text-[0.6875rem] leading-snug break-words [overflow-wrap:anywhere] text-text-secondary"
       >
         <span>{view.headline}</span>
       </div>
@@ -254,15 +254,15 @@
 <style>
   @media (pointer: coarse), (hover: none) {
     .zavod-msg-meta {
-      min-height: 28px;
+      min-height: 1.75rem;
     }
 
     .zavod-copy-btn {
       min-width: 44px;
       min-height: 44px;
-      margin-top: -4px;
-      margin-bottom: -12px;
-      margin-right: -8px;
+      margin-top: -0.25rem;
+      margin-bottom: -0.75rem;
+      margin-right: -0.5rem;
       color: var(--color-text-secondary);
     }
   }

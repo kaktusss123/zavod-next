@@ -890,7 +890,7 @@
   data-testid="composer-footer"
   data-centered={centered ? "true" : "false"}
   data-mode={mode}
-  class="zavod-column-track shrink-0 {centered ? 'bg-transparent py-4' : 'composer-footer-docked bg-bg-canvas pt-2 pb-[22px]'}"
+  class="zavod-column-track shrink-0 {centered ? 'bg-transparent py-4' : 'composer-footer-docked bg-bg-canvas pt-2 pb-[1.375rem]'}"
 >
   <div
     bind:this={columnEl}
@@ -925,9 +925,6 @@
         restartPhase={sessionStore.restartPhase}
         restartError={sessionStore.restartError}
         resyncing={sessionStore.resyncing}
-        confirmedStop={sessionStore.confirmedStop}
-        canPromiseContinue={actionsState.primary.kind === "continue" && !actionsState.primary.disabled}
-        queuePaused={Boolean(session?.queuePaused)}
         canRestartProcess={processRestartAvailability.allowed}
         restartProcessDisabledReason={processRestartAvailability.reason ?? null}
         restartingProcess={sessionStore.restarting}
@@ -1038,7 +1035,7 @@
       ondragover={(e) => fileDrop.onDragOver(e, attachDisabled)}
       ondragleave={(e) => fileDrop.onDragLeave(e)}
       ondrop={(e) => fileDrop.onDrop(e, ingestFiles)}
-      class="composer-field-box relative rounded-[22px] px-[11px] pt-[10px] pb-[9px] transition-[box-shadow,background-color] {fileDrop.dragging
+      class="composer-field-box relative rounded-[1.375rem] px-[0.6875rem] pt-[0.625rem] pb-[0.5625rem] transition-[box-shadow,background-color] {fileDrop.dragging
         ? 'is-dragging'
         : ''}"
     >
@@ -1152,17 +1149,17 @@
           : undefined}
         placeholder={modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
-          ? 'min-h-[59.34px]'
-          : 'min-h-[36px]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[8px] border-0 bg-transparent px-[5px] py-[6px] text-[16px] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
+          ? 'min-h-[3.70875rem]'
+          : 'min-h-[2.25rem]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[0.5rem] border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-[1rem] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
       ></textarea>
 
       <div
         data-testid="composer-controls-row"
-        class="composer-controls-row mt-[8px] flex items-center justify-between gap-[5px] {isPhone
+        class="composer-controls-row mt-[0.5rem] flex items-center justify-between gap-[0.3125rem] {isPhone
           ? 'flex-nowrap'
           : 'flex-wrap'}"
       >
-        <div class="flex min-w-0 items-center gap-[5px] {isPhone ? 'shrink-0' : ''}">
+        <div class="flex min-w-0 items-center gap-[0.3125rem] {isPhone ? 'shrink-0' : ''}">
           <input
             bind:this={fileInputEl}
             type="file"
@@ -1187,7 +1184,7 @@
               onclick={toggleMaterialMenu}
               onkeydown={(e) => handlePopupNavigationKey(e)}
               aria-label="Добавить материалы"
-              class="inline-flex shrink-0 items-center justify-center rounded-[7px] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
+              class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
                 ? 'bg-[#202020] text-white'
                 : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
             >
@@ -1241,7 +1238,7 @@
                       refreshAndPruneSecretFiles(nodeId, activeSessionId);
                     }
                   }}
-                  class="relative inline-flex shrink-0 items-center justify-center rounded-[7px] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
+                  class="relative inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
                   selectedSecretCount > 0
                     ? 'bg-[#202020] text-white opacity-100'
                     : 'text-[#8e8e88] opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
@@ -1250,7 +1247,7 @@
                   {#if selectedSecretCount > 0}
                     <span
                       data-testid="composer-secrets-count"
-                      class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white"
+                      class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-accent px-1 text-[0.625rem] font-semibold text-white"
                     >
                       {selectedSecretCount}
                     </span>
@@ -1318,7 +1315,7 @@
       >
         {#each transition.fadingLaunchLabels as label, index (index)}
           <span
-            class="inline-flex max-w-[200px] items-center rounded-lg px-2 text-[14px] leading-[20.3px] text-text-secondary truncate {isPhone
+            class="inline-flex max-w-[12.5rem] items-center rounded-lg px-2 text-[0.875rem] leading-[1.26875rem] text-text-secondary truncate {isPhone
               ? 'min-h-[44px] py-2'
               : 'h-8'}"
           >
@@ -1421,22 +1418,22 @@
 
   @container zavod-permission-pane (max-height: 480px) {
     .composer-footer-docked {
-      padding-top: 6px;
-      padding-bottom: 8px;
+      padding-top: 0.375rem;
+      padding-bottom: 0.5rem;
     }
 
     .composer-field-box {
-      padding-top: 6px;
-      padding-bottom: 6px;
+      padding-top: 0.375rem;
+      padding-bottom: 0.375rem;
     }
 
     .composer-textarea {
-      min-height: 30px;
-      max-height: 32px;
+      min-height: 1.875rem;
+      max-height: 2rem;
     }
 
     .composer-controls-row {
-      margin-top: 6px;
+      margin-top: 0.375rem;
     }
   }
 </style>

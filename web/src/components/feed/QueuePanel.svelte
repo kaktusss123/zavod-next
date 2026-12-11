@@ -168,9 +168,9 @@
         onkeydown={handleResumeKeydown}
         onblur={handleResumeBlur}
         onclick={handleResumeClick}
-        class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-default bg-bg-surface text-[13px] text-text-primary transition-colors hover:border-border-strong hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+        class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-default bg-bg-surface text-[0.8125rem] text-text-primary transition-colors hover:border-border-strong hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
           ? 'min-h-[44px] min-w-[44px] px-3.5 py-2'
-          : 'min-h-[32px] px-3 py-1.5'}"
+          : 'min-h-[2rem] px-3 py-1.5'}"
       >
         {#if resume.busy}
           <Icon name="loader-circle" size={13} class="motion-safe:animate-spin" />
@@ -197,13 +197,13 @@
           {resume.error ?? "Не удалось возобновить очередь."}
         </p>
         {#if resume.uncertain}
-          <p class="text-[11px] opacity-90">
+          <p class="text-[0.6875rem] opacity-90">
             Отказ от проверки не отменяет ранее отправленную команду — если состояние сессии и очереди не менялось, она ещё может снять прежнюю паузу.
           </p>
         {:else if resume.restartRequired && !restarting && !restartAvailability.allowed && restartAvailability.reason}
           <p
             data-testid="queue-resume-restart-unavailable-reason"
-            class="text-[11px] opacity-90"
+            class="text-[0.6875rem] opacity-90"
           >
             Перезапуск недоступен: {restartAvailability.reason}
           </p>

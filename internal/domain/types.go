@@ -200,15 +200,18 @@ const (
 )
 
 type Capabilities struct {
-	Harness              string
-	SupportsSteer        bool
-	SupportsThinking     bool
-	SupportsNativeResume bool
-	SupportsSubagents    bool
-	DialogAnswerMode     DialogAckMode
-	Models               []ModelInfo
-	PermissionModes      []string
-	PermissionModeKinds  map[string]PermissionModeKind `json:",omitempty"`
+	Harness               string
+	SupportsSteer         bool
+	SupportsThinking      bool
+	SupportsNativeResume  bool
+	SupportsSubagents     bool
+	DialogAnswerMode      DialogAckMode
+	Models                []ModelInfo
+	PermissionModes       []string
+	PermissionModeKinds   map[string]PermissionModeKind `json:",omitempty"`
+	DefaultModelID        string                        `json:",omitempty"`
+	DefaultThinkingLevel  string                        `json:",omitempty"`
+	DefaultPermissionMode string                        `json:",omitempty"`
 }
 
 // NodeActivity is the local node identity and a snapshot of restart-sensitive sessions.

@@ -140,7 +140,7 @@
 
 <div data-testid="draft-files-list" class="flex flex-wrap items-center gap-2 px-1 pb-2">
   {#if needsNodeConfirmCount > 1}
-    <div class="flex w-full flex-wrap items-center justify-between gap-2 rounded-[10px] border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
+    <div class="flex w-full flex-wrap items-center justify-between gap-2 rounded-[0.625rem] border border-status-warning/30 bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
       <span>После смены машины подтвердите отправку выбранных файлов ({needsNodeConfirmCount}).</span>
       <Button
         variant="warning"
@@ -171,7 +171,7 @@
     <div
       data-testid="draft-file-row"
       data-file-status={item.status}
-      class="draft-file-chip inline-flex max-w-full flex-col overflow-hidden rounded-[9px] border text-[13px] leading-[18px] {item.status === 'integrity_conflict' ||
+      class="draft-file-chip inline-flex max-w-full flex-col overflow-hidden rounded-[0.5625rem] border text-[0.8125rem] leading-[1.125rem] {item.status === 'integrity_conflict' ||
       item.status === 'failed'
         ? 'border-status-danger/35 bg-status-danger-soft text-[#ecebe6]'
         : hasProblem
@@ -202,7 +202,7 @@
               data-testid="draft-file-preview-btn"
               aria-label="Просмотр файла {displayName}"
               onclick={(e) => onPreviewFile?.(item, index, e.currentTarget)}
-              class="draft-file-chip-btn inline-flex min-w-0 max-w-[240px] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
+              class="draft-file-chip-btn inline-flex min-w-0 max-w-[15rem] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
                 ? 'is-compact min-h-[44px]'
                 : ''}"
             >
@@ -211,7 +211,7 @@
                   src={thumbUrl}
                   alt=""
                   data-testid="draft-file-thumb"
-                  class="h-8 w-10 shrink-0 rounded-[4px] object-cover"
+                  class="h-8 w-10 shrink-0 rounded-[0.25rem] object-cover"
                 />
               {:else}
                 <Icon name="paperclip" size={14} class="shrink-0 text-[#9aa092]" />
@@ -222,14 +222,14 @@
         {:else}
           <span
             aria-label={sizeText ? `${displayName}, ${sizeText}, ${statusText}` : `${displayName}, ${statusText}`}
-            class="draft-file-chip-btn inline-flex min-w-0 max-w-[240px] items-center"
+            class="draft-file-chip-btn inline-flex min-w-0 max-w-[15rem] items-center"
           >
             {#if thumbUrl}
               <img
                 src={thumbUrl}
                 alt=""
                 data-testid="draft-file-thumb"
-                class="h-8 w-10 shrink-0 rounded-[4px] object-cover"
+                class="h-8 w-10 shrink-0 rounded-[0.25rem] object-cover"
               />
             {:else}
               <Icon name="paperclip" size={14} class="shrink-0 text-[#9aa092]" />
@@ -300,7 +300,7 @@
       </div>
 
       {#if rowIssueMessage}
-        <p role="alert" class="px-2 pb-1.5 text-[12px] leading-snug text-status-danger">
+        <p role="alert" class="px-2 pb-1.5 text-[0.75rem] leading-snug text-status-danger">
           {rowIssueMessage}
         </p>
       {/if}
@@ -310,11 +310,11 @@
 
 <style>
   .draft-file-chip-btn {
-    min-height: 38px;
-    padding: 6px;
-    gap: 7px;
+    min-height: 2.375rem;
+    padding: 0.375rem;
+    gap: 0.4375rem;
     color: #e2e6da;
-    font: 13px system-ui;
+    font: 0.8125rem system-ui;
   }
 
   button.draft-file-chip-btn:hover {

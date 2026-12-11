@@ -53,7 +53,7 @@
       onclick={(e) => onOpenSettings(e.currentTarget)}
       aria-label="Настройки"
       data-testid="sidebar-settings-btn"
-      class="flex w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+      class="flex w-full items-center gap-2 rounded-md px-1.5 text-left text-[0.8125rem] leading-[1.25rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
         ? 'min-h-[44px] py-2'
         : 'h-8 py-1'}"
     >
@@ -64,7 +64,7 @@
   {#snippet statusBadge()}
     <span
       data-testid="ws-status-badge"
-      class="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium whitespace-nowrap {wsStatus === 'connected'
+      class="inline-flex shrink-0 items-center gap-1.5 text-[0.6875rem] font-medium whitespace-nowrap {wsStatus === 'connected'
         ? offlineNodeCount > 0
           ? 'text-status-warning'
           : 'text-text-muted'
@@ -97,7 +97,7 @@
         onclick={(e) => onOpenPeers(e.currentTarget)}
         aria-label="Nodes and peers"
         data-testid="sidebar-peers-btn"
-        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-[13px] leading-[20px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-[0.8125rem] leading-[1.25rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
           ? 'min-h-[44px] py-2'
           : 'h-8 py-1'}"
       >
@@ -111,7 +111,7 @@
   {:else}
     <Tooltip text="Состояние соединения" detail={wsDiagText} placement="top" class="w-full">
       <div
-        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-[13px] leading-[20px] text-text-secondary {isPhone
+        class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 text-[0.8125rem] leading-[1.25rem] text-text-secondary {isPhone
           ? 'min-h-[44px] py-2'
           : 'py-1'}"
       >

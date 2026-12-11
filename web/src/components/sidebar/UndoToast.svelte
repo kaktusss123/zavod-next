@@ -137,7 +137,7 @@
   <div
     class="flex items-center justify-between gap-2 text-xs {isPhone
       ? 'min-h-[44px] py-1 pr-1 pl-2.5'
-      : 'min-h-[31px] px-2.5 py-1.5'}"
+      : 'min-h-[1.9375rem] px-2.5 py-1.5'}"
   >
     <span
       data-testid="archive-undo-summary"

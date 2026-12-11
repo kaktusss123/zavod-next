@@ -596,6 +596,91 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
+  it("sets SessionCard data-action-count from rendered action buttons and toggles 2-line title clamp when preview is absent", () => {
+    const baseItem: SessionSummary = {
+      id: "sess-card-layout",
+      nodeId: "node-1",
+      title: "A longer session title that wraps cleanly across two lines when no preview is rendered",
+      harness: "codex",
+      status: "idle",
+      runningSubagentCount: 0,
+      queuedCount: 0,
+      queuePaused: false,
+      pendingDialogsCount: 0,
+      hasUncertain: false,
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const fakeSnooze = {
+      get: () => null,
+      snoozeTimed: () => {},
+      snoozeForever: () => {},
+      unsnooze: () => {},
+    } as unknown as import("../../stores/snooze.svelte.js").SnoozeStore;
+
+    // Live card with snooze + archive -> action count 2, multiline title enabled (no preview)
+    const liveComp = mount(SessionCard, {
+      target,
+      props: {
+        item: baseItem,
+        node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: false,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        snooze: fakeSnooze,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+    flushSync();
+
+    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("2");
+    expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
+    unmount(liveComp);
+
+    // Archived card with result preview -> action count 1 (restore only), 1-line title clamp
+    const previewComp = mount(SessionCard, {
+      target,
+      props: {
+        item: {
+          ...baseItem,
+          archivedAt: "2026-12-08T11:00:00.000Z",
+          result: { turnId: "turn-1", status: "completed", text: "Done implementing changes" },
+        },
+        node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: true,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        snooze: fakeSnooze,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+    flushSync();
+
+    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("1");
+    expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("false");
+    unmount(previewComp);
+  });
+
   it("caches last 10 sessions in memory for offline read-only revisit and purges immediately on delete or epoch change", () => {
     let clock = 1_700_000_000_000;
     const { store } = createMockSessionStore(() => clock);

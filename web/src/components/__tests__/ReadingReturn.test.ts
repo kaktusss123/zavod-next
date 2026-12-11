@@ -212,9 +212,9 @@ describe("Reading position return and browser history navigation", () => {
       await settleFrames();
       expect(stores.session.activeNodeId).toBe("node-remote");
 
-      // While away: width narrows (1450 -> 1220, reflowing heights by 1.35x) and turn 43 arrives on node-local
+      // While away: width narrows (1450 -> 1300, reflowing heights by 1.35x) and turn 43 arrives on node-local
       geometry.setViewportWidthScale(1.35);
-      layout.setViewportWidth(1220);
+      layout.setViewportWidth(1300);
       const events43 = makeMultiTurnEvents("sess-shared", "stream-root", 43, {
         anchorTurnNumber: 8,
       });

@@ -30,10 +30,10 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
     vi.restoreAllMocks();
   });
 
-  it("enforces 1147/1148 and 960/961 transitions, bottom sheet swipe, and 44px phone controls", async () => {
+  it("enforces 1255/1256 and 960/961 transitions, bottom sheet swipe, and 44px phone controls", async () => {
     const stores = createTestStores();
     const layout = new LayoutStore({
-      viewportWidth: 1148,
+      viewportWidth: 1256,
       scrollbarWidth: 6,
       storage: null,
     });
@@ -53,8 +53,8 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(host.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
       expect(host.querySelectorAll("[title]").length).toBe(0);
 
-      // 1147 -> overlay mode
-      layout.setViewportWidth(1147);
+      // 1255 -> overlay mode
+      layout.setViewportWidth(1255);
       await flushAll();
       expect(shell.dataset.layoutMode).toBe("overlay");
       expect(host.querySelector('[data-testid="pinned-left-pane"]')).toBeNull();
@@ -267,30 +267,30 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
         '[data-testid="left-resize-handle"]',
       )!;
       leftHandle.dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 248 }),
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 296 }),
       );
       expect(layout.isResizing).toBe(true);
       leftHandle.dispatchEvent(
-        new MouseEvent("pointermove", { bubbles: true, clientX: 300 }),
+        new MouseEvent("pointermove", { bubbles: true, clientX: 348 }),
       );
       leftHandle.dispatchEvent(
-        new MouseEvent("pointerup", { bubbles: true, clientX: 300 }),
+        new MouseEvent("pointerup", { bubbles: true, clientX: 348 }),
       );
       await flushAll();
-      expect(layout.leftWidth).toBe(300);
+      expect(layout.leftWidth).toBe(348);
       expect(layout.isResizing).toBe(false);
 
-      // Double-click resets to 248
+      // Double-click resets to default width
       leftHandle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       await flushAll();
       expect(layout.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
 
       // Dropping below pinning threshold mid-drag must clear isResizing
       leftHandle.dispatchEvent(
-        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 248 }),
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 296 }),
       );
       expect(layout.isResizing).toBe(true);
-      layout.setViewportWidth(1147);
+      layout.setViewportWidth(1255);
       await flushAll();
       expect(layout.isResizing).toBe(false);
 
@@ -354,7 +354,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(footerBefore.dataset.centered).toBe("true");
       expect(host.querySelector('[data-testid="stream-feed"]')).toBeNull();
       // Classic scrollbar width (6px) is reserved before history arrives so column edges never jump
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("6px");
 
       // Focus textarea, enter draft, set selection range
@@ -397,18 +397,18 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(textareaAfter.selectionStart).toBe(5);
       expect(textareaAfter.selectionEnd).toBe(15);
 
-      // Column width matches 1365 (723px) and stays constant when toggling pinned Details
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      // Column width matches 1365 (607px) and stays constant when toggling pinned Details
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
       layout.closeRight();
       await flushAll();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("723px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("607px");
 
-      // Wide 2048px with both panels open caps reading/input column at 740px
+      // Wide 2048px with both panels open caps reading/input column at 925px
       layout.setViewportWidth(2048);
       layout.openRight();
       await flushAll();
-      expect(layout.centerWidth).toBe(1460);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("740px");
+      expect(layout.centerWidth).toBe(1352);
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("925px");
 
       // Project selection remains accessible from the unified home draft form
       host

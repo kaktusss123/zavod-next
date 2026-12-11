@@ -125,8 +125,8 @@ function optionCopy(
 
 const PROVEN_OPTION_COPY: Readonly<Record<PermissionOptionKind, OptionCopy>> = {
   allow_once: optionCopy(
-    "Разрешить один раз",
-    "secondary",
+    "Разрешить",
+    "primary",
     false,
     "Только это действие",
     "Текущий запрос",
@@ -139,6 +139,22 @@ const PROVEN_OPTION_COPY: Readonly<Record<PermissionOptionKind, OptionCopy>> = {
     "Только это действие",
     "Текущий запрос",
     "Отказ в выполнении этого запроса",
+  ),
+  allow_always: optionCopy(
+    "Всегда разрешать",
+    "secondary",
+    false,
+    "Постоянное правило среды",
+    "Сохраняемое разрешение среды",
+    "Повторные схожие запросы по правилам среды",
+  ),
+  deny_always: optionCopy(
+    "Всегда отклонять",
+    "secondary",
+    false,
+    "Постоянное правило среды",
+    "Сохраняемый отказ среды",
+    "Повторные схожие запросы отклоняются по правилам среды",
   ),
   cancel: optionCopy(
     "Отменить запрос",
@@ -286,10 +302,10 @@ function makeVerifiedOption(
           ...copy.disclosure,
           matchCondition: `Точный префикс аргументов ${JSON.stringify(meta.prefix)}`,
         }
-      : forceConfirmAllow && meta.kind === "allow_once"
+      : forceConfirmAllow && (meta.kind === "allow_once" || meta.kind === "allow_always")
         ? {
-            duration: "Только этот запрос",
-            scope: "Текущий запрос",
+            duration: meta.kind === "allow_always" ? copy.disclosure.duration : "Только этот запрос",
+            scope: meta.kind === "allow_always" ? copy.disclosure.scope : "Текущий запрос",
             matchCondition: "Действие определяется исходными данными запроса выше",
             unknownParts:
               "Однозначная команда не подтверждена схемой, проверьте исходные данные перед подтверждением",
@@ -301,7 +317,8 @@ function makeVerifiedOption(
     kind: meta.kind,
     verified: true,
     requiresConfirmation:
-      copy.requiresConfirmation || (forceConfirmAllow && meta.kind === "allow_once"),
+      copy.requiresConfirmation ||
+      (forceConfirmAllow && (meta.kind === "allow_once" || meta.kind === "allow_always")),
     label,
     tone: copy.tone,
     answer: Object.freeze({ decision }),

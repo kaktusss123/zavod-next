@@ -1,15 +1,15 @@
-export const LEFT_DEFAULT_WIDTH = 248;
-export const LEFT_MIN_WIDTH = 200;
-export const LEFT_MAX_WIDTH = 420;
+export const LEFT_DEFAULT_WIDTH = 296;
+export const LEFT_MIN_WIDTH = 220;
+export const LEFT_MAX_WIDTH = 480;
 
-export const RIGHT_DEFAULT_WIDTH = 340;
-export const RIGHT_MIN_WIDTH = 260;
-export const RIGHT_MAX_WIDTH = 520;
+export const RIGHT_DEFAULT_WIDTH = 400;
+export const RIGHT_MIN_WIDTH = 280;
+export const RIGHT_MAX_WIDTH = 580;
 
 export const CENTER_MIN_WIDTH = 560;
 export const PHONE_MAX_WIDTH = 960;
-export const READING_COLUMN_MAX_WIDTH = 740;
-export const DESKTOP_GUTTER = 24;
+export const READING_COLUMN_MAX_WIDTH = 925;
+export const DESKTOP_GUTTER = 28;
 export const PHONE_GUTTER = 12;
 
 export const LAYOUT_STORAGE_KEY = "zavod.layout.v1";
@@ -104,7 +104,7 @@ function loadPersistedLayout(
  * Adaptive 3-pane shell geometry and panel state store.
  *
  * Rules (docs/design/visual.md):
- * - Saved widths: left 248 (200..420), right 340 (260..520).
+ * - Saved widths: left 296 (220..480), right 400 (280..580).
  * - Pinning threshold = savedLeftWidth + savedRightWidth + 560, even when a side is closed.
  * - At viewportWidth >= pinThreshold: pinned mode.
  * - At 961 <= viewportWidth < pinThreshold: side overlay mode (one panel at a time).

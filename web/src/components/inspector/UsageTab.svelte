@@ -276,11 +276,11 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 1px 14px 20px 15px;
+    padding: 1px 0.875rem 1.25rem 0.9375rem;
     overflow-anchor: none;
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 19.5px;
+    font-size: 0.8125rem;
+    line-height: 1.21875rem;
     color: #ecece7;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
@@ -288,25 +288,25 @@
 
   .zavod-ux {
     display: grid;
-    gap: 22px;
+    gap: 1.375rem;
   }
 
   .zavod-ug {
     display: grid;
-    gap: 6px;
+    gap: 0.375rem;
   }
 
   .zavod-uk {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    gap: 8px;
+    gap: 0.5rem;
   }
 
   .zavod-uk > span {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 0.5rem;
   }
 
   .zavod-uk b {
@@ -316,24 +316,24 @@
 
   .zavod-mu {
     color: #aaa9a2;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
   }
 
   .zavod-big {
-    font-size: 22px;
-    line-height: 28px;
+    font-size: 1.375rem;
+    line-height: 1.75rem;
     font-weight: 600;
     color: #ecece7;
     letter-spacing: -0.01em;
   }
 
   .zavod-uo {
-    margin-top: 6px;
+    margin-top: 0.375rem;
   }
 
   .zavod-uc {
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: -0.01em;
     color: #ecece7;
@@ -347,7 +347,7 @@
   .zavod-seg span {
     flex: 1;
     display: flex;
-    height: 6px;
+    height: 0.375rem;
     border-radius: 2px;
     overflow: hidden;
     background: rgba(255, 255, 255, 0.08);
@@ -359,7 +359,7 @@
 
   .zavod-mix {
     display: flex;
-    height: 6px;
+    height: 0.375rem;
     border-radius: 3px;
     overflow: hidden;
     background: rgba(255, 255, 255, 0.08);
@@ -380,8 +380,8 @@
 
   .zavod-sq {
     display: inline-block;
-    width: 8px;
-    height: 8px;
+    width: 0.5rem;
+    height: 0.5rem;
     border-radius: 2px;
     background: #4fd69c;
     margin-right: -3px;
@@ -390,14 +390,14 @@
 
   .zavod-children {
     display: grid;
-    gap: 8px;
-    padding-top: 14px;
+    gap: 0.5rem;
+    padding-top: 0.875rem;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
   }
 
   .zavod-children-list {
     display: grid;
-    gap: 8px;
+    gap: 0.5rem;
   }
 
   .zavod-child-row {
@@ -407,8 +407,8 @@
 
   .zavod-code {
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     color: #aaa9a2;
   }
 </style>

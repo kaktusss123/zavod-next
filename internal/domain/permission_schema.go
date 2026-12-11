@@ -17,6 +17,8 @@ type PermissionOptionKind string
 const (
 	PermissionOptionKindAllowOnce    PermissionOptionKind = "allow_once"
 	PermissionOptionKindDenyOnce     PermissionOptionKind = "deny_once"
+	PermissionOptionKindAllowAlways  PermissionOptionKind = "allow_always"
+	PermissionOptionKindDenyAlways   PermissionOptionKind = "deny_always"
 	PermissionOptionKindCancel       PermissionOptionKind = "cancel"
 	PermissionOptionKindAllowSession PermissionOptionKind = "allow_session"
 	PermissionOptionKindAllowRule    PermissionOptionKind = "allow_rule"

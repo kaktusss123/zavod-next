@@ -134,7 +134,7 @@
         data-testid="queue-orphaned-unsaved"
         class="rounded-lg border border-border-default bg-bg-panel/90 px-2.5 py-1.5 text-text-primary"
       >
-        <div class="mb-0.5 text-[11px] text-text-secondary">
+        <div class="mb-0.5 text-[0.6875rem] text-text-secondary">
           Ваш несохранённый текст (из v{edit.baseVersion}):
         </div>
         <p class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs">
@@ -217,16 +217,16 @@
             {/if}
           </p>
           {#if p.status === "uncertain" || p.status === "owner_uncertain"}
-            <p class="text-[11px] opacity-90">
+            <p class="text-[0.6875rem] opacity-90">
               Скрытие не отменяет прошлую команду — новая попытка без сверки может создать дубль.
             </p>
           {/if}
           {#if p.restartRequired && !restarting && suppressRestartButton}
-            <p class="text-[11px] opacity-90">
+            <p class="text-[0.6875rem] opacity-90">
               Перезапуск процесса доступен в панели у поля ввода.
             </p>
           {:else if p.restartRequired && !restarting && !restartAvailability.allowed && restartAvailability.reason}
-            <p class="text-[11px] opacity-90">
+            <p class="text-[0.6875rem] opacity-90">
               Перезапуск недоступен: {restartAvailability.reason}
             </p>
           {/if}

@@ -45,7 +45,7 @@
   role="separator"
   aria-label={accessibleLabel}
   data-testid="turn-settings-divider"
-  class="flex w-full min-w-0 items-center gap-3.5 py-3 text-[13px] leading-[1.35] text-text-secondary"
+  class="flex w-full min-w-0 items-center gap-3.5 py-3 text-[0.8125rem] leading-[1.35] text-text-secondary"
 >
   <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
 

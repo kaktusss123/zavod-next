@@ -148,13 +148,13 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(row.className).toContain("max-w-[78%]");
 
     const bubble = row.querySelector<HTMLElement>('[data-queue-bubble="true"]')!;
-    expect(bubble.className).toContain("rounded-[22px]");
+    expect(bubble.className).toContain("rounded-[1.375rem]");
     expect(bubble.className).toContain("bg-[#293f37]");
     expect(bubble.className).toContain("border-dashed");
     expect(bubble.className).toContain("border-[rgba(240,236,224,0.46)]");
 
     const textEl = bubble.querySelector<HTMLElement>('[data-testid="queue-item-text"]')!;
-    expect(textEl.className).toContain("text-[15px]");
+    expect(textEl.className).toContain("text-[0.9375rem]");
     expect(textEl.className).toContain("leading-[1.55]");
 
     const actions = row.querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
@@ -204,7 +204,7 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     const pausedStatus = pausedHost.querySelector<HTMLElement>('[data-testid="queue-item-status-note"]')!;
     expect(pausedStatus.textContent?.trim()).toBe("На паузе");
     expect(pausedStatus.className).toContain("text-right");
-    expect(pausedStatus.className).toContain("text-[13px]");
+    expect(pausedStatus.className).toContain("text-[0.8125rem]");
     const phoneActions = pausedHost.querySelector<HTMLElement>('[data-testid="queue-item-actions"]')!;
     expect(phoneActions.getAttribute("data-always-visible")).toBe("true");
     const phoneEditBtn = pausedHost.querySelector<HTMLButtonElement>('[data-testid="queue-edit-btn"]')!;
@@ -580,7 +580,7 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(searchRow).not.toBeNull();
     expect(searchRow.className).toContain("flex");
     expect(searchRow.className).toContain("items-center");
-    expect(searchRow.className).toContain("gap-[7px]");
+    expect(searchRow.className).toContain("gap-[0.4375rem]");
 
     const lockedBadge = searchRow.querySelector<HTMLElement>(
       '[data-testid="composer-model-locked-executor"]',

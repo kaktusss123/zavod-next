@@ -87,7 +87,7 @@
       aria-label="Filter sessions"
       class="zavod-filter-input {isPhone
         ? 'min-h-[44px] py-2 pr-11 pl-8 text-sm'
-        : 'min-h-[32px] py-1 pr-9 pl-7 text-xs [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:pr-11'}"
+        : 'min-h-[2rem] py-1 pr-9 pl-7 text-xs [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:pr-11'}"
     />
     {#if isFiltering}
       <button
@@ -98,7 +98,7 @@
         onclick={onClear}
         class="zavod-filter-clear absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center justify-center rounded-md cursor-pointer {isPhone
           ? 'h-11 w-11 min-h-[44px] min-w-[44px]'
-          : 'h-8 w-8 min-h-[32px] min-w-[32px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+          : 'h-8 w-8 min-h-[2rem] min-w-[2rem] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
       >
         <Icon name="x" size={isPhone ? 14 : 12} />
       </button>
@@ -116,7 +116,7 @@
         aria-pressed={statusFilter === opt.value}
         class="zavod-filter-pill truncate text-center leading-none cursor-pointer {isPhone
           ? 'min-h-[44px] px-2 py-2 text-xs'
-          : 'min-h-[26px] px-1.5 py-1 text-[11px] [@media(pointer:coarse)]:min-h-[44px]'}"
+          : 'min-h-[1.625rem] px-1.5 py-1 text-[0.6875rem] [@media(pointer:coarse)]:min-h-[44px]'}"
       >
         {opt.label}
       </button>
@@ -128,14 +128,14 @@
   .zavod-filter-bar {
     border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
     background: var(--bench, #111110);
-    padding: 8px;
+    padding: 0.5rem;
   }
 
   .zavod-filter-input {
     width: 100%;
     box-sizing: border-box;
     border: 1px solid var(--seam-strong, rgba(240, 236, 224, 0.13));
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: var(--zavod-bg-field, #101010);
     color: var(--chalk, #ecebe6);
     font-family: var(--sans, system-ui, sans-serif);
@@ -165,7 +165,7 @@
 
   .zavod-filter-pill {
     border: 0;
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: var(--plate, #181816);
     color: #b1b5b6;
     font-family: var(--sans, system-ui, sans-serif);

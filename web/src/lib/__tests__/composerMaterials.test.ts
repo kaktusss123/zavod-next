@@ -208,10 +208,28 @@ describe("composerTriggers", () => {
     });
     expect(continueAfterStop.primary).toMatchObject({
       kind: "continue",
-      ariaLabel: "Отправить «Продолжай»",
+      label: "Продолжить",
+      ariaLabel: "Продолжить",
       disabled: false,
     });
+    expect(continueAfterStop.primary.detail).toBeUndefined();
     expect(continueAfterStop.canOpenMenu).toBe(false);
+
+    const continuingAfterStop = resolveComposerActions({
+      ...baseSession,
+      isBusySession: false,
+      hasInput: false,
+      canContinueAfterStop: true,
+      canSubmitContinue: false,
+      sessionSubmitting: true,
+      queuePaused: true,
+    });
+    expect(continuingAfterStop.primary).toMatchObject({
+      kind: "continue",
+      label: "Продолжаю…",
+      ariaLabel: "Продолжаю…",
+      busy: true,
+    });
   });
 
   it("replaces only the active token and formats paths safely in backticks", () => {

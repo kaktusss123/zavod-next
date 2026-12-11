@@ -658,7 +658,7 @@
     {isPhone}
     {archive}
     {snooze}
-    gapClass="flex flex-col gap-[6px]"
+    gapClass="flex flex-col gap-[0.375rem]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
     onRestore={handleRestoreItem}
@@ -675,9 +675,9 @@
   <div
     class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
       ? 'gap-1 px-1.5'
-      : 'gap-2 pr-[12px] pl-[6px]'}"
+      : 'gap-2 pr-[0.75rem] pl-[0.375rem]'}"
   >
-    <div class="flex min-w-0 flex-1 items-center gap-[6px] overflow-hidden">
+    <div class="flex min-w-0 flex-1 items-center gap-[0.375rem] overflow-hidden">
       {#if onCollapse}
         <Tooltip text="Hide sessions sidebar" placement="bottom">
           <button
@@ -690,7 +690,7 @@
             data-testid="sidebar-collapse-btn"
             class="zavod-sidebar-collapse-btn inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
-              : 'h-[30px] w-[30px]'}"
+              : 'h-[1.875rem] w-[1.875rem]'}"
           >
             <Icon name="panel-left-close" size={16} />
           </button>
@@ -704,7 +704,7 @@
             onclick={(e) => onOpenCreate(e.currentTarget)}
             aria-label="Новая сессия"
             data-testid="sidebar-brand-home-btn"
-            class="min-w-0 truncate rounded-md px-0 py-0.5 text-[11px] font-bold tracking-[0.24em] text-[#bdbeb8] uppercase transition-colors hover:text-text-primary cursor-pointer"
+            class="min-w-0 truncate rounded-md px-0 py-0.5 text-[0.6875rem] font-bold tracking-[0.24em] text-[#bdbeb8] uppercase transition-colors hover:text-text-primary cursor-pointer"
           >
             ZAVOD
           </button>
@@ -712,7 +712,7 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center {isPhone ? 'gap-0' : 'gap-[8px]'}">
+    <div class="flex shrink-0 items-center {isPhone ? 'gap-0' : 'gap-[0.5rem]'}">
       <Tooltip text={onOpenCommandPalette ? "Найти сессию или настройку (⌘K)" : "Filter sessions"} placement="bottom">
         <button
           bind:this={searchButtonEl}
@@ -729,7 +729,7 @@
           data-testid="sidebar-search-btn"
           class="inline-flex items-center justify-center rounded-md transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {!onOpenCommandPalette && (archive.searchOpen || isGlobalFiltering)
             ? 'bg-bg-hover text-text-primary'
-            : 'text-text-secondary'} {isPhone ? 'h-11 w-11' : 'h-[30px] w-[30px]'}"
+            : 'text-text-secondary'} {isPhone ? 'h-11 w-11' : 'h-[1.875rem] w-[1.875rem]'}"
         >
           <Icon name="search" size={16} />
         </button>
@@ -744,7 +744,7 @@
           data-testid="sidebar-new-session-btn"
           class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
             ? 'h-11 w-11'
-            : 'h-[30px] w-[30px]'}"
+            : 'h-[1.875rem] w-[1.875rem]'}"
         >
           <Icon name="plus" size={17} />
         </button>
@@ -801,7 +801,7 @@
       class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
     >
       {#if shell.error}
-        <div class="mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[11px] text-status-danger">
+        <div class="mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[0.6875rem] text-status-danger">
           {shell.error}
         </div>
       {/if}
@@ -830,7 +830,7 @@
                 data-testid="sidebar-search-archive-toggle"
                 aria-expanded={searchArchiveOpen}
                 onclick={() => toggleDrawer("archive")}
-                class="zavod-sidebar-archived-label flex w-full items-center justify-between gap-2 rounded-[5px] text-left cursor-pointer hover:text-text-primary"
+                class="zavod-sidebar-archived-label flex w-full items-center justify-between gap-2 rounded-[0.3125rem] text-left cursor-pointer hover:text-text-primary"
               >
                 <span class="flex min-w-0 items-center gap-1.5">
                   <Icon
@@ -889,7 +889,7 @@
 
   <!-- Collapsible Snooze & Archive drawers at bottom (mutually exclusive outside search; matching drawers auto-open during search) -->
   {#if (!isGlobalFiltering && (archivedSessions.length > 0 || (snooze && !isArchiveFullscreen && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0)))) || (isGlobalFiltering && snooze && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0))}
-    <div class="flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel py-[4px] {isArchiveFullscreen ? 'min-h-0 flex-1 border-t-0 py-0' : ''}">
+    <div class="flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel py-[0.25rem] {isArchiveFullscreen ? 'min-h-0 flex-1 border-t-0 py-0' : ''}">
       {#if !isArchiveFullscreen && snooze}
         {#if displayedTimedSessions.length > 0}
           <section
@@ -897,21 +897,21 @@
             aria-label="Отложено"
             class="flex shrink-0 flex-col bg-bg-panel"
           >
-            <div class={isPhone ? "px-2 py-1" : "px-[8px]"}>
+            <div class={isPhone ? "px-2 py-1" : "px-[0.5rem]"}>
               <button
                 type="button"
                 data-testid="snoozed-timed-toggle"
                 aria-expanded={timedDrawerOpen}
                 onclick={() => toggleDrawer("timed")}
-                class="flex w-full items-center justify-between gap-2 rounded-[5px] text-left text-[13px] leading-[18px] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                class="flex w-full items-center justify-between gap-2 rounded-[0.3125rem] text-left text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                   ? 'min-h-[44px] px-2'
-                  : 'h-[34px] pl-[6px] pr-[8px]'}"
+                  : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
               >
-                <span class="flex min-w-0 items-center gap-[8px]">
+                <span class="flex min-w-0 items-center gap-[0.5rem]">
                   <Icon name={timedDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
                   <span class="truncate">Отложено</span>
                 </span>
-                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{displayedTimedSessions.length}</span>
+                <span class="shrink-0 text-[0.75rem] tabular-nums text-text-muted">{displayedTimedSessions.length}</span>
               </button>
             </div>
             {#if timedDrawerOpen}
@@ -928,21 +928,21 @@
             aria-label="Без срока"
             class="flex shrink-0 flex-col bg-bg-panel"
           >
-            <div class={isPhone ? "px-2 py-1" : "px-[8px]"}>
+            <div class={isPhone ? "px-2 py-1" : "px-[0.5rem]"}>
               <button
                 type="button"
                 data-testid="snoozed-forever-toggle"
                 aria-expanded={keepDrawerOpen}
                 onclick={() => toggleDrawer("keep")}
-                class="flex w-full items-center justify-between gap-2 rounded-[5px] text-left text-[13px] leading-[18px] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                class="flex w-full items-center justify-between gap-2 rounded-[0.3125rem] text-left text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                   ? 'min-h-[44px] px-2'
-                  : 'h-[34px] pl-[6px] pr-[8px]'}"
+                  : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
               >
-                <span class="flex min-w-0 items-center gap-[8px]">
+                <span class="flex min-w-0 items-center gap-[0.5rem]">
                   <Icon name={keepDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
                   <span class="truncate">Без срока</span>
                 </span>
-                <span class="shrink-0 text-[12px] tabular-nums text-text-muted">{displayedForeverSessions.length}</span>
+                <span class="shrink-0 text-[0.75rem] tabular-nums text-text-muted">{displayedForeverSessions.length}</span>
               </button>
             </div>
             {#if keepDrawerOpen}
@@ -994,7 +994,7 @@
       onfocusout={handleSnoozeToastFocusOut}
       class="zavod-snooze-toast"
     >
-      <div class="flex items-center justify-between gap-2 {isPhone ? 'min-h-[44px]' : 'min-h-[34px]'}">
+      <div class="flex items-center justify-between gap-2 {isPhone ? 'min-h-[44px]' : 'min-h-[2.125rem]'}">
         <span data-testid="snooze-undo-message" class="min-w-0 truncate">
           {snoozeToast.message}
         </span>
@@ -1002,9 +1002,9 @@
           type="button"
           data-testid="snooze-undo-btn"
           onclick={() => snooze.undoLast()}
-          class="zavod-snooze-toast-undo shrink-0 rounded-[4px] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
+          class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
             ? 'min-h-[44px]'
-            : 'h-[26px]'}"
+            : 'h-[1.625rem]'}"
         >
           Отменить
         </button>
@@ -1054,19 +1054,19 @@
   }
 
   .zavod-sidebar-main-list {
-    padding: 6px 8px;
+    padding: 0.375rem 0.5rem;
     overflow-anchor: none;
   }
 
   .zavod-sidebar-archived-group {
-    margin-top: 13px;
+    margin-top: 0.8125rem;
     border-top: 1px solid #383938;
-    padding-top: 8px;
+    padding-top: 0.5rem;
   }
 
   .zavod-sidebar-archived-label {
-    padding: 0 6px 5px;
-    font-size: 11px;
+    padding: 0 0.375rem 0.3125rem;
+    font-size: 0.6875rem;
     font-weight: 500;
     letter-spacing: 0.03em;
     color: var(--chalk-3, #999992);
@@ -1076,17 +1076,17 @@
   .zavod-snooze-toast {
     position: absolute;
     z-index: 20;
-    left: 9px;
-    right: 9px;
-    bottom: 8px;
-    padding: 0 4px 1px 10px;
+    left: 0.5625rem;
+    right: 0.5625rem;
+    bottom: 0.5rem;
+    padding: 0 0.25rem 1px 0.625rem;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 6px;
+    border-radius: 0.375rem;
     overflow: hidden;
     background: rgba(36, 37, 36, 0.95);
     backdrop-filter: blur(14px);
     color: #e3e3e1;
-    font: 13px/18px system-ui;
+    font: 0.8125rem/1.125rem system-ui;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.33);
   }
 
@@ -1104,34 +1104,34 @@
   .zavod-sidebar-footer {
     display: flex;
     align-items: center;
-    height: 39px;
-    min-height: 39px;
+    height: 2.4375rem;
+    min-height: 2.4375rem;
     border-top: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
     padding: 0;
     color: var(--chalk, #ecebe6);
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
   }
 
   .zavod-sidebar-footer[data-phone="true"] {
     height: auto;
-    min-height: 45px;
+    min-height: 2.8125rem;
   }
 
   .zavod-sidebar-settings-btn {
     display: inline-flex;
     width: auto;
-    height: 38px;
+    height: 2.375rem;
     align-items: center;
-    gap: 8px;
+    gap: 0.5rem;
     border: 0;
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: transparent;
-    padding: 0 12px;
+    padding: 0 0.75rem;
     text-align: left;
     font-family: inherit;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     color: var(--chalk-2, #bdbeb8);
     cursor: pointer;
     transition:
@@ -1141,7 +1141,7 @@
 
   .zavod-sidebar-footer[data-phone="true"] .zavod-sidebar-settings-btn {
     height: auto;
-    padding: 8px 6px;
+    padding: 0.5rem 0.375rem;
   }
 
   .zavod-sidebar-settings-btn:hover {
@@ -1169,13 +1169,13 @@
       overscroll-behavior: contain;
     }
     .zavod-sidebar-main-list {
-      min-height: 72px;
-      padding-top: 4px;
-      padding-bottom: 4px;
+      min-height: 4.5rem;
+      padding-top: 0.25rem;
+      padding-bottom: 0.25rem;
     }
     .zavod-sidebar-footer {
-      height: 36px;
-      min-height: 36px;
+      height: 2.25rem;
+      min-height: 2.25rem;
     }
   }
 </style>

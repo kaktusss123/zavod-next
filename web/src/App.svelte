@@ -33,6 +33,7 @@
     type AttachmentPreviewTarget,
   } from "./lib/attachmentPreview.js";
   import {
+    hasActiveDialogPopup,
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
   } from "./lib/dialogReconciliation.js";
@@ -1016,6 +1017,18 @@
       app.dialogs.getOperation(nodeId, sessionId, requestId),
     );
   });
+  const hasVisibleDialogPopup = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return false;
+    return hasActiveDialogPopup({
+      dialogs: app.session.dialogs,
+      openDialogs: app.session.openDialogs,
+      questionDeferred: app.dialogs.isDeferred(nodeId, sessionId),
+      getOperation: (requestId) =>
+        app.dialogs.getOperation(nodeId, sessionId, requestId),
+    });
+  });
   let changesOverlayWidth = $state(900);
   let resizingChangesOverlay = $state(false);
   let changesResizeStartX = 0;
@@ -1773,17 +1786,7 @@
           onPermissionCloseFocus={restorePermissionFocus}
         />
       </div>
-      {#if hasVisiblePermission}
-        <div
-          data-testid="permission-scroll-hint"
-          class="permission-scroll-hint zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel/90 py-0.5 text-[11px] leading-4 text-text-secondary"
-        >
-          <div class="zavod-column-shell truncate">
-            Внутри запроса есть прокрутка
-          </div>
-        </div>
-      {/if}
-      {#if rootPlan && rootPlan.entries.length > 0}
+      {#if !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
         <FeedPlanStrip
           plan={rootPlan}
           isOffline={activeNodeOffline || app.ws.status !== "connected"}
@@ -1794,7 +1797,7 @@
     {#if isOptimisticFirstSend}
       <div
         data-testid="optimistic-first-send-feed"
-        class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[20px] pb-[18px]"
+        class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[1.25rem] pb-[1.125rem]"
       >
         <div class="zavod-column-shell pr-[1px]">
           <UserMessageBubble
@@ -1993,7 +1996,7 @@
             onpointermove={moveChangesResize}
             onpointerup={endChangesResize}
             onpointercancel={endChangesResize}
-            class="absolute inset-y-0 left-0 z-20 hidden w-[7px] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
+            class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
           ></div>
         {/if}
         <Dialog.Title class="sr-only">Changes</Dialog.Title>
@@ -2177,19 +2180,11 @@
     container-type: size;
   }
 
-  .permission-scroll-hint {
-    display: none;
-  }
-
   @container zavod-permission-pane (max-height: 480px) {
     .dialogs-region {
-      max-height: max(80px, min(54%, calc(100% - 224px), 360px));
-      padding-bottom: 8px;
+      max-height: max(5rem, min(54%, calc(100% - 14rem), 22.5rem));
+      padding-bottom: 0.5rem;
       border-bottom: 1px solid var(--zavod-border-strong);
-    }
-
-    .permission-scroll-hint {
-      display: block;
     }
 
     .composer-region {

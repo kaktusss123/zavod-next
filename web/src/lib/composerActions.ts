@@ -191,15 +191,12 @@ export function resolveComposerActions(
   if (!input.hasInput && input.canContinueAfterStop) {
     const canContinue = Boolean(input.canSubmitContinue);
     const continueLabel = input.sessionSubmitting
-      ? "Отправка «Продолжай»…"
-      : "Отправить «Продолжай»";
+      ? "Продолжаю…"
+      : "Продолжить";
     const continueAction: ComposerActionDescriptor = {
       kind: "continue",
       label: continueLabel,
       ariaLabel: continueLabel,
-      detail: input.queuePaused
-        ? "Отправит сообщение «Продолжай» и сохранит паузу очереди"
-        : "Отправит сообщение «Продолжай»",
       disabled: !canContinue,
       disabledReason: input.continueDisabledReason,
       busy: input.sessionSubmitting,

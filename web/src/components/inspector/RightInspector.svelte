@@ -109,8 +109,8 @@
   aria-label="Session details"
   class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
 >
-  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[6px] pl-[15px]">
-    <h2 class="zavod-details-heading text-[13px] leading-[19.5px] font-semibold text-[#ecebe6]">Session details</h2>
+  <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between pr-[0.375rem] pl-[0.9375rem]">
+    <h2 class="zavod-details-heading text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">Session details</h2>
 
     <Tooltip text="Hide session details" placement="left">
       <button
@@ -200,27 +200,27 @@
       </Tabs.Content>
 
       {#if visibleTab !== "usage" && (usageSummary?.context || footerCostLabel)}
-        <div class="shrink-0 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[15px] pb-[20px]">
+        <div class="shrink-0 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[0.9375rem] pb-[1.25rem]">
           <button
             type="button"
             data-testid="work-usage-footer"
             onclick={() => onTabChange("usage")}
-            class="flex min-h-[40px] w-full items-center gap-[8px] py-[8px] text-left transition-colors hover:text-[#ecebe6] cursor-pointer"
+            class="flex min-h-[2.5rem] w-full items-center gap-[0.5rem] py-[0.5rem] text-left transition-colors hover:text-[#ecebe6] cursor-pointer"
           >
             {#if usageSummary?.context}
               <span
                 data-testid="work-context-percent"
                 data-context-band={usageSummary.context.band}
-                class="shrink-0 text-[12px] leading-[18px] font-normal tabular-nums text-[#ecebe6]"
+                class="shrink-0 text-[0.75rem] leading-[1.125rem] font-normal tabular-nums text-[#ecebe6]"
               >
                 {usageSummary.context.percentLabel.replace(".", ",")}
               </span>
-              <div class="h-[4px] min-w-0 flex-1 overflow-hidden rounded-[4px] bg-[#080807]">
+              <div class="h-[0.25rem] min-w-0 flex-1 overflow-hidden rounded-[0.25rem] bg-[#080807]">
                 <div
                   data-testid="work-context-bar"
                   data-context-band={usageSummary.context.band}
                   style="width: {usageSummary.context.barPercent}%;"
-                  class="h-full rounded-[4px] transition-all {summaryBarColor(usageSummary.context.band)}"
+                  class="h-full rounded-[0.25rem] transition-all {summaryBarColor(usageSummary.context.band)}"
                 ></div>
               </div>
             {:else}
@@ -230,7 +230,7 @@
             {#if footerCostLabel}
               <span
                 data-testid="work-footer-cost"
-                class="shrink-0 font-mono text-[12px] leading-[18px] font-semibold tabular-nums text-[#ecebe6]"
+                class="shrink-0 font-mono text-[0.75rem] leading-[1.125rem] font-semibold tabular-nums text-[#ecebe6]"
               >
                 {footerCostLabel}
               </span>
@@ -244,7 +244,7 @@
   {:else}
     <div
       data-testid="details-empty-state"
-      class="px-[31px] pt-[15px] pb-4 text-[14px] leading-[21px] text-[#aaa9a2]"
+      class="px-[1.9375rem] pt-[0.9375rem] pb-4 text-[0.875rem] leading-[1.3125rem] text-[#aaa9a2]"
     >
       {session.activeSessionId
         ? "Загрузка деталей сессии…"
@@ -256,8 +256,8 @@
 <style>
   .zavod-details {
     font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 21px;
+    font-size: 0.875rem;
+    line-height: 1.3125rem;
   }
 
   .zavod-details-heading {
@@ -266,14 +266,14 @@
   }
 
   .zavod-rl-tabs-wrap {
-    margin: 0 15px 8px;
+    margin: 0 0.9375rem 0.5rem;
     border-bottom: 1px solid rgba(240, 236, 224, 0.07);
   }
 
   .zavod-details :global(.zavod-rl-tabs) {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 1rem;
   }
 
   .zavod-details :global(.zavod-rl-tab) {
@@ -281,15 +281,15 @@
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 5px;
-    padding: 8px 0;
+    gap: 0.3125rem;
+    padding: 0.5rem 0;
     margin-bottom: -1px;
     border: 0;
     border-bottom: 2px solid transparent;
     background: transparent;
     font-family: var(--font-sans);
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     font-weight: 400;
     color: #999992;
     white-space: nowrap;
@@ -326,8 +326,8 @@
   }
 
   .zavod-rl-tab-count {
-    font-size: 12px;
-    line-height: 18px;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
     color: #999992;
     font-variant-numeric: tabular-nums;
   }

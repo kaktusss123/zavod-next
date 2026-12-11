@@ -620,22 +620,15 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       await flushAll();
 
       expect(primaryBtn().dataset.action).toBe("continue");
-      expect(primaryBtn().getAttribute("aria-label")).toBe("Отправить «Продолжай»");
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Продолжить");
       expect(primaryBtn().disabled).toBe(false);
       // Unconfirmed Stop warning stays separately until explicitly dismissed
       expect(
         host.querySelector<HTMLElement>('[data-testid="session-stop-error"]')?.dataset
           .stopPhase,
       ).toBe("uncertain");
-      // Continue hint remains visible with stable DOM addressing and explains both the text
-      // and preserved queue pause without attributing the interruption to our unconfirmed Stop command
-      const continueHint = host.querySelector<HTMLElement>(
-        '[data-testid="session-continue-hint"]',
-      );
-      expect(continueHint?.dataset.stopPhase).toBe("continue-hint");
-      expect(continueHint?.textContent).toContain("Продолжай");
-      expect(continueHint?.textContent).toContain("паузу очереди");
-      expect(continueHint?.textContent).not.toContain("Процесс сессии остановлен");
+      // Obsolete continue-hint slop banner is removed
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
 
       // Leaving to another session and returning restores Continue from snapshot history
       const subOther = stores.session.open("node-local", "sess-other");
@@ -683,12 +676,8 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       });
       await flushAll();
       expect(primaryBtn().dataset.action).toBe("continue");
-      expect(
-        host.querySelector('[data-testid="session-continue-hint"]')?.textContent,
-      ).toContain("Продолжай");
-      expect(
-        host.querySelector('[data-testid="session-continue-hint"]')?.textContent,
-      ).toContain("паузу очереди");
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Продолжить");
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
 
       // Immediate accidental click right after Stop is blocked by the action-change guard;
       // deliberate click after guard window sends exact visible "Продолжай" via /input without calling resumeQueue

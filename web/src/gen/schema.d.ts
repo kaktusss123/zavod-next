@@ -582,6 +582,12 @@ export interface components {
             permissionModeKinds?: {
                 [key: string]: components["schemas"]["PermissionModeKind"];
             };
+            /** @description Optional native default model ID configured in the harness on this node. */
+            defaultModelId?: string;
+            /** @description Optional native default thinking/reasoning effort configured in the harness on this node. */
+            defaultThinkingLevel?: string;
+            /** @description Optional native default permission mode configured in the harness on this node. */
+            defaultPermissionMode?: string;
         };
         NodeInfo: {
             nodeId: string;
@@ -806,7 +812,7 @@ export interface components {
          * @description Semantic kind of a permission decision option in `PermissionSchema`.
          * @enum {string}
          */
-        PermissionOptionKind: "allow_once" | "deny_once" | "cancel" | "allow_session" | "allow_rule" | "unknown";
+        PermissionOptionKind: "allow_once" | "deny_once" | "allow_always" | "deny_always" | "cancel" | "allow_session" | "allow_rule" | "unknown";
         /** @description Semantic metadata attached alongside an exact decision `const` in `PermissionSchema`. */
         PermissionOptionMetadata: {
             kind: components["schemas"]["PermissionOptionKind"];

@@ -76,8 +76,8 @@
   );
   const btnSize = $derived(
     isPhone
-      ? "h-11 w-[40px] min-h-[44px] min-w-[40px]"
-      : "h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-[40px]",
+      ? "h-11 w-[2.5rem] min-h-[44px] min-w-[2.5rem]"
+      : "h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-[2.5rem]",
   );
 </script>
 
@@ -86,14 +86,14 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="find-bar-l shrink-0 border-b border-[#30322f] bg-[#131513] px-[10px] text-[13px] leading-[18px] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
+    class="find-bar-l shrink-0 border-b border-[#30322f] bg-[#131513] px-[0.625rem] text-[0.8125rem] leading-[1.125rem] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
   >
     <div
-      class="mx-auto flex w-full max-w-[740px] flex-wrap items-center gap-[3px] {isPhone
+      class="mx-auto flex w-full max-w-[46.25rem] flex-wrap items-center gap-[3px] {isPhone
         ? 'py-[2px]'
-        : 'py-[4px]'}"
+        : 'py-[0.25rem]'}"
     >
-      <div class="group/find flex min-w-[160px] flex-1 items-center gap-1.5">
+      <div class="group/find flex min-w-[10rem] flex-1 items-center gap-1.5">
         <span class="find-glass-l flex shrink-0 items-center text-[#858b84] transition-colors">
           <Search class="h-4 w-4" />
         </span>
@@ -106,9 +106,9 @@
           oninput={(event) => onQueryChange(event.currentTarget.value)}
           onkeydown={handleKeydown}
           placeholder="В разговоре"
-          class="min-w-0 flex-1 border-0 bg-transparent px-[5px] py-[6px] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] shadow-none focus:shadow-none focus:outline-none {isPhone
-            ? 'min-h-[44px] text-[16px] leading-[20px]'
-            : 'text-[14.5px] leading-[20px]'}"
+          class="min-w-0 flex-1 border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] shadow-none focus:shadow-none focus:outline-none {isPhone
+            ? 'min-h-[44px] text-[1rem] leading-[1.25rem]'
+            : 'text-[0.90625rem] leading-[1.25rem]'}"
         />
         {#if query}
           <button
@@ -119,7 +119,7 @@
               onQueryChange("");
               inputEl?.focus();
             }}
-            class="inline-flex shrink-0 items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
+            class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
           >
             <X class="h-4 w-4" />
           </button>
@@ -130,7 +130,7 @@
         <span
           data-testid="session-search-counter"
           aria-live="polite"
-          class="shrink-0 whitespace-nowrap px-[4px] font-sans text-[12px] text-[#afb5ae] tabular-nums"
+          class="shrink-0 whitespace-nowrap px-[0.25rem] font-sans text-[0.75rem] text-[#afb5ae] tabular-nums"
         >
           {counterLabel}
         </span>
@@ -143,7 +143,7 @@
           aria-label="Искать также в командах и выводе"
           aria-pressed={includeTools}
           onclick={onToggleIncludeTools}
-          class="inline-flex items-center justify-center rounded-[6px] border-0 transition-colors focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize} {includeTools
+          class="inline-flex items-center justify-center rounded-[0.375rem] border-0 transition-colors focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize} {includeTools
             ? 'bg-[#21392e] text-[#80deb2]'
             : 'bg-transparent text-[#c5cac5] hover:bg-white/[0.07]'}"
         >
@@ -156,7 +156,7 @@
           aria-label="Предыдущее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(-1)}
-          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[0.375rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
         >
           <ChevronUp class="h-4 w-4" />
         </button>
@@ -167,7 +167,7 @@
           aria-label="Следующее совпадение"
           disabled={totalMatches === 0}
           onclick={() => onStepMatch(1)}
-          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[0.375rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer {btnSize}"
         >
           <ChevronDown class="h-4 w-4" />
         </button>
@@ -179,7 +179,7 @@
             aria-label="Общий поиск"
             aria-keyshortcuts="Meta+K Control+K"
             onclick={() => onOpenGlobalSearch(query)}
-            class="inline-flex shrink-0 items-center justify-center rounded-[6px] border border-[#30322f] bg-transparent px-2 text-[12px] leading-[18px] text-[#c5cac5] whitespace-nowrap transition-colors hover:bg-white/[0.07] hover:text-[#eeeeee] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {isPhone
+            class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] border border-[#30322f] bg-transparent px-2 text-[0.75rem] leading-[1.125rem] text-[#c5cac5] whitespace-nowrap transition-colors hover:bg-white/[0.07] hover:text-[#eeeeee] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-8 [@media(pointer:coarse)]:min-h-[44px]'}"
           >
@@ -192,7 +192,7 @@
           data-testid="session-search-close-btn"
           aria-label="Закрыть поиск"
           onclick={onClose}
-          class="inline-flex items-center justify-center rounded-[6px] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
+          class="inline-flex items-center justify-center rounded-[0.375rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#79dba7] cursor-pointer {btnSize}"
         >
           <X class="h-4 w-4" />
         </button>

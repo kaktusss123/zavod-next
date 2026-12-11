@@ -25,7 +25,7 @@
 {#if row.kind === "queue_header"}
   <div
     data-testid="feed-queue-paused-header"
-    class="pt-4 pb-1 text-[15px] leading-[1.45] text-text-secondary"
+    class="pt-4 pb-1 text-[0.9375rem] leading-[1.45] text-text-secondary"
   >
     Очередь приостановлена
   </div>

@@ -1516,16 +1516,16 @@
                     </div>
                     <div class="rowM">
                       <div class="txtM">
-                        <div class="mb-1.5 text-[12px] text-[#999992]">Пример</div>
+                        <div class="mb-1.5 text-[0.75rem] text-[#999992]">Пример</div>
                         <div
-                          class="text-[14.5px] leading-[1.55] text-[#ecebe6]"
+                          class="text-[0.90625rem] leading-[1.55] text-[#ecebe6]"
                           style="font-family: {readingFont === 'mono'
                             ? 'var(--font-mono)'
                             : readingFont === 'sans'
                               ? 'Avenir Next, Inter, system-ui, sans-serif'
                               : 'var(--font-sans)'};"
                         >
-                          Проверки прошли: <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">git status --short</code> чистый, сборка <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">web</code> и <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[13px]">go test</code> зелёные.
+                          Проверки прошли: <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[0.8125rem]">git status --short</code> чистый, сборка <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[0.8125rem]">web</code> и <code class="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[0.8125rem]">go test</code> зелёные.
                         </div>
                       </div>
                     </div>
@@ -1807,7 +1807,7 @@
                     {@const nodeNameDirty =
                       nodeNameDraft.trim().length > 0 &&
                       nodeNameDraft.trim() !== savedNodeName}
-                    <h3 class="mt-2 mb-2 text-[13px] font-medium text-[#aaa9a2]">Подключение</h3>
+                    <h3 class="mt-2 mb-2 text-[0.8125rem] font-medium text-[#aaa9a2]">Подключение</h3>
                     <div class="boxM mb-5">
                       <div class="rowM">
                         <div class="txtM">
@@ -1846,7 +1846,7 @@
                       </div>
                     </div>
 
-                    <h3 class="mt-2 mb-2 text-[13px] font-medium text-[#aaa9a2]">Узел</h3>
+                    <h3 class="mt-2 mb-2 text-[0.8125rem] font-medium text-[#aaa9a2]">Узел</h3>
                     <div
                       data-setting-field="node:{selectedNode.nodeId}"
                       class="boxM"
@@ -2261,13 +2261,13 @@
     padding: 0;
     width: calc(100vw - 2 * var(--vx));
     height: calc(100dvh - 2 * var(--vy));
-    max-width: 1280px;
-    max-height: 960px;
+    max-width: 80rem;
+    max-height: 60rem;
     border: 1px solid #2a2a2a;
-    border-radius: 18px;
+    border-radius: 1.125rem;
     background: var(--soot);
     color: var(--chalk);
-    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 0.875rem/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
     color-scheme: dark;
     overflow: hidden;
     box-shadow: 0 30px 120px rgba(0, 0, 0, 0.7);
@@ -2315,11 +2315,11 @@
   .findM {
     display: flex;
     align-items: center;
-    gap: 12px;
-    height: 40px;
-    margin: 12px 10px 6px;
-    padding: 0 9px 0 12px;
-    border-radius: 9px;
+    gap: 0.75rem;
+    height: 2.5rem;
+    margin: 0.75rem 0.625rem 0.375rem;
+    padding: 0 0.5625rem 0 0.75rem;
+    border-radius: 0.5625rem;
     color: var(--ash);
     cursor: text;
     flex: none;
@@ -2343,7 +2343,7 @@
     outline: 0;
     color: var(--chalk);
     font: inherit;
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
 
   .qM::placeholder {
@@ -2360,14 +2360,14 @@
   }
 
   .findM kbd {
-    min-width: 22px;
-    height: 22px;
+    min-width: 1.375rem;
+    height: 1.375rem;
     display: grid;
     place-items: center;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 6px;
+    border-radius: 0.375rem;
     background: #1a1a1a;
-    font: 12px/1 ui-monospace, monospace;
+    font: 0.75rem/1 ui-monospace, monospace;
     color: var(--ash);
     flex: none;
   }
@@ -2380,9 +2380,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
+    width: 1.375rem;
+    height: 1.375rem;
+    border-radius: 0.375rem;
     color: var(--ash);
     flex: none;
   }
@@ -2396,30 +2396,30 @@
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 2px 10px 16px;
+    padding: 2px 0.625rem 1rem;
   }
 
   .capM {
-    margin: 22px 12px 6px;
-    font-size: 13px;
+    margin: 1.375rem 0.75rem 0.375rem;
+    font-size: 0.8125rem;
     color: var(--dust);
   }
 
   .capM:first-child {
-    margin-top: 8px;
+    margin-top: 0.5rem;
   }
 
   .itM {
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 0.6875rem;
     width: 100%;
-    min-height: 40px;
+    min-height: 2.5rem;
     margin-bottom: 2px;
-    padding: 8px 12px;
-    border-radius: 9px;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.5625rem;
     color: #999;
-    font-size: 14.5px;
+    font-size: 0.90625rem;
   }
 
   .itM:hover {
@@ -2442,17 +2442,17 @@
 
   .subM {
     color: #aaa;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
   }
 
   .monoSubM {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
+    font-size: 0.6875rem;
   }
 
   .lampN {
-    width: 7px;
-    height: 7px;
+    width: 0.4375rem;
+    height: 0.4375rem;
     border-radius: 50%;
     background: #d9ab67;
     flex: none;
@@ -2470,9 +2470,9 @@
   }
 
   .emptyM {
-    padding: 14px 12px;
+    padding: 0.875rem 0.75rem;
     color: var(--ash);
-    font-size: 14px;
+    font-size: 0.875rem;
   }
 
   .mainM {
@@ -2488,9 +2488,9 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 56px;
-    padding: 0 12px 0 24px;
+    gap: 0.375rem;
+    height: 3.5rem;
+    padding: 0 0.75rem 0 1.5rem;
     border-bottom: 1px solid var(--seam2);
   }
 
@@ -2499,9 +2499,9 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 0.625rem;
     margin: 0;
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 400;
     white-space: nowrap;
     overflow: hidden;
@@ -2527,9 +2527,9 @@
   :global(.zavod-settings-icon-btn) {
     display: grid;
     place-items: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
+    width: 2.125rem;
+    height: 2.125rem;
+    border-radius: 0.5rem;
     color: var(--ash);
     flex: none;
   }
@@ -2543,12 +2543,12 @@
   .txbM {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 32px;
-    padding: 0 10px;
-    border-radius: 8px;
+    gap: 0.5rem;
+    height: 2rem;
+    padding: 0 0.625rem;
+    border-radius: 0.5rem;
     color: #cfcfcf;
-    font-size: 14px;
+    font-size: 0.875rem;
     white-space: nowrap;
     flex: none;
   }
@@ -2566,23 +2566,23 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px 12px;
-    padding: 12px 24px;
+    gap: 0.625rem 0.75rem;
+    padding: 0.75rem 1.5rem;
     border-bottom: 1px solid var(--seam2);
     background: #0c0c0c;
-    font-size: 14px;
+    font-size: 0.875rem;
     overflow-wrap: anywhere;
   }
 
   .askM p {
     margin: 0;
     flex: 1;
-    min-width: 180px;
+    min-width: 11.25rem;
   }
 
   .actionsN {
     display: flex;
-    gap: 10px;
+    gap: 0.625rem;
     flex-wrap: wrap;
     align-items: center;
   }
@@ -2592,32 +2592,32 @@
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    scroll-padding: 24px;
+    scroll-padding: 1.5rem;
   }
 
   .colM {
-    max-width: 1016px;
+    max-width: 63.5rem;
     margin: 0 auto;
-    padding: 40px 56px 96px;
+    padding: 2.5rem 3.5rem 6rem;
   }
 
   .secM + .secM {
-    margin-top: 40px;
+    margin-top: 2.5rem;
   }
 
   .secHeadM {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    margin: 0 0 14px;
-    padding: 0 20px;
+    gap: 0.75rem;
+    margin: 0 0 0.875rem;
+    padding: 0 1.25rem;
   }
 
   .secM h3 {
-    margin: 0 0 14px;
-    padding: 0 20px;
-    font-size: 19px;
+    margin: 0 0 0.875rem;
+    padding: 0 1.25rem;
+    font-size: 1.1875rem;
     font-weight: 600;
     letter-spacing: -0.01em;
     color: #f3f3f3;
@@ -2631,7 +2631,7 @@
 
   .boxM {
     border: 1px solid rgba(240, 236, 224, 0.08);
-    border-radius: 12px;
+    border-radius: 0.75rem;
     background: #10100f;
     overflow: hidden;
   }
@@ -2641,10 +2641,10 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    column-gap: 28px;
-    min-height: 76px;
+    column-gap: 1.75rem;
+    min-height: 4.75rem;
     min-width: 0;
-    padding: 18px 20px;
+    padding: 1.125rem 1.25rem;
     transition: background-color 0.6s;
   }
 
@@ -2660,8 +2660,8 @@
     content: "";
     position: absolute;
     left: 0;
-    top: 14px;
-    bottom: 14px;
+    top: 0.875rem;
+    bottom: 0.875rem;
     width: 2px;
     border-radius: 2px;
     background: var(--ring);
@@ -2675,16 +2675,16 @@
   .ttlM {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 16px;
+    gap: 0.5rem;
+    font-size: 1rem;
     font-weight: 500;
     color: var(--chalk);
   }
 
   .hintM,
   :global(.zavod-settings-hint) {
-    margin: 4px 0 0;
-    font-size: 14px;
+    margin: 0.25rem 0 0;
+    font-size: 0.875rem;
     color: #a5a5a5;
     text-wrap: pretty;
   }
@@ -2707,14 +2707,14 @@
     -webkit-appearance: none;
     width: 100%;
     max-width: 100%;
-    height: 34px;
-    padding: 0 34px 0 12px;
+    height: 2.125rem;
+    padding: 0 2.125rem 0 0.75rem;
     border: 1px solid rgba(240, 236, 224, 0.12);
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: #151514;
     color: var(--chalk);
     font: inherit;
-    font-size: 14.5px;
+    font-size: 0.90625rem;
     cursor: pointer;
     text-overflow: ellipsis;
   }
@@ -2724,15 +2724,15 @@
   }
 
   .inM {
-    width: min(240px, 100%);
-    height: 34px;
-    padding: 0 12px;
+    width: min(15rem, 100%);
+    height: 2.125rem;
+    padding: 0 0.75rem;
     border: 1px solid rgba(240, 236, 224, 0.12);
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: #151514;
     color: var(--chalk);
     font: inherit;
-    font-size: 14.5px;
+    font-size: 0.90625rem;
   }
 
   .inM:hover {
@@ -2746,11 +2746,11 @@
 
   .selChevM {
     position: absolute;
-    right: 10px;
+    right: 0.625rem;
     top: 50%;
-    width: 16px;
-    height: 16px;
-    margin-top: -8px;
+    width: 1rem;
+    height: 1rem;
+    margin-top: -0.5rem;
     pointer-events: none;
     color: var(--ash);
     display: inline-flex;
@@ -2760,7 +2760,7 @@
 
   .valM {
     color: #bdbdbd;
-    font-size: 14.5px;
+    font-size: 0.90625rem;
     text-align: right;
     overflow-wrap: anywhere;
   }
@@ -2768,24 +2768,24 @@
   .executorValM {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 0.375rem;
   }
 
   .monoM {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
 
   .pillM {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 8px;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.5rem;
     border: 1px solid rgba(240, 236, 224, 0.1);
     background: #151514;
     color: var(--chalk);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     white-space: nowrap;
   }
 
@@ -2793,14 +2793,14 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 6px;
+    gap: 0.375rem;
   }
 
   .noticeN {
-    padding: 12px 16px;
+    padding: 0.75rem 1rem;
     border-top: 1px solid var(--seam);
     color: #d3c6a9;
-    font: 13px/1.5 system-ui, -apple-system, sans-serif;
+    font: 0.8125rem/1.5 system-ui, -apple-system, sans-serif;
     overflow-wrap: anywhere;
   }
 
@@ -2809,10 +2809,10 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 30px;
-    padding: 0 12px;
-    border-radius: 8px;
-    font-size: 13.5px;
+    height: 1.875rem;
+    padding: 0 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.84375rem;
     font-weight: 500;
     white-space: nowrap;
   }
@@ -2855,14 +2855,14 @@
 
   .secM h3.launchHeadingM,
   :global(.zavod-settings-dialog.is-phone) .secM h3.launchHeadingM {
-    margin: 20px 0 8px;
-    font-size: 13px;
+    margin: 1.25rem 0 0.5rem;
+    font-size: 0.8125rem;
     font-weight: 500;
     color: #aaa9a2;
   }
 
   .launchIntroM {
-    padding: 14px 20px;
+    padding: 0.875rem 1.25rem;
     background: var(--well);
     border-bottom: 1px solid var(--seam2);
   }
@@ -2873,10 +2873,10 @@
 
   .launchOfflineM,
   .launchStatusM {
-    padding: 14px 20px;
+    padding: 0.875rem 1.25rem;
     border-bottom: 1px solid var(--seam2);
     color: var(--ash);
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     line-height: 1.45;
   }
 
@@ -2884,17 +2884,17 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 0.75rem;
     flex-wrap: wrap;
-    padding: 12px 20px;
+    padding: 0.75rem 1.25rem;
     border-top: 1px solid var(--seam2);
     background: rgba(255, 157, 143, 0.06);
     color: var(--rust);
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
 
   .launchEntryM {
-    padding: 16px 20px;
+    padding: 1rem 1.25rem;
   }
 
   .launchEntryM + .launchEntryM {
@@ -2905,39 +2905,39 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 0.75rem;
     flex-wrap: wrap;
-    margin-bottom: 12px;
+    margin-bottom: 0.75rem;
   }
 
   .launchEntryTitleM {
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: 8px 12px;
+    gap: 0.5rem 0.75rem;
     min-width: 0;
   }
 
   .launchDefaultBinM {
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--ash);
     overflow-wrap: anywhere;
   }
 
   .launchDefaultBinM code {
     color: #bdbdbd;
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   .launchBadgeM {
     display: inline-flex;
     align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
+    padding: 2px 0.5rem;
+    border-radius: 62.4375rem;
     border: 1px solid rgba(118, 183, 146, 0.35);
     background: rgba(118, 183, 146, 0.12);
     color: #9ed4b4;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 500;
     white-space: nowrap;
   }
@@ -2945,18 +2945,18 @@
   .launchFieldsM {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 0.75rem;
   }
 
   .launchFieldM {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 0.25rem;
     min-width: 0;
   }
 
   .launchLabelM {
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 500;
     color: #cfcfcf;
   }
@@ -2968,10 +2968,10 @@
 
   .launchTextareaM {
     width: 100%;
-    min-height: 76px;
-    padding: 8px 12px;
+    min-height: 4.75rem;
+    padding: 0.5rem 0.75rem;
     border: 1px solid rgba(240, 236, 224, 0.12);
-    border-radius: 8px;
+    border-radius: 0.5rem;
     background: #151514;
     color: var(--chalk);
     line-height: 1.45;
@@ -2995,13 +2995,13 @@
 
   .launchFieldHintM {
     margin: 0;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--ash);
   }
 
   .launchFieldErrM {
     margin-top: 2px;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--rust);
     overflow-wrap: anywhere;
   }
@@ -3011,14 +3011,14 @@
     align-items: center;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 10px;
-    padding: 12px 20px;
+    gap: 0.625rem;
+    padding: 0.75rem 1.25rem;
     border-top: 1px solid var(--seam2);
     background: var(--well);
   }
 
   .exM {
-    padding: 14px 20px 16px;
+    padding: 0.875rem 1.25rem 1rem;
     border-top: 1px solid var(--seam2);
     background: #0c0c0b;
   }
@@ -3029,34 +3029,34 @@
   }
 
   .capxM {
-    margin-bottom: 10px;
-    font-size: 12.5px;
+    margin-bottom: 0.625rem;
+    font-size: 0.78125rem;
     color: var(--dust);
   }
 
   .exTurnsM {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding-left: 8px;
+    gap: 1rem;
+    padding-left: 0.5rem;
   }
 
   .exTurnM {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 0.375rem;
   }
 
   .exTurnLabelM {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--ash);
   }
 
   .exStripM {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 13px;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
     color: #c4c4c4;
   }
 
@@ -3069,8 +3069,8 @@
   .exTicksM i {
     display: block;
     width: 2px;
-    height: 12px;
-    border-radius: 999px;
+    height: 0.75rem;
+    border-radius: 62.4375rem;
     background: rgba(255, 255, 255, 0.2);
   }
 
@@ -3094,28 +3094,28 @@
   .exDetailListM {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 4px 0 0 16px;
+    gap: 0.375rem;
+    padding: 0.25rem 0 0 1rem;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
   }
 
   .exDetailItemM {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 0.5rem;
   }
 
   .exDotM {
-    width: 6px;
-    height: 6px;
+    width: 0.375rem;
+    height: 0.375rem;
     border-radius: 50%;
     background: rgba(255, 255, 255, 0.35);
     flex: none;
   }
 
   .exVerbM {
-    font-size: 11px;
+    font-size: 0.6875rem;
     letter-spacing: 0.04em;
     color: var(--ash);
   }
@@ -3127,10 +3127,10 @@
   .exExpandedCardM {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 4px;
+    gap: 0.5rem;
+    padding-top: 0.25rem;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   .exExpandedHeadM {
@@ -3138,20 +3138,20 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 0.5rem;
   }
 
   .exExpandedMetaM {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 11px;
+    gap: 0.5rem;
+    font-size: 0.6875rem;
     color: var(--ash);
   }
 
   .exExitM {
-    padding: 2px 6px;
-    border-radius: 5px;
+    padding: 2px 0.375rem;
+    border-radius: 0.3125rem;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.03);
     color: #c4c4c4;
@@ -3164,7 +3164,7 @@
   }
 
   .exShellLineM {
-    padding-left: 24px;
+    padding-left: 1.5rem;
     color: #c4c4c4;
   }
 
@@ -3173,9 +3173,9 @@
   }
 
   .exOutputBoxM {
-    margin-left: 24px;
-    padding: 8px 12px;
-    border-radius: 8px;
+    margin-left: 1.5rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.5rem;
     border: 1px solid var(--seam);
     background: #0d0d0d;
     color: #c4c4c4;
@@ -3185,20 +3185,20 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px 12px;
-    margin: 0 0 24px;
-    padding: 14px 18px;
+    gap: 0.625rem 0.75rem;
+    margin: 0 0 1.5rem;
+    padding: 0.875rem 1.125rem;
     border: 1px solid var(--seam);
-    border-radius: 12px;
+    border-radius: 0.75rem;
     background: #0b0b0b;
     color: #cfcfcf;
-    font-size: 14px;
+    font-size: 0.875rem;
   }
 
   .noteM p {
     margin: 0;
     flex: 1;
-    min-width: 200px;
+    min-width: 12.5rem;
   }
 
   .warnNoteM {
@@ -3212,13 +3212,13 @@
   }
 
   .resetBoxM {
-    margin-top: 12px;
-    padding: 16px;
+    margin-top: 0.75rem;
+    padding: 1rem;
     border: 1px solid #383837;
-    border-radius: 12px;
+    border-radius: 0.75rem;
     background: #101010;
     color: var(--chalk);
-    font: 14px/1.5 system-ui, -apple-system, sans-serif;
+    font: 0.875rem/1.5 system-ui, -apple-system, sans-serif;
     overflow-wrap: anywhere;
   }
 
@@ -3237,10 +3237,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px 16px;
+    gap: 0.375rem 1rem;
     flex-wrap: wrap;
-    margin-top: 10px;
-    font-size: 13.5px;
+    margin-top: 0.625rem;
+    font-size: 0.84375rem;
   }
 
   .resetLineM span:last-child {
@@ -3256,30 +3256,30 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 10px;
-    margin-top: 14px;
+    gap: 0.625rem;
+    margin-top: 0.875rem;
   }
 
   .stM.floatM {
     position: absolute;
     z-index: 4;
-    bottom: max(18px, env(safe-area-inset-bottom));
+    bottom: max(1.125rem, env(safe-area-inset-bottom));
     left: 50%;
     transform: translateX(-50%);
     width: max-content;
-    max-width: calc(100% - 32px);
+    max-width: calc(100% - 2rem);
     margin: 0;
-    padding: 9px 12px 10px 16px;
+    padding: 0.5625rem 0.75rem 0.625rem 1rem;
     display: flex;
     align-items: center;
-    gap: 22px;
+    gap: 1.375rem;
     background: #242423;
     color: #eee;
     border: 1px solid #444442;
-    border-radius: 13px;
+    border-radius: 0.8125rem;
     box-shadow: 0 6px 26px rgba(0, 0, 0, 0.6);
     overflow: hidden;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
 
   .receiptM {
@@ -3290,13 +3290,13 @@
   .floatActionsM {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 0.5rem;
     flex: none;
   }
 
   :global(.zavod-settings-icon-btn.toastCloseM) {
-    width: 28px;
-    height: 28px;
+    width: 1.75rem;
+    height: 1.75rem;
   }
 
   .timedTrackM {
@@ -3319,30 +3319,30 @@
     }
 
     .colM {
-      padding: 32px 36px 96px;
+      padding: 2rem 2.25rem 6rem;
     }
 
     .rowM {
-      min-height: 72px;
+      min-height: 4.5rem;
     }
   }
 
   @media (max-height: 900px) and (min-width: 701px) {
     .colM {
-      padding-top: 28px;
+      padding-top: 1.75rem;
     }
 
     .secM + .secM {
-      margin-top: 32px;
+      margin-top: 2rem;
     }
   }
 
   /* Desktop compact rules */
   @media (min-width: 801px) {
     :global(.zavod-settings-dialog) {
-      max-width: 1280px;
-      max-height: 960px;
-      border-radius: 16px;
+      max-width: 80rem;
+      max-height: 60rem;
+      border-radius: 1rem;
     }
 
     .shellM {
@@ -3350,51 +3350,51 @@
     }
 
     .itM {
-      min-height: 32px;
-      font-size: 14px;
-      line-height: 20px;
-      padding: 6px 10px;
-      gap: 10px;
+      min-height: 2rem;
+      font-size: 0.875rem;
+      line-height: 1.25rem;
+      padding: 0.375rem 0.625rem;
+      gap: 0.625rem;
     }
 
     .capM {
-      margin: 16px 10px 5px;
-      font-size: 11px;
+      margin: 1rem 0.625rem 0.3125rem;
+      font-size: 0.6875rem;
     }
 
     .findM {
-      height: 32px;
-      margin: 8px 10px;
+      height: 2rem;
+      margin: 0.5rem 0.625rem;
     }
 
     .qM,
     :global(.zavod-settings-crumb) {
-      font-size: 14px;
+      font-size: 0.875rem;
     }
 
     .barM {
-      height: 48px;
+      height: 3rem;
     }
 
     .colM {
-      max-width: 896px;
-      padding: 24px 24px 96px;
+      max-width: 56rem;
+      padding: 1.5rem 1.5rem 6rem;
     }
 
     .secM + .secM {
-      margin-top: 32px;
+      margin-top: 2rem;
     }
 
     .secHeadM {
-      padding: 0 16px;
-      margin-bottom: 10px;
+      padding: 0 1rem;
+      margin-bottom: 0.625rem;
     }
 
     .secM h3 {
-      font-size: 16px;
-      line-height: 28px;
-      padding: 0 16px;
-      margin-bottom: 10px;
+      font-size: 1rem;
+      line-height: 1.75rem;
+      padding: 0 1rem;
+      margin-bottom: 0.625rem;
     }
 
     .secHeadM h3 {
@@ -3403,7 +3403,7 @@
     }
 
     .rowM {
-      padding: 12px 16px;
+      padding: 0.75rem 1rem;
       min-height: 44px;
     }
 
@@ -3413,25 +3413,25 @@
     .launchErrBarM,
     .launchEntryM,
     .launchFooterM {
-      padding-left: 16px;
-      padding-right: 16px;
+      padding-left: 1rem;
+      padding-right: 1rem;
     }
 
     .ttlM {
-      font-size: 14px;
-      line-height: 20px;
+      font-size: 0.875rem;
+      line-height: 1.25rem;
     }
 
     .hintM,
     :global(.zavod-settings-hint) {
-      font-size: 12px;
-      line-height: 16px;
+      font-size: 0.75rem;
+      line-height: 1rem;
     }
 
     .selM select {
-      min-width: 160px;
-      height: 32px;
-      font-size: 14px;
+      min-width: 10rem;
+      height: 2rem;
+      font-size: 0.875rem;
     }
   }
 
@@ -3485,12 +3485,12 @@
   }
 
   :global(.zavod-settings-dialog.is-phone) .barM {
-    height: 52px;
-    padding: 0 4px 0 16px;
+    height: 3.25rem;
+    padding: 0 0.25rem 0 1rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .pageV .barM {
-    padding-left: 4px;
+    padding-left: 0.25rem;
   }
 
   :global(.zavod-settings-dialog.is-phone .zavod-settings-icon-btn) {
@@ -3504,7 +3504,7 @@
 
   :global(.zavod-settings-dialog.is-phone) .findM {
     height: 44px;
-    margin: 12px 16px 8px;
+    margin: 0.75rem 1rem 0.5rem;
     background: #111;
   }
 
@@ -3513,12 +3513,12 @@
   }
 
   :global(.zavod-settings-dialog.is-phone) .listM {
-    padding: 0 12px 24px;
+    padding: 0 0.75rem 1.5rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .itM {
-    min-height: 48px;
-    font-size: 16px;
+    min-height: 3rem;
+    font-size: 1rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .chvM {
@@ -3526,17 +3526,17 @@
   }
 
   :global(.zavod-settings-dialog.is-phone) .colM {
-    padding: 20px 16px 96px;
+    padding: 1.25rem 1rem 6rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .secM + .secM {
-    margin-top: 28px;
+    margin-top: 1.75rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .secHeadM,
   :global(.zavod-settings-dialog.is-phone) .secM h3 {
-    padding: 0 16px;
-    font-size: 17px;
+    padding: 0 1rem;
+    font-size: 1.0625rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .secHeadM h3 {
@@ -3545,8 +3545,8 @@
 
   :global(.zavod-settings-dialog.is-phone) .rowM {
     grid-template-columns: minmax(0, 1fr);
-    row-gap: 12px;
-    padding: 16px;
+    row-gap: 0.75rem;
+    padding: 1rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .ctlM {
@@ -3561,7 +3561,7 @@
 
   :global(.zavod-settings-dialog.is-phone) .selM select {
     height: 44px;
-    font-size: 16px;
+    font-size: 1rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .valM {
@@ -3574,11 +3574,11 @@
   }
 
   :global(.zavod-settings-dialog.is-phone) .exM {
-    padding: 14px 16px;
+    padding: 0.875rem 1rem;
   }
 
   :global(.zavod-settings-dialog.is-phone) .askM {
-    padding: 12px 16px;
+    padding: 0.75rem 1rem;
   }
 
   @media (max-width: 700px) {
@@ -3631,12 +3631,12 @@
     }
 
     .barM {
-      height: 52px;
-      padding: 0 4px 0 16px;
+      height: 3.25rem;
+      padding: 0 0.25rem 0 1rem;
     }
 
     .pageV .barM {
-      padding-left: 4px;
+      padding-left: 0.25rem;
     }
 
     :global(.zavod-settings-icon-btn) {
@@ -3650,7 +3650,7 @@
 
     .findM {
       height: 44px;
-      margin: 12px 16px 8px;
+      margin: 0.75rem 1rem 0.5rem;
       background: #111;
     }
 
@@ -3659,12 +3659,12 @@
     }
 
     .listM {
-      padding: 0 12px 24px;
+      padding: 0 0.75rem 1.5rem;
     }
 
     .itM {
-      min-height: 48px;
-      font-size: 16px;
+      min-height: 3rem;
+      font-size: 1rem;
     }
 
     .chvM {
@@ -3672,17 +3672,17 @@
     }
 
     .colM {
-      padding: 20px 16px 96px;
+      padding: 1.25rem 1rem 6rem;
     }
 
     .secM + .secM {
-      margin-top: 28px;
+      margin-top: 1.75rem;
     }
 
     .secHeadM,
     .secM h3 {
-      padding: 0 16px;
-      font-size: 17px;
+      padding: 0 1rem;
+      font-size: 1.0625rem;
     }
 
     .secHeadM h3 {
@@ -3691,8 +3691,8 @@
 
     .rowM {
       grid-template-columns: minmax(0, 1fr);
-      row-gap: 12px;
-      padding: 16px;
+      row-gap: 0.75rem;
+      padding: 1rem;
     }
 
     .ctlM {
@@ -3707,7 +3707,7 @@
 
     .selM select {
       height: 44px;
-      font-size: 16px;
+      font-size: 1rem;
     }
 
     .valM {
@@ -3716,15 +3716,15 @@
 
     .goM,
     .noM {
-      height: 40px;
+      height: 2.5rem;
     }
 
     .exM {
-      padding: 14px 16px;
+      padding: 0.875rem 1rem;
     }
 
     .askM {
-      padding: 12px 16px;
+      padding: 0.75rem 1rem;
     }
   }
 

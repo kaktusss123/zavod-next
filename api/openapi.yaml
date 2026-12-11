@@ -1341,6 +1341,15 @@ components:
             availability; unknown modes are omitted.
           additionalProperties:
             $ref: '#/components/schemas/PermissionModeKind'
+        defaultModelId:
+          type: string
+          description: Optional native default model ID configured in the harness on this node.
+        defaultThinkingLevel:
+          type: string
+          description: Optional native default thinking/reasoning effort configured in the harness on this node.
+        defaultPermissionMode:
+          type: string
+          description: Optional native default permission mode configured in the harness on this node.
 
     NodeInfo:
       type: object
@@ -1799,6 +1808,8 @@ components:
       enum:
         - allow_once
         - deny_once
+        - allow_always
+        - deny_always
         - cancel
         - allow_session
         - allow_rule

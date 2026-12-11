@@ -337,13 +337,13 @@
                 <div class="flex min-w-0 items-center gap-2">
                   <span class="min-w-0 [overflow-wrap:anywhere]">{text}</span>
                   {#if shortcut}
-                    <kbd class="shrink-0 rounded border border-border-subtle bg-bg-panel px-1 py-0.5 font-mono text-[10px] text-text-secondary">
+                    <kbd class="shrink-0 rounded border border-border-subtle bg-bg-panel px-1 py-0.5 font-mono text-[0.625rem] text-text-secondary">
                       {shortcut}
                     </kbd>
                   {/if}
                 </div>
                 {#if detail}
-                  <p class="mt-0.5 min-w-0 whitespace-pre-line [overflow-wrap:anywhere] text-[11px] text-text-secondary">{detail}</p>
+                  <p class="mt-0.5 min-w-0 whitespace-pre-line [overflow-wrap:anywhere] text-[0.6875rem] text-text-secondary">{detail}</p>
                 {/if}
               </div>
             </div>

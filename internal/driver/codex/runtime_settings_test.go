@@ -12,17 +12,18 @@ func TestExecutionSettingsFromTurnStart(t *testing.T) {
 		name  string
 		spec  domain.LaunchSpec
 		model string
-		want  domain.ExecutionSettings
+		want  *domain.ExecutionSettings
 	}{
-		{"default", domain.LaunchSpec{WorkspaceDir: "/repo"}, "", domain.ExecutionSettings{PermissionMode: "on-request"}},
-		{"full-access", domain.LaunchSpec{WorkspaceDir: "/repo", ThinkingLevel: "high", PermissionMode: "full-access"}, "gpt-5.4", domain.ExecutionSettings{ModelID: "gpt-5.4", ThinkingLevel: "high", PermissionMode: "never"}},
-		{"readonly", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "readonly"}, "", domain.ExecutionSettings{PermissionMode: "read-only"}},
-		{"untrusted", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "untrusted"}, "", domain.ExecutionSettings{PermissionMode: "untrusted"}},
+		{"default omits override", domain.LaunchSpec{WorkspaceDir: "/repo"}, "", nil},
+		{"on-request", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "on-request"}, "", &domain.ExecutionSettings{PermissionMode: "on-request"}},
+		{"full-access", domain.LaunchSpec{WorkspaceDir: "/repo", ThinkingLevel: "high", PermissionMode: "full-access"}, "gpt-5.4", &domain.ExecutionSettings{ModelID: "gpt-5.4", ThinkingLevel: "high", PermissionMode: "never"}},
+		{"readonly", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "readonly"}, "", &domain.ExecutionSettings{PermissionMode: "read-only"}},
+		{"untrusted", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "untrusted"}, "", &domain.ExecutionSettings{PermissionMode: "untrusted"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := executionSettingsFromTurnStart(newTurnStartParams(tc.spec, nil, "thr-1", "", tc.model))
-			if got == nil || *got != tc.want {
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
