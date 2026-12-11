@@ -245,6 +245,72 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       });
       expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
       expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+
+      // End-to-end single-session flow: P1 auto-opens -> submit -> settles -> later standalone P2 auto-opens in 1 click
+      const subId4 = await openSnapshot(stores, {
+        session: { id: "sess-4" },
+        dialogs: [makeVerifiedPermission({ requestId: "perm-s4-1", sessionId: "sess-4" })],
+      });
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-s4-1");
+      host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+
+      // P1 settles via WS -> burst clears
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: subId4,
+        nodeId: "node-local",
+        sessionId: "sess-4",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-4",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:02Z",
+            payload: {
+              kind: "dialog",
+              dialog: makeVerifiedPermission({
+                requestId: "perm-s4-1",
+                sessionId: "sess-4",
+                state: "answered",
+              }),
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      // Later standalone P2 arrives -> auto-opens directly without gate bar
+      stores.session.handleFrame({
+        type: "session.events",
+        subId: subId4,
+        nodeId: "node-local",
+        sessionId: "sess-4",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 3,
+            sessionId: "sess-4",
+            streamId: "stream-root",
+            createdAt: "2026-12-07T00:00:03Z",
+            payload: {
+              kind: "dialog",
+              dialog: makeVerifiedPermission({
+                requestId: "perm-s4-2",
+                sessionId: "sess-4",
+              }),
+            },
+          },
+        ],
+      });
+      await flushAll();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-s4-2");
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
     } finally {
       unmount(component);
     }

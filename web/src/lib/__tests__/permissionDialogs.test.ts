@@ -912,11 +912,12 @@ describe("permissionDialogs invariants", () => {
           nodeId: "n1",
           sessionId: "sess-1",
           requestId: "perm-old",
+          streamId: "stream-root",
           answer: { decision: "accept" },
           summaryText: null,
           isSecret: false,
         },
-        startedAt: 1,
+        wasUncertain: false,
       },
     };
     expect(

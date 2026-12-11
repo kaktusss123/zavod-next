@@ -758,7 +758,7 @@
         if (!node.isConnected) return;
         for (const anim of node.getAnimations({ subtree: true })) {
           if (
-            "animationName" in anim &&
+            !("animationName" in anim) ||
             (anim as CSSAnimation).animationName !== "zavod-tick-wave"
           ) {
             continue;

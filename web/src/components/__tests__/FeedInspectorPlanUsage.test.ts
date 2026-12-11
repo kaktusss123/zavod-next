@@ -270,7 +270,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
         summary: "main.go",
       }),
     ];
-    const failedTurns = buildXRayTurns(failedWaveEvents, "stream-root");
+    const failedTurns = projectStreamTurns(failedWaveEvents, "sess-1:root", { sessionId: "sess-1" });
     const failedComp = mount(TurnCard, {
       target,
       props: {
@@ -285,6 +285,42 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     expect(failedBars.map((el) => el.getAttribute("data-tick-kind"))).toEqual(["fault", "act"]);
     expect(failedBars[0]?.classList.contains("is-failed")).toBe(true);
     expect(failedBars.every((el) => el.classList.contains("zavod-tick-active"))).toBe(true);
+
+    // syncTickWave aligns zavod-tick-wave animations to startTime = 0 without touching unrelated animations.
+    const waveAnim = { animationName: "zavod-tick-wave", startTime: 3700 };
+    const otherAnim = { animationName: "other-anim", startTime: 1200 };
+    const transitionAnim = { startTime: 900 };
+    const origGetAnimations = HTMLElement.prototype.getAnimations;
+    const origRAF = globalThis.requestAnimationFrame;
+    HTMLElement.prototype.getAnimations = vi.fn(() => [
+      waveAnim as unknown as Animation,
+      otherAnim as unknown as Animation,
+      transitionAnim as unknown as Animation,
+    ]);
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof requestAnimationFrame;
+    let alignedComp: ReturnType<typeof mount> | null = null;
+    try {
+      alignedComp = mount(TurnCard, {
+        target,
+        props: {
+          turn: failedTurns[0],
+          streams: [makeStream()],
+          allEvents: failedWaveEvents,
+          isActiveTurn: true,
+        },
+      });
+      flushSync();
+      expect(waveAnim.startTime).toBe(0);
+      expect(otherAnim.startTime).toBe(1200);
+      expect(transitionAnim.startTime).toBe(900);
+    } finally {
+      if (alignedComp) unmount(alignedComp);
+      HTMLElement.prototype.getAnimations = origGetAnimations;
+      globalThis.requestAnimationFrame = origRAF;
+    }
     unmount(failedComp);
 
     // Thinking-only group with empty text still shows clean "Думаю" caption while active.
