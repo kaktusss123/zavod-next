@@ -246,7 +246,7 @@
   );
 
   const showPreview = $derived(
-    (tone === "result" || tone === "error") && sanitizedPreview.length > 0,
+    (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
   );
   const previewVisible = $derived(showPreview && !snoozeEntry);
   const actionCount = $derived(
@@ -475,35 +475,44 @@
                   {item.title || item.id}
                 </div>
                 <div class="zavod-card-tooltip-node">
-                  <span>{node?.name ?? item.nodeId}</span>
-                  <span>·</span>
-                  <span class="font-mono">{item.harness}</span>
-                  <span>·</span>
-                  <span>{stateLabel}</span>
+                  <span class="inline-flex min-w-0 items-center gap-1.5">
+                    <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
+                    <span class="truncate">{node?.name ?? item.nodeId}</span>
+                  </span>
+                  {#if lastSyncAge}
+                    <span
+                      data-testid="session-card-sync-age"
+                      class="zavod-card-tooltip-sync {freshness === 'offline'
+                        ? 'zavod-card-offline'
+                        : ''}"
+                    >
+                      Нет связи · {lastSyncAge}
+                    </span>
+                  {/if}
+                  {#if activityBars.kind === "active"}
+                    <span class="zavod-card-tooltip-agents">
+                      <span class="zavod-card-tooltip-bars" aria-hidden="true">
+                        {#each barIndices as barIndex (barIndex)}
+                          <span></span>
+                        {/each}
+                      </span>
+                      <span>{activityBars.label}</span>
+                    </span>
+                  {:else if activityBars.kind === "error"}
+                    <span class="zavod-card-tooltip-agents zavod-card-offline">
+                      {activityBars.label}
+                    </span>
+                  {/if}
                 </div>
-                {#if lastSyncAge}
-                  <div
-                    data-testid="session-card-sync-age"
-                    class="zavod-card-tooltip-sync {freshness === 'offline'
-                      ? 'zavod-card-offline'
-                      : ''}"
-                  >
-                    Последняя сверка: {lastSyncAge}
-                  </div>
-                {/if}
-                {#if activityBars.kind !== "none"}
-                  <div class="zavod-card-tooltip-activity">
-                    {activityBars.label}
-                  </div>
-                {/if}
                 <div
                   data-testid="session-card-tooltip-projects"
                   class="zavod-card-tooltip-projects"
                 >
                   {#if tooltipProjects.text}
-                    {tooltipProjects.label}: {tooltipProjects.text}
+                    <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
+                    <span class="min-w-0 break-words">{tooltipProjects.text}</span>
                   {:else}
-                    Сведения о проектах недоступны (старый узел)
+                    <span class="text-[#999992]">Без привязки к проекту</span>
                   {/if}
                 </div>
                 {#if sanitizedTooltipPreview}
@@ -834,15 +843,15 @@
     background: rgba(240, 236, 224, 0.05);
   }
 
-  /* Archived & snoozed cards */
+  /* Archived cards stay calm neutral matching 6.html; snoozed cards retain their status fill */
   .zavod-session-card[data-archived="true"] {
     --sig: #999992;
-    background: #222321;
-    color: #abaead;
+    background: #171817;
+    color: #e5e6e3;
   }
 
-  .zavod-session-card[data-snoozed="true"] {
-    background: #111110 !important;
+  .zavod-session-card[data-archived="true"]:hover {
+    background: rgba(240, 236, 224, 0.045);
   }
 
   .zavod-session-card[data-archived="false"][data-stale="false"]:not([data-tone="calm"]):hover {
@@ -1067,33 +1076,33 @@
     cursor: default;
   }
 
-  /* Summary hover tooltip */
+  /* Summary hover tooltip matching 6.html sessionInfo */
   .zavod-card-tooltip {
     pointer-events: auto;
     position: relative;
     z-index: var(--zavod-z-tooltip);
-    width: 18.75rem;
-    max-width: min(20.625rem, 82vw);
-    max-height: min(20rem, calc(100dvh - 16px));
+    width: 22.125rem;
+    max-width: calc(100vw - 16px);
+    max-height: min(22rem, calc(100dvh - 16px));
     overflow-y: auto;
     overscroll-behavior: contain;
-    border: 1px solid #414444;
+    border: 1px solid #414340;
     border-radius: 0.6875rem;
-    background: #232524;
-    padding: 0.75rem 0.875rem;
-    color: #eceeec;
+    background: #202120;
+    padding: 0.875rem 1rem;
+    color: #e4e6e2;
     font-family: var(--sans, system-ui, sans-serif);
     font-size: 0.8125rem;
     line-height: 1.45;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
     overflow-wrap: anywhere;
   }
 
   .zavod-card-tooltip-title {
     display: block;
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
     font-weight: 500;
-    line-height: 1.4;
+    line-height: 1.36;
     color: #f3f4ef;
   }
 
@@ -1101,30 +1110,51 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px 0.375rem;
-    margin-top: 0.375rem;
-    font-size: 0.75rem;
-    color: #c2c6c0;
+    gap: 0.375rem 0.5rem;
+    margin-top: 0.5625rem;
+    font-size: 0.8125rem;
+    color: #c2c5c0;
   }
 
   .zavod-card-tooltip-sync {
-    margin-top: 0.25rem;
     font-size: 0.75rem;
     color: #b0b4ae;
   }
 
-  .zavod-card-tooltip-activity {
-    margin-top: 0.25rem;
+  .zavod-card-tooltip-agents {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4375rem;
     font-size: 0.75rem;
-    color: #c2c6c0;
+    white-space: nowrap;
+    color: #a9dcb9;
+  }
+
+  .zavod-card-tooltip-bars {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .zavod-card-tooltip-bars > span {
+    width: 3px;
+    height: 11px;
+    border-radius: 1px;
+    background: #63d798;
   }
 
   .zavod-card-tooltip-projects {
-    margin-top: 0.25rem;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4375rem;
+    border-top: 1px solid #383a37;
+    margin-top: 0.6875rem;
+    padding-top: 0.5rem;
     max-height: 6em;
     overflow: auto;
-    font-size: 0.75rem;
-    color: #b0b4ae;
+    font-size: 0.8125rem;
+    color: #e4e6e2;
   }
 
   .zavod-card-tooltip-answer {

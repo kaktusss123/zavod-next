@@ -897,16 +897,29 @@
         <span data-testid="snooze-undo-message" class="min-w-0 truncate">
           {snoozeToast.message}
         </span>
-        <button
-          type="button"
-          data-testid="snooze-undo-btn"
-          onclick={() => snooze.undoLast()}
-          class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
-            ? 'min-h-[44px]'
-            : 'h-[1.625rem]'}"
-        >
-          Отменить
-        </button>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="snooze-undo-btn"
+            onclick={() => snooze.undoLast()}
+            class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
+              ? 'min-h-[44px]'
+              : 'h-[1.625rem]'}"
+          >
+            Отменить
+          </button>
+          <button
+            type="button"
+            data-testid="snooze-undo-dismiss-btn"
+            aria-label="Закрыть уведомление"
+            onclick={() => snooze.dismissUndo(snoozeToast.id)}
+            class="inline-flex shrink-0 items-center justify-center rounded-[0.25rem] text-[#9b9e9a] transition-colors hover:bg-white/10 hover:text-[#ecebe6] cursor-pointer {isPhone
+              ? 'h-11 w-11'
+              : 'h-[1.625rem] w-[1.625rem]'}"
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
       </div>
       <div
         data-testid="snooze-undo-progress"
