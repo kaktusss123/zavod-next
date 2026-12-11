@@ -458,3 +458,98 @@ export function computeSidebarSignals(
     wsDisconnected: !wsConnected,
   };
 }
+
+/**
+ * Replaces Markdown links/images (`[label](url)`, `![alt](url)`) with their visible label
+ * in strict O(N) time. Also strips unclosed URL tails truncated at the end of a preview
+ * (e.g. `[file.ts](file:///very/long/path...`) without backtracking.
+ */
+export function stripMarkdownLinks(raw: string): string {
+  const n = raw.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = raw[i];
+    const isImage = ch === "!" && i + 1 < n && raw[i + 1] === "[";
+    if (ch !== "[" && !isImage) {
+      const nextBracket = raw.indexOf("[", i + 1);
+      if (nextBracket === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      const nextStop =
+        nextBracket > i && raw[nextBracket - 1] === "!" ? nextBracket - 1 : nextBracket;
+      out += raw.slice(i, nextStop);
+      i = nextStop;
+      continue;
+    }
+
+    const openBracket = isImage ? i + 1 : i;
+    const closeBracket = raw.indexOf("]", openBracket + 1);
+    if (closeBracket === -1) {
+      out += raw.slice(i);
+      break;
+    }
+
+    if (closeBracket === openBracket + 1 || closeBracket + 1 >= n || raw[closeBracket + 1] !== "(") {
+      out += raw.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+
+    const openParen = closeBracket + 1;
+    let k = openParen + 1;
+    let depth = 1;
+    let hitWhitespace = false;
+    while (k < n && depth > 0) {
+      const c = raw[k];
+      if (c === "(") {
+        depth += 1;
+      } else if (c === ")") {
+        depth -= 1;
+      } else if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+        hitWhitespace = true;
+        break;
+      }
+      k += 1;
+    }
+
+    const label = raw.slice(openBracket + 1, closeBracket);
+    if (depth === 0) {
+      out += label;
+      i = k;
+    } else if (!hitWhitespace && k === n && k > openParen + 1) {
+      // Preview truncated mid-URL before the closing ')': keep only the label.
+      out += label;
+      i = n;
+    } else {
+      out += raw.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Strips Markdown formatting from a session result preview in linear time.
+ */
+export function sanitizeSessionPreview(
+  raw: string,
+  options?: { readonly preserveNewlines?: boolean },
+): string {
+  const cleaned = stripMarkdownLinks(raw)
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__|~~)(.*?)\1/g, "$2");
+
+  if (options?.preserveNewlines) {
+    return cleaned.replace(/[ \t]+/g, " ").trim();
+  }
+  return cleaned
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}

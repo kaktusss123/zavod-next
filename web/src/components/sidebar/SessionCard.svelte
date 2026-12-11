@@ -20,6 +20,7 @@
     formatSyncAge,
     formatTooltipProjects,
     getNodeSummaryFreshness,
+    sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
@@ -231,34 +232,13 @@
     computeActivityBars(item, openSessionStreams, stale),
   );
 
-  function sanitizeResultPreview(raw: string): string {
-    return raw
-      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
-      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  function sanitizeTooltipPreview(raw: string): string {
-    return raw
-      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
-      .replace(/[ \t]+/g, " ")
-      .trim();
-  }
-
   const sanitizedPreview = $derived(
-    item.result?.text ? sanitizeResultPreview(item.result.text) : "",
+    item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
   );
   const sanitizedTooltipPreview = $derived(
-    item.result?.text ? sanitizeTooltipPreview(item.result.text) : "",
+    item.result?.text
+      ? sanitizeSessionPreview(item.result.text, { preserveNewlines: true })
+      : "",
   );
 
   const showPreview = $derived(
