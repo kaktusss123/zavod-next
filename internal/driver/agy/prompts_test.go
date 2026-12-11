@@ -674,7 +674,7 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		if end.Status != domain.TurnStatusCompleted {
 			t.Fatalf("terminal status = %+v, want completed", end)
 		}
-		all := append(preEvents, postEvents...)
+		all := slices.Concat(preEvents, postEvents)
 		ev := extractEvidence(t, all)
 		assertEvidenceSequence(t, ev, "turn-j1", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
@@ -706,7 +706,7 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 				}
 			}
 		}
-		if idxAns1 < 0 || idxReg < 0 || idxAns2 < 0 || !(idxAns1 < idxReg && idxReg < idxAns2) {
+		if idxAns1 < 0 || idxReg < 0 || idxAns2 < 0 || idxAns1 >= idxReg || idxReg >= idxAns2 {
 			t.Fatalf("expected Answer1 (%d) < Registered (%d) < Answer2 (%d)", idxAns1, idxReg, idxAns2)
 		}
 	})

@@ -365,11 +365,12 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 		role, prompt := extractSubagentArgs(json.RawMessage(tools[id].payload.RawArguments))
 		roleMatch := child.role != "" && role != "" && strings.EqualFold(role, child.role)
 		promptMatch := child.prompt != "" && prompt != "" && prompt == child.prompt
-		if roleMatch && promptMatch {
+		switch {
+		case roleMatch && promptMatch:
 			exactBoth = append(exactBoth, id)
-		} else if roleMatch {
+		case roleMatch:
 			exactRole = append(exactRole, id)
-		} else if promptMatch {
+		case promptMatch:
 			exactPrompt = append(exactPrompt, id)
 		}
 	}
