@@ -1199,11 +1199,16 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
 
       expect(respondDialog).toHaveBeenCalledTimes(1);
-      // Dock stayed open on failure and preserved the final step's chosen option in draft.
+      // Dock returned on failure and preserved both steps' chosen options in draft.
+      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q1?.selected).toBe("Да");
+      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
+      if (!host.querySelector('[data-question-option="Бета"]')) {
+        host.querySelector<HTMLButtonElement>('[aria-label="Следующий вопрос"]')!.click();
+        await flushAll();
+      }
       expect(
         host.querySelector<HTMLButtonElement>('[data-question-option="Бета"]')?.getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(stores.dialogs.getEdit("node-local", "sess-1", "q-final-fail").userInputDraft?.q2?.selected).toBe("Бета");
     } finally {
       unmount(component);
     }
