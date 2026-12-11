@@ -50,6 +50,7 @@ func serveIndexHTML(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
 		return

@@ -36,10 +36,11 @@
 
     if (isOffline) {
       const target = inProgress ?? firstPending ?? firstBlocked;
+      if (!target) return null;
       return {
         label: "До обрыва связи",
         tone: "wait",
-        text: target ? target.text : "План закрыт",
+        text: target.text,
       };
     }
 
@@ -67,11 +68,7 @@
       };
     }
 
-    return {
-      label: "",
-      tone: "idle",
-      text: "План закрыт",
-    };
+    return null;
   });
 </script>
 

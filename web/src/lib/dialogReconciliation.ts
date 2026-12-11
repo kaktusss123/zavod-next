@@ -171,47 +171,44 @@ export function resolveNextPermissionSelection(
   dialogs: readonly Dialog[],
   operations: Record<string, DialogOperation>,
   snapshotReady: boolean,
-): SessionPermissionSelection | undefined {
-  if (prev?.kind === "closed") return prev;
-
-  if (prev?.kind === "open") {
-    const op = operations[makeDialogKey(nodeId, sessionId, prev.requestId)];
-    const stillReady = dialogs.some(
-      (d) =>
-        d.sessionId === sessionId &&
-        d.requestId === prev.requestId &&
-        isPermissionDialog(d) &&
-        isDialogReadyForDecision(d, op),
-    );
-    return stillReady ? prev : CLOSED_PERMISSION_UI;
-  }
-
-  if (!snapshotReady) return undefined;
-
-  let totalPermissions = 0;
-  let singleReadyId: string | null = null;
+): SessionPermissionSelection | null | undefined {
+  const readyIds: string[] = [];
+  let inFlightCount = 0;
   for (const d of dialogs) {
     if (d.sessionId !== sessionId || !isPermissionDialog(d)) continue;
-    totalPermissions += 1;
-    if (totalPermissions > 1) return CLOSED_PERMISSION_UI;
     const op = operations[makeDialogKey(nodeId, sessionId, d.requestId)];
     if (isDialogReadyForDecision(d, op)) {
-      singleReadyId = d.requestId;
+      readyIds.push(d.requestId);
+    } else if (isDialogInFlight(d, op)) {
+      inFlightCount += 1;
     }
   }
 
-  if (totalPermissions === 1 && singleReadyId === null) {
+  // Once all permissions in the current burst have settled (nothing ready or in flight),
+  // reset any prior gate lock so the next standalone permission opens directly in 1 click.
+  if (readyIds.length === 0 && inFlightCount === 0) {
+    if (!snapshotReady) return undefined;
+    return prev !== undefined ? null : undefined;
+  }
+
+  if (prev?.kind === "closed") return prev;
+
+  if (prev?.kind === "open") {
+    return readyIds.includes(prev.requestId) ? prev : CLOSED_PERMISSION_UI;
+  }
+
+  if (!snapshotReady) return undefined;
+  if (readyIds.length !== 1 || inFlightCount > 0) {
     return CLOSED_PERMISSION_UI;
   }
 
+  const singleReadyId = readyIds[0];
   const prefix = makeDialogKey(nodeId, sessionId, "");
-  const allowedKey =
-    singleReadyId !== null
-      ? makeDialogKey(nodeId, sessionId, singleReadyId)
-      : null;
+  const allowedKey = makeDialogKey(nodeId, sessionId, singleReadyId);
   let nonPermissionKeys: Set<string> | null = null;
-  for (const key of Object.keys(operations)) {
+  for (const [key, op] of Object.entries(operations)) {
     if (!key.startsWith(prefix) || key === allowedKey) continue;
+    if (op.kind !== "submitting" && op.kind !== "dispatching") continue;
     if (nonPermissionKeys === null) {
       nonPermissionKeys = new Set<string>();
       for (const d of dialogs) {
@@ -223,9 +220,7 @@ export function resolveNextPermissionSelection(
     if (!nonPermissionKeys.has(key)) return CLOSED_PERMISSION_UI;
   }
 
-  return singleReadyId !== null
-    ? { kind: "open", requestId: singleReadyId }
-    : undefined;
+  return { kind: "open", requestId: singleReadyId };
 }
 
 function makeClosedTransition(

@@ -309,6 +309,11 @@ export class DialogDraftState {
       snapshotReady,
     );
     if (next === undefined) return;
+    if (next === null) {
+      const updated = omitRecordKey(this.permissionUi, sessionKey);
+      if (updated) this.permissionUi = updated;
+      return;
+    }
     if (
       prev &&
       prev.kind === next.kind &&

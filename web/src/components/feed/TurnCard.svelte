@@ -742,6 +742,55 @@
     if (!streamId) return undefined;
     return streams.find((s) => s.id === streamId);
   }
+  function syncTickWave(
+    node: HTMLElement,
+    params: { readonly active: boolean; readonly count: number },
+  ): { update: (next: { readonly active: boolean; readonly count: number }) => void; destroy: () => void } {
+    let rafId: number | null = null;
+    const align = (active: boolean) => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (!active || typeof node.getAnimations !== "function") return;
+      const run = () => {
+        rafId = null;
+        if (!node.isConnected) return;
+        for (const anim of node.getAnimations({ subtree: true })) {
+          if (
+            "animationName" in anim &&
+            (anim as CSSAnimation).animationName !== "zavod-tick-wave"
+          ) {
+            continue;
+          }
+          try {
+            if (anim.startTime !== 0) {
+              anim.startTime = 0;
+            }
+          } catch {
+            // Ignore read-only animations in synthetic environments.
+          }
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(run);
+      } else {
+        queueMicrotask(run);
+      }
+    };
+    align(params.active);
+    return {
+      update(next) {
+        align(next.active);
+      },
+      destroy() {
+        if (rafId !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      },
+    };
+  }
 </script>
 
 <article
@@ -810,6 +859,7 @@
           class="zavod-strip-head inline-flex max-w-full items-center gap-2 border-0 bg-transparent px-0 py-0.5 text-left cursor-pointer"
         >
           <span
+            use:syncTickWave={{ active: isGroupRunningOnline, count: stripTicks.length }}
             data-testid={isGroupRunningOnline ? "action-group-running-indicator" : undefined}
             data-active-wave={isGroupRunningOnline ? "true" : "false"}
             class="zavod-strip-ticks {isOffline ? 'is-offline' : ''}"
@@ -835,7 +885,7 @@
                       ? 'is-think'
                       : tick.kind === 'agent'
                         ? 'is-agent'
-                        : ''} {!isFailedTick && isGroupRunningOnline
+                        : ''} {isGroupRunningOnline
                     ? 'zavod-tick-active'
                     : ''}"
                 ></span>
@@ -845,9 +895,9 @@
                 style="height: 8px; --tick-index: 0;"
                 class="zavod-tick is-think {segment.hasFailedAction
                   ? 'is-failed'
-                  : isGroupRunningOnline
-                    ? 'zavod-tick-active'
-                    : ''}"
+                  : ''} {isGroupRunningOnline
+                  ? 'zavod-tick-active'
+                  : ''}"
                 data-testid={segment.hasFailedAction ? "action-group-error-indicator" : undefined}
               ></span>
             {/if}
@@ -1170,15 +1220,17 @@
   }
 
   .zavod-tick.is-failed {
-    --tick-base: 1;
-    background-color: var(--lamp-fault, #ef6b60);
-    opacity: 1;
-    animation: none;
+    --tick-base: 0.92;
+    background-color: #a6544d;
   }
 
-  .zavod-strip-ticks.is-offline .zavod-tick:not(.is-failed) {
+  .zavod-strip-ticks.is-offline .zavod-tick {
     animation: none;
     opacity: 0.48;
+  }
+
+  .zavod-strip-ticks.is-offline .zavod-tick.is-failed {
+    opacity: 0.72;
   }
 
   .zavod-ticks-more {
@@ -1190,7 +1242,7 @@
   }
 
   .zavod-ticks-more.is-failed {
-    color: var(--lamp-fault, #ef6b60);
+    color: #b5635c;
   }
 
   .zavod-strip-label {
@@ -1384,6 +1436,10 @@
       animation: none;
       opacity: 1;
       background-color: var(--lamp-run, #4fd69c);
+    }
+    .zavod-tick.is-failed {
+      animation: none;
+      opacity: 0.92;
     }
   }
 </style>

@@ -897,13 +897,26 @@ describe("permissionDialogs invariants", () => {
       resolveNextPermissionSelection(undefined, "n1", "sess-1", [q1, p1], qOp, true),
     ).toEqual({ kind: "open", requestId: "perm-1" });
 
-    // Prior operation missing from dialogs blocks auto-open
+    // Earlier answered permission in history does NOT block auto-opening a sole new permission
+    const prevAnswered = makeDialog({ requestId: "perm-prev", state: "answered" });
+    expect(
+      resolveNextPermissionSelection(undefined, "n1", "sess-1", [prevAnswered, p1], {}, true),
+    ).toEqual({ kind: "open", requestId: "perm-1" });
+
+    // In-flight orphan permission operation blocks auto-open
     const orphanOp: Record<string, DialogOperation> = {
       [makeDialogKey("n1", "sess-1", "perm-old")]: {
-        kind: "owner_uncertain",
-        message: "check",
-        preservedText: null,
-        isSecret: false,
+        kind: "submitting",
+        attempt: {
+          commandId: "cmd-old",
+          nodeId: "n1",
+          sessionId: "sess-1",
+          requestId: "perm-old",
+          answer: { decision: "accept" },
+          summaryText: null,
+          isSecret: false,
+        },
+        startedAt: 1,
       },
     };
     expect(
@@ -915,10 +928,15 @@ describe("permissionDialogs invariants", () => {
       resolveNextPermissionSelection(undefined, "n1", "sess-1", [p1, p2], {}, true),
     ).toEqual({ kind: "closed" });
 
-    // Late permission after a closed pause never auto-opens
+    // While permissions remain ready/in-flight, a closed gate stays closed
     expect(
       resolveNextPermissionSelection({ kind: "closed" }, "n1", "sess-1", [p2], {}, true),
     ).toEqual({ kind: "closed" });
+
+    // Once all permissions settle (none ready or in-flight), the gate lock resets to null
+    expect(
+      resolveNextPermissionSelection({ kind: "closed" }, "n1", "sess-1", [prevAnswered], {}, true),
+    ).toBeNull();
 
     // Shared readiness & in-flight predicates stay consistent across dialog states and operations
     const closedOp: DialogOperation = {

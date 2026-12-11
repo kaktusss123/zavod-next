@@ -225,7 +225,7 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       ).toBe("perm-first");
       expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
 
-      // Switching away and returning to sess-2 requires explicit open
+      // Reloading a session with earlier answered permissions and a single pending permission opens it directly in 1 click
       await openSnapshot(stores, {
         session: { id: "sess-3" },
         dialogs: [
@@ -233,9 +233,12 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
           makeVerifiedPermission({ requestId: "perm-after-reload", sessionId: "sess-3" }),
         ],
       });
-      expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
-      expect(host.querySelector('[data-testid="permission-gate-bar"]')).not.toBeNull();
+      expect(
+        host.querySelector<HTMLElement>('[data-testid="permission-dock"]')?.dataset.dialogId,
+      ).toBe("perm-after-reload");
+      expect(host.querySelector('[data-testid="permission-gate-bar"]')).toBeNull();
 
+      // Returning to sess-2 after switching away keeps its collapsed gate while the same permission stays pending
       await openSnapshot(stores, {
         session: { id: "sess-2" },
         dialogs: [makeVerifiedPermission({ requestId: "perm-first", sessionId: "sess-2" })],
@@ -381,13 +384,15 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     try {
       await openSnapshot(stores, {
         dialogs: [
-          makeVerifiedPermission({ requestId: "perm-prev", state: "answered" }),
           makeVerifiedPermission({ requestId: "perm-g" }),
+          makeVerifiedPermission({ requestId: "perm-g-2" }),
         ],
       });
 
-      // Open from gate bar at (100, 300)
-      const openBtn = host.querySelector<HTMLButtonElement>('[data-testid="permission-open-btn"]')!;
+      // Open perm-g from gate bar at (100, 300)
+      const openBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-gate-item"][data-dialog-id="perm-g"] [data-testid="permission-open-btn"]',
+      )!;
       openBtn.dispatchEvent(
         new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 300, detail: 1 }),
       );

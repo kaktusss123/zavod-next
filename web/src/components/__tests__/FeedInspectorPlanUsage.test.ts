@@ -249,6 +249,44 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
 
     unmount(doneComp);
 
+    // Failed (red) ticks participate in the active wave animation alongside grey ticks.
+    const failedWaveEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, {
+        kind: "tool_call",
+        toolCallId: "tc-fail",
+        name: "run_command",
+        category: "bash",
+        status: "failed",
+        exitCode: 1,
+        summary: "go test",
+      }),
+      makeEvent(3, {
+        kind: "tool_call",
+        toolCallId: "tc-run",
+        name: "read_file",
+        category: "read",
+        status: "running",
+        summary: "main.go",
+      }),
+    ];
+    const failedTurns = buildXRayTurns(failedWaveEvents, "stream-root");
+    const failedComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: failedTurns[0],
+        streams: [makeStream()],
+        allEvents: failedWaveEvents,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+    const failedBars = Array.from(target.querySelectorAll<HTMLElement>("[data-tick-kind]"));
+    expect(failedBars.map((el) => el.getAttribute("data-tick-kind"))).toEqual(["fault", "act"]);
+    expect(failedBars[0]?.classList.contains("is-failed")).toBe(true);
+    expect(failedBars.every((el) => el.classList.contains("zavod-tick-active"))).toBe(true);
+    unmount(failedComp);
+
     // Thinking-only group with empty text still shows clean "Думаю" caption while active.
     const thinkOnlyEvents: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),
