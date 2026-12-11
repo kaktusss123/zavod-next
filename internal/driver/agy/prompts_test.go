@@ -128,8 +128,21 @@ func TestPromptDeliveryEvidenceBothSettlementOrders(t *testing.T) {
 		)
 		assertEvidenceSequence(t, ev, "turn-order-1", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
+		primaryDoneIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
+			return item.attemptID == "att-primary" && item.evidence == domain.DeliveryEvidenceCompleted
+		})
+		steerRegIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
+			return item.attemptID == "att-steer" && item.evidence == domain.DeliveryEvidenceRegistered
+		})
+		steerDoneIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
+			return item.attemptID == "att-steer" && item.evidence == domain.DeliveryEvidenceCompleted
+		})
+		if !(primaryDoneIdx >= 0 && primaryDoneIdx < steerRegIdx && steerRegIdx < steerDoneIdx) {
+			t.Fatalf("unexpected handoff order (primaryDone=%d steerReg=%d steerDone=%d): %+v", primaryDoneIdx, steerRegIdx, steerDoneIdx, ev)
+		}
 	})
 
 	t.Run("steer_then_primary", func(t *testing.T) {
@@ -168,6 +181,7 @@ func TestPromptDeliveryEvidenceBothSettlementOrders(t *testing.T) {
 		)
 		assertEvidenceSequence(t, ev, "turn-order-2", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 	})
@@ -318,12 +332,117 @@ func TestSteerMultipleFollowupsAfterEarlyEndTurn(t *testing.T) {
 		t.Fatalf("terminal status = %+v, want completed", end)
 	}
 	ev := extractEvidence(t, events)
-	for _, attemptID := range []string{"att-primary", "att-steer-1", "att-steer-2", "att-steer-3"} {
+	assertEvidenceSequence(t, ev, "turn-multi", "att-primary",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+	)
+	for _, attemptID := range []string{"att-steer-1", "att-steer-2", "att-steer-3"} {
 		assertEvidenceSequence(t, ev, "turn-multi", attemptID,
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 	}
+}
+
+func TestSteerSequentialHandoffsRegisterInOrder(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+	sendWithAttempt(t, session, "turn-seq", "steer-primary", "att-primary")
+	steerWithAttempt(t, session, "turn-seq", "steer-settle-primary", "att-steer-1")
+	waitForPrimarySettlement(t, session)
+
+	steerWithAttempt(t, session, "turn-seq", "steer-settle-previous", "att-steer-2")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		session.mu.Lock()
+		inFlight := 0
+		if session.turn != nil {
+			inFlight = session.turn.promptsInFlight
+		}
+		session.mu.Unlock()
+		if inFlight == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	end, events := terminal(t, sink, "turn-seq")
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("terminal status = %+v, want completed", end)
+	}
+	ev := extractEvidence(t, events)
+	assertEvidenceSequence(t, ev, "turn-seq", "att-primary",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+	)
+	for _, attemptID := range []string{"att-steer-1", "att-steer-2"} {
+		assertEvidenceSequence(t, ev, "turn-seq", attemptID,
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+	}
+	idx := func(attemptID string, evidence domain.DeliveryEvidence) int {
+		return slices.IndexFunc(ev, func(item recordedEvidence) bool {
+			return item.attemptID == attemptID && item.evidence == evidence
+		})
+	}
+	pDone := idx("att-primary", domain.DeliveryEvidenceCompleted)
+	s1Reg := idx("att-steer-1", domain.DeliveryEvidenceRegistered)
+	s1Done := idx("att-steer-1", domain.DeliveryEvidenceCompleted)
+	s2Reg := idx("att-steer-2", domain.DeliveryEvidenceRegistered)
+	s2Done := idx("att-steer-2", domain.DeliveryEvidenceCompleted)
+	if !(pDone >= 0 && pDone < s1Reg && s1Reg < s1Done && s1Done < s2Reg && s2Reg < s2Done) {
+		t.Fatalf("unexpected sequential handoff order (pDone=%d s1Reg=%d s1Done=%d s2Reg=%d s2Done=%d): %+v",
+			pDone, s1Reg, s1Done, s2Reg, s2Done, ev)
+	}
+}
+
+func TestRejectedSteerDoesNotRegisterOtherSteer(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+	sendWithAttempt(t, session, "turn-rej-other", "steer-primary", "att-primary")
+	steerWithAttempt(t, session, "turn-rej-other", "steer-hold", "att-steer-hold")
+	steerWithAttempt(t, session, "turn-rej-other", "steer-reject-waiting-dialog", "att-steer-rejected")
+
+	var preEvents []domain.NewStreamEvent
+	for {
+		ev := receive(t, sink.events)
+		preEvents = append(preEvents, ev)
+		if ev.Kind == domain.StreamEventKindTurn {
+			var payload domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.DeliveryAttemptID == "att-steer-rejected" && payload.DeliveryEvidence == domain.DeliveryEvidenceRejected {
+				break
+			}
+		}
+	}
+	if err := session.StopTurn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	end, postEvents := terminal(t, sink, "turn-rej-other")
+	if end.Status != domain.TurnStatusInterrupted {
+		t.Fatalf("terminal status = %+v, want interrupted", end)
+	}
+	allEvidence := extractEvidence(t, append(preEvents, postEvents...))
+	assertEvidenceSequence(t, allEvidence, "turn-rej-other", "att-steer-rejected",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceRejected, errorCode: deliveryErrWaitingDialog},
+	)
+	assertEvidenceSequence(t, allEvidence, "turn-rej-other", "att-steer-hold",
+		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+		recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+	)
 }
 
 func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {

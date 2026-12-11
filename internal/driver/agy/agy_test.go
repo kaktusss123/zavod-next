@@ -191,6 +191,14 @@ func runACPHelper(t *testing.T, mode string) int {
 			case "steer-followup":
 				steers = append(steers, inbound.ID)
 				chunk("agent_thought_chunk", "Followup accepted")
+			case "steer-settle-previous":
+				if len(steers) == 0 {
+					t.Fatal("expected an active steer before steer-settle-previous")
+				}
+				prev := steers[0]
+				steers = append(steers[1:], inbound.ID)
+				reply(prev, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 5}})
+				chunk("agent_thought_chunk", "Followup handoff")
 			case "steer-settle-self":
 				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"outputTokens": 5}})
 			case "steer-reject-waiting-dialog":

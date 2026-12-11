@@ -154,6 +154,54 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 				AnswerMode: domain.DialogAckModeWrittenToStdin,
 			},
 		},
+		"write_file uses trimmed title as summary when path is consistent": {
+			map[string]any{
+				"name":  "write_file",
+				"title": "  File docs/design.md  ",
+				"args":  map[string]any{"Path": "/repo/docs/design.md", "Content": "# design"},
+			},
+			domain.PermissionMetadata{
+				Summary:    "File docs/design.md",
+				AnswerMode: domain.DialogAckModeWrittenToStdin,
+			},
+		},
+		"matching rawInput Path and args path populates summary": {
+			map[string]any{
+				"name":     "edit_file",
+				"title":    "File internal/driver/agy/dialog_parse.go",
+				"rawInput": map[string]any{"Path": "/repo/internal/driver/agy/dialog_parse.go"},
+				"args":     map[string]any{"path": "/repo/internal/driver/agy/dialog_parse.go"},
+			},
+			domain.PermissionMetadata{
+				Summary:    "File internal/driver/agy/dialog_parse.go",
+				AnswerMode: domain.DialogAckModeWrittenToStdin,
+			},
+		},
+		"conflicting Path between rawInput and args leaves summary empty": {
+			map[string]any{
+				"name":     "write_file",
+				"title":    "File docs/design.md",
+				"rawInput": map[string]any{"Path": "/repo/a/design.md"},
+				"args":     map[string]any{"Path": "/repo/b/design.md"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"conflicting Path clears matching CommandLine": {
+			map[string]any{
+				"title":    "Run command",
+				"rawInput": map[string]any{"CommandLine": "cat /a", "Path": "/a"},
+				"args":     map[string]any{"CommandLine": "cat /a", "path": "/b"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
+		"non-string Path leaves summary empty": {
+			map[string]any{
+				"name":  "write_file",
+				"title": "File design.md",
+				"args":  map[string]any{"Path": []any{"/a"}},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
+		},
 	} {
 		if got := extractAgyPermissionMeta(tc.toolCall, "", ""); got != tc.want {
 			t.Fatalf("%s: got %+v, want %+v", name, got, tc.want)
@@ -223,6 +271,68 @@ func TestAgyPermissionConflictPreservesEnvelopeAndRawToolCall(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotToolCall, wantToolCall) {
 		t.Fatalf("payload.toolCall mismatch:\ngot:  %#v\nwant: %#v", gotToolCall, wantToolCall)
+	}
+}
+
+func TestAgyNonShellPermissionPopulatesSummaryAndGuardsPathConflict(t *testing.T) {
+	writeReq := json.RawMessage(`{
+		"sessionId": "native-1",
+		"toolCall": {
+			"toolCallId": "tc-write",
+			"name": "write_file",
+			"title": "File docs/design.md",
+			"args": {"Path": "/repo/docs/design.md", "Content": "# design"}
+		},
+		"options": [
+			{"optionId": "opt-allow", "name": "Allow once", "kind": "allow_once"},
+			{"optionId": "opt-deny", "name": "Deny once", "kind": "reject_once"}
+		]
+	}`)
+	parsed := parseServerRequest(permissionMethod, writeReq)
+	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: writeReq}}
+	dlg, ok := buildPermissionDialog(pending, "turn-write", parsed)
+	if !ok || dlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog failed: ok=%v kind=%q", ok, dlg.Kind)
+	}
+	meta, _ := decodePermissionSchema(t, dlg.SchemaJSON)
+	wantMeta := domain.PermissionMetadata{
+		Summary:    "File docs/design.md",
+		TurnID:     "turn-write",
+		ToolCallID: "tc-write",
+		AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
+	if meta != wantMeta {
+		t.Fatalf("write_file permission metadata mismatch:\ngot:  %+v\nwant: %+v", meta, wantMeta)
+	}
+
+	conflictReq := json.RawMessage(`{
+		"sessionId": "native-1",
+		"toolCall": {
+			"toolCallId": "tc-write-conflict",
+			"name": "write_file",
+			"title": "File docs/design.md",
+			"rawInput": {"Path": "/repo/a/design.md"},
+			"args": {"Path": "/repo/b/design.md"}
+		},
+		"options": [
+			{"optionId": "opt-allow", "name": "Allow once", "kind": "allow_once"},
+			{"optionId": "opt-deny", "name": "Deny once", "kind": "reject_once"}
+		]
+	}`)
+	conflictParsed := parseServerRequest(permissionMethod, conflictReq)
+	conflictPending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: conflictReq}}
+	conflictDlg, ok := buildPermissionDialog(conflictPending, "turn-write-conflict", conflictParsed)
+	if !ok || conflictDlg.Kind != "confirm" {
+		t.Fatalf("buildPermissionDialog conflict failed: ok=%v kind=%q", ok, conflictDlg.Kind)
+	}
+	conflictMeta, _ := decodePermissionSchema(t, conflictDlg.SchemaJSON)
+	wantConflict := domain.PermissionMetadata{
+		TurnID:     "turn-write-conflict",
+		ToolCallID: "tc-write-conflict",
+		AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
+	if conflictMeta != wantConflict {
+		t.Fatalf("conflicting Path metadata mismatch:\ngot:  %+v\nwant: %+v", conflictMeta, wantConflict)
 	}
 }
 
