@@ -15,7 +15,10 @@ export interface IntakeHttpDeps {
 }
 
 export interface IntakeApiAdapter {
-  applied(receipt: IntakeReceipt): Promise<IntakeReceipt>;
+  applied(
+    receipt: IntakeReceipt,
+    options?: { readonly maxWaitMs?: number },
+  ): Promise<IntakeReceipt>;
   submissionReceipt(
     receipt: IntakeReceipt,
     mode: Schemas["InputMode"],
@@ -65,8 +68,14 @@ export function createIntakeApiAdapter(
   });
 
   return {
-    async applied(receipt: IntakeReceipt): Promise<IntakeReceipt> {
-      const current = receipt.state === "accepted" ? await intake.waitForResult(receipt) : receipt;
+    async applied(
+      receipt: IntakeReceipt,
+      options?: { readonly maxWaitMs?: number },
+    ): Promise<IntakeReceipt> {
+      const current =
+        receipt.state === "accepted"
+          ? await intake.waitForResult(receipt, options)
+          : receipt;
       if (current.state === "applied") return current;
       if (current.state === "failed") {
         throw deps.createConflictError("Владелец подтвердил, что действие не выполнено.");

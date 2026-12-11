@@ -3,10 +3,12 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -86,6 +88,10 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		}
 		wtKind := wtVP.kind
 		wtCanonical := wtVP.canonicalPath
+		var dotGitModTime time.Time
+		if wtVP.dotGitInfo != nil {
+			dotGitModTime = wtVP.dotGitInfo.ModTime().UTC()
+		}
 		ownsParent := false
 		if wtKind == domain.ProjectKindWorktree && wtVP.commonDirFile != nil {
 			if commonInfo, statErr := wtVP.commonDirFile.Stat(); statErr == nil {
@@ -97,10 +103,11 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 			continue
 		}
 		out = append(out, domain.WorkspaceWorktreeStatus{
-			Name:    filepath.Base(wtCanonical),
-			Path:    wtCanonical,
-			Branch:  entry.branch,
-			HeadSHA: entry.headSHA,
+			Name:          filepath.Base(wtCanonical),
+			Path:          wtCanonical,
+			Branch:        entry.branch,
+			HeadSHA:       entry.headSHA,
+			DotGitModTime: dotGitModTime,
 		})
 	}
 	return out, nil
@@ -178,4 +185,190 @@ func parseGitWorktreeListEntries(raw []byte) []porcelainWorktreeEntry {
 	}
 	flush()
 	return entries
+}
+
+type createdSessionWorktree struct {
+	repo          domain.ProjectRef
+	path          string
+	branch        string
+	createdBranch bool
+}
+
+// CreateSessionWorktrees creates a linked Git worktree on rawBranch under
+// <sessionDir>/worktrees/<projectName> for each primary Git repository in
+// projects, leaving non-repository directories and already-linked worktrees
+// attached as-is. If any repository fails, all worktrees and branches created
+// during this call are rolled back atomically.
+func (i *Inspector) CreateSessionWorktrees(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	rawBranch string,
+) ([]domain.ProjectRef, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	branch := strings.TrimSpace(rawBranch)
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n") {
+		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, rawBranch)
+	}
+	switch branch {
+	case "main", "master", "develop":
+		return nil, nil, fmt.Errorf("%w: protected branch %q cannot be used for a session worktree", domain.ErrBadRequest, branch)
+	}
+	cleanSessionDir := filepath.Clean(strings.TrimSpace(sessionDir))
+	if cleanSessionDir == "" || !filepath.IsAbs(cleanSessionDir) {
+		return nil, nil, fmt.Errorf("%w: session workspace directory is required", domain.ErrBadRequest)
+	}
+
+	firstRepoIdx := -1
+	for idx, proj := range projects {
+		if proj.Kind == domain.ProjectKindRepo {
+			firstRepoIdx = idx
+			break
+		}
+	}
+	if firstRepoIdx < 0 {
+		return nil, nil, fmt.Errorf("%w: worktreeBranch requires at least one Git repository project", domain.ErrBadRequest)
+	}
+
+	// Validate the branch name against Git's own ref-format rules before touching disk.
+	firstVP, err := verifyProjectDir(projects[firstRepoIdx])
+	if err != nil {
+		return nil, nil, err
+	}
+	_, refErr := i.runGit(ctx, firstVP, maxGitFileBytes, "check-ref-format", "--branch", branch)
+	firstVP.close()
+	if refErr != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
+	}
+
+	worktreesDir := filepath.Join(cleanSessionDir, "worktrees")
+	if err := os.MkdirAll(worktreesDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create session worktrees dir: %w", err)
+	}
+
+	var created []createdSessionWorktree
+	rollback := func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), i.gitTimeout)
+		defer cancel()
+		for idx := len(created) - 1; idx >= 0; idx-- {
+			c := created[idx]
+			if vp, vpErr := verifyProjectDir(c.repo); vpErr == nil {
+				_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "worktree", "remove", "--force", "--", c.path)
+				if c.createdBranch {
+					_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "branch", "-D", "--", c.branch)
+				}
+				_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "worktree", "prune")
+				vp.close()
+			}
+			_ = os.RemoveAll(c.path)
+		}
+		_ = os.Remove(worktreesDir)
+	}
+
+	out := make([]domain.ProjectRef, 0, len(projects))
+	for _, proj := range projects {
+		if proj.Kind != domain.ProjectKindRepo {
+			out = append(out, proj)
+			continue
+		}
+		if !isSafeWorktreeDirName(proj.Name) {
+			rollback()
+			return nil, nil, fmt.Errorf("%w: invalid project name %q for session worktree", domain.ErrBadRequest, proj.Name)
+		}
+		targetPath := filepath.Join(worktreesDir, proj.Name)
+		wtRef, entry, wtErr := i.addSessionWorktree(ctx, proj, targetPath, branch)
+		if wtErr != nil {
+			rollback()
+			return nil, nil, wtErr
+		}
+		created = append(created, entry)
+		out = append(out, wtRef)
+	}
+
+	return out, rollback, nil
+}
+
+func (i *Inspector) addSessionWorktree(
+	ctx context.Context,
+	repo domain.ProjectRef,
+	targetPath string,
+	branch string,
+) (domain.ProjectRef, createdSessionWorktree, error) {
+	vp, err := verifyProjectDir(repo)
+	if err != nil {
+		return domain.ProjectRef{}, createdSessionWorktree{}, err
+	}
+	defer vp.close()
+
+	_, showRefErr := i.runGit(ctx, vp, maxGitFileBytes, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if ctx.Err() != nil {
+		return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+	}
+
+	var (
+		res           gitRunResult
+		addErr        error
+		createdBranch bool
+	)
+	if showRefErr == nil {
+		listRes, listErr := i.runGit(ctx, vp, maxWorktreeListBytes, "worktree", "list", "--porcelain")
+		if listErr != nil {
+			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("list worktrees for %s: %w", repo.Name, listErr)
+		}
+		for _, entry := range parseGitWorktreeListEntries(listRes.stdout) {
+			if entry.branch == branch {
+				return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
+					"%w: branch %q is already checked out in %s (%s)",
+					domain.ErrConflict, branch, repo.Name, entry.path,
+				)
+			}
+		}
+		res, addErr = i.runGit(ctx, vp, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
+	} else {
+		if _, headErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+			if ctx.Err() != nil {
+				return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+			}
+			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
+				"%w: repository %q has no commits yet", domain.ErrBadRequest, repo.Name,
+			)
+		}
+		res, addErr = i.runGit(ctx, vp, maxGitFileBytes, "worktree", "add", "-b", branch, "--", targetPath, "HEAD")
+		createdBranch = true
+	}
+	if addErr != nil {
+		if ctx.Err() != nil {
+			return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
+		}
+		detail := res.stderr
+		if detail == "" {
+			detail = addErr.Error()
+		}
+		return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("create worktree for %s: %s", repo.Name, detail)
+	}
+
+	entry := createdSessionWorktree{
+		repo:          repo,
+		path:          targetPath,
+		branch:        branch,
+		createdBranch: createdBranch,
+	}
+	wtRef, err := i.CanonicalizeProject(targetPath)
+	if err != nil {
+		return domain.ProjectRef{}, entry, err
+	}
+	wtRef.Name = repo.Name
+	return wtRef, entry, nil
+}
+
+func isSafeWorktreeDirName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(name, `/\`) && !strings.ContainsRune(name, '\x00')
 }

@@ -5,7 +5,6 @@
   import CircleDot from "lucide-svelte/icons/circle-dot";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
   import Minus from "lucide-svelte/icons/minus";
-  import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import X from "lucide-svelte/icons/x";
   import { onDestroy, untrack } from "svelte";
   import type { WorkspaceView } from "../../gen/client.js";
@@ -27,7 +26,6 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
@@ -309,9 +307,7 @@
     Boolean(
       (workspace && workspace.projects.length > 0) ||
         session.projects.length > 0 ||
-        Boolean(error) ||
-        session.sandboxRestartRequired ||
-        session.restarting,
+        Boolean(error),
     ),
   );
   let showWorkspaceCard = $derived(
@@ -751,30 +747,6 @@
           {@render workspaceProjectPicker(false)}
         {/if}
       </div>
-      {#if session.sandboxRestartRequired || session.restarting}
-        <div class="mb-2.5 rounded-[0.5rem] border border-status-warning/30 bg-status-warning-soft px-2.5 py-2 text-[0.75rem] text-status-warning">
-          <div class="flex items-start gap-2">
-            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <div class="min-w-0 flex-1 space-y-1.5">
-              <p class="font-medium leading-snug">Требуется перезапуск sandbox</p>
-              <p class="text-[0.6875rem] leading-snug text-status-warning/85">
-                Активный процесс сохраняет прежние права записи до перезапуска.
-              </p>
-              {#if canWrite}
-                <Button
-                  variant="warning"
-                  size="xs"
-                  onclick={() => void session.restart()}
-                  disabled={session.restarting}
-                >
-                  <RefreshCw class="h-3 w-3" />
-                  {session.restarting ? "Перезапуск…" : "Перезапустить сессию"}
-                </Button>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
 
       {#if error}
         <div class="mb-2.5 rounded-[0.5rem] border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[0.75rem] text-status-danger">

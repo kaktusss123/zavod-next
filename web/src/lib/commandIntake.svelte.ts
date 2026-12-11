@@ -227,13 +227,33 @@ export class CommandIntake {
     });
   }
 
-  async waitForResult(receipt: IntakeReceipt): Promise<IntakeReceipt> {
+  async waitForResult(
+    receipt: IntakeReceipt,
+    options?: { readonly maxWaitMs?: number },
+  ): Promise<IntakeReceipt> {
     const key = keyOf(receipt);
     let current = this.settledReceipt(receipt) ?? receipt;
-    for (let delay = 50; current.state === "accepted" && delay <= 1600; delay *= 2) {
+    const maxWaitMs = options?.maxWaitMs;
+    if (maxWaitMs === undefined) {
+      for (let delay = 50; current.state === "accepted" && delay <= 1600; delay *= 2) {
+        const before = this.entries.get(key);
+        if (!before || isFinalCloseStatus(before.status)) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (!this.entries.has(key)) break;
+        current = (await this.reconcile(receipt)) ?? current;
+      }
+      return this.settledReceipt(receipt) ?? this.entries.get(key)?.receipt ?? current;
+    }
+
+    let elapsed = 0;
+    let delay = 50;
+    while (current.state === "accepted" && elapsed < maxWaitMs) {
       const before = this.entries.get(key);
       if (!before || isFinalCloseStatus(before.status)) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      const step = Math.min(delay, maxWaitMs - elapsed);
+      await new Promise<void>((resolve) => setTimeout(resolve, step));
+      elapsed += step;
+      delay = Math.min(delay * 2, 1000);
       if (!this.entries.has(key)) break;
       current = (await this.reconcile(receipt)) ?? current;
     }

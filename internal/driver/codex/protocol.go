@@ -512,10 +512,10 @@ func hasExtraProjectPaths(cwd string, projects []domain.ProjectRef) bool {
 	cleanCwd := cleanPathKey(cwd)
 	for _, proj := range projects {
 		p := cleanPathKey(proj.CanonicalPath)
-		if p == "" {
-			continue
+		if p != "" && p != cleanCwd {
+			return true
 		}
-		if p != cleanCwd {
+		if commonGitDir := cleanPathKey(transport.ResolveWorktreeCommonGitDir(proj.CanonicalPath)); commonGitDir != "" && commonGitDir != cleanCwd {
 			return true
 		}
 	}
@@ -553,6 +553,7 @@ func collectWritableRoots(workspaceDir string, projects []domain.ProjectRef) []s
 	add(workspaceDir)
 	for _, proj := range projects {
 		add(proj.CanonicalPath)
+		add(transport.ResolveWorktreeCommonGitDir(proj.CanonicalPath))
 	}
 	return roots
 }

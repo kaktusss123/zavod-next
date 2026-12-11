@@ -1010,4 +1010,34 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
       expect.objectContaining({ title: "Проверь выбор проекта" }),
     );
   });
+
+  it("includes trimmed worktreeBranch in CreateSessionRequest when projects are selected and clears it when projects are emptied", async () => {
+    const createSession = mockCreateSession("sess-wt");
+    const submitInput = mockSubmitInput();
+    const { store } = createStore({
+      api: { createSession, submitInput },
+    });
+    store.setNodeId("work-mac");
+    store.setProjectPaths(["/srv/repo-a", "/srv/repo-b"]);
+    store.setWorktreeBranch("  feat/multi-wt  ");
+    store.setText("Start in worktrees");
+
+    const res = await store.submit();
+    expect(res.kind).toBe("completed");
+    expect(createSession).toHaveBeenCalledWith(
+      "work-mac",
+      expect.any(String),
+      expect.objectContaining({
+        projectPaths: ["/srv/repo-a", "/srv/repo-b"],
+        worktreeBranch: "feat/multi-wt",
+      }),
+    );
+    expect(store.draft.worktreeBranch).toBe("");
+
+    // Clearing all selected projects clears worktreeBranch as well.
+    store.setProjectPaths(["/srv/repo-a"]);
+    store.setWorktreeBranch("feat/temp");
+    store.setProjectPaths([]);
+    expect(store.draft.worktreeBranch).toBe("");
+  });
 });

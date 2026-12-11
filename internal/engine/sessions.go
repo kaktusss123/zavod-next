@@ -21,6 +21,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ThinkingLevel  string
 			PermissionMode string
 			ProjectPaths   []string
+			WorktreeBranch string `json:",omitempty"`
 		}{
 			Title:          cmd.Title,
 			Harness:        cmd.Harness,
@@ -28,6 +29,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ThinkingLevel:  cmd.ThinkingLevel,
 			PermissionMode: cmd.PermissionMode,
 			ProjectPaths:   cmd.ProjectPaths,
+			WorktreeBranch: strings.TrimSpace(cmd.WorktreeBranch),
 		})
 	}
 	// Create command IDs are scoped to the node. Inputs always have a
@@ -79,11 +81,31 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.WorkspaceDir = dir
 	}
 
+	var rollbackWorktrees func()
+	if branch := strings.TrimSpace(cmd.WorktreeBranch); branch != "" {
+		creator, ok := e.workspace.(sessionWorktreeCreator)
+		if !ok {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: workspace does not support session worktrees", domain.ErrBadRequest)
+		}
+		wtProjects, rollback, err := creator.CreateSessionWorktrees(ctx, cmd.WorkspaceDir, cmd.Projects, branch)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
+		}
+		cmd.Projects = wtProjects
+		rollbackWorktrees = rollback
+	}
+
 	e.commitPublishMu.Lock()
 	res, err := e.store.CreateSession(ctx, cmd)
 	if err != nil {
 		e.commitPublishMu.Unlock()
+		if rollbackWorktrees != nil {
+			rollbackWorktrees()
+		}
 		return domain.CreateSessionResult{}, err
+	}
+	if !res.Created && rollbackWorktrees != nil {
+		rollbackWorktrees()
 	}
 
 	if res.Created {

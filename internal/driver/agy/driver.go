@@ -143,6 +143,7 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir st
 	addDir(workspaceDir)
 	for _, project := range projects {
 		addDir(project.CanonicalPath)
+		addDir(transport.ResolveWorktreeCommonGitDir(project.CanonicalPath))
 	}
 	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, args, d.cfg.ExtraEnv, d.currentLaunchSpec())
 	cfg := transport.Config{

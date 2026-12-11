@@ -1210,6 +1210,8 @@ export interface components {
             thinkingLevel?: string;
             permissionMode?: string;
             projectPaths?: string[];
+            /** @description Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository. */
+            worktreeBranch?: string;
         };
         CreateSessionResponse: {
             commandId: string;

@@ -52,6 +52,7 @@ export interface FirstSendDraft {
   readonly selection: TextSelection | null;
   readonly nodeId: string | null;
   readonly projectPaths: readonly string[];
+  readonly worktreeBranch: string;
   readonly harness: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
@@ -155,6 +156,7 @@ export function createEmptyFirstSendDraft(): FirstSendDraft {
     selection: null,
     nodeId: null,
     projectPaths: [],
+    worktreeBranch: "",
     harness: null,
     modelId: null,
     thinkingLevel: null,
@@ -521,6 +523,8 @@ export function validateLaunchDraft(
       activeFiles.map((f) => f.ref?.name ?? f.file?.name ?? ""),
     );
   const projectPaths = reduceCoveredProjectPaths(draft.projectPaths).effective;
+  const trimmedWorktreeBranch =
+    projectPaths.length > 0 ? draft.worktreeBranch.trim() : "";
   const req: Schemas["CreateSessionRequest"] = {
     harness: cap.harness,
     ...(trimmedTitle ? { title: trimmedTitle } : {}),
@@ -530,6 +534,7 @@ export function validateLaunchDraft(
     ...(projectPaths.length > 0
       ? { projectPaths: Object.freeze(projectPaths) as string[] }
       : {}),
+    ...(trimmedWorktreeBranch ? { worktreeBranch: trimmedWorktreeBranch } : {}),
   };
   return { ok: true, request: Object.freeze(req) };
 }

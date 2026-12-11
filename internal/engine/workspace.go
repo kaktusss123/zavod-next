@@ -199,7 +199,8 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.WorkspaceView{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
@@ -211,7 +212,7 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, err
 	}
 
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.WorkspaceView{}, err
 	}
@@ -264,14 +265,15 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 		return domain.WorkspaceDiff{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
@@ -317,7 +319,7 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	if err != nil {
 		return domain.FileContent{}, err
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.FileContent{}, err
 	}

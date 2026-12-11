@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -664,6 +665,54 @@ func TestStartUsesDistinctAdditionalProjects(t *testing.T) {
 		},
 	}, sink)
 	wantACPArgs(t, log, "acp", "--add-dir", project)
+}
+
+func TestStartAddsCommonGitDirForLinkedWorktree(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "session")
+	repoDir := filepath.Join(tmp, "repo")
+	wtDir := filepath.Join(wsDir, "worktrees", "repo")
+	for _, d := range []string{wsDir, repoDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "add", "README.md")
+	runGit(repoDir, "commit", "-m", "init")
+	runGit(repoDir, "worktree", "add", "-b", "feat/wt", wtDir)
+
+	canonicalWT, err := filepath.EvalSymlinks(wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCommonGitDir, err := filepath.EvalSymlinks(filepath.Join(repoDir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	startSession(t, New(cfg), domain.LaunchSpec{
+		WorkspaceDir: wsDir,
+		Projects:     []domain.ProjectRef{{CanonicalPath: canonicalWT}},
+	}, sink)
+	wantACPArgs(t, log, "acp", "--add-dir", wsDir, "--add-dir", wantCommonGitDir)
 }
 
 func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {
