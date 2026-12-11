@@ -167,7 +167,12 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
             .fn<ZavodApi["inspectWorkspace"]>()
             .mockRejectedValue(new Error("Workspace inspect unavailable"));
 
-      const stores = createTestStores({ inspectWorkspace });
+      const stores = createTestStores({
+        inspectWorkspace,
+        listKnownProjects: vi.fn<ZavodApi["listKnownProjects"]>().mockResolvedValue({
+          paths: ["/Users/dev/zavod-next", "/Users/dev/another-repo"],
+        }),
+      });
       activateSession(stores, [], { status: "idle" });
       stores.session.projects = [projectRef];
       const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
@@ -178,9 +183,9 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
         props: { stores, layout, autoStart: false },
       });
 
-      const attachBtn = () =>
-        Array.from(host.querySelectorAll<HTMLButtonElement>("#zavod-details button")).find(
-          (b) => b.textContent?.trim() === "Привязать",
+      const attachToggle = () =>
+        host.querySelector<HTMLButtonElement>(
+          '#zavod-details [data-testid="workspace-attach-toggle"]',
         )!;
       const detachBtn = () =>
         host.querySelector<HTMLButtonElement>(
@@ -232,22 +237,24 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
 
       try {
         await flushAll();
-        host
-          .querySelector<HTMLButtonElement>(
-            '#zavod-details [data-testid="workspace-attach-toggle"]',
-          )!
-          .click();
+        attachToggle().click();
         await flushAll();
+        expect(
+          document.body.querySelector('[data-testid="workspace-projects-menu"]'),
+        ).not.toBeNull();
 
         for (const [applyState, expectedReason] of blockedCases) {
           applyState();
           await flushAll();
-          expect(attachBtn().disabled).toBe(true);
+          expect(
+            document.body.querySelector('[data-testid="workspace-projects-menu"]'),
+          ).toBeNull();
+          expect(attachToggle().disabled).toBe(true);
           expect(detachBtn().disabled).toBe(true);
-          expect(descOf(attachBtn())).toContain(expectedReason);
+          expect(descOf(attachToggle())).toContain(expectedReason);
           expect(descOf(detachBtn())).toContain(expectedReason);
           if (!expectedReason.includes("offline")) {
-            expect(descOf(attachBtn())).not.toContain("offline");
+            expect(descOf(attachToggle())).not.toContain("offline");
             expect(descOf(detachBtn())).not.toContain("offline");
           }
         }
@@ -257,15 +264,22 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
         await flushAll();
         expect(detachBtn().disabled).toBe(false);
         expect(descOf(detachBtn())).toBe("Отвязать проект");
-        expect(attachBtn().disabled).toBe(true);
-        expect(descOf(attachBtn())).toContain("Укажите путь к проекту");
+        expect(attachToggle().disabled).toBe(false);
+        expect(descOf(attachToggle())).toBe("Привязать проект");
 
-        const pathInput = host.querySelector<HTMLInputElement>("#attach-project-path")!;
+        attachToggle().click();
+        await flushAll();
+        const menu = document.body.querySelector<HTMLElement>(
+          '[data-testid="workspace-projects-menu"]',
+        )!;
+        expect(menu).not.toBeNull();
+        const pathInput = menu.querySelector<HTMLInputElement>(
+          'input[aria-label="Поиск проекта по имени или пути"]',
+        )!;
         pathInput.value = "/Users/dev/another-repo";
         pathInput.dispatchEvent(new Event("input", { bubbles: true }));
         await flushAll();
-        expect(attachBtn().disabled).toBe(false);
-        expect(attachBtn().getAttribute("aria-describedby")).toBeNull();
+        expect(menu.querySelector('[data-testid="project-path-error"]')).toBeNull();
       } finally {
         unmount(component);
       }

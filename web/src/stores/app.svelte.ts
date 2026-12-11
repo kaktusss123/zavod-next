@@ -1,5 +1,6 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import { CommandIntake } from "../lib/commandIntake.svelte.js";
+import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
 import { DialogStore } from "./dialogs.svelte.js";
@@ -26,6 +27,7 @@ export interface AppStores {
   composer: ComposerStore;
   intake: CommandIntake;
   firstSend: FirstSendStore;
+  projectCatalog: KnownProjectsCatalog;
   inspector: InspectorStore;
   archive: ArchiveStore;
   snooze: SnoozeStore;
@@ -85,9 +87,14 @@ export function createAppStores(options?: {
       dialogs.recordClarificationResult(submission, result);
     },
   });
-  const inspector = new InspectorStore(session, api);
   const shell: ShellStore = new ShellStore(ws, api, (nodeId, removedIds) => {
     clearRemovedSessions(nodeId, removedIds, false);
+  });
+  const projectCatalog = new KnownProjectsCatalog(api, (nodeId) => shell.getNode(nodeId));
+  const inspector = new InspectorStore(session, api, {
+    onProjectAttached: (nodeId, canonicalPath, kind) => {
+      projectCatalog.promoteRecent(nodeId, [canonicalPath], { [canonicalPath]: kind });
+    },
   });
   const firstSend = new FirstSendStore({
     api,
@@ -97,6 +104,7 @@ export function createAppStores(options?: {
     ...(options && "firstSendStorage" in options
       ? { storage: options.firstSendStorage }
       : {}),
+    knownProjects: projectCatalog,
   });
   function clearRemovedSessions(
     nodeId: string,
@@ -145,6 +153,7 @@ export function createAppStores(options?: {
     composer,
     intake,
     firstSend,
+    projectCatalog,
     inspector,
     archive,
     snooze,

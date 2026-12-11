@@ -88,11 +88,21 @@ func WithClock(clock func() time.Time) Option {
 	}
 }
 
+// WithHomeDir overrides the user home directory used for project discovery and `~` expansion.
+func WithHomeDir(dir string) Option {
+	return func(i *Inspector) {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			i.homeDir = trimmed
+		}
+	}
+}
+
 // Inspector implements domain.WorkspaceInspector with os.OpenRoot containment
 // and strictly read-only git inspection.
 type Inspector struct {
 	dataDir           string
 	secretFilesDir    string
+	homeDir           string
 	maxUploadBytes    int64
 	maxFileReadBytes  int64
 	maxDiffBytes      int

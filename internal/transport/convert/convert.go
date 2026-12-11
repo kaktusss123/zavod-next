@@ -122,6 +122,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
 		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
 		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),
+		SupportsProjectDiscovery:  boolPtr(n.SupportsProjectDiscovery),
 		Capabilities:              caps,
 	}
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { NodeInfo } from "../../gen/client.js";
   import {
     formatNodeDisplayName,
@@ -8,6 +8,12 @@
     shouldShowNodePicker,
   } from "../../lib/firstSendTarget.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    formatCompactProjectPath,
+    formatProjectChipLabel,
+    isPathCoveredBy,
+    reduceCoveredProjectPaths,
+  } from "../../lib/projectPaths.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -83,6 +89,17 @@
 
   const knownProjects = $derived(firstSend.knownProjects.get(effectiveNodeId));
 
+  // Eagerly load the project catalog for the active online node so recent chips render before opening the popover.
+  $effect(() => {
+    const targetNodeId = effectiveNodeId;
+    const isOnline = selectedNode?.state === "online";
+    if (isOnline && targetNodeId) {
+      untrack(() => {
+        firstSend.knownProjects.ensureLoaded(targetNodeId);
+      });
+    }
+  });
+
   const projectsDisabled = $derived(
     firstSend.isLaunchLocked || !selectedNode || selectedNode.state !== "online",
   );
@@ -99,6 +116,59 @@
     if (selectedNode.state !== "online") return "Выбранная машина не в сети";
     return undefined;
   });
+
+  const reducedSelected = $derived(
+    reduceCoveredProjectPaths(firstSend.draft.projectPaths),
+  );
+  const selectedEffectivePaths = $derived(reducedSelected.effective);
+
+  const kindByPath = $derived.by(() => {
+    const map: Record<string, "repo" | "worktree" | "dir"> = Object.create(null);
+    for (const item of knownProjects.recent) map[item.path] = item.kind;
+    for (const item of knownProjects.discovered) {
+      if (!(item.path in map)) map[item.path] = item.kind;
+    }
+    return map;
+  });
+
+  const recentSuggestionItems = $derived.by(() => {
+    if (projectsDisabled || selectedEffectivePaths.length >= 3) return [];
+    const selectedSet = new Set(selectedEffectivePaths);
+    return knownProjects.recent
+      .filter((item) => {
+        if (!item.exists) return false;
+        if (selectedSet.has(item.path)) return false;
+        return !selectedEffectivePaths.some((parent) =>
+          isPathCoveredBy(item.path, parent),
+        );
+      })
+      .slice(0, 3);
+  });
+
+  const visibleChipPaths = $derived([
+    ...selectedEffectivePaths,
+    ...recentSuggestionItems.map((item) => item.path),
+  ]);
+
+  function handleToggleDraftPath(path: string, nextSelected: boolean): void {
+    if (projectsDisabled) return;
+    if (nextSelected) {
+      firstSend.setProjectPaths([...firstSend.draft.projectPaths, path]);
+    } else {
+      firstSend.setProjectPaths(
+        firstSend.draft.projectPaths.filter((item) => item !== path),
+      );
+    }
+  }
+
+  function handleRemoveDraftChip(path: string): void {
+    if (projectsDisabled) return;
+    firstSend.setProjectPaths(
+      firstSend.draft.projectPaths.filter(
+        (item) => item !== path && !isPathCoveredBy(item, path),
+      ),
+    );
+  }
 
   function getEnabledNodeOptions(): HTMLButtonElement[] {
     if (!nodeMenuEl) return [];
@@ -185,7 +255,7 @@
 
 <div
   data-testid="draft-launch-bar"
-  class="flex flex-wrap items-center gap-[2px] pl-[3px] text-[#acacac]"
+  class="flex flex-wrap items-center gap-[2px] pl-[0.1875rem] text-[#acacac]"
 >
   {#if showNodePicker}
     <Tooltip
@@ -346,16 +416,87 @@
 
   <ProjectPickerPopover
     bind:open={projectsMenuOpen}
+    mode="draft"
     nodeId={effectiveNodeId}
     nodeDisplayName={selectedNode ? formatNodeDisplayName(selectedNode, nodes) : ""}
     selectedPaths={firstSend.draft.projectPaths}
-    knownProjects={knownProjects.paths}
-    loading={knownProjects.loading}
-    error={knownProjects.error}
+    catalog={knownProjects}
     disabled={projectsDisabled}
     disabledReason={projectsDisabledReason}
     {isPhone}
-    onLoadKnownProjects={(nId) => void firstSend.knownProjects.load(nId)}
-    onApply={(paths) => firstSend.setProjectPaths(paths)}
+    onLoadCatalog={(nId) => void firstSend.knownProjects.load(nId)}
+    onListDirectories={(nId, path, includeHidden) =>
+      firstSend.knownProjects.listDirectories(nId, path, includeHidden)}
+    onTogglePath={handleToggleDraftPath}
+    onClearAll={() => firstSend.setProjectPaths([])}
   />
+
+  {#if selectedEffectivePaths.length > 0}
+    <div
+      data-testid="draft-selected-project-chips"
+      class="flex flex-wrap items-center gap-1.5"
+    >
+      {#each selectedEffectivePaths as path (path)}
+        {@const label = formatProjectChipLabel(path, visibleChipPaths)}
+        {@const kind = kindByPath[path] ?? "dir"}
+        {@const fullCompact = formatCompactProjectPath(path, knownProjects.homeDir)}
+        <Tooltip text={fullCompact} placement="bottom">
+          <span
+            data-testid="draft-project-selected-chip"
+            data-project-path={path}
+            class="inline-flex max-w-[12.5rem] items-center gap-1 rounded-[0.4375rem] border border-[#3f3f3f] bg-[#262626] pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-[#ededed] {isPhone
+              ? 'min-h-[44px]'
+              : 'min-h-[1.75rem]'}"
+          >
+            <Icon
+              name={kind === "repo" || kind === "worktree" ? "git-branch" : "folder"}
+              size={12}
+              class="shrink-0 text-[#cccccc]"
+            />
+            <span class="truncate">{label}</span>
+            <button
+              type="button"
+              disabled={projectsDisabled}
+              data-testid="draft-project-chip-remove"
+              aria-label="Убрать проект {label}"
+              onclick={() => handleRemoveDraftChip(path)}
+              class="inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaaaaa] transition-colors hover:bg-[#383838] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-5 w-5'}"
+            >
+              <Icon name="x" size={11} />
+            </button>
+          </span>
+        </Tooltip>
+      {/each}
+    </div>
+  {/if}
+
+  {#if recentSuggestionItems.length > 0}
+    <div
+      data-testid="draft-recent-project-chips"
+      class="flex flex-wrap items-center gap-1.5"
+    >
+      {#each recentSuggestionItems as item (item.path)}
+        {@const label = formatProjectChipLabel(item.path, visibleChipPaths)}
+        {@const fullCompact = formatCompactProjectPath(item.path, knownProjects.homeDir)}
+        <Tooltip text={fullCompact} placement="bottom">
+          <button
+            type="button"
+            disabled={projectsDisabled}
+            data-testid="draft-project-recent-chip"
+            data-project-path={item.path}
+            aria-label="Добавить проект {label}"
+            onclick={() => handleToggleDraftPath(item.path, true)}
+            class="inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.4375rem] border border-dashed border-[#303030] bg-transparent px-2 text-[0.75rem] leading-[1.125rem] text-[#888888] transition-colors hover:border-[#4a4a4a] hover:bg-[#1e1e1e] hover:text-[#dddddd] focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[44px]'
+              : 'min-h-[1.75rem]'}"
+          >
+            <Icon name="plus" size={11} class="shrink-0" />
+            <span class="truncate">{label}</span>
+          </button>
+        </Tooltip>
+      {/each}
+    </div>
+  {/if}
 </div>

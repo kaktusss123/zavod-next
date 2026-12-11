@@ -480,7 +480,7 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
     store.setNodeId("node-a");
     expect(store.knownProjects.get("node-a").loading).toBe(false);
     await expect(store.knownProjects.load("node-a")).resolves.toEqual(["/a/fresh", "/a "]);
-    expect(store.knownProjects.get("node-a")).toEqual({
+    expect(store.knownProjects.get("node-a")).toMatchObject({
       paths: ["/a/fresh", "/a "],
       loading: false,
       error: null,
@@ -514,7 +514,7 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
     await expect(p2).resolves.toEqual(["/fresh"]);
     rejectReq1(new ApiError(503, "node_offline", "Stale failure"));
     await expect(p1).resolves.toBeNull();
-    expect(store.knownProjects.get("work-mac")).toEqual({
+    expect(store.knownProjects.get("work-mac")).toMatchObject({
       paths: ["/fresh"],
       loading: false,
       error: null,
@@ -525,7 +525,7 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
     const p4 = store.knownProjects.load("work-mac");
     req3.resolve(["/cancelled-stale"]);
     await expect(p3).resolves.toBeNull();
-    expect(store.knownProjects.get("work-mac")).toEqual({
+    expect(store.knownProjects.get("work-mac")).toMatchObject({
       paths: ["/fresh"],
       loading: true,
       error: null,
@@ -538,7 +538,7 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
     store.destroy();
     req5.resolve(["/after-destroy"]);
     await expect(p5).resolves.toBeNull();
-    expect(store.knownProjects.get("work-mac")).toEqual({
+    expect(store.knownProjects.get("work-mac")).toMatchObject({
       paths: [],
       loading: false,
       error: null,

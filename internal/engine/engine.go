@@ -416,6 +416,7 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsFirstSendRecovery: true,
 		SupportsGuardedDelivery:   true,
 		SupportsGuardedResume:     true,
+		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
 		Capabilities:              caps,
 	}, nil
 }

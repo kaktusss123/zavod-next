@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { deduplicatePaths } from "../firstSendState.js";
 import {
+  buildDirectoryBreadcrumbs,
   countTrailingWhitespace,
+  formatCompactProjectPath,
+  formatProjectChipLabel,
   isPathCoveredBy,
+  isPathInputQuery,
   matchesProjectQuery,
+  matchesProjectSearch,
+  normalizePathForManualAdd,
+  parsePathQuery,
   reduceCoveredProjectPaths,
   validateManualProjectPath,
 } from "../projectPaths.js";
@@ -88,5 +95,57 @@ describe("projectPaths Unix validation, verbatim preservation, and parent covera
     expect(matchesProjectQuery("/Users/demo/work/zavod-next", "ZAVOD")).toBe(true);
     expect(matchesProjectQuery("/Users/demo/work/zavod-next", "demo/work")).toBe(true);
     expect(matchesProjectQuery("/Users/demo/work/zavod-next", "other")).toBe(false);
+    expect(matchesProjectSearch("/Users/demo/work/zavod-next", "~/work", "/Users/demo")).toBe(true);
+  });
+
+  it("formats compact ~/ paths, breadcrumbs, path-query splits, manual normalization, and disambiguated chip labels", () => {
+    expect(formatCompactProjectPath("/Users/demo", "/Users/demo")).toBe("~");
+    expect(formatCompactProjectPath("/Users/demo/repos/app", "/Users/demo")).toBe("~/repos/app");
+    expect(formatCompactProjectPath("/var/log", "/Users/demo")).toBe("/var/log");
+
+    expect(isPathInputQuery("~/repos")).toBe(true);
+    expect(isPathInputQuery("/tmp")).toBe(true);
+    expect(isPathInputQuery("C:\\work\\app")).toBe(true);
+    expect(isPathInputQuery("zavod")).toBe(false);
+
+    expect(parsePathQuery("~/")).toEqual({ dirPath: "~", leafFilter: "", includeHidden: false });
+    expect(parsePathQuery("~/repos/zav")).toEqual({
+      dirPath: "~/repos",
+      leafFilter: "zav",
+      includeHidden: false,
+    });
+    expect(parsePathQuery("~/repos/")).toEqual({
+      dirPath: "~/repos",
+      leafFilter: "",
+      includeHidden: false,
+    });
+    expect(parsePathQuery("~/repos/.con")).toEqual({
+      dirPath: "~/repos",
+      leafFilter: ".con",
+      includeHidden: true,
+    });
+
+    expect(normalizePathForManualAdd("~/repos/app/", "/Users/demo")).toEqual({
+      ok: true,
+      path: "/Users/demo/repos/app",
+    });
+    expect(normalizePathForManualAdd("/tmp/../etc", "/Users/demo").ok).toBe(false);
+    expect(normalizePathForManualAdd("C:\\work\\app", "/Users/demo").ok).toBe(false);
+
+    expect(buildDirectoryBreadcrumbs("/Users/demo/repos/app", "/Users/demo")).toEqual([
+      { label: "~", path: "/Users/demo" },
+      { label: "repos", path: "/Users/demo/repos" },
+      { label: "app", path: "/Users/demo/repos/app" },
+    ]);
+    expect(buildDirectoryBreadcrumbs("/var/log", "/Users/demo")).toEqual([
+      { label: "/", path: "/" },
+      { label: "var", path: "/var" },
+      { label: "log", path: "/var/log" },
+    ]);
+
+    const visible = ["/Users/demo/repos/app", "/Users/demo/work/app", "/Users/demo/repos/fleet"];
+    expect(formatProjectChipLabel("/Users/demo/repos/app", visible)).toBe("repos/app");
+    expect(formatProjectChipLabel("/Users/demo/work/app", visible)).toBe("work/app");
+    expect(formatProjectChipLabel("/Users/demo/repos/fleet", visible)).toBe("fleet");
   });
 });

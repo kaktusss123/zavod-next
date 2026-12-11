@@ -132,6 +132,77 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/project-catalog:
+    get:
+      operationId: getProjectCatalog
+      summary: List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
+      description: |
+        Returns recent projects ordered by most recent usage, bounded depth-1 discovered directories from
+        recent parent roots and standard developer folders, and quick-jump roots for filesystem browsing.
+        Returns `400 Bad Request` when the target node does not advertise `supportsProjectDiscovery`.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Project catalog for the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCatalogResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/fs/dirs:
+    get:
+      operationId: listNodeDirectories
+      summary: List subdirectories of a single directory on the owning node
+      description: |
+        Performs a strictly read-only depth-1 directory listing on the owning node for project selection.
+        Supports `~` expansion and trailing `/`, resolves symlinks to canonical paths, excludes protected
+        secret storage paths, and caps entries at 250.
+        Returns `400 Bad Request` when the target node does not advertise `supportsProjectDiscovery` or path syntax is invalid.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: path
+          in: query
+          required: false
+          description: Target directory path on the owning node (defaults to node user home directory; supports leading `~`).
+          schema:
+            type: string
+        - name: includeHidden
+          in: query
+          required: false
+          description: Include hidden dot-directories when true (defaults to false).
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Single-level directory listing on the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectoryListingResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/harness-launch-config:
     get:
       operationId: getHarnessLaunchConfig
@@ -1380,6 +1451,9 @@ components:
         supportsGuardedResume:
           type: boolean
           description: Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
+        supportsProjectDiscovery:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
         capabilities:
           type: array
           items:
@@ -1405,6 +1479,82 @@ components:
           type: array
           items:
             type: string
+
+    ProjectCatalogEntry:
+      type: object
+      required: [path, name, kind, exists]
+      properties:
+        path:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ProjectKind'
+        exists:
+          type: boolean
+        lastUsedAt:
+          type: string
+          format: date-time
+
+    DirectoryRoot:
+      type: object
+      required: [path, label]
+      properties:
+        path:
+          type: string
+        label:
+          type: string
+
+    ProjectCatalogResponse:
+      type: object
+      required: [recent, discovered, roots]
+      properties:
+        homeDir:
+          type: string
+        recent:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectCatalogEntry'
+        discovered:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectCatalogEntry'
+        roots:
+          type: array
+          items:
+            $ref: '#/components/schemas/DirectoryRoot'
+
+    DirectoryEntry:
+      type: object
+      required: [path, name, kind, hidden]
+      properties:
+        path:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ProjectKind'
+        hidden:
+          type: boolean
+
+    DirectoryListingResponse:
+      type: object
+      required: [currentPath, currentKind, entries, truncated]
+      properties:
+        currentPath:
+          type: string
+        parentPath:
+          type: string
+        homeDir:
+          type: string
+        currentKind:
+          $ref: '#/components/schemas/ProjectKind'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DirectoryEntry'
+        truncated:
+          type: boolean
 
     # -------------------------------------------------------------------------
     # Core domain models (wire representation)
