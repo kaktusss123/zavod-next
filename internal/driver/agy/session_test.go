@@ -1544,3 +1544,48 @@ func TestClosedSessionSecretServerRequestsEmitExactMarks(t *testing.T) {
 		t.Fatalf("unexpected elicitation secret event: %+v (%s)", events[1], events[1].PayloadJSON)
 	}
 }
+
+func TestSetPermissionModeLive(t *testing.T) {
+	cfg, log := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{PermissionMode: "default"}, sink)
+	live, ok := session.(domain.LivePermissionModeSession)
+	if !ok {
+		t.Fatalf("agy session does not implement LivePermissionModeSession")
+	}
+
+	// Already in default mode -> no-op.
+	if err := live.SetPermissionMode(t.Context(), "default"); err != nil {
+		t.Fatalf("SetPermissionMode(default) no-op failed: %v", err)
+	}
+	wantMethods(t, log, "initialize", "session/new")
+
+	// Live switch sends session/set_mode without restarting the process.
+	if err := live.SetPermissionMode(t.Context(), "auto"); err != nil {
+		t.Fatalf("SetPermissionMode(auto) failed: %v", err)
+	}
+	frames := wantMethods(t, log, "initialize", "session/new", "session/set_mode")
+	var params map[string]string
+	if err := json.Unmarshal(frames[2].Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params["sessionId"] != "native-1" || params["modeId"] != "auto" {
+		t.Fatalf("unexpected session/set_mode params: %+v", params)
+	}
+
+	// Once ACP confirms current_mode_update, repeating the same mode is a no-op.
+	agySess := session.(*Session)
+	agySess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}`))
+	if err := live.SetPermissionMode(t.Context(), "auto"); err != nil {
+		t.Fatalf("SetPermissionMode(auto) repeat failed: %v", err)
+	}
+	wantMethods(t, log, "initialize", "session/new", "session/set_mode")
+
+	if err := session.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = receive(t, sink.exits)
+	if err := live.SetPermissionMode(t.Context(), "plan"); !errors.Is(err, transport.ErrTransportClosed) {
+		t.Fatalf("SetPermissionMode after close = %v, want ErrTransportClosed", err)
+	}
+}

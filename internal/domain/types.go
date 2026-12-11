@@ -195,6 +195,7 @@ const (
 	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
 	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
 	PermissionModeKindManual             PermissionModeKind = "manual"
+	PermissionModeKindAcceptEdits        PermissionModeKind = "accept_edits"
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
 )

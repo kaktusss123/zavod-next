@@ -195,6 +195,12 @@ type DriverSession interface {
 	Close(ctx context.Context) error    // SIGTERM -> grace -> SIGKILL by PGID, idempotent
 }
 
+// LivePermissionModeSession is optionally implemented by DriverSessions that
+// can switch permission mode on a running process without restarting it.
+type LivePermissionModeSession interface {
+	SetPermissionMode(ctx context.Context, mode string) error
+}
+
 // HarnessDriver is the deep harness adapter port implemented by internal/driver.
 type HarnessDriver interface {
 	Name() string

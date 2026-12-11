@@ -644,6 +644,7 @@ func (e PermissionActionKind) Valid() bool {
 
 // Defines values for PermissionModeKind.
 const (
+	PermissionModeKindAcceptEdits        PermissionModeKind = "accept_edits"
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
 	PermissionModeKindManual             PermissionModeKind = "manual"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
@@ -655,6 +656,8 @@ const (
 // Valid indicates whether the value is a known member of the PermissionModeKind enum.
 func (e PermissionModeKind) Valid() bool {
 	switch e {
+	case PermissionModeKindAcceptEdits:
+		return true
 	case PermissionModeKindAutomatic:
 		return true
 	case PermissionModeKindManual:

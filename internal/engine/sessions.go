@@ -165,21 +165,79 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 		return domain.Session{}, err
 	}
 	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
 
 	if cmd.IsArchiveHide() {
 		if reason, blocked := e.liveArchiveBlockReasonLocked(cmd.SessionID); blocked {
+			e.commitPublishMu.Unlock()
 			return domain.Session{}, fmt.Errorf("%w: session cannot be archived while %s", domain.ErrConflict, reason)
 		}
 	}
 
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.Session{}, err
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
 	e.publishSessionAndShell(ev)
+
+	var (
+		liveRT *sessionRuntime
+		liveDS domain.DriverSession
+	)
+	if cmd.PermissionMode != nil && strings.TrimSpace(*cmd.PermissionMode) != "" {
+		e.sessionsMu.Lock()
+		if rt := e.sessions[cmd.SessionID]; rt != nil {
+			rt.mu.Lock()
+			if !rt.deleted && !rt.stopping && rt.driverSession != nil {
+				if _, ok := rt.driverSession.(domain.LivePermissionModeSession); ok {
+					liveRT = rt
+					liveDS = rt.driverSession
+				}
+			}
+			rt.mu.Unlock()
+		}
+		e.sessionsMu.Unlock()
+	}
+	e.commitPublishMu.Unlock()
+
+	if liveRT != nil && liveDS != nil {
+		e.syncLivePermissionMode(ctx, liveRT, liveDS)
+	}
 	return sess, nil
+}
+
+// syncLivePermissionMode pushes the latest persisted permission mode to a live
+// driver session that supports in-place mode switching. Caller must not hold
+// commitPublishMu, sessionsMu, or rt.mu.
+func (e *Engine) syncLivePermissionMode(ctx context.Context, rt *sessionRuntime, ds domain.DriverSession) {
+	setter, ok := ds.(domain.LivePermissionModeSession)
+	if !ok {
+		return
+	}
+	rt.modeSyncMu.Lock()
+	defer rt.modeSyncMu.Unlock()
+
+	latest, err := e.store.GetSession(ctx, rt.sessionID)
+	if err != nil {
+		return
+	}
+	mode := strings.TrimSpace(latest.PermissionMode)
+	if mode == "" {
+		return
+	}
+
+	rt.mu.Lock()
+	active := !rt.deleted && !rt.stopping && rt.driverSession == ds
+	rt.mu.Unlock()
+	if !active {
+		return
+	}
+
+	if err := setter.SetPermissionMode(ctx, mode); err != nil {
+		e.cfg.Logger.Warn("live permission mode update failed; new mode will apply on restart",
+			"sessionId", rt.sessionID, "mode", mode, "err", err)
+	}
 }
 
 // liveArchiveBlockReasonLocked inspects in-memory session runtime state for live work

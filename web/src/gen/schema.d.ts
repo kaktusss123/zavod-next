@@ -613,7 +613,7 @@ export interface components {
          * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
          * @enum {string}
          */
-        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "automatic" | "plan";
+        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "plan";
         Capabilities: {
             harness: string;
             supportsSteer: boolean;

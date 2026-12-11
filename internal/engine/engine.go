@@ -17,6 +17,8 @@ type sessionRuntime struct {
 	// writeMu serializes a nonblocking stdin write with changes that revoke its
 	// authorization. Acquire it before mu, and release mu before writing.
 	writeMu sync.Mutex
+	// modeSyncMu serializes live permission mode updates outside commitPublishMu and mu.
+	modeSyncMu sync.Mutex
 
 	sessionID   string
 	initialized bool

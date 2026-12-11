@@ -11,7 +11,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-var _ domain.DriverSession = (*Session)(nil)
+var (
+	_ domain.DriverSession             = (*Session)(nil)
+	_ domain.LivePermissionModeSession = (*Session)(nil)
+)
 
 // Session owns one live ACP session. All outstanding prompts belong to the same turn.
 type Session struct {
@@ -22,18 +25,20 @@ type Session struct {
 	ready chan struct{}
 
 	// mu never guards a blocking stdin write or a callback to the engine.
-	mu          sync.Mutex
-	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
-	nativeID    string
-	observed    *domain.ExecutionSettings // immutable once stored; replaced wholesale
-	observedSeq uint64
-	closed      bool
-	closeErr    error
-	turn        *activeTurn
-	turnWG      sync.WaitGroup
-	dialogs     map[string]*pendingDialog
-	dialogByRPC map[string]string
-	dialogSeq   uint64
+	mu                  sync.Mutex
+	eventMu             sync.Mutex // orders ACP updates with delivery evidence and terminal events
+	nativeID            string
+	modeUseConfigOption bool
+	modeConfigID        string
+	observed            *domain.ExecutionSettings // immutable once stored; replaced wholesale
+	observedSeq         uint64
+	closed              bool
+	closeErr            error
+	turn                *activeTurn
+	turnWG              sync.WaitGroup
+	dialogs             map[string]*pendingDialog
+	dialogByRPC         map[string]string
+	dialogSeq           uint64
 
 	journalDir    string
 	journalCtx    context.Context
