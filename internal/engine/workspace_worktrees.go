@@ -244,7 +244,7 @@ func (e *Engine) resolveSessionWorktrees(
 		}
 		e.worktreeCacheMu.Lock()
 		if cur := e.worktreeCache[sessionID]; cur == nil || maxSeq > cur.scannedSeq ||
-			(maxSeq == cur.scannedSeq && len(nextKnown) >= len(cur.knownCandidates)) {
+			(maxSeq == cur.scannedSeq && scanFromSeq == 0) {
 			e.worktreeCache[sessionID] = &sessionWorktreeScanCache{
 				scannedSeq:      maxSeq,
 				matchedPaths:    nextMatched,

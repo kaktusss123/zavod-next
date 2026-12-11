@@ -466,6 +466,13 @@ export class SessionStore {
             projects: [...pendingResume.projects],
             sandboxRestartRequired: pendingResume.sandboxRestartRequired,
           });
+        } else if (this.session === null) {
+          // Incremental resume base was invalidated mid-flight before session.events
+          // arrived on a non-paged peer; request a full snapshot instead of leaving
+          // the view stranded with session === null.
+          this.clearCursor(frame.nodeId, frame.sessionId);
+          this.resubscribe(true);
+          return;
         }
 
         const minSeq = cursor?.seq ?? 0;
@@ -584,10 +591,26 @@ export class SessionStore {
     history.nextIndex += 1;
 
     if (frame.done) {
-      const baseEvents =
-        this.session?.id === frame.sessionId
-          ? this.events
-          : (this.pendingResumeSnapshot?.events ?? []);
+      let baseEvents: readonly StreamEvent[] = [];
+      if (history.baseSeq > 0) {
+        if (this.session?.id === frame.sessionId) {
+          baseEvents = this.events;
+        } else if (
+          this.pendingResumeSnapshot !== null &&
+          this.pendingResumeSnapshot.nodeId === frame.nodeId &&
+          this.pendingResumeSnapshot.sessionId === frame.sessionId &&
+          this.pendingResumeSnapshot.nodeEpoch === history.nodeEpoch &&
+          this.pendingResumeSnapshot.seq === history.baseSeq
+        ) {
+          baseEvents = this.pendingResumeSnapshot.events;
+        } else {
+          // Pending resume base was invalidated between page 0 and done;
+          // never commit a truncated delta-only history — force a full resync.
+          this.clearCursor(frame.nodeId, frame.sessionId);
+          this.resubscribe(true);
+          return;
+        }
+      }
       const nextEvents =
         history.baseSeq > 0 ? baseEvents.concat(history.events) : history.events;
       this.commitLoadedState({

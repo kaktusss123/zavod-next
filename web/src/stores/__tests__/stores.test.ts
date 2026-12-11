@@ -2068,6 +2068,117 @@ describe("Pilot session recovery", () => {
     expect(session.events.map((e) => e.seq)).toEqual([10, 12]);
   });
 
+  it("forces a full resync if pending resume cache is purged mid-flight during paged history or session.events", () => {
+    const transport = createFakeTransport();
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+
+    const seedAndSwitchBack = () => {
+      const subA1 = session.open("home", "sess-A");
+      session.handleFrame({
+        type: "session.snapshot",
+        subId: subA1,
+        nodeId: "home",
+        sessionId: "sess-A",
+        nodeEpoch: "epoch-1",
+        seq: 10,
+        state: {
+          ...makeSnapshotState("sess-A"),
+          events: [
+            {
+              seq: 10,
+              sessionId: "sess-A",
+              streamId: "sess-A:root",
+              createdAt: "2026-12-11T10:00:00Z",
+              payload: { kind: "message", role: "user", text: "base msg" },
+            },
+          ],
+        },
+      });
+      const subB = session.open("home", "sess-B");
+      session.handleFrame({
+        type: "session.snapshot",
+        subId: subB,
+        nodeId: "home",
+        sessionId: "sess-B",
+        nodeEpoch: "epoch-1",
+        seq: 11,
+        state: makeSnapshotState("sess-B"),
+      });
+      transport.sent.length = 0;
+      return session.open("home", "sess-A");
+    };
+
+    // Case 1: purge between session.history page 0 and done=true must not commit truncated delta.
+    const subPaged = seedAndSwitchBack();
+    session.handleFrame({
+      type: "session.history",
+      subId: subPaged,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      baseSeq: 10,
+      seq: 12,
+      index: 0,
+      done: false,
+      session: makeSession("sess-A"),
+    });
+    session.purgeOfflineSnapshots("home", ["sess-A"]);
+    transport.sent.length = 0;
+    session.handleFrame({
+      type: "session.history",
+      subId: subPaged,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      baseSeq: 10,
+      seq: 12,
+      index: 1,
+      done: true,
+      events: [
+        {
+          seq: 12,
+          sessionId: "sess-A",
+          streamId: "sess-A:root",
+          createdAt: "2026-12-11T10:01:00Z",
+          payload: { kind: "message", role: "assistant", text: "delta only" },
+        },
+      ],
+    });
+    expect(session.session).toBeNull();
+    expect(session.events).toEqual([]);
+    expect(session.loading).toBe(true);
+    expect(session.hasOfflineSnapshot("home", "sess-A")).toBe(false);
+    expect(transport.sent).toContainEqual(
+      expect.objectContaining({
+        type: "subscribe.session",
+        nodeId: "home",
+        sessionId: "sess-A",
+        historyPages: true,
+      }),
+    );
+    const pagedResub = transport.sent.find((f) => f.type === "subscribe.session");
+    expect(pagedResub && "afterSeq" in pagedResub ? pagedResub.afterSeq : undefined).toBeUndefined();
+
+    // Case 2: purge before session.events arrives on a non-paged peer must force full resync.
+    const subEvents = seedAndSwitchBack();
+    session.purgeOfflineSnapshots("home", ["sess-A"]);
+    transport.sent.length = 0;
+    session.handleFrame({
+      type: "session.events",
+      subId: subEvents,
+      nodeId: "home",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-1",
+      events: [],
+    });
+    expect(session.session).toBeNull();
+    expect(session.loading).toBe(true);
+    const eventsResub = transport.sent.find((f) => f.type === "subscribe.session");
+    expect(eventsResub).toBeDefined();
+    expect(eventsResub && "afterSeq" in eventsResub ? eventsResub.afterSeq : undefined).toBeUndefined();
+  });
+
   it("aborts in-flight workspace inspection requests when switching to another session", async () => {
     const signals: AbortSignal[] = [];
     const inspectWorkspaceWithSignal = vi.fn(

@@ -264,6 +264,9 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 	// revoked or rebound projects never leak inspected Git state.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.WorkspaceView{}, err
 	}
 	currentProjects, err := e.store.ListProjects(ctx, sessionID)
@@ -317,6 +320,9 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 	// Re-verify session existence and inspected project bindings after Git I/O
 	// without holding any SQLite write transaction during inspection.
 	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.WorkspaceDiff{}, err
 	}
 	currentProjects, err := e.store.ListProjects(ctx, sessionID)
@@ -364,6 +370,9 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	// this read before returning file contents.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.FileContent{}, err
 	}
 	if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized {

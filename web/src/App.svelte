@@ -1171,7 +1171,7 @@
         isSessionRoute &&
         !loadError &&
         !activeNodeOffline &&
-        (!app.session.session || !hasHistory) &&
+        (!app.session.session || !hasFeedContent) &&
         Boolean(justSubmittedSession?.handoff)),
   );
   const transitionStartupSteps = $derived.by(() => {
