@@ -132,9 +132,6 @@
     ) {
       return null;
     }
-    if (confirmOptions.length === 0 && !spec.discrepancyNote && !spec.actionNote) {
-      return null;
-    }
     if (confirmOptions.length === 0) {
       return null;
     }
@@ -315,9 +312,7 @@
     {#if scopeNoteText}
       <p
         data-testid="permission-scope-note"
-        class={confirmOptions.length === 0
-          ? "text-[0.875rem] leading-[1.6] text-[#d8dbd4]"
-          : "text-xs leading-snug text-text-secondary"}
+        class="text-xs leading-snug text-text-secondary"
       >
         {scopeNoteText}
       </p>

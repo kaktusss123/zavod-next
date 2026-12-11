@@ -282,4 +282,47 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
 
     unmount(comp);
   });
+
+  it("uses activeCapability.defaultModelId as fallback label when modelId is null", () => {
+    const cap: Capabilities = {
+      harness: "codex",
+      models: [
+        { id: "gpt-5.3", displayName: "GPT 5.3", thinkingLevels: ["low", "high"] },
+        { id: "gpt-6.2-sol", displayName: "GPT 6.2 Sol", thinkingLevels: ["medium", "high"] },
+      ],
+      defaultModelId: "gpt-6.2-sol",
+      permissionModes: ["on-request"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: false,
+        mode: "session",
+        params: {
+          capabilitiesList: [cap],
+          activeCapability: cap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: null,
+          thinkingLevel: "medium",
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+    expect(trigger.textContent).toContain("GPT 6.2 Sol");
+    expect(trigger.textContent).not.toContain("GPT 5.3");
+
+    unmount(comp);
+  });
 });

@@ -422,7 +422,7 @@
     z-index: 10;
     width: 20rem;
     min-width: 0;
-    max-width: min(320px, calc(100vw - 120px));
+    max-width: min(20rem, calc(100vw - 120px));
     padding: 0.5625rem 0.6875rem;
     border: 1px solid rgba(240, 236, 224, 0.13);
     border-radius: 0.5rem;

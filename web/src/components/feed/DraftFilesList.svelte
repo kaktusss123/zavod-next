@@ -314,7 +314,7 @@
     padding: 0.375rem;
     gap: 0.4375rem;
     color: #e2e6da;
-    font: 13px system-ui;
+    font: 0.8125rem system-ui;
   }
 
   button.draft-file-chip-btn:hover {

@@ -727,7 +727,7 @@
     box-shadow:
       0 24px 64px rgba(0, 0, 0, 0.62),
       0 4px 16px rgba(0, 0, 0, 0.35);
-    font: 400 14px/1.35 system-ui, -apple-system, sans-serif;
+    font: 400 0.875rem/1.35 system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
     color-scheme: dark;
@@ -807,7 +807,7 @@
     padding: 0;
     background: transparent;
     border: 0;
-    font: 400 14.5px/20px system-ui, -apple-system, sans-serif;
+    font: 400 0.90625rem/1.25rem system-ui, -apple-system, sans-serif;
     color: var(--pal-text);
     caret-color: var(--good, #4fd69c);
   }
@@ -902,7 +902,7 @@
     margin: 0 0.25rem 2px;
     padding: 0.5rem 0.625rem;
     border-radius: 0.5rem;
-    font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
+    font: 400 0.78125rem/1.0625rem system-ui, -apple-system, sans-serif;
     color: var(--pal-warn);
     background: rgba(217, 190, 148, 0.07);
     box-shadow: inset 0 0 0 1px rgba(217, 190, 148, 0.16);
@@ -925,7 +925,7 @@
   }
 
   .secHeadL {
-    font: 500 11.5px/16px system-ui, -apple-system, sans-serif;
+    font: 500 0.71875rem/1rem system-ui, -apple-system, sans-serif;
     letter-spacing: 0.01em;
     color: var(--pal-text-4);
     margin: 0;
@@ -1045,7 +1045,7 @@
   .palTitleL {
     flex: 1;
     min-width: 0;
-    font: 500 14px/19px system-ui, -apple-system, sans-serif;
+    font: 500 0.875rem/1.1875rem system-ui, -apple-system, sans-serif;
     letter-spacing: -0.005em;
     color: var(--pal-text);
     overflow-wrap: anywhere;
@@ -1085,7 +1085,7 @@
     gap: 3px;
     padding: 2px 0.375rem;
     border-radius: 0.3125rem;
-    font: 450 11px/14px system-ui, -apple-system, sans-serif;
+    font: 450 0.6875rem/0.875rem system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
     color: var(--pal-text-3);
     background: rgba(255, 255, 255, 0.05);
@@ -1102,7 +1102,7 @@
     align-items: center;
     gap: 0.25rem;
     color: #aeb3ac;
-    font: 400 12px/17px system-ui;
+    font: 400 0.75rem/1.0625rem system-ui;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -1119,7 +1119,7 @@
     border: 1px solid #3c3e3b;
     background: #232524;
     color: #eceee9;
-    font: 400 12px/16px system-ui;
+    font: 400 0.75rem/1rem system-ui;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
     pointer-events: none;
   }
@@ -1129,7 +1129,7 @@
     align-items: center;
     gap: 0.3125rem;
     min-width: 0;
-    font: 400 12px/16px system-ui, -apple-system, sans-serif;
+    font: 400 0.75rem/1rem system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
     color: var(--pal-text-3);
   }
@@ -1163,7 +1163,7 @@
     min-width: 0;
     padding: 2px 0 2px 0.5625rem;
     border-left: 2px solid rgba(255, 255, 255, 0.14);
-    font: 400 12.5px/17px system-ui, -apple-system, sans-serif;
+    font: 400 0.78125rem/1.0625rem system-ui, -apple-system, sans-serif;
     color: var(--pal-text-2);
   }
 
@@ -1174,7 +1174,7 @@
   .palKindL {
     flex: none;
     color: var(--pal-text-3);
-    font: 400 12px/17px system-ui;
+    font: 400 0.75rem/1.0625rem system-ui;
   }
 
   .palQuoteL {
@@ -1206,7 +1206,7 @@
     padding: 0.3125rem 0.625rem;
     min-height: 1.75rem;
     border-radius: 0.375rem;
-    font: 500 12px/16px system-ui, -apple-system, sans-serif;
+    font: 500 0.75rem/1rem system-ui, -apple-system, sans-serif;
     color: #88e4ba;
     background: rgba(79, 214, 156, 0.09);
     box-shadow: inset 0 0 0 1px rgba(79, 214, 156, 0.22);
@@ -1249,7 +1249,7 @@
   .palOptTextL {
     flex: 1;
     min-width: 0;
-    font: 400 13.5px/18px system-ui, -apple-system, sans-serif;
+    font: 400 0.84375rem/1.125rem system-ui, -apple-system, sans-serif;
     overflow-wrap: anywhere;
   }
 
@@ -1290,7 +1290,7 @@
     gap: 0.5rem;
     padding: 0.875rem 0.75rem;
     color: var(--pal-text-3);
-    font: 400 13px/18px system-ui, -apple-system, sans-serif;
+    font: 400 0.8125rem/1.125rem system-ui, -apple-system, sans-serif;
   }
 
   :global(.zavod-palette-dialog.is-phone) {

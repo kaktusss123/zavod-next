@@ -80,7 +80,9 @@
     models.find((m) => m.id === modelId) ?? null,
   );
   const fallbackModel = $derived(
-    modelId === null && models.length > 0 ? models[0] : null,
+    modelId === null && models.length > 0
+      ? (models.find((m) => m.id === activeCapability?.defaultModelId) ?? models[0])
+      : null,
   );
   const modelSavedText = $derived.by(() => {
     const saved = modelState.saved;
@@ -337,8 +339,8 @@
           data-testid="composer-model-menu"
           style="z-index: var(--zavod-z-menu);"
           class="z-[var(--zavod-z-menu)] flex {showExecutorRail
-            ? 'w-[min(442px,calc(100vw-16px))]'
-            : 'w-[min(372px,calc(100vw-16px))]'} max-h-[min(420px,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+            ? 'w-[min(27.625rem,calc(100vw-16px))]'
+            : 'w-[min(23.25rem,calc(100vw-16px))]'} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
@@ -626,15 +628,15 @@
 
 <style>
   .model-picker-grid[data-has-rail="true"][data-has-depth="true"] {
-    grid-template-columns: 52px minmax(0, 1.55fr) minmax(112px, 1fr);
+    grid-template-columns: 3.25rem minmax(0, 1.55fr) minmax(7rem, 1fr);
   }
 
   .model-picker-grid[data-has-rail="true"][data-has-depth="false"] {
-    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-columns: 3.25rem minmax(0, 1fr);
   }
 
   .model-picker-grid[data-has-rail="false"][data-has-depth="true"] {
-    grid-template-columns: minmax(0, 1.55fr) minmax(112px, 1fr);
+    grid-template-columns: minmax(0, 1.55fr) minmax(7rem, 1fr);
   }
 
   .model-picker-grid[data-has-rail="false"][data-has-depth="false"] {
@@ -642,7 +644,7 @@
   }
 
   .model-picker-grid[data-phone="true"][data-has-depth="true"] {
-    grid-template-columns: minmax(0, 1.25fr) minmax(100px, 1fr);
+    grid-template-columns: minmax(0, 1.25fr) minmax(6.25rem, 1fr);
   }
 
   .model-picker-grid[data-phone="true"][data-has-depth="false"] {

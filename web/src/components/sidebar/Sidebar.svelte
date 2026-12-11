@@ -1086,7 +1086,7 @@
     background: rgba(36, 37, 36, 0.95);
     backdrop-filter: blur(14px);
     color: #e3e3e1;
-    font: 13px/18px system-ui;
+    font: 0.8125rem/1.125rem system-ui;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.33);
   }
 

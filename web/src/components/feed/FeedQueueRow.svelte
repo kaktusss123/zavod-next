@@ -597,7 +597,7 @@
     color: var(--zavod-text-muted);
     padding: 0 0.3125rem;
     border-radius: 0.3125rem;
-    font: 11px/1.4 system-ui;
+    font: 0.6875rem/1.4 system-ui;
     min-height: 1.375rem;
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease;

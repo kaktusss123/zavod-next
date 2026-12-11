@@ -2267,7 +2267,7 @@
     border-radius: 1.125rem;
     background: var(--soot);
     color: var(--chalk);
-    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 0.875rem/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
     color-scheme: dark;
     overflow: hidden;
     box-shadow: 0 30px 120px rgba(0, 0, 0, 0.7);
@@ -2367,7 +2367,7 @@
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 0.375rem;
     background: #1a1a1a;
-    font: 12px/1 ui-monospace, monospace;
+    font: 0.75rem/1 ui-monospace, monospace;
     color: var(--ash);
     flex: none;
   }
@@ -2800,7 +2800,7 @@
     padding: 0.75rem 1rem;
     border-top: 1px solid var(--seam);
     color: #d3c6a9;
-    font: 13px/1.5 system-ui, -apple-system, sans-serif;
+    font: 0.8125rem/1.5 system-ui, -apple-system, sans-serif;
     overflow-wrap: anywhere;
   }
 
@@ -3218,7 +3218,7 @@
     border-radius: 0.75rem;
     background: #101010;
     color: var(--chalk);
-    font: 14px/1.5 system-ui, -apple-system, sans-serif;
+    font: 0.875rem/1.5 system-ui, -apple-system, sans-serif;
     overflow-wrap: anywhere;
   }
 

@@ -1177,7 +1177,7 @@
     border: 0;
     box-shadow: none;
     color: #b4b2aa;
-    font: 400 13px/20px var(--font-sans);
+    font: 400 0.8125rem/1.25rem var(--font-sans);
   }
 
   .zavod-strip-head:is(:hover, :active, :focus) {
@@ -1280,14 +1280,14 @@
     height: 1.5rem;
     min-width: 0;
     margin-top: 2px;
-    font: 400 14px/21px var(--font-sans);
+    font: 400 0.875rem/1.3125rem var(--font-sans);
     color: #bdbeb8;
     white-space: nowrap;
   }
 
   .zavod-active-series-more {
     flex: none;
-    font: 400 13px/21px var(--font-sans, system-ui);
+    font: 400 0.8125rem/1.3125rem var(--font-sans, system-ui);
     color: #aaa9a2;
     font-variant-numeric: tabular-nums;
   }
@@ -1296,7 +1296,7 @@
     flex: none;
     border-left: 1px solid #484842;
     padding-left: 0.625rem;
-    font: 400 13px/21px var(--font-sans);
+    font: 400 0.8125rem/1.3125rem var(--font-sans);
     font-variant-numeric: tabular-nums;
     color: #aaa9a2;
   }
@@ -1311,7 +1311,7 @@
     border-radius: 0.4375rem;
     background: transparent;
     color: #a7a8a3;
-    font: 14px/22px var(--font-sans, system-ui);
+    font: 0.875rem/1.375rem var(--font-sans, system-ui);
     text-align: left;
     cursor: pointer;
     transition: color 120ms ease;
@@ -1381,7 +1381,7 @@
     padding: 3px 0.375rem;
     background: transparent;
     color: #999a95;
-    font: 400 12px/18px var(--font-sans, system-ui);
+    font: 400 0.75rem/1.125rem var(--font-sans, system-ui);
     cursor: pointer;
     transition: color 120ms ease, background-color 120ms ease;
   }
@@ -1399,7 +1399,7 @@
   .stampR {
     align-self: center;
     flex: none;
-    font: 400 13px/20px system-ui, -apple-system, sans-serif;
+    font: 400 0.8125rem/1.25rem system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
     color: #999a95;
     white-space: nowrap;

@@ -1213,4 +1213,61 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       unmount(component);
     }
   });
+
+  it("suppresses global 1-9 option shortcuts when a popover or permission surface is open", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockResolvedValue({
+      status: "ok",
+    } as never);
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    stores.session.dialogs = [
+      makeQuestionDialog({
+        requestId: "q-hotkey-guard",
+        payloadJson: {
+          questions: [
+            {
+              id: "choice",
+              question: "Куда идём?",
+              options: [{ label: "Вариант А" }, { label: "Вариант Б" }],
+            },
+          ],
+        },
+      }),
+    ];
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1400, storage: null }), autoStart: false },
+    });
+    const fakePopover = document.createElement("div");
+    fakePopover.setAttribute("data-popover-content", "");
+    const fakePermission = document.createElement("section");
+    fakePermission.setAttribute("data-testid", "permission-dock");
+    try {
+      await flushAll();
+
+      // Open popover suppresses digit shortcut
+      document.body.appendChild(fakePopover);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      fakePopover.remove();
+
+      // Active permission surface suppresses digit shortcut
+      document.body.appendChild(fakePermission);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      fakePermission.remove();
+
+      // Once blocking overlays are closed, digit shortcut submits option 1
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+    } finally {
+      fakePopover.remove();
+      fakePermission.remove();
+      unmount(component);
+    }
+  });
 });

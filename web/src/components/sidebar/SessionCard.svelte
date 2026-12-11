@@ -1073,8 +1073,8 @@
     position: relative;
     z-index: var(--zavod-z-tooltip);
     width: 18.75rem;
-    max-width: min(330px, 82vw);
-    max-height: min(320px, calc(100dvh - 16px));
+    max-width: min(20.625rem, 82vw);
+    max-height: min(20rem, calc(100dvh - 16px));
     overflow-y: auto;
     overscroll-behavior: contain;
     border: 1px solid #414444;

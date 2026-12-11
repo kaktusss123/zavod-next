@@ -576,6 +576,30 @@
     );
   }
 
+  function hasBlockingOverlayOrSurface(): boolean {
+    if (typeof document === "undefined") return false;
+    const blockingSelectors = [
+      '[data-popover-content]',
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      'dialog[open]',
+      '[role="menu"]',
+      '[data-testid="permission-dock"]',
+      '[data-testid="permission-gate-bar"]',
+    ].join(", ");
+    for (const el of document.querySelectorAll(blockingSelectors)) {
+      if (
+        el.hasAttribute("hidden") ||
+        el.getAttribute("aria-hidden") === "true" ||
+        el.closest('[hidden], [aria-hidden="true"], [inert]')
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (
       deferred ||
@@ -606,8 +630,7 @@
     ) {
       return;
     }
-    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-    if (activeEl instanceof Element && activeEl.closest('[role="dialog"], [role="menu"]')) {
+    if (hasBlockingOverlayOrSurface()) {
       return;
     }
     if (event.key < "1" || event.key > "9") return;
