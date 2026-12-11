@@ -1,5 +1,6 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
+import { sanitizeSessionPreview } from "./sessionList.js";
 import { formatActiveThinkingCaption } from "./toolPresentation.js";
 import {
   formatToolSummary,
@@ -137,24 +138,12 @@ export function extractVerdictFromText(rawText?: string | null): ExtractedVerdic
   };
 }
 
-function stripMarkdownForSnippet(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,;:!?)]|$)/g, "$1$2")
-    .replace(/(^|\n)\s*(?:#{1,6}\s+|>\s+|[-*•]\s+)/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function buildSnippet(rawText?: string | null, verdict?: ExtractedVerdict | null): string | undefined {
   const source = verdict
     ? [verdict.detail, verdict.remainder].filter(Boolean).join(" — ")
     : rawText?.trim();
   if (!source) return undefined;
-  const singleLine = stripMarkdownForSnippet(source);
+  const singleLine = sanitizeSessionPreview(source);
   if (!singleLine) return undefined;
   if (singleLine.length <= 180) return singleLine;
   return `${singleLine.slice(0, 179)}…`;

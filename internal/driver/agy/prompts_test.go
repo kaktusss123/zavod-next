@@ -792,6 +792,104 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		)
 	})
 
+	t.Run("registered_early_steer_while_primary_running_defers_completed_until_terminal", func(t *testing.T) {
+		for _, tc := range []struct {
+			name             string
+			cancelPrimary    bool
+			wantFinalEv      domain.DeliveryEvidence
+			wantFinalErrCode string
+			wantStatus       domain.TurnStatus
+		}{
+			{
+				name:             "cancelled_primary_marks_uncertain",
+				cancelPrimary:    true,
+				wantFinalEv:      domain.DeliveryEvidenceUncertain,
+				wantFinalErrCode: deliveryErrPromptCancelled,
+				wantStatus:       domain.TurnStatusInterrupted,
+			},
+			{
+				name:          "completed_primary_marks_completed",
+				cancelPrimary: false,
+				wantFinalEv:   domain.DeliveryEvidenceCompleted,
+				wantStatus:    domain.TurnStatusCompleted,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, _ := fakeConfig(t, "normal")
+				writeJournal(t, cfg.AppDataDir,
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n"+
+						`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer"}`+"\n",
+				)
+				sink := recordingSink()
+				s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-reg-early-" + tc.name}, sink, cfg.AppDataDir)
+				s.nativeID = "native-1"
+				waitCtx, cancelWait := context.WithCancel(context.Background())
+				defer cancelWait()
+				steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
+				turn := &activeTurn{
+					id:              "turn-reg-early",
+					promptsInFlight: 2, // primary + steer both in flight
+					writes:          make(map[*promptWrite]struct{}),
+					steers:          []*steerEntry{steer},
+					waitCtx:         waitCtx,
+					cancelWait:      cancelWait,
+					primaryWritten:  true,
+					primarySettled:  false,
+					tools:           make(map[string]toolSnapshot),
+				}
+				s.turn = turn
+				s.turnWG.Add(2)
+
+				// Steer RPC returns end_turn while primary is still running, and transcript.jsonl
+				// already contains both primary and steer USER_INPUT records.
+				// Must emit Registered (from journal sync), must NOT emit Completed yet.
+				s.finishPrompt(turn, nil, false, "att-steer", steer, transport.CallResult{
+					Written: true,
+					Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+				})
+				var midEvents []domain.NewStreamEvent
+				for draining := true; draining; {
+					select {
+					case ev := <-sink.events:
+						midEvents = append(midEvents, ev)
+					default:
+						draining = false
+					}
+				}
+				midEv := extractEvidence(t, midEvents)
+				assertEvidenceSequence(t, midEv, "turn-reg-early", "att-steer",
+					recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+				)
+
+				// Now settle the primary prompt.
+				var primaryRes transport.CallResult
+				if tc.cancelPrimary {
+					s.mu.Lock()
+					turn.stopping = true
+					s.mu.Unlock()
+					primaryRes = transport.CallResult{
+						Written: true,
+						Result:  json.RawMessage(`{"stopReason":"cancelled"}`),
+					}
+				} else {
+					primaryRes = transport.CallResult{
+						Written: true,
+						Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+					}
+				}
+				s.finishPrompt(turn, nil, true, "att-primary", nil, primaryRes)
+				end, postEvents := terminal(t, sink, "turn-reg-early")
+				if end.Status != tc.wantStatus {
+					t.Fatalf("terminal status = %+v, want %s", end, tc.wantStatus)
+				}
+				postEv := extractEvidence(t, postEvents)
+				assertEvidenceSequence(t, postEv, "turn-reg-early", "att-steer",
+					recordedEvidence{evidence: tc.wantFinalEv, errorCode: tc.wantFinalErrCode},
+				)
+			})
+		}
+	})
+
 	t.Run("oversized_line_advances_and_huge_journal_falls_back", func(t *testing.T) {
 		appDir := t.TempDir()
 		journalPath := writeJournal(t, appDir, "")

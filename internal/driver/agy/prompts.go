@@ -443,12 +443,13 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			}
 		} else {
 			steer.rpcCompleted = true
-			if journalActive && !steer.registered {
-				// agy settled the steer RPC without a journal USER_INPUT yet.
-				// If still in flight, emit Acknowledged and wait for the journal;
-				// if terminal, let the terminal block below emit Completed only
-				// when the turn actually succeeded (or Uncertain if cancelled/failed).
-				if !terminal && !steer.ackedEmitted && attemptID != "" {
+			if journalActive && (!steer.registered || (!turn.primarySettled && !terminal)) {
+				// agy settled the steer RPC before the journal recorded USER_INPUT, or
+				// while the primary prompt is still in flight (even if USER_INPUT just
+				// landed in transcript.jsonl). Defer Completed until the turn actually
+				// settles in the terminal block below; if not yet registered and still
+				// in flight, emit Acknowledged and wait for the journal.
+				if !terminal && !steer.registered && !steer.ackedEmitted && attemptID != "" {
 					steer.ackedEmitted = true
 					toEmit = append(toEmit, pendingEvidence{
 						attemptID: attemptID,
