@@ -115,7 +115,9 @@
   function handleOpenChanges(projectName?: string): void {
     if (session.activeNodeId && session.activeSessionId) {
       const nextFilter =
-        projectName && session.projects.length > 1 ? projectName : "";
+        projectName && (session.projects.length > 1 || projectName.includes("@"))
+          ? projectName
+          : "";
       inspector.changes.setProjectFilter(
         session.activeNodeId,
         session.activeSessionId,

@@ -124,7 +124,12 @@
   );
 
   let filteredProjects = $derived(
-    session.projects.filter((project) => !projectFilter || project.name === projectFilter),
+    session.projects.filter(
+      (project) =>
+        !projectFilter ||
+        project.name === projectFilter ||
+        (project.kind === "repo" && projectFilter.startsWith(`${project.name}@`)),
+    ),
   );
   let hasGitProject = $derived(
     filteredProjects.some((project) => project.kind === "repo" || project.kind === "worktree"),

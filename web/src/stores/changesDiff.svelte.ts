@@ -224,7 +224,11 @@ export class ChangesDiffStore {
   ): boolean {
     if (!projectName) return true;
     if (!this.isActiveProjectsReady(nodeId, sessionId)) return true;
-    return this.session.projects.some((project) => project.name === projectName);
+    return this.session.projects.some(
+      (project) =>
+        project.name === projectName ||
+        (project.kind === "repo" && projectName.startsWith(`${project.name}@`)),
+    );
   }
 
   getEffectiveProjectFilter(nodeId: string | null, sessionId: string | null): string {

@@ -144,6 +144,7 @@ func (s *Session) buildApprovalDialog(payload json.RawMessage, allowPermissionSc
 			reason, _ := payloadObj["reason"].(string)
 			permCtx := s.provenPermissionContext(streamID, payloadObj)
 			meta := domain.PermissionMetadata{
+				ActionKind: domain.PermissionActionKindExecute,
 				Command:    command,
 				Cwd:        cwd,
 				Reason:     reason,

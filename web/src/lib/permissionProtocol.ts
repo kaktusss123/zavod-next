@@ -2,6 +2,7 @@ import type { Dialog, Schemas } from "../gen/client.js";
 import { getOwnRecordValue } from "./dialogs.js";
 
 export type PermissionOptionKind = Schemas["PermissionOptionKind"];
+export type PermissionOperationKind = Schemas["PermissionActionKind"];
 export type PermissionOptionMetadata = Schemas["PermissionOptionMetadata"];
 export type PermissionMetadata = Schemas["PermissionMetadata"];
 export type PermissionSchema = Schemas["PermissionSchema"];
@@ -35,6 +36,18 @@ export interface ReconciledActionContext {
   readonly conflicts: readonly ("command" | "cwd" | "reason")[];
   readonly conflictNote: string | null;
 }
+
+const VALID_ACTION_KINDS = new Set<string>([
+  "read",
+  "edit",
+  "write",
+  "delete",
+  "execute",
+  "search",
+  "fetch",
+  "mcp",
+  "other",
+]);
 
 const VALID_OPTION_KINDS = new Set<string>([
   "allow_once",
@@ -226,7 +239,11 @@ function validateOptionalStrings(record: Record<string, unknown>, fields: readon
 
 function validatePermissionMetadata(raw: unknown): PermissionMetadata | null {
   if (!isRecord(raw)) return null;
-  if (!validateOptionalStrings(raw, ["command", "cwd", "reason", "summary", "turnId", "toolCallId"])) {
+  if (!validateOptionalStrings(raw, ["target", "command", "cwd", "reason", "summary", "turnId", "toolCallId"])) {
+    return null;
+  }
+  const actionKind = getOwnRecordValue(raw, "actionKind");
+  if (actionKind !== undefined && (typeof actionKind !== "string" || !VALID_ACTION_KINDS.has(actionKind))) {
     return null;
   }
   const ack = getOwnRecordValue(raw, "answerMode");

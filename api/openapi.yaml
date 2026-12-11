@@ -1855,10 +1855,20 @@ components:
           items:
             $ref: '#/components/schemas/PermissionDecisionOption'
 
+    PermissionActionKind:
+      type: string
+      enum: [read, edit, write, delete, execute, search, fetch, mcp, other]
+      description: Standardized harness-neutral category of the action requiring user permission.
+
     PermissionMetadata:
       type: object
       description: Descriptive metadata emitted by the driver at `PermissionSchema.x-zavod-permission`. Advisory only; the owning node validates the raw decision.
       properties:
+        actionKind:
+          $ref: '#/components/schemas/PermissionActionKind'
+        target:
+          type: string
+          description: Normalized target path, URL, or resource identifier for the requested action.
         command:
           type: string
         cwd:
@@ -2682,6 +2692,42 @@ components:
         sandboxRestartRequired:
           type: boolean
 
+    WorkspaceWorktreeStatus:
+      type: object
+      description: Read-only status of a verified linked Git worktree belonging to an attached repository and referenced by tool calls in this session.
+      required: [name, path, dirty, stagedCount, unstagedCount, untrackedCount]
+      properties:
+        name:
+          type: string
+          description: Stable filter identifier matching `DiffFile.projectName` and `/diff?project=<name>`.
+        path:
+          type: string
+          description: Canonical filesystem path of the verified linked worktree.
+        branch:
+          type: string
+        baseBranch:
+          type: string
+        aheadCount:
+          type: integer
+          format: int32
+        headSha:
+          type: string
+        dirty:
+          type: boolean
+        stagedCount:
+          type: integer
+          format: int32
+        unstagedCount:
+          type: integer
+          format: int32
+        untrackedCount:
+          type: integer
+          format: int32
+        agentKitTaskRef:
+          type: string
+        error:
+          type: string
+
     WorkspaceProjectStatus:
       type: object
       required: [project, dirty, stagedCount, unstagedCount, untrackedCount]
@@ -2707,6 +2753,10 @@ components:
           type: string
         error:
           type: string
+        worktrees:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceWorktreeStatus'
 
     WorkspaceView:
       type: object
@@ -2986,7 +3036,7 @@ components:
 
     ToolCallCategory:
       type: string
-      enum: [read, write, edit, bash, web, search, subagent, other]
+      enum: [read, write, edit, bash, web, search, subagent, plan, other]
 
     ToolCallStatus:
       type: string

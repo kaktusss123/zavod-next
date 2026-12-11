@@ -307,10 +307,15 @@ export function installReadingGeometryMock(): ReadingGeometryMock {
       if (!rowEl) {
         return originalGetBoundingClientRect.call(this);
       }
-      const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(
+      const topMatch = /^(-?\d+(?:\.\d+)?)px$/.exec(rowEl.style.top);
+      const transformMatch = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(
         rowEl.style.transform,
       );
-      const rowStart = match ? Number(match[1]) : 0;
+      const rowStart = topMatch
+        ? Number(topMatch[1])
+        : transformMatch
+          ? Number(transformMatch[1])
+          : 0;
       const turnEl = rowEl.querySelector<HTMLElement>("[data-turn-id]");
       if (!turnEl) {
         const fallbackHeight = Math.round(140 * viewportWidthScale);

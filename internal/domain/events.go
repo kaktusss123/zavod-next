@@ -142,6 +142,7 @@ const (
 	ToolCallCategoryWeb      ToolCallCategory = "web"
 	ToolCallCategorySearch   ToolCallCategory = "search"
 	ToolCallCategorySubagent ToolCallCategory = "subagent"
+	ToolCallCategoryPlan     ToolCallCategory = "plan"
 	ToolCallCategoryOther    ToolCallCategory = "other"
 )
 

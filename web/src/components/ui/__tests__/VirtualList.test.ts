@@ -81,9 +81,10 @@ class MockResizeObserver {
 }
 
 function parseTranslateY(element: HTMLElement): number {
-  const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(element.style.transform);
+  expect(element.style.transform).toBe("");
+  const match = /^(-?\d+(?:\.\d+)?)px$/.exec(element.style.top);
   if (!match) {
-    throw new Error(`Expected translateY in transform, got: "${element.style.transform}"`);
+    throw new Error(`Expected top in px, got: "${element.style.top}"`);
   }
   return Number(match[1]);
 }

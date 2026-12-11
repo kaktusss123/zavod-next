@@ -1140,8 +1140,201 @@ const CATEGORY_VERBS: Readonly<Record<ToolCallCategory, string>> = {
   web: "WEB",
   search: "SEARCH",
   subagent: "AGENT",
+  plan: "PLAN",
   other: "TOOL",
 };
+
+export interface PlanToolStep {
+  readonly title: string;
+  readonly status: "done" | "in_progress" | "pending" | "blocked" | "skipped";
+}
+
+function normalizePlanStepStatus(raw: unknown): PlanToolStep["status"] {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "done" || s === "completed") return "done";
+  if (s === "in_progress" || s === "running" || s === "active") return "in_progress";
+  if (s === "blocked" || s === "failed" || s === "error") return "blocked";
+  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+  return "pending";
+}
+
+export function parsePlanToolSteps(rawArguments: string | undefined): readonly PlanToolStep[] | null {
+  if (!rawArguments) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawArguments);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const rawList = Array.isArray(record.steps)
+      ? record.steps
+      : Array.isArray(record.plan)
+        ? record.plan
+        : Array.isArray(record.todos)
+          ? record.todos
+          : null;
+    if (!rawList || rawList.length === 0) return null;
+    const steps: PlanToolStep[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      const titleRaw = obj.title ?? obj.step ?? obj.text ?? obj.content;
+      if (typeof titleRaw !== "string" || !titleRaw.trim()) continue;
+      steps.push({
+        title: titleRaw.trim(),
+        status: normalizePlanStepStatus(obj.status),
+      });
+    }
+    return steps.length > 0 ? steps : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ToolEditDiffPreview {
+  readonly filePath: string;
+  readonly patch: string;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+function countPatchDeltas(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith("+") && !line.startsWith("+++ ")) additions += 1;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function buildSyntheticPatchFromPairs(
+  pairs: ReadonlyArray<{ readonly oldText: string; readonly newText: string }>,
+): string | null {
+  const hunks: string[] = [];
+  for (const pair of pairs) {
+    const oldLines = pair.oldText ? pair.oldText.replace(/\r\n/g, "\n").split("\n") : [];
+    const newLines = pair.newText ? pair.newText.replace(/\r\n/g, "\n").split("\n") : [];
+    if (oldLines.length === 0 && newLines.length === 0) continue;
+    let prefix = 0;
+    while (
+      prefix < oldLines.length &&
+      prefix < newLines.length &&
+      oldLines[prefix] === newLines[prefix]
+    ) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < oldLines.length - prefix &&
+      suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+    const ctxStart = Math.max(0, prefix - 2);
+    const ctxEndOld = Math.min(oldLines.length, oldLines.length - suffix + 2);
+    const ctxEndNew = Math.min(newLines.length, newLines.length - suffix + 2);
+    const body: string[] = [];
+    for (let i = ctxStart; i < prefix; i++) body.push(` ${oldLines[i]}`);
+    for (let i = prefix; i < oldLines.length - suffix; i++) body.push(`-${oldLines[i]}`);
+    for (let i = prefix; i < newLines.length - suffix; i++) body.push(`+${newLines[i]}`);
+    for (let i = oldLines.length - suffix; i < ctxEndOld; i++) body.push(` ${oldLines[i]}`);
+    if (body.length === 0) continue;
+    const oldCount = ctxEndOld - ctxStart;
+    const newCount = ctxEndNew - ctxStart;
+    hunks.push(`@@ -${ctxStart + 1},${oldCount} +${ctxStart + 1},${newCount} @@\n${body.join("\n")}`);
+  }
+  return hunks.length > 0 ? hunks.join("\n") : null;
+}
+
+export function extractToolEditDiff(tool: XRayToolCall): ToolEditDiffPreview | null {
+  if (tool.category !== "edit" && tool.category !== "write") return null;
+  const filePath = parseCleanPath(resolveToolRawInput(tool)).name || tool.name;
+
+  // 1. Prefer unified diff already emitted by the driver in output.
+  if (tool.output) {
+    const trimmedOut = tool.output.trim();
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(trimmedOut)) {
+      const { additions, deletions } = countPatchDeltas(trimmedOut);
+      if (additions > 0 || deletions > 0) {
+        return { filePath, patch: trimmedOut, additions, deletions };
+      }
+    }
+  }
+
+  // 2. Fallback to structured replacement pairs in rawArguments (handles historical sessions
+  //    whose agy output was a truncated JSON array of full-file oldText/newText).
+  if (tool.rawArguments) {
+    try {
+      const parsed: unknown = JSON.parse(tool.rawArguments);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const pairs: Array<{ oldText: string; newText: string }> = [];
+        const rawEdits = Array.isArray(rec.Edits)
+          ? rec.Edits
+          : Array.isArray(rec.edits)
+            ? rec.edits
+            : null;
+        if (rawEdits) {
+          for (const item of rawEdits) {
+            if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+            const e = item as Record<string, unknown>;
+            const oldText =
+              typeof e.Target === "string"
+                ? e.Target
+                : typeof e.old_string === "string"
+                  ? e.old_string
+                  : typeof e.oldText === "string"
+                    ? e.oldText
+                    : null;
+            const newText =
+              typeof e.Replacement === "string"
+                ? e.Replacement
+                : typeof e.new_string === "string"
+                  ? e.new_string
+                  : typeof e.newText === "string"
+                    ? e.newText
+                    : null;
+            if (oldText !== null && newText !== null) {
+              pairs.push({ oldText, newText });
+            }
+          }
+        } else {
+          const oldText =
+            typeof rec.Target === "string"
+              ? rec.Target
+              : typeof rec.old_string === "string"
+                ? rec.old_string
+                : typeof rec.oldText === "string"
+                  ? rec.oldText
+                  : typeof rec.TargetContent === "string"
+                    ? rec.TargetContent
+                    : null;
+          const newText =
+            typeof rec.Replacement === "string"
+              ? rec.Replacement
+              : typeof rec.new_string === "string"
+                ? rec.new_string
+                : typeof rec.newText === "string"
+                  ? rec.newText
+                  : typeof rec.ReplacementContent === "string"
+                    ? rec.ReplacementContent
+                    : null;
+          if (oldText !== null && newText !== null) {
+            pairs.push({ oldText, newText });
+          }
+        }
+        const patch = buildSyntheticPatchFromPairs(pairs);
+        if (patch) {
+          const { additions, deletions } = countPatchDeltas(patch);
+          return { filePath, patch, additions, deletions };
+        }
+      }
+    } catch {
+      // Ignore unparseable rawArguments.
+    }
+  }
+  return null;
+}
 
 function extractRawArgField(rawArguments: string | undefined, keys: readonly string[]): string | null {
   if (!rawArguments) return null;
@@ -1188,6 +1381,10 @@ export function formatToolOutputText(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  // Suppress raw ACP diff JSON dumps in primary preview (technical details keep full payload).
+  if (trimmed.startsWith("[") && /^\[\s*\{\s*"type"\s*:\s*"diff"/.test(trimmed)) {
+    return null;
+  }
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
@@ -1320,6 +1517,20 @@ export function formatToolStation(tool: XRayToolCall): ToolStationView {
   } else if (tool.category === "search") {
     const cleaned = safeSummary.replace(/^(?:Search|Grep|Find)\s+/i, "").trim();
     subjectParts = [{ text: cleaned || safeSummary, tone: "bright" }];
+  } else if (tool.category === "plan") {
+    const steps = parsePlanToolSteps(tool.rawArguments);
+    if (steps && steps.length > 0) {
+      const done = steps.filter((s) => s.status === "done").length;
+      const activeStep = steps.find((s) => s.status === "in_progress");
+      subjectParts = activeStep
+        ? [
+            { text: `План ${done}/${steps.length}`, tone: "bright" },
+            { text: ` · ${activeStep.title}`, tone: "dim" },
+          ]
+        : [{ text: `План ${done}/${steps.length}`, tone: "bright" }];
+    } else {
+      subjectParts = [{ text: "Обновление плана", tone: "bright" }];
+    }
   }
 
   if (tool.cwd) {
@@ -1393,6 +1604,9 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
     case "web": {
       const cleaned = safeSummary.replace(/^https?:\/\//, "").replace(/\?.*$/, "");
       return { verb: "Открываю", detail: truncateText(cleaned, 48) };
+    }
+    case "plan": {
+      return { verb: "Обновляю", detail: "план" };
     }
     case "subagent":
       return { verb: "Запускаю", detail: truncateText(safeSummary, 48) };

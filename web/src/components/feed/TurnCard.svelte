@@ -726,8 +726,20 @@
     return override !== undefined ? override : defaultActionGroupExpanded;
   }
 
-  function toggleGroup(groupId: string): void {
+  function toggleGroup(groupId: string, triggerEl?: HTMLElement | null): void {
     const next = !isGroupExpanded(groupId);
+    // When collapsing an expanded block whose top has scrolled above the feed viewport,
+    // keep the collapsed header at the top edge instead of stranding the user below.
+    if (!next && triggerEl) {
+      const groupEl = triggerEl.closest<HTMLElement>("[data-action-group-id]");
+      const scrollEl = triggerEl.closest<HTMLElement>(".virtual-scroll-region");
+      if (groupEl && scrollEl) {
+        const delta = groupEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+        if (delta < 0) {
+          scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
+        }
+      }
+    }
     if (readingState && streamAddress) {
       readingState.setGroupExpanded(streamAddress, groupId, next);
       return;
@@ -853,10 +865,13 @@
         <button
           type="button"
           data-action-group-toggle="true"
+          data-sticky-spoiler={expanded ? "true" : undefined}
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
-          onclick={() => toggleGroup(segment.id)}
-          class="zavod-strip-head inline-flex max-w-full items-center gap-2 border-0 bg-transparent px-0 py-0.5 text-left cursor-pointer"
+          onclick={(e) => toggleGroup(segment.id, e.currentTarget)}
+          class="zavod-strip-head inline-flex max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
+            ? 'sticky top-0 z-10 flex w-full bg-[#0d0d0c]/95 py-1.5 backdrop-blur-[4px]'
+            : 'bg-transparent px-0 py-0.5'}"
         >
           <span
             use:syncTickWave={{ active: isGroupRunningOnline, count: stripTicks.length }}

@@ -1,20 +1,32 @@
 <script lang="ts">
+  import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import Check from "lucide-svelte/icons/check";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
+  import Circle from "lucide-svelte/icons/circle";
   import Code2 from "lucide-svelte/icons/code-xml";
   import LockKeyhole from "lucide-svelte/icons/lock-keyhole";
+  import Minus from "lucide-svelte/icons/minus";
   import Network from "lucide-svelte/icons/network";
   import PanelRightOpen from "lucide-svelte/icons/panel-right-open";
   import type { Snippet } from "svelte";
   import type { Stream } from "../../gen/client.js";
   import { hasAncestorCycle } from "../../lib/childVerdict.js";
+  import { parseUnifiedDiffPatch } from "../../lib/diffFiles.js";
   import {
     computeConfirmedElapsedMs,
     formatElapsedClock,
   } from "../../lib/serverClock.js";
   import {
+    detectSyntaxLanguage,
+    syntaxTokenColorClass,
+    tokenizeCodeLine,
+  } from "../../lib/syntaxHighlight.js";
+  import {
+    extractToolEditDiff,
     formatToolOutputText,
     formatToolStation,
+    parsePlanToolSteps,
     type StationChip,
   } from "../../lib/toolPresentation.js";
   import {
@@ -105,9 +117,32 @@
     ),
   );
   let formattedOutput = $derived(formatToolOutputText(tool.output));
+  let planSteps = $derived(
+    tool.category === "plan" ? parsePlanToolSteps(tool.rawArguments) : null,
+  );
+  let editDiff = $derived(extractToolEditDiff(tool));
+  let diffExpandedFull = $state(false);
+  const COMPACT_DIFF_LINE_LIMIT = 24;
+  let parsedEditDiffLines = $derived(
+    editDiff ? parseUnifiedDiffPatch(editDiff.patch).filter((l) => l.kind !== "meta") : [],
+  );
+  let editDiffSyntaxLang = $derived(
+    editDiff ? detectSyntaxLanguage(editDiff.filePath) : "plain",
+  );
+  let visibleEditDiffLines = $derived(
+    diffExpandedFull
+      ? parsedEditDiffLines
+      : parsedEditDiffLines.slice(0, COMPACT_DIFF_LINE_LIMIT),
+  );
+  let hiddenEditDiffCount = $derived(
+    Math.max(0, parsedEditDiffLines.length - visibleEditDiffLines.length),
+  );
+  let showRawFormattedOutput = $derived(Boolean(formattedOutput && !editDiff));
   let hasDetails = $derived(
     Boolean(
-      formattedOutput ||
+      showRawFormattedOutput ||
+        editDiff ||
+        planSteps ||
         tool.error ||
         tool.rawArguments ||
         station.scriptLines.length > 0 ||
@@ -290,7 +325,100 @@
         </div>
       {/if}
 
-      {#if formattedOutput}
+      {#if planSteps && planSteps.length > 0}
+        <ul
+          data-testid="tool-plan-steps"
+          class="space-y-1 rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2 text-[0.75rem] leading-[1.45]"
+        >
+          {#each planSteps as step, idx (idx)}
+            <li class="flex items-start gap-2">
+              <span class="mt-[0.1875rem] flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-hidden="true">
+                {#if step.status === "done"}
+                  <Check class="h-3 w-3 text-[#4fd69c]" />
+                {:else if step.status === "in_progress"}
+                  <span class="h-2 w-2 rounded-full bg-[#4fd69c]"></span>
+                {:else if step.status === "blocked"}
+                  <AlertTriangle class="h-3 w-3 text-[#ef6b60]" />
+                {:else if step.status === "skipped"}
+                  <Minus class="h-3 w-3 text-[#73716a]" />
+                {:else}
+                  <Circle class="h-2.5 w-2.5 text-[#6b6a64]" />
+                {/if}
+              </span>
+              <span
+                class={step.status === "in_progress"
+                  ? "font-medium text-[#ecebe6]"
+                  : step.status === "done"
+                    ? "text-[#9a9992]"
+                    : step.status === "blocked"
+                      ? "font-medium text-[#f3b6ae]"
+                      : step.status === "skipped"
+                        ? "line-through text-[#73716a]"
+                        : "text-[#bdbeb8]"}
+              >
+                {step.title}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#if editDiff && parsedEditDiffLines.length > 0}
+        <div
+          data-testid="tool-edit-diff"
+          class="overflow-hidden rounded-[0.375rem] border border-[#ffffff12] bg-[#10100f]"
+        >
+          {#if editDiff.additions > 0 || editDiff.deletions > 0}
+            <div class="flex items-center justify-between gap-2 border-b border-[#ffffff0d] bg-[#141413] px-2.5 py-1 font-mono text-[0.65625rem]">
+              <span class="truncate text-[#999992]">{editDiff.filePath}</span>
+              <span class="flex shrink-0 items-center gap-1.5 tabular-nums">
+                {#if editDiff.additions > 0}
+                  <span class="text-[#72d8a6]">+{editDiff.additions}</span>
+                {/if}
+                {#if editDiff.deletions > 0}
+                  <span class="text-[#ea8f86]">−{editDiff.deletions}</span>
+                {/if}
+              </span>
+            </div>
+          {/if}
+          <div class="max-h-72 overflow-auto py-1 font-mono text-[0.71875rem] leading-[1.45]">
+            {#each visibleEditDiffLines as line, idx (idx)}
+              {#if line.kind === "hunk"}
+                <div class="bg-[#181817] px-2.5 py-0.5 text-[0.65625rem] text-[#8e8e88]">
+                  {line.text}
+                </div>
+              {:else if line.kind === "no_newline"}
+                <div class="px-2.5 py-0.5 text-[0.65625rem] italic text-[#666660]">
+                  {line.text}
+                </div>
+              {:else}
+                {@const rowClass =
+                  line.kind === "add"
+                    ? "bg-[#173329] text-[#e6f2eb]"
+                    : line.kind === "del"
+                      ? "bg-[#372120] text-[#f3e1df]"
+                      : "text-[#b8b7b0]"}
+                {@const tokens = tokenizeCodeLine(line.content, editDiffSyntaxLang)}
+                <div class="flex items-start px-2 {rowClass}">
+                  <span class="w-4 shrink-0 select-none {line.kind === 'add' ? 'text-[#a2e5bd]' : line.kind === 'del' ? 'text-[#efaaa4]' : 'text-[#666660]'}">{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
+                  <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
+                </div>
+              {/if}
+            {/each}
+          </div>
+          {#if hiddenEditDiffCount > 0}
+            <button
+              type="button"
+              onclick={() => (diffExpandedFull = true)}
+              class="w-full border-t border-[#ffffff0d] bg-[#141413] px-2.5 py-1 text-left font-mono text-[0.65625rem] text-[#9a9992] hover:text-[#ecebe6] cursor-pointer"
+            >
+              Показать ещё {hiddenEditDiffCount} строк…
+            </button>
+          {/if}
+        </div>
+      {/if}
+
+      {#if showRawFormattedOutput && formattedOutput}
         <div class="rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
           {#if tool.outputTruncated}
             <div class="mb-1 flex items-center justify-end">

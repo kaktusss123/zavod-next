@@ -471,6 +471,16 @@ func blockText(raw json.RawMessage) string {
 		return block.Text
 	case "resource_link":
 		return firstText(block.URI, block.Name)
+	case "diff":
+		var diffBlock struct {
+			Path    string `json:"path"`
+			OldText string `json:"oldText"`
+			NewText string `json:"newText"`
+		}
+		if json.Unmarshal(raw, &diffBlock) == nil && (diffBlock.OldText != "" || diffBlock.NewText != "") {
+			return formatCompactUnifiedDiff(diffBlock.Path, diffBlock.OldText, diffBlock.NewText)
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -492,6 +502,8 @@ func toolCategory(name, kind string) domain.ToolCallCategory {
 		return domain.ToolCallCategorySearch
 	case "invoke_subagent", "subagent", "agent", "task", "spawn_agent":
 		return domain.ToolCallCategorySubagent
+	case "update_steps", "update_plan", "todo_write", "todowrite":
+		return domain.ToolCallCategoryPlan
 	}
 	switch kind {
 	case "read":

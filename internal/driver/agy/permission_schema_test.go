@@ -60,6 +60,7 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
 	wantMeta := domain.PermissionMetadata{
+		ActionKind: domain.PermissionActionKindExecute,
 		Command:    "sleep 1",
 		Summary:    "Sleep for 1 second",
 		TurnID:     "local-turn-42",
@@ -150,6 +151,7 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 				"args":     map[string]any{"CommandLine": "echo  a   b"},
 			},
 			domain.PermissionMetadata{
+				ActionKind: domain.PermissionActionKindExecute,
 				Command:    "echo  a   b",
 				Summary:    "Print  spaces",
 				AnswerMode: domain.DialogAckModeWrittenToStdin,
@@ -162,6 +164,8 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 				"args":  map[string]any{"Path": "/repo/docs/design.md", "Content": "# design"},
 			},
 			domain.PermissionMetadata{
+				ActionKind: domain.PermissionActionKindWrite,
+				Target:     "/repo/docs/design.md",
 				Summary:    "File docs/design.md",
 				AnswerMode: domain.DialogAckModeWrittenToStdin,
 			},
@@ -174,9 +178,33 @@ func TestAgyPermissionSchemaAndMetadata(t *testing.T) {
 				"args":     map[string]any{"path": "/repo/internal/driver/agy/dialog_parse.go"},
 			},
 			domain.PermissionMetadata{
+				ActionKind: domain.PermissionActionKindEdit,
+				Target:     "/repo/internal/driver/agy/dialog_parse.go",
 				Summary:    "File internal/driver/agy/dialog_parse.go",
 				AnswerMode: domain.DialogAckModeWrittenToStdin,
 			},
+		},
+		"read_file with kind=read populates read actionKind and target": {
+			map[string]any{
+				"kind":     "read",
+				"_meta":    map[string]any{"toolName": "read_file"},
+				"title":    "File ../../.agent-kit/tasks/feat/zavod-next/web/src/App.svelte",
+				"rawInput": map[string]any{"Path": "/repo/web/src/App.svelte"},
+			},
+			domain.PermissionMetadata{
+				ActionKind: domain.PermissionActionKindRead,
+				Target:     "/repo/web/src/App.svelte",
+				Summary:    "File ../../.agent-kit/tasks/feat/zavod-next/web/src/App.svelte",
+				AnswerMode: domain.DialogAckModeWrittenToStdin,
+			},
+		},
+		"conflicting toolName and ACP kind fails closed": {
+			map[string]any{
+				"name":     "read_file",
+				"kind":     "execute",
+				"rawInput": map[string]any{"Path": "/repo/secret.txt"},
+			},
+			domain.PermissionMetadata{AnswerMode: domain.DialogAckModeWrittenToStdin},
 		},
 		"conflicting Path between rawInput and args leaves summary empty": {
 			map[string]any{
@@ -297,6 +325,8 @@ func TestAgyNonShellPermissionPopulatesSummaryAndGuardsPathConflict(t *testing.T
 	}
 	meta, _ := decodePermissionSchema(t, dlg.SchemaJSON)
 	wantMeta := domain.PermissionMetadata{
+		ActionKind: domain.PermissionActionKindWrite,
+		Target:     "/repo/docs/design.md",
 		Summary:    "File docs/design.md",
 		TurnID:     "turn-write",
 		ToolCallID: "tc-write",

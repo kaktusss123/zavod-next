@@ -63,6 +63,7 @@ func TestCodexCommandApprovalPermissionSchema(t *testing.T) {
 
 	meta, opts := decodePermissionSchema(t, schemaJSON)
 	wantMeta := domain.PermissionMetadata{
+		ActionKind: domain.PermissionActionKindExecute,
 		Command:    "touch  probe.txt",
 		Cwd:        "/repo/work",
 		TurnID:     "local-turn-1",
