@@ -596,14 +596,16 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
-  it("sets SessionCard data-action-count from rendered action buttons and toggles 2-line title clamp when preview is absent", () => {
+  it("renders SessionCard eyebrow meta above a full-width title, puts action reservation on the eyebrow row, and toggles 2-line title clamp when preview is absent", () => {
     const baseItem: SessionSummary = {
       id: "sess-card-layout",
       nodeId: "node-1",
       title: "A longer session title that wraps cleanly across two lines when no preview is rendered",
       harness: "codex",
-      status: "idle",
-      runningSubagentCount: 0,
+      status: "running",
+      projectCount: 2,
+      firstProjectName: "zavod-next",
+      runningSubagentCount: 1,
       queuedCount: 0,
       queuePaused: false,
       pendingDialogsCount: 0,
@@ -618,7 +620,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
       unsnooze: () => {},
     } as unknown as import("../../stores/snooze.svelte.js").SnoozeStore;
 
-    // Live card with snooze + archive -> action count 2, multiline title enabled (no preview)
+    // Live running card with snooze + archive -> eyebrow precedes title, action count 2 on eyebrow, no preview, 2-line title enabled
     const liveComp = mount(SessionCard, {
       target,
       props: {
@@ -643,16 +645,29 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
 
-    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("2");
+    const liveMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const liveTitleRow = target.querySelector(".zavod-card-title-row")!;
+    expect(liveMetaRow).not.toBeNull();
+    expect(liveTitleRow).not.toBeNull();
+    expect(
+      liveMetaRow.compareDocumentPosition(liveTitleRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(liveMetaRow.getAttribute("data-action-count")).toBe("2");
+    expect(liveMetaRow.querySelector(".zavod-card-icon-wrap")).not.toBeNull();
+    expect(liveMetaRow.querySelector('[data-testid="card-activity-bars"]')).not.toBeNull();
+    expect(liveTitleRow.getAttribute("data-action-count")).toBeNull();
     expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
+    expect(target.querySelector(".zavod-card-preview")).toBeNull();
     unmount(liveComp);
 
-    // Archived card with result preview -> action count 1 (restore only), 1-line title clamp
+    // Archived card with result preview -> action count 1 on eyebrow (restore only), 1-line title clamp, preview below title
     const previewComp = mount(SessionCard, {
       target,
       props: {
         item: {
           ...baseItem,
+          status: "idle",
+          runningSubagentCount: 0,
           archivedAt: "2026-12-08T11:00:00.000Z",
           result: { turnId: "turn-1", status: "completed", text: "Done implementing changes" },
         },
@@ -676,8 +691,16 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
 
-    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("1");
+    const previewMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const previewTitleRow = target.querySelector(".zavod-card-title-row")!;
+    const previewEl = target.querySelector(".zavod-card-preview")!;
+    expect(previewMetaRow.getAttribute("data-action-count")).toBe("1");
+    expect(previewTitleRow.getAttribute("data-action-count")).toBeNull();
     expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("false");
+    expect(previewEl).not.toBeNull();
+    expect(
+      previewTitleRow.compareDocumentPosition(previewEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     unmount(previewComp);
   });
 
