@@ -635,10 +635,12 @@ func (e PermissionModeKind) Valid() bool {
 
 // Defines values for PermissionOptionKind.
 const (
+	PermissionOptionKindAllowAlways  PermissionOptionKind = "allow_always"
 	PermissionOptionKindAllowOnce    PermissionOptionKind = "allow_once"
 	PermissionOptionKindAllowRule    PermissionOptionKind = "allow_rule"
 	PermissionOptionKindAllowSession PermissionOptionKind = "allow_session"
 	PermissionOptionKindCancel       PermissionOptionKind = "cancel"
+	PermissionOptionKindDenyAlways   PermissionOptionKind = "deny_always"
 	PermissionOptionKindDenyOnce     PermissionOptionKind = "deny_once"
 	PermissionOptionKindUnknown      PermissionOptionKind = "unknown"
 )
@@ -646,6 +648,8 @@ const (
 // Valid indicates whether the value is a known member of the PermissionOptionKind enum.
 func (e PermissionOptionKind) Valid() bool {
 	switch e {
+	case PermissionOptionKindAllowAlways:
+		return true
 	case PermissionOptionKindAllowOnce:
 		return true
 	case PermissionOptionKindAllowRule:
@@ -653,6 +657,8 @@ func (e PermissionOptionKind) Valid() bool {
 	case PermissionOptionKindAllowSession:
 		return true
 	case PermissionOptionKindCancel:
+		return true
+	case PermissionOptionKindDenyAlways:
 		return true
 	case PermissionOptionKindDenyOnce:
 		return true
@@ -1524,9 +1530,17 @@ type AttachmentRef struct {
 
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
-	DialogAnswerMode DialogAckMode `json:"dialogAnswerMode"`
-	Harness          string        `json:"harness"`
-	Models           []ModelInfo   `json:"models"`
+	// DefaultModelId Optional native default model ID configured in the harness on this node.
+	DefaultModelId *string `json:"defaultModelId,omitempty"`
+
+	// DefaultPermissionMode Optional native default permission mode configured in the harness on this node.
+	DefaultPermissionMode *string `json:"defaultPermissionMode,omitempty"`
+
+	// DefaultThinkingLevel Optional native default thinking/reasoning effort configured in the harness on this node.
+	DefaultThinkingLevel *string       `json:"defaultThinkingLevel,omitempty"`
+	DialogAnswerMode     DialogAckMode `json:"dialogAnswerMode"`
+	Harness              string        `json:"harness"`
+	Models               []ModelInfo   `json:"models"`
 
 	// PermissionModeKinds Optional mapping from exact mode names in `permissionModes` to known semantic kinds. `permissionModes` remains authoritative for availability; unknown modes are omitted.
 	PermissionModeKinds  map[string]PermissionModeKind `json:"permissionModeKinds,omitempty"`

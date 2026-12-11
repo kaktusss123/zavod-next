@@ -91,15 +91,18 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 	}
 
 	return api.Capabilities{
-		Harness:              c.Harness,
-		SupportsSteer:        c.SupportsSteer,
-		SupportsThinking:     c.SupportsThinking,
-		SupportsNativeResume: c.SupportsNativeResume,
-		SupportsSubagents:    c.SupportsSubagents,
-		DialogAnswerMode:     api.DialogAckMode(c.DialogAnswerMode),
-		Models:               models,
-		PermissionModes:      permModes,
-		PermissionModeKinds:  permModeKinds,
+		Harness:               c.Harness,
+		SupportsSteer:         c.SupportsSteer,
+		SupportsThinking:      c.SupportsThinking,
+		SupportsNativeResume:  c.SupportsNativeResume,
+		SupportsSubagents:     c.SupportsSubagents,
+		DialogAnswerMode:      api.DialogAckMode(c.DialogAnswerMode),
+		Models:                models,
+		PermissionModes:       permModes,
+		PermissionModeKinds:   permModeKinds,
+		DefaultModelId:        strPtr(c.DefaultModelID),
+		DefaultThinkingLevel:  strPtr(c.DefaultThinkingLevel),
+		DefaultPermissionMode: strPtr(c.DefaultPermissionMode),
 	}
 }
 
