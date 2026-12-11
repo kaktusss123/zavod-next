@@ -159,6 +159,7 @@ function createStore(opts: {
     getNode: (id) => nodes[id],
     isConnected: opts.isConnected,
     generateId: () => `id-${++seq}`,
+    storage: null,
   });
   return { store, nodes };
 }

@@ -3,7 +3,7 @@ import { CommandIntake } from "../lib/commandIntake.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
 import { DialogStore } from "./dialogs.svelte.js";
-import { FirstSendStore } from "./firstSend.svelte.js";
+import { FirstSendStore, type FirstSendStorage } from "./firstSend.svelte.js";
 import { InspectorStore } from "./inspector.svelte.js";
 import {
   PreferencesStore,
@@ -39,6 +39,7 @@ export function createAppStores(options?: {
   api?: ZavodApi;
   wsOptions?: WSStoreOptions;
   preferencesStorage?: PreferencesStorage | null;
+  firstSendStorage?: FirstSendStorage | null;
 }): AppStores {
   const intake = new CommandIntake(
     (nodeId) => shell.getNode(nodeId),
@@ -93,6 +94,9 @@ export function createAppStores(options?: {
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
     getPreferredPermissionModes: () => preferences.harnessDefaultModes,
+    ...(options && "firstSendStorage" in options
+      ? { storage: options.firstSendStorage }
+      : {}),
   });
   function clearRemovedSessions(
     nodeId: string,

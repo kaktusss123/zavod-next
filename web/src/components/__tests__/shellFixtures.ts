@@ -142,6 +142,7 @@ export function createTestStores(
   const stores = createAppStores({
     api,
     preferencesStorage: createMemoryStorage(),
+    firstSendStorage: createMemoryStorage(),
   });
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";
