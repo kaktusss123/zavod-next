@@ -1,10 +1,15 @@
 import type { Dialog } from "../gen/client.js";
-import { isMCPElicitation } from "./mcp-elicitation.js";
+import {
+  extractAgentQuestionElicitation,
+  isAgentQuestionElicitation,
+  isMCPElicitation,
+} from "./mcp-elicitation.js";
 
 export type DialogFormKind = "user_input" | "permissions" | "confirm" | "mcp_elicitation" | "raw";
 
 export interface UserInputOption {
   label: string;
+  value?: string;
   description?: string;
 }
 
@@ -15,7 +20,12 @@ export interface UserInputQuestion {
   options: UserInputOption[];
   isOther: boolean;
   isSecret: boolean;
+  multiSelect?: boolean;
+  elicitationFieldName?: string;
+  otherFieldName?: string;
 }
+
+export type UserInputAnswerFormat = "user_input" | "mcp_elicitation";
 
 export const SECRET_INPUT_BLOCKED_MESSAGE =
   "Secret questions require a protected input surface";
@@ -32,16 +42,23 @@ export interface UserInputDialogSpec {
   questions: UserInputQuestion[];
   secretBlocked: boolean;
   blockedReason?: string;
+  answerFormat?: UserInputAnswerFormat;
 }
 
 export interface UserInputDraftValue {
   selected?: string;
+  selectedValues?: string[];
   otherText?: string;
   useOther?: boolean;
 }
 
 export type UserInputAnswer = {
   answers: Record<string, { answers: string[] }>;
+};
+
+export type MCPElicitationAcceptAnswer = {
+  action: "accept";
+  content: Record<string, string | string[]>;
 };
 
 export interface PermissionsRequest {
@@ -151,6 +168,20 @@ export function classifyDialog(dialog: Dialog): DialogFormKind {
 
 export function extractDialogPrompt(dialog: Dialog): string {
   const payload = dialog.payloadJson;
+  if (isAgentQuestionElicitation(dialog)) {
+    const questions = extractUserInputQuestions(dialog);
+    if (questions.length === 1) {
+      return questions[0].header || questions[0].question;
+    }
+    if (questions.length > 1) {
+      const rawMessage =
+        typeof payload["message"] === "string" ? payload["message"].trim() : "";
+      if (rawMessage && !/^the agent has \d+ questions?\.?$/i.test(rawMessage)) {
+        return rawMessage;
+      }
+      return `Вопросы агента (${questions.length})`;
+    }
+  }
   for (const key of ["reason", "message", "prompt", "question", "title", "description"]) {
     const val = payload[key];
     if (typeof val === "string" && val.trim()) {
@@ -173,6 +204,22 @@ export function extractDialogPrompt(dialog: Dialog): string {
 }
 
 export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
+  const agentFields = extractAgentQuestionElicitation(dialog);
+  if (agentFields) {
+    return agentFields.map(({ field, otherField }) => ({
+      id: field.name,
+      question: field.title,
+      options: field.options.map((opt) => ({
+        label: opt.label,
+        value: opt.value,
+      })),
+      isOther: Boolean(otherField),
+      isSecret: false,
+      ...(field.type === "array" ? { multiSelect: true } : {}),
+      elicitationFieldName: field.name,
+      ...(otherField ? { otherFieldName: otherField.name } : {}),
+    }));
+  }
   if (!isRecord(dialog.payloadJson)) {
     return [];
   }
@@ -240,16 +287,19 @@ function hasSecretFlag(record: Record<string, unknown>): boolean {
 }
 
 export function inspectUserInputDialog(dialog: Dialog): UserInputDialogSpec {
+  const isElicitation = isAgentQuestionElicitation(dialog);
   const questions = extractUserInputQuestions(dialog);
   const payload = isRecord(dialog.payloadJson) ? dialog.payloadJson : null;
   const rawQuestions = payload?.["questions"];
   const secretBlocked =
-    hasSecretUserInputQuestion(questions) ||
-    Boolean(payload && hasSecretFlag(payload)) ||
-    Boolean(isRecord(rawQuestions) && hasSecretFlag(rawQuestions));
+    !isElicitation &&
+    (hasSecretUserInputQuestion(questions) ||
+      Boolean(payload && hasSecretFlag(payload)) ||
+      Boolean(isRecord(rawQuestions) && hasSecretFlag(rawQuestions)));
   return {
     questions,
     secretBlocked,
+    answerFormat: isElicitation ? "mcp_elicitation" : "user_input",
     ...(secretBlocked ? { blockedReason: SECRET_INPUT_BLOCKED_MESSAGE } : {}),
   };
 }
@@ -284,6 +334,14 @@ export function resolveUserInputQuestionValue(
   if (!draft) {
     return "";
   }
+  if (question.multiSelect) {
+    const parts = (draft.selectedValues ?? []).filter((v) => v.length > 0);
+    const other = question.isOther ? (draft.otherText ?? "") : "";
+    if (other.trim().length > 0) {
+      parts.push(other);
+    }
+    return parts.join(", ");
+  }
   if (question.options.length === 0) {
     return draft.otherText ?? draft.selected ?? "";
   }
@@ -315,13 +373,74 @@ export function validateUserInputAnswers(
 export function buildUserInputAnswer(
   questions: readonly UserInputQuestion[],
   values: Record<string, string | UserInputDraftValue | undefined>,
-): UserInputAnswer {
+): UserInputAnswer;
+export function buildUserInputAnswer(
+  questions: readonly UserInputQuestion[],
+  values: Record<string, string | UserInputDraftValue | undefined>,
+  format: "user_input",
+): UserInputAnswer;
+export function buildUserInputAnswer(
+  questions: readonly UserInputQuestion[],
+  values: Record<string, string | UserInputDraftValue | undefined>,
+  format: "mcp_elicitation",
+): MCPElicitationAcceptAnswer;
+export function buildUserInputAnswer(
+  questions: readonly UserInputQuestion[],
+  values: Record<string, string | UserInputDraftValue | undefined>,
+  format: UserInputAnswerFormat,
+): UserInputAnswer | MCPElicitationAcceptAnswer;
+export function buildUserInputAnswer(
+  questions: readonly UserInputQuestion[],
+  values: Record<string, string | UserInputDraftValue | undefined>,
+  format: UserInputAnswerFormat = "user_input",
+): UserInputAnswer | MCPElicitationAcceptAnswer {
   if (hasSecretUserInputQuestion(questions)) {
     throw new Error(SECRET_INPUT_BLOCKED_MESSAGE);
   }
+  if (format === "mcp_elicitation") {
+    const content: Record<string, string | string[]> = {};
+    for (const q of questions) {
+      const fieldName = q.elicitationFieldName ?? q.id;
+      const rawDraft = getOwnRecordValue(values, q.id);
+      const draft: UserInputDraftValue =
+        typeof rawDraft === "string" ? { otherText: rawDraft } : (rawDraft ?? {});
+      const wireForLabel = (label: string): string => {
+        const match = q.options.find((opt) => opt.label === label);
+        return match?.value ?? label;
+      };
+      if (q.multiSelect) {
+        const selectedLabels = (draft.selectedValues ?? []).filter((v) => v.length > 0);
+        if (selectedLabels.length > 0) {
+          content[fieldName] = selectedLabels.map(wireForLabel);
+        }
+        const otherText = draft.otherText ?? "";
+        if (q.isOther && q.otherFieldName && otherText.trim().length > 0) {
+          content[q.otherFieldName] = otherText;
+        }
+      } else if (q.options.length === 0) {
+        const text = draft.otherText ?? draft.selected ?? "";
+        if (text.length > 0) {
+          content[fieldName] = text;
+        }
+      } else if (q.isOther && draft.useOther && (draft.otherText ?? "").trim().length > 0) {
+        content[q.otherFieldName ?? fieldName] = draft.otherText ?? "";
+      } else if (draft.selected && draft.selected.length > 0) {
+        content[fieldName] = wireForLabel(draft.selected);
+      }
+    }
+    return { action: "accept", content };
+  }
   const answers: Record<string, { answers: string[] }> = Object.fromEntries(
     questions.map((q): [string, { answers: string[] }] => {
-      const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));
+      const rawDraft = getOwnRecordValue(values, q.id);
+      if (q.multiSelect && typeof rawDraft === "object" && rawDraft !== null) {
+        const list = (rawDraft.selectedValues ?? []).filter((v) => v.length > 0);
+        if (q.isOther && (rawDraft.otherText ?? "").trim().length > 0) {
+          list.push(rawDraft.otherText ?? "");
+        }
+        return [q.id, { answers: list }];
+      }
+      const value = resolveUserInputQuestionValue(q, rawDraft);
       return [q.id, { answers: value.length > 0 ? [value] : [] }];
     }),
   );

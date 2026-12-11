@@ -31,17 +31,6 @@ import {
   type ExecutionSettings,
   type TurnRuntimeSettingsSnapshot,
 } from "./executionSettings.js";
-import { isPermissionDialog } from "./permissionDialogs.js";
-import {
-  buildPermissionHistoryEntry,
-  buildPermissionToolExecution,
-  createPermissionHistorySegment,
-  type BuiltPermissionHistory,
-  type PermissionDecisionSummary,
-  type PermissionToolExecution,
-  type XRayPermissionHistory,
-  type XRayPermissionHistoryEntry,
-} from "./permissionHistory.js";
 import { nonEmptyString } from "./permissionProtocol.js";
 
 export type {
@@ -49,16 +38,12 @@ export type {
   DeliveryState,
   ExecutionSettings,
   InputMode,
-  PermissionDecisionSummary,
-  PermissionToolExecution,
   PreparedStreamHistory,
   TurnRuntimeSettingsSnapshot,
   XRayDeliveryOutcome,
   XRayDeliveryProjection,
   XRayDialogEntry,
   XRayDialogSeries,
-  XRayPermissionHistory,
-  XRayPermissionHistoryEntry,
 };
 
 export type ToolCallCategory = Schemas["ToolCallCategory"];
@@ -175,7 +160,6 @@ export type XRayTurnSegment =
     }
   | XRayActionGroup
   | XRayDialogSeries
-  | XRayPermissionHistory
   | {
       kind: "assistant_message";
       id: string;
@@ -368,28 +352,11 @@ export function projectStreamTurns(
     XRayTurn,
     Map<string, XRayMessage>
   >();
-  const toolByIdByTurn = new WeakMap<
-    XRayTurn,
-    Map<
-      string,
-      {
-        readonly tool: XRayToolCall;
-        provenSessionId: string | null;
-      }
-    >
-  >();
+  const toolByIdByTurn = new WeakMap<XRayTurn, Map<string, XRayToolCall>>();
   const dialogFirstSeq = new Map<string, number>();
   const dialogEntryById = new Map<
     string,
     { series: XRayDialogSeries; index: number }
-  >();
-  const permissionRecordById = new Map<
-    string,
-    {
-      segment: XRayPermissionHistory;
-      sessionId: string;
-      provenAddress?: BuiltPermissionHistory["provenAddress"];
-    }
   >();
   let currentTurn: XRayTurn | null = null;
   let syntheticCounter = 0;
@@ -411,17 +378,6 @@ export function projectStreamTurns(
     }
     return map;
   };
-
-  const isProvenToolEvent = (
-    ev: StreamEvent,
-    turn: XRayTurn,
-    toolCallId: string,
-  ): boolean =>
-    nonEmptyString(turn.turnId) !== null &&
-    ev.turnId === turn.turnId &&
-    ev.streamId === streamId &&
-    nonEmptyString(ev.sessionId) !== null &&
-    nonEmptyString(toolCallId) !== null;
 
   const createTurn = (
     turnId: string | undefined,
@@ -469,26 +425,6 @@ export function projectStreamTurns(
       return createTurn(undefined, ev.createdAt, fallbackTurnId);
     }
     return currentTurn;
-  };
-
-  const resolvePermissionTurn = (
-    ev: StreamEvent,
-    provenTurnId?: string,
-  ): XRayTurn => {
-    const targetTurnId = nonEmptyString(ev.turnId) ?? provenTurnId;
-    if (targetTurnId) {
-      const existing = turnById.get(targetTurnId);
-      if (existing) {
-        return existing;
-      }
-      const prevCurrentTurn = currentTurn;
-      const created = createTurn(targetTurnId, ev.createdAt);
-      if (prevCurrentTurn) {
-        currentTurn = prevCurrentTurn;
-      }
-      return created;
-    }
-    return resolveTurn(ev);
   };
 
   const hasTurnContent = (): boolean =>
@@ -881,7 +817,7 @@ export function projectStreamTurns(
         const category = payload.category ?? inferToolCategory(payload.name);
 
         if (existing) {
-          const tool = existing.tool;
+          const tool = existing;
           tool.name = payload.name || tool.name;
           tool.category = payload.category ?? tool.category;
           tool.status = payload.status;
@@ -917,13 +853,6 @@ export function projectStreamTurns(
             ...(tool.secretFile !== undefined ? { secretFile: tool.secretFile } : {}),
             category: tool.category,
           };
-          if (
-            existing.provenSessionId !== null &&
-            (!isProvenToolEvent(ev, turn, payload.toolCallId) ||
-              existing.provenSessionId !== ev.sessionId)
-          ) {
-            existing.provenSessionId = null;
-          }
         } else {
           closeOpenAssistant(turn);
           const toolItem: XRayToolCall = {
@@ -951,11 +880,7 @@ export function projectStreamTurns(
             createdAt: ev.createdAt,
             canonical: { ...payload, category },
           };
-          const evProven = isProvenToolEvent(ev, turn, payload.toolCallId);
-          turnTools.set(payload.toolCallId, {
-            tool: toolItem,
-            provenSessionId: evProven ? ev.sessionId : null,
-          });
+          turnTools.set(payload.toolCallId, toolItem);
           turn.actions.push(toolItem);
           const lastSeg = turn.segments[turn.segments.length - 1];
           if (lastSeg && lastSeg.kind === "action_group") {
@@ -1064,45 +989,7 @@ export function projectStreamTurns(
             turn.segments.push(series);
             dialogEntryById.set(dialog.requestId, { series, index: 0 });
           }
-          break;
         }
-
-        if (
-          !isPermissionDialog(dialog) ||
-          dialog.sessionId !== ev.sessionId ||
-          dialog.streamId !== streamId
-        ) {
-          break;
-        }
-
-        const firstSeq = dialogFirstSeq.get(dialog.requestId) ?? ev.seq;
-        if (!dialogFirstSeq.has(dialog.requestId)) {
-          dialogFirstSeq.set(dialog.requestId, ev.seq);
-        }
-        if (dialog.state === "pending") {
-          break;
-        }
-
-        const built = buildPermissionHistoryEntry(dialog, ev.seq, {
-          firstSeq,
-          eventTurnId: ev.turnId,
-        });
-        const existingPerm = permissionRecordById.get(dialog.requestId);
-        if (existingPerm) {
-          existingPerm.segment.entry = built.entry;
-          existingPerm.provenAddress = built.provenAddress;
-          break;
-        }
-
-        const turn = resolvePermissionTurn(ev, built.provenAddress?.turnId);
-        closeOpenAssistant(turn);
-        const seg = createPermissionHistorySegment(built.entry);
-        turn.segments.push(seg);
-        permissionRecordById.set(dialog.requestId, {
-          segment: seg,
-          sessionId: dialog.sessionId,
-          provenAddress: built.provenAddress,
-        });
         break;
       }
 
@@ -1137,9 +1024,7 @@ export function projectStreamTurns(
                 ? existing.message.seq
                 : existing.kind === "action_group"
                   ? existing.actions[0]?.seq
-                  : existing.kind === "permission_history"
-                    ? existing.entry.seq
-                    : existing.entries[0]?.seq;
+                  : existing.entries[0]?.seq;
             return existingSeq !== undefined && existingSeq > msg.seq;
           });
           if (insertIdx >= 0) {
@@ -1156,25 +1041,9 @@ export function projectStreamTurns(
     }
 
     Object.assign(turn, summarizeActions(turn.actions));
-    const turnTools = turn.turnId ? toolByIdByTurn.get(turn) : undefined;
     for (const segment of turn.segments) {
       if (segment.kind === "action_group") {
         Object.assign(segment, summarizeActions(segment.actions));
-      } else if (segment.kind === "permission_history") {
-        const permRecord = permissionRecordById.get(segment.entry.requestId);
-        const addr = permRecord?.provenAddress;
-        if (turn.turnId && addr && addr.turnId === turn.turnId && turnTools) {
-          const toolRecord = turnTools.get(addr.toolCallId);
-          if (toolRecord && toolRecord.provenSessionId === permRecord.sessionId) {
-            segment.entry = {
-              ...segment.entry,
-              toolExecution: buildPermissionToolExecution(
-                toolRecord.tool,
-                segment.entry.seq,
-              ),
-            };
-          }
-        }
       }
     }
   }

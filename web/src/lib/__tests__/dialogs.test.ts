@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { Dialog } from "../../gen/client.js";
 import {
+  extractUserInputAnswerLines,
+  isAddressedQuestionDialog,
+} from "../dialogAnswers.js";
+import {
   buildConfirmAnswer,
   buildDefaultRawDialogAnswer,
   buildPermissionsAnswer,
   buildUserInputAnswer,
   classifyDialog,
   extractConfirmDecisions,
+  extractDialogPrompt,
   extractPermissionsRequest,
   extractUserInputQuestions,
   inspectUserInputDialog,
@@ -15,7 +20,12 @@ import {
   SECRET_INPUT_BLOCKED_MESSAGE,
   validateUserInputAnswers,
 } from "../dialogs.js";
-import { inspectMCPElicitation, readMCPElicitationForm } from "../mcp-elicitation.js";
+import {
+  inspectMCPElicitation,
+  isAgentQuestionElicitation,
+  readMCPElicitationForm,
+} from "../mcp-elicitation.js";
+import { isPermissionDialog } from "../permissionDialogs.js";
 
 function makeDialog(overrides: Partial<Dialog>): Dialog {
   return {
@@ -567,6 +577,192 @@ describe("dialogs helpers", () => {
     expect(buildDefaultRawDialogAnswer(dialog)).toEqual({ action: "decline" });
     expect(inspectMCPElicitation(makeDialog({ payloadJson: { ...payloadJson, url: "file:///tmp/report" } }))).toEqual({
       mode: "unsupported", serverName: "tracker",
+    });
+  });
+
+  describe("Antigravity ask_question mcp_elicitation routing", () => {
+    it("routes Antigravity single-choice, multi-select, and free-text forms into QuestionDock while leaving third-party MCP forms untouched", () => {
+      const agyDialog = makeDialog({
+        kind: "mcp_elicitation",
+        payloadJson: {
+          message: "The agent has 2 questions.",
+          mode: "form",
+          serverName: "Antigravity",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              q1: {
+                type: "string",
+                title: "Есть ли тикет для этой задачи?",
+                oneOf: [
+                  { const: "1", title: "(Recommended) Ticketless" },
+                  { const: "2", title: "Указать тикет вручную" },
+                ],
+              },
+              q1_other: {
+                type: "string",
+                title: "Other",
+                description: "Optional free-form answer",
+              },
+              q2: {
+                type: "array",
+                title: "Какие проверки запустить?",
+                items: {
+                  anyOf: [
+                    { const: "a", title: "Unit tests" },
+                    { const: "b", title: "Lint" },
+                  ],
+                },
+              },
+              q2_other: {
+                type: "string",
+                title: "Other",
+              },
+              q3: {
+                type: "string",
+                title: "Дополнительный комментарий",
+              },
+            },
+          },
+        },
+      });
+
+      expect(isAgentQuestionElicitation(agyDialog)).toBe(true);
+      expect(isAddressedQuestionDialog(agyDialog)).toBe(true);
+      expect(isPermissionDialog(agyDialog)).toBe(false);
+      expect(extractDialogPrompt(agyDialog)).toBe("Вопросы агента (3)");
+
+      const spec = inspectUserInputDialog(agyDialog);
+      expect(spec.answerFormat).toBe("mcp_elicitation");
+      expect(spec.secretBlocked).toBe(false);
+      expect(spec.questions).toHaveLength(3);
+      expect(spec.questions[0]).toMatchObject({
+        id: "q1",
+        question: "Есть ли тикет для этой задачи?",
+        isOther: true,
+        elicitationFieldName: "q1",
+        otherFieldName: "q1_other",
+        options: [
+          { label: "(Recommended) Ticketless", value: "1" },
+          { label: "Указать тикет вручную", value: "2" },
+        ],
+      });
+      expect(spec.questions[1]).toMatchObject({
+        id: "q2",
+        multiSelect: true,
+        isOther: true,
+        elicitationFieldName: "q2",
+        otherFieldName: "q2_other",
+      });
+      expect(spec.questions[2]).toMatchObject({
+        id: "q3",
+        options: [],
+        isOther: false,
+        elicitationFieldName: "q3",
+      });
+
+      // Option selection uses wire const values; Other uses *_other and omits enum field
+      const optionAnswer = buildUserInputAnswer(
+        spec.questions,
+        {
+          q1: { selected: "(Recommended) Ticketless", useOther: false },
+          q2: { selectedValues: ["Unit tests", "Lint"] },
+          q3: { otherText: "Готово" },
+        },
+        "mcp_elicitation",
+      );
+      expect(optionAnswer).toEqual({
+        action: "accept",
+        content: { q1: "1", q2: ["a", "b"], q3: "Готово" },
+      });
+
+      const otherAnswer = buildUserInputAnswer(
+        spec.questions,
+        {
+          q1: { selected: "(Recommended) Ticketless", useOther: true, otherText: "PROJ-42" },
+          q2: { selectedValues: [], otherText: "Manual smoke" },
+          q3: { otherText: "Ок" },
+        },
+        "mcp_elicitation",
+      );
+      expect(otherAnswer).toEqual({
+        action: "accept",
+        content: { q1_other: "PROJ-42", q2_other: "Manual smoke", q3: "Ок" },
+      });
+
+      // extractUserInputAnswerLines maps const values back to human titles and handles cancel/decline
+      expect(extractUserInputAnswerLines({ ...agyDialog, answerJson: optionAnswer })).toEqual([
+        {
+          id: "q1",
+          label: "Есть ли тикет для этой задачи?",
+          question: "Есть ли тикет для этой задачи?",
+          value: "(Recommended) Ticketless",
+          isSecret: false,
+        },
+        {
+          id: "q2",
+          label: "Какие проверки запустить?",
+          question: "Какие проверки запустить?",
+          value: "Unit tests, Lint",
+          isSecret: false,
+        },
+        {
+          id: "q3",
+          label: "Дополнительный комментарий",
+          question: "Дополнительный комментарий",
+          value: "Готово",
+          isSecret: false,
+        },
+      ]);
+      expect(extractUserInputAnswerLines({ ...agyDialog, answerJson: otherAnswer })[0].value).toBe(
+        "PROJ-42",
+      );
+      expect(
+        extractUserInputAnswerLines({ ...agyDialog, answerJson: { action: "cancel" } }),
+      ).toEqual([
+        { id: "__action__", label: "Решение", question: "Решение", value: "Отменено", isSecret: false },
+      ]);
+      expect(
+        extractUserInputAnswerLines({ ...agyDialog, answerJson: { action: "decline" } }),
+      ).toEqual([
+        { id: "__action__", label: "Решение", question: "Решение", value: "Отклонено", isSecret: false },
+      ]);
+
+      // Third-party MCP server, URL mode, and boolean/numeric Antigravity forms stay in MCPElicitationForm
+      const thirdParty = makeDialog({
+        kind: "mcp_elicitation",
+        payloadJson: {
+          serverName: "tracker",
+          mode: "form",
+          requestedSchema: {
+            type: "object",
+            properties: { q1: { type: "string", title: "Ticket?" } },
+          },
+        },
+      });
+      const urlMode = makeDialog({
+        kind: "mcp_elicitation",
+        payloadJson: {
+          serverName: "Antigravity",
+          mode: "url",
+          url: "https://example.com/auth",
+        },
+      });
+      const typedForm = makeDialog({
+        kind: "mcp_elicitation",
+        payloadJson: {
+          serverName: "Antigravity",
+          mode: "form",
+          requestedSchema: {
+            type: "object",
+            properties: { confirm: { type: "boolean", title: "Confirm?" } },
+          },
+        },
+      });
+      expect(isAgentQuestionElicitation(thirdParty)).toBe(false);
+      expect(isAddressedQuestionDialog(thirdParty)).toBe(false);
+      expect(isAgentQuestionElicitation(urlMode)).toBe(false);
+      expect(isAgentQuestionElicitation(typedForm)).toBe(false);
     });
   });
 

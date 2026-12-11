@@ -512,7 +512,7 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       expect(composerRegion.className).toContain("mt-auto");
       expect(composerRegion.className.split(/\s+/)).toContain("max-h-[45%]");
       expect(dialogsRegion.className).toContain("pb-3");
-      expect(dialogsRegion.className).toContain("max-h-[min(54%,calc(55%-90px),360px)]");
+      expect(dialogsRegion.className).toContain("max-h-[min(72dvh,calc(100%-140px))]");
       expect(
         host.querySelector('[data-testid="permission-scroll-hint"]')?.textContent?.trim(),
       ).toBe("Внутри запроса есть прокрутка");
@@ -630,10 +630,23 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       )!;
       const unknownDescId = unknownBtn.getAttribute("aria-describedby");
       expect(unknownDescId).toBeTruthy();
-      const unknownDesc = document.getElementById(unknownDescId!)?.textContent ?? "";
+      const unknownDesc = unknownDescId!
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ");
       expect(unknownDesc).toContain("opt-unknown");
       expect(unknownDesc).toContain("неизвестная область");
       expect(unknownDesc).toContain("подтверждение");
+      // Raw option ID/nativeKind metadata stays inside technical details, not inline next to buttons
+      const inlineExtendedMeta = Array.from(
+        host.querySelectorAll<HTMLElement>(
+          '[data-testid="permission-extended-option"] [data-testid="permission-option-meta"]',
+        ),
+        (el) => el.textContent ?? "",
+      ).join(" ");
+      expect(inlineExtendedMeta).not.toContain("id: opt-");
+      expect(inlineExtendedMeta).not.toContain("allow_always");
+      expect(inlineExtendedMeta).toContain('["git","status"]');
       // Does not claim everything is one-time when extended option is present
       expect(host.querySelector('[data-testid="permission-scope-note"]')?.textContent).not.toBe(
         "Решение действует только для этой команды.",
@@ -860,19 +873,8 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       expect(host.querySelector('[data-testid="permission-dock"]')).toBeNull();
       expect(host.querySelector('[data-testid="permission-inflight-status"]')).toBeNull();
       expect(host.querySelector('[data-testid="question-closed-notice"]')?.textContent).toContain("в другом окне");
-
-      const cards = host.querySelectorAll<HTMLElement>('[data-testid="permission-history-card"]');
-      expect(cards).toHaveLength(2);
-
-      const ruleCode = cards[0].querySelector('[data-testid="permission-history-rule-prefix"] code');
-      expect(ruleCode?.className).toContain("whitespace-pre-wrap");
-      expect(ruleCode?.textContent).toBe('["path with space","arg 1","arg  2"]');
-      expect(cards[0].querySelector('[data-testid="permission-history-cwd"] span')?.className).toContain("whitespace-pre-wrap");
-      expect(cards[0].querySelector('[data-testid="permission-history-option-meta"]')?.className).toContain("whitespace-pre-wrap");
-      expect(cards[0].querySelector('[data-testid="permission-history-execution"]')?.getAttribute("data-tool-status")).toBe("completed");
-
-      expect(cards[1].querySelector('[data-secret-redacted="true"]')).not.toBeNull();
-      expect(cards[1].textContent).not.toContain("super-secret-value");
+      expect(host.querySelector('[data-testid="permission-history-card"]')).toBeNull();
+      expect(host.textContent).not.toContain("super-secret-value");
     } finally {
       unmount(component);
     }

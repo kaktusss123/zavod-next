@@ -507,6 +507,9 @@ describe("Feed delivery rendering and steer placement", () => {
         pendingSteerEl.querySelector<HTMLElement>('[data-user-bubble="true"]')!
           .className,
       ).toContain("border-dashed");
+      expect(pendingSteerEl.querySelector(".zavod-msg-meta")).not.toBeNull();
+      expect(pendingSteerEl.querySelector("time")).not.toBeNull();
+      expect(pendingSteerEl.querySelector('[data-copy-message="true"]')).not.toBeNull();
 
       // Expand grp-2 before registration arrives.
       const grp2Toggle = turnEl.querySelector<HTMLButtonElement>(

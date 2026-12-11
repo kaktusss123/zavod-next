@@ -25,11 +25,80 @@ export type MCPElicitation =
   | { mode: "url"; serverName: string; href: string; host: string }
   | { mode: "unsupported"; serverName: string };
 
+export interface AgentQuestionField {
+  readonly field: MCPField;
+  readonly otherField?: MCPField;
+}
+
 export function isMCPElicitation(dialog: Dialog): boolean {
   const { kind, payloadJson } = dialog;
   return kind === "mcp_elicitation" ||
     (kind === "confirm" && typeof payloadJson["serverName"] === "string" &&
       typeof payloadJson["mode"] === "string");
+}
+
+function isAgentQuestionBaseField(field: MCPField): boolean {
+  return field.type === "string" || (field.type === "array" && field.options.length > 0);
+}
+
+function isPairedOtherField(field: MCPField): boolean {
+  return (
+    field.type === "string" &&
+    field.options.length === 0 &&
+    field.title.trim().toLowerCase() === "other"
+  );
+}
+
+/**
+ * Extracts structured agent questions from an Antigravity `ask_question`
+ * MCP form elicitation. Genuine third-party MCP servers, URL elicitations,
+ * and forms with non-question field types return null and stay in MCPElicitationForm.
+ */
+export function extractAgentQuestionElicitation(
+  dialog: Dialog,
+): readonly AgentQuestionField[] | null {
+  if (!isMCPElicitation(dialog)) return null;
+  const inspected = inspectMCPElicitation(dialog);
+  if (inspected.mode !== "form") return null;
+  const server = inspected.serverName.trim();
+  if (server !== "" && server !== "Antigravity") return null;
+
+  const byName = new Map<string, MCPField>();
+  for (const field of inspected.fields) {
+    byName.set(field.name, field);
+  }
+
+  const otherByBase = new Map<string, MCPField>();
+  const pairedOtherNames = new Set<string>();
+  for (const field of inspected.fields) {
+    if (!field.name.endsWith("_other") || !isPairedOtherField(field)) continue;
+    const baseName = field.name.slice(0, -"_other".length);
+    const base = byName.get(baseName);
+    if (base && isAgentQuestionBaseField(base) && !isPairedOtherField(base)) {
+      otherByBase.set(baseName, field);
+      pairedOtherNames.add(field.name);
+    }
+  }
+
+  const questions: AgentQuestionField[] = [];
+  for (const field of inspected.fields) {
+    if (pairedOtherNames.has(field.name)) continue;
+    if (!isAgentQuestionBaseField(field) || isPairedOtherField(field)) return null;
+    const otherField = otherByBase.get(field.name);
+    questions.push(otherField ? { field, otherField } : { field });
+  }
+  if (questions.length === 0) return null;
+
+  if (questions.every((q) => /^q\d+$/.test(q.field.name))) {
+    questions.sort(
+      (a, b) => Number(a.field.name.slice(1)) - Number(b.field.name.slice(1)),
+    );
+  }
+  return questions;
+}
+
+export function isAgentQuestionElicitation(dialog: Dialog): boolean {
+  return extractAgentQuestionElicitation(dialog) !== null;
 }
 
 export function inspectMCPElicitation(dialog: Dialog): MCPElicitation {

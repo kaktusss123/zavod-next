@@ -78,7 +78,7 @@
 
   const mcpDialogs = $derived(
     dialogs.filter((d) => {
-      if (!isMCPElicitation(d)) return false;
+      if (!isMCPElicitation(d) || isAddressedQuestionDialog(d)) return false;
       const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
       return op?.kind !== "accepted";
     }),

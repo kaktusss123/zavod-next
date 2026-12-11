@@ -31,7 +31,7 @@
   <p class="text-xs text-text-secondary">MCP server <strong class="text-text-primary">{elicitation.serverName}</strong></p>
   {#if elicitation.mode === "form"}
     {#each elicitation.fields as field (field.name)}
-      <fieldset {disabled} class="space-y-1.5 rounded border border-border-subtle/80 bg-bg-panel/60 p-2.5">
+      <fieldset {disabled} class="min-w-0 space-y-1.5 rounded border border-border-subtle/80 bg-bg-panel/60 p-2.5">
         <legend class="px-1 text-[11px] font-medium text-text-secondary">
           {field.title}{field.required ? " (required)" : ""}
         </legend>
@@ -54,7 +54,7 @@
           <select
             name={field.name}
             aria-label={field.title}
-            class="rounded border border-border-default bg-bg-surface px-2 py-1 text-xs text-text-primary"
+            class="w-full max-w-full min-w-0 rounded border border-border-default bg-bg-surface px-2 py-1 text-xs text-text-primary"
           >
             <option value="">Select…</option>
             {#if field.type === "boolean"}

@@ -10,6 +10,7 @@ import {
   type UserInputDraftValue,
   type UserInputQuestion,
 } from "./dialogs.js";
+import { isAgentQuestionElicitation } from "./mcp-elicitation.js";
 
 export type DialogState = Schemas["DialogState"];
 export type DialogAckMode = Schemas["DialogAckMode"];
@@ -72,7 +73,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function isAddressedQuestionDialog(dialog: Dialog): boolean {
-  return classifyDialog(dialog) === "user_input";
+  return classifyDialog(dialog) === "user_input" || isAgentQuestionElicitation(dialog);
 }
 
 export function canSubmitSingleClickOption(
@@ -81,6 +82,7 @@ export function canSubmitSingleClickOption(
   return (
     questions.length === 1 &&
     !questions[0].isSecret &&
+    !questions[0].multiSelect &&
     questions[0].options.length > 0
   );
 }
@@ -91,9 +93,60 @@ export function extractUserInputAnswerLines(
 ): readonly QuestionAnswerLine[] {
   const questions = extractUserInputQuestions(dialog);
   const dialogSecret = isUserInputSecretBlocked(dialog);
+  const answerObj = answerOverride ?? dialog.answerJson;
+
+  if (isAgentQuestionElicitation(dialog)) {
+    const action = getOwnRecordValue(answerObj, "action");
+    if (action === "cancel" || action === "decline") {
+      return [
+        {
+          id: "__action__",
+          label: "Решение",
+          question: "Решение",
+          value: action === "cancel" ? "Отменено" : "Отклонено",
+          isSecret: false,
+        },
+      ];
+    }
+    const rawContent = getOwnRecordValue(answerObj, "content");
+    const content = isRecord(rawContent) ? rawContent : undefined;
+    return questions.map((q) => {
+      const fieldName = q.elicitationFieldName ?? q.id;
+      const rawVal = getOwnRecordValue(content, fieldName);
+      const rawOther = q.otherFieldName
+        ? getOwnRecordValue(content, q.otherFieldName)
+        : undefined;
+      const labelForWire = (wire: string): string => {
+        const match = q.options.find((opt) => (opt.value ?? opt.label) === wire);
+        return match ? match.label : wire;
+      };
+      const parts: string[] = [];
+      if (typeof rawVal === "string" && rawVal.length > 0) {
+        parts.push(labelForWire(rawVal));
+      } else if (Array.isArray(rawVal)) {
+        for (const item of rawVal) {
+          if (typeof item === "string" && item.length > 0) {
+            parts.push(labelForWire(item));
+          }
+        }
+      }
+      if (typeof rawOther === "string" && rawOther.trim().length > 0) {
+        parts.push(rawOther);
+      }
+      const joined = parts.join(", ");
+      return {
+        id: q.id,
+        label: q.header ?? q.question,
+        question: q.question,
+        value: joined.length > 0 ? joined : null,
+        isSecret: false,
+      };
+    });
+  }
+
   const rawAnswers = dialogSecret
     ? undefined
-    : getOwnRecordValue(answerOverride ?? dialog.answerJson, "answers");
+    : getOwnRecordValue(answerObj, "answers");
   const answersRecord = isRecord(rawAnswers) ? rawAnswers : undefined;
 
   return questions.map((q) => {

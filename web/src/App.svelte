@@ -1753,8 +1753,8 @@
         data-testid="dialogs-region"
         data-dialogs-scroll-region
         class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
-          ? 'pb-3 max-h-[min(54%,calc(55%-90px),360px)]'
-          : 'max-h-[min(54%,calc(100%-176px),360px)]'} {layout.scrollbarWidth > 0
+          ? 'pb-3 max-h-[min(72dvh,calc(100%-140px))]'
+          : 'max-h-[min(72dvh,calc(100%-140px))]'} {layout.scrollbarWidth > 0
           ? 'zavod-scroll-region'
           : ''}"
       >

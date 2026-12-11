@@ -434,7 +434,8 @@ function inspectVerifiedConfirm(
     hasPermissionsPayload: false,
     conflicts: ctx.conflicts,
   });
-  const forceConfirmAllow = ctx.conflictNote !== null || ctx.command === null;
+  const hasVerifiedAction = ctx.command !== null || summary !== null;
+  const forceConfirmAllow = ctx.conflictNote !== null || !hasVerifiedAction;
   const rawOptions: PermissionActionOption[] = [];
   const filteredUnavailable: UnavailablePermissionOption[] = [];
   for (const match of reconciled.matches) {
@@ -464,7 +465,7 @@ function inspectVerifiedConfirm(
   const notes = [ctx.conflictNote, reconciled.discrepancyNote].filter(Boolean);
   const hasDiscrepancy = reconciled.hasDiscrepancy || ctx.conflictNote !== null;
   const actionNote =
-    ctx.conflictNote === null && ctx.command === null
+    ctx.conflictNote === null && !hasVerifiedAction
       ? "Однозначная команда не подтверждена схемой, проверьте исходные данные действия перед подтверждением."
       : null;
 

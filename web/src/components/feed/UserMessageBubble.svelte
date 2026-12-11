@@ -167,53 +167,51 @@
     {/if}
   </div>
 
-  {#if !isWaitingBubble}
-    <div
-      class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
-      'idle'
-        ? 'opacity-100'
-        : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
-    >
-      {#if formattedTime}
-        <time
-          datetime={message.createdAt}
-          class="text-[13px] leading-[20px] tabular-nums text-[#999a95]"
-        >
-          {formattedTime}
-        </time>
-      {/if}
-
-      <div class="sr-only focus-within:not-sr-only has-[[aria-expanded=true]]:not-sr-only">
-        <TurnSettingsPanel
-          runtimeSettings={effectiveTurnSettings}
-          savedSettings={message.savedSettings}
-          isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
-        />
-      </div>
-
-      <button
-        type="button"
-        data-copy-message="true"
-        aria-label={copyState === "copied"
-          ? "Сообщение скопировано"
-          : copyState === "error"
-            ? "Не удалось скопировать сообщение"
-            : "Скопировать сообщение"}
-        onclick={() => void handleCopy()}
-        class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+  <div
+    class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[11px] text-text-muted transition-opacity {copyState !==
+    'idle'
+      ? 'opacity-100'
+      : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user-msg:opacity-100 [@media(hover:hover)]:group-focus-within/user-msg:opacity-100 [@media(hover:hover)]:has-[[aria-expanded=true]]:opacity-100'}"
+  >
+    {#if formattedTime}
+      <time
+        datetime={message.createdAt}
+        class="text-[13px] leading-[20px] tabular-nums text-[#999a95]"
       >
-        {#if copyState === "copied"}
-          <Icon name="check" size={12} class="shrink-0 text-status-online" />
-          <span class="text-status-online" role="status">Скопировано</span>
-        {:else if copyState === "error"}
-          <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
-          <span class="text-status-danger" role="alert">Не удалось скопировать</span>
-        {:else}
-          <Icon name="copy" size={12} class="shrink-0" />
-        {/if}
-      </button>
+        {formattedTime}
+      </time>
+    {/if}
+
+    <div class="sr-only focus-within:not-sr-only has-[[aria-expanded=true]]:not-sr-only">
+      <TurnSettingsPanel
+        runtimeSettings={effectiveTurnSettings}
+        savedSettings={message.savedSettings}
+        isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
+      />
     </div>
-  {/if}
+
+    <button
+      type="button"
+      data-copy-message="true"
+      aria-label={copyState === "copied"
+        ? "Сообщение скопировано"
+        : copyState === "error"
+          ? "Не удалось скопировать сообщение"
+          : "Скопировать сообщение"}
+      onclick={() => void handleCopy()}
+      class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+    >
+      {#if copyState === "copied"}
+        <Icon name="check" size={12} class="shrink-0 text-status-online" />
+        <span class="text-status-online" role="status">Скопировано</span>
+      {:else if copyState === "error"}
+        <Icon name="circle-alert" size={12} class="shrink-0 text-status-danger" />
+        <span class="text-status-danger" role="alert">Не удалось скопировать</span>
+      {:else}
+        <Icon name="copy" size={12} class="shrink-0" />
+      {/if}
+    </button>
+  </div>
 
   {#if view.showNotice && view.headline}
     {#if view.boxed}

@@ -787,6 +787,32 @@ describe("permissionDialogs invariants", () => {
     expect(cwdOnly.options[0].requiresConfirmation).toBe(true);
     expect(cwdOnly.options[1].requiresConfirmation).toBe(false);
 
+    // Non-shell verified action with meta.summary (e.g. write_file) is 1-click without unverified-command warning
+    const summaryVerified = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema(basicBranches, {
+          summary: "File ../../.../SPEC.md",
+          turnId: "t-1",
+          toolCallId: "tc-write",
+          answerMode: "written_to_stdin",
+        }),
+        payloadJson: {
+          title: "Write file",
+          toolCall: {
+            toolCallId: "tc-write",
+            title: "Write file",
+            rawInput: { Path: "/repo/SPEC.md" },
+          },
+          availableDecisions: ["approved", "denied", "cancel"],
+        },
+      }),
+    );
+    expect(summaryVerified.command).toBeNull();
+    expect(summaryVerified.actionNote).toBeNull();
+    expect(summaryVerified.hasDiscrepancy).toBe(false);
+    expect(summaryVerified.options[0].requiresConfirmation).toBe(false);
+    expect(summaryVerified.options[1].requiresConfirmation).toBe(false);
+
     // 4. Legacy execCommandApproval (argv array), applyPatchApproval (changes), and __proto__ key safety
     const legacyExec = inspectPermissionDialog(
       makeDialog({

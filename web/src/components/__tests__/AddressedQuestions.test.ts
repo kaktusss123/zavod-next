@@ -252,8 +252,11 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
+      // Step 1 of 2: renders one question per card
+      expect(
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
+      ).toContain("Вопрос 1 из 2");
       const field1 = findTextareaByLabel(host, "Какие сценарии важны?");
-      const field2 = findTextareaByLabel(host, "Где проверить?");
 
       // Dialogs live in their own bounded scroll region separate from composer-region
       const dialogsRegion = host.querySelector<HTMLElement>(
@@ -266,7 +269,7 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(composerRegion.contains(dialogsRegion)).toBe(false);
       expect(dialogsRegion.className).toContain("overflow-y-auto");
       expect(dialogsRegion.className).toContain("overscroll-contain");
-      expect(dialogsRegion.className).toContain("max-h-[min(54%,calc(100%-176px),360px)]");
+      expect(dialogsRegion.className).toContain("max-h-[min(72dvh,calc(100%-140px))]");
 
       // Phone touch target on «Позже» is at least 44px
       const deferBtn = host.querySelector<HTMLButtonElement>(
@@ -274,11 +277,23 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       )!;
       expect(deferBtn.className).toContain("min-h-[44px]");
 
-      // Submitting with missing second field fails validation and does NOT call API
+      // Advancing from step 1 moves to step 2 without calling API yet; submitting step 2 empty fails validation
       field1.value = "Оплата";
       field1.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!.click();
+      const nextStepBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
+      expect(nextStepBtn.textContent?.trim()).toBe("Далее");
+      nextStepBtn.click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
+      ).toContain("Вопрос 2 из 2");
+
+      const field2 = findTextareaByLabel(host, "Где проверить?");
+      const submitBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
+      expect(submitBtn.textContent?.trim()).toBe("Ответить");
+      submitBtn.click();
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
       expect(
@@ -1252,6 +1267,234 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(statusEl()?.getAttribute("role")).toBe("status");
       expect(statusEl()?.dataset.outcome).toBe("accepted");
       expect(statusEl()?.className).not.toContain("text-status-online");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("routes Antigravity ask_question mcp_elicitation into 1-question-per-card QuestionDock, supports 2-click submit and cancel, renders feed history, and keeps third-party MCP select bounded", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_nodeId, _sessionId, requestId, commandId) => ({
+        commandId,
+        requestId,
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      }));
+
+    let now = 50_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const stores = createTestStores({ respondDialog });
+    const agyAskDialog: Dialog = {
+      requestId: "agy-ask-1",
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      kind: "mcp_elicitation",
+      schemaJson: { type: "object", required: ["action"] },
+      payloadJson: {
+        message: "The agent has 2 questions.",
+        mode: "form",
+        serverName: "Antigravity",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            q1: {
+              type: "string",
+              title: "Есть ли тикет для этой задачи?",
+              oneOf: [
+                { const: "1", title: "(Recommended) Ticketless" },
+                { const: "2", title: "Указать тикет вручную" },
+              ],
+            },
+            q1_other: {
+              type: "string",
+              title: "Other",
+              description: "Optional free-form answer",
+            },
+            q2: {
+              type: "string",
+              title: "Какой подход выбрать?",
+              oneOf: [
+                { const: "1", title: "Минимальный фикс" },
+                { const: "2", title: "Полный рефакторинг" },
+              ],
+            },
+            q2_other: {
+              type: "string",
+              title: "Other",
+            },
+          },
+        },
+      },
+      state: "pending",
+      createdAt: "2026-12-07T00:00:00Z",
+    };
+    const agyCancelDialog: Dialog = {
+      ...agyAskDialog,
+      requestId: "agy-ask-cancel",
+    };
+    const thirdPartyMcp: Dialog = {
+      requestId: "mcp-ext-1",
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      kind: "mcp_elicitation",
+      schemaJson: { type: "object", required: ["action"] },
+      payloadJson: {
+        message: "Pick a project",
+        mode: "form",
+        serverName: "tracker",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            project: {
+              type: "string",
+              title: "Project",
+              oneOf: [{ const: "p1", title: "Very long external tracker project label" }],
+            },
+          },
+        },
+      },
+      state: "pending",
+      createdAt: "2026-12-07T00:00:01Z",
+    };
+
+    const subId = stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: makeSession({ id: "sess-1", status: "waiting_input" }),
+        streams: [makeRootStream({ sessionId: "sess-1" })],
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "turn-agy",
+            createdAt: "2026-12-07T00:00:00Z",
+            payload: { kind: "message", role: "user", text: "Help me" },
+          },
+        ],
+        queue: [],
+        dialogs: [agyAskDialog, thirdPartyMcp],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    const layout = new LayoutStore({ viewportWidth: 1340, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Antigravity ask_question routes into QuestionDock, while third-party MCP stays in Запросы MCP (1) with bounded <select>
+      expect(host.textContent).toContain("Запросы MCP (1)");
+      const mcpSelect = host.querySelector<HTMLSelectElement>('select[name="project"]')!;
+      expect(mcpSelect).not.toBeNull();
+      expect(mcpSelect.className).toContain("w-full");
+      expect(mcpSelect.className).toContain("max-w-full");
+      expect(mcpSelect.className).toContain("min-w-0");
+
+      const dock = host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
+      expect(dock.dataset.dialogId).toBe("agy-ask-1");
+      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent).toContain(
+        "Вопрос 1 из 2",
+      );
+      expect(dock.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
+        "Есть ли тикет для этой задачи?",
+      );
+      expect(dock.querySelector('button[data-question-option="Минимальный фикс"]')).toBeNull();
+
+      // Click option 1 on Q1 -> immediately advances to Q2 without submitting yet
+      dock
+        .querySelector<HTMLButtonElement>('button[data-question-option="(Recommended) Ticketless"]')!
+        .click();
+      await flushAll();
+      expect(respondDialog).not.toHaveBeenCalled();
+      expect(dock.querySelector('[data-testid="question-series-counter"]')?.textContent).toContain(
+        "Вопрос 2 из 2",
+      );
+      expect(dock.textContent).toContain("Какой подход выбрать?");
+
+      // Navigate back to Q1 -> chosen option is highlighted
+      dock.querySelector<HTMLButtonElement>('[data-testid="question-step-prev"]')!.click();
+      await flushAll();
+      const q1SelectedBtn = dock.querySelector<HTMLButtonElement>(
+        'button[data-question-option="(Recommended) Ticketless"]',
+      )!;
+      expect(q1SelectedBtn.getAttribute("aria-pressed")).toBe("true");
+
+      // Navigate forward to Q2 and click option 2 -> submits { action: "accept", content: { q1: "1", q2: "2" } } immediately!
+      dock.querySelector<HTMLButtonElement>('[data-testid="question-step-next"]')!.click();
+      await flushAll();
+      now += 600;
+      dock
+        .querySelector<HTMLButtonElement>('button[data-question-option="Полный рефакторинг"]')!
+        .click();
+      await flushAll();
+
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][2]).toBe("agy-ask-1");
+      expect(respondDialog.mock.calls[0][4]).toEqual({
+        action: "accept",
+        content: { q1: "1", q2: "2" },
+      });
+
+      // Answered ask_question event renders in feed as DialogHistoryCard with human-readable labels and no boilerplate message
+      stores.session.handleFrame({
+        type: "session.events",
+        subId,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "turn-agy",
+            createdAt: "2026-12-07T00:00:05Z",
+            payload: {
+              kind: "dialog",
+              dialog: {
+                ...agyAskDialog,
+                state: "answered",
+                answerJson: { action: "accept", content: { q1: "1", q2: "2" } },
+              },
+              commandId: respondDialog.mock.calls[0][3],
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      const historyCard = host.querySelector<HTMLElement>('[data-testid="dialog-history-card"]')!;
+      expect(historyCard).not.toBeNull();
+      expect(historyCard.textContent).toContain("Есть ли тикет для этой задачи?");
+      expect(historyCard.textContent).toContain("(Recommended) Ticketless");
+      expect(historyCard.textContent).toContain("Какой подход выбрать?");
+      expect(historyCard.textContent).toContain("Полный рефакторинг");
+      expect(historyCard.textContent).not.toContain("The agent has 2 questions.");
+
+      // Cancel button on ask_question submits { action: "cancel" }
+      stores.session.dialogs = [agyCancelDialog];
+      await flushAll();
+      now += 600;
+      host.querySelector<HTMLButtonElement>('[data-testid="question-cancel-btn"]')!.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(2);
+      expect(respondDialog.mock.calls[1][2]).toBe("agy-ask-cancel");
+      expect(respondDialog.mock.calls[1][4]).toEqual({ action: "cancel" });
     } finally {
       unmount(component);
     }
