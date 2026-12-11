@@ -319,8 +319,12 @@
       if (!prev) {
         order.push(k);
         byKey[k] = c;
-      } else if (c.updatedAt >= prev.updatedAt) {
-        byKey[k] = c;
+      } else {
+        const nextTs = Date.parse(c.updatedAt);
+        const prevTs = Date.parse(prev.updatedAt);
+        if (Number.isNaN(prevTs) || nextTs >= prevTs) {
+          byKey[k] = c;
+        }
       }
     }
     return order.map((k) => byKey[k]!);

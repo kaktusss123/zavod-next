@@ -225,6 +225,9 @@ func (c *Client) queryGitHubByBranch(
 		Env: c.buildEnv(domain.ForgeProviderGitHub),
 	})
 	if res.Err != nil {
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("gh pr list: %w", runCtx.Err())
+		}
 		return nil, fmt.Errorf("gh pr list: %s", firstMeaningfulErrorLine(combinedOutput(res)))
 	}
 	var raw []ghPRPayload
@@ -262,6 +265,9 @@ func (c *Client) queryGitHubByNumber(
 		Env: c.buildEnv(domain.ForgeProviderGitHub),
 	})
 	if res.Err != nil {
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("gh pr view: %w", runCtx.Err())
+		}
 		return nil, fmt.Errorf("gh pr view: %s", firstMeaningfulErrorLine(combinedOutput(res)))
 	}
 	var pr ghPRPayload
@@ -294,6 +300,9 @@ func (c *Client) queryGitLabByBranch(
 		Env:    c.buildEnv(domain.ForgeProviderGitLab),
 	})
 	if res.Err != nil {
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("glab api mr list: %w", runCtx.Err())
+		}
 		return nil, fmt.Errorf("glab api mr list: %s", firstMeaningfulErrorLine(combinedOutput(res)))
 	}
 	var raw []gitlabMRPayload
@@ -352,6 +361,9 @@ func (c *Client) fetchGitLabMRDetail(
 		Env:    c.buildEnv(domain.ForgeProviderGitLab),
 	})
 	if res.Err != nil {
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("glab api mr view: %w", runCtx.Err())
+		}
 		return nil, fmt.Errorf("glab api mr view: %s", firstMeaningfulErrorLine(combinedOutput(res)))
 	}
 	var mr gitlabMRPayload

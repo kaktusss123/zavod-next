@@ -368,19 +368,24 @@ func (c *Client) buildEnv(provider domain.ForgeProvider) []string {
 	envMap["GLAB_CHECK_UPDATE"] = "0"
 	envMap["GLAB_SEND_TELEMETRY"] = "false"
 
-	for k, v := range overrides {
+	// Pass 1: clear inherited proxy vars of either case for any proxy key being overridden.
+	for k := range overrides {
 		upper := strings.ToUpper(k)
 		if isProxyEnvVar(upper) {
-			// Clear both cases first so an inherited lowercase proxy var cannot shadow
-			// an explicit uppercase override (or unset).
 			delete(envMap, strings.ToLower(k))
 			delete(envMap, upper)
 		}
+	}
+	// Pass 2: apply explicit overrides deterministically (unsets first, then non-empty values).
+	for k, v := range overrides {
 		if v == "" {
 			delete(envMap, k)
-			continue
 		}
-		envMap[k] = v
+	}
+	for k, v := range overrides {
+		if v != "" {
+			envMap[k] = v
+		}
 	}
 
 	out := make([]string, 0, len(envMap))

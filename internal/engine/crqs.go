@@ -14,6 +14,7 @@ import (
 
 const (
 	crqBackgroundRefreshCooldown = 15 * time.Second
+	crqPeriodicPollInterval      = 60 * time.Second
 	crqHistoryScanEventLimit     = 500
 	crqMaxEventRefsPerSession    = 20
 )
@@ -242,19 +243,97 @@ func (e *Engine) computeWorkspaceForgeIssues(
 	return issues
 }
 
+// startChangeRequestPoller runs a lightweight periodic sweep over non-archived sessions
+// with active PR/MRs or in-flight CI so sidebar badges update without reopening Workspace.
+func (e *Engine) startChangeRequestPoller() {
+	if e.forge == nil || e.crqs == nil {
+		return
+	}
+	e.stateMu.RLock()
+	if e.shuttingDown {
+		e.stateMu.RUnlock()
+		return
+	}
+	e.wg.Add(1)
+	e.stateMu.RUnlock()
+
+	go func() {
+		defer e.wg.Done()
+		ticker := time.NewTicker(crqPeriodicPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-e.baseCtx.Done():
+				return
+			case <-ticker.C:
+				e.pollActiveChangeRequestsOnce()
+			}
+		}
+	}()
+}
+
+func (e *Engine) pollActiveChangeRequestsOnce() {
+	ctx, cancel := context.WithTimeout(e.baseCtx, 10*time.Second)
+	snap, err := e.store.ListShellSnapshot(ctx)
+	cancel()
+	if err != nil {
+		return
+	}
+	liveIDs := make(map[string]struct{}, len(snap.Items))
+	for _, item := range snap.Items {
+		liveIDs[item.ID] = struct{}{}
+		if item.ArchivedAt != nil || len(item.ChangeRequests) == 0 {
+			continue
+		}
+		if hasActiveChangeRequest(item.ChangeRequests) {
+			e.scheduleSessionCRQRefresh(item.ID)
+		}
+	}
+	// Prune tracking maps for deleted sessions.
+	e.crqRefreshMu.Lock()
+	for sid := range e.crqLastRefresh {
+		if _, ok := liveIDs[sid]; !ok {
+			delete(e.crqLastRefresh, sid)
+		}
+	}
+	for sid := range e.crqHistoryScanned {
+		if _, ok := liveIDs[sid]; !ok {
+			delete(e.crqHistoryScanned, sid)
+		}
+	}
+	e.crqRefreshMu.Unlock()
+}
+
+func hasActiveChangeRequest(items []domain.ChangeRequest) bool {
+	for _, c := range items {
+		if c.State == domain.ChangeRequestStateOpen ||
+			c.State == domain.ChangeRequestStateDraft ||
+			c.State == domain.ChangeRequestStateUnknown ||
+			c.CIState == domain.ChangeRequestCIStateRunning ||
+			c.CIState == domain.ChangeRequestCIStatePending {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 	if e.crqs == nil || e.forge == nil || len(events) == 0 {
 		return
 	}
+	type taggedRef struct {
+		ref         domain.ChangeRequestRef
+		fromMessage bool
+	}
 	var (
 		sessionID string
-		texts     []string
+		toolTexts []string
+		msgTexts  []string
 	)
 	for _, ev := range events {
 		if ev.SessionID == "" || len(ev.PayloadJSON) == 0 {
 			continue
 		}
-		// Cheap byte-level pre-filter on hot publish path before JSON unmarshal.
 		if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
 			continue
 		}
@@ -264,7 +343,7 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
 				for _, s := range []string{p.RawArguments, p.Output, p.Summary} {
 					if strings.Contains(s, "http://") || strings.Contains(s, "https://") {
-						texts = append(texts, s)
+						toolTexts = append(toolTexts, s)
 						sessionID = ev.SessionID
 					}
 				}
@@ -273,36 +352,37 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 			var p domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
 				if strings.Contains(p.Text, "http://") || strings.Contains(p.Text, "https://") {
-					texts = append(texts, p.Text)
+					msgTexts = append(msgTexts, p.Text)
 					sessionID = ev.SessionID
 				}
 			}
 		}
 	}
-	if sessionID == "" || len(texts) == 0 {
+	if sessionID == "" || (len(toolTexts) == 0 && len(msgTexts) == 0) {
 		return
 	}
 
 	knownGH, knownGL := e.forge.KnownHosts()
-	var refs []domain.ChangeRequestRef
+	var tagged []taggedRef
 	seen := make(map[string]struct{})
-	for _, t := range texts {
-		for _, ref := range domain.ExtractChangeRequestRefs(t, knownGH, knownGL) {
-			k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
-			if _, dup := seen[k]; dup {
-				continue
+	addFrom := func(texts []string, fromMsg bool) {
+		for _, t := range texts {
+			for _, ref := range domain.ExtractChangeRequestRefs(t, knownGH, knownGL) {
+				k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
+				if _, dup := seen[k]; dup {
+					continue
+				}
+				seen[k] = struct{}{}
+				tagged = append(tagged, taggedRef{ref: ref, fromMessage: fromMsg})
+				if len(tagged) >= crqMaxEventRefsPerSession*2 {
+					return
+				}
 			}
-			seen[k] = struct{}{}
-			refs = append(refs, ref)
-			if len(refs) >= crqMaxEventRefsPerSession {
-				break
-			}
-		}
-		if len(refs) >= crqMaxEventRefsPerSession {
-			break
 		}
 	}
-	if len(refs) == 0 {
+	addFrom(toolTexts, false)
+	addFrom(msgTexts, true)
+	if len(tagged) == 0 {
 		return
 	}
 
@@ -324,7 +404,22 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 		}
 		ctx, cancel := context.WithTimeout(e.baseCtx, 25*time.Second)
 		defer cancel()
-		e.ingestDetectedChangeRequestRefs(ctx, sessionID, refs)
+		remoteToProject := e.mapSessionRemotesToProjects(ctx, sessionID)
+		hasAttachedRepos := len(remoteToProject) > 0
+		var accepted []domain.ChangeRequestRef
+		for _, item := range tagged {
+			// When a session has attached git repos, ignore unrelated PR links mentioned
+			// in chat prose unless they belong to one of the session's remotes.
+			if item.fromMessage && hasAttachedRepos {
+				if _, matched := remoteToProject[remoteRepoKey(item.ref.Host, item.ref.RepoPath)]; !matched {
+					continue
+				}
+			}
+			accepted = append(accepted, item.ref)
+		}
+		if len(accepted) > 0 {
+			e.ingestDetectedChangeRequestRefs(ctx, sessionID, accepted)
+		}
 	}()
 }
 
@@ -554,13 +649,13 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 	e.crqRefreshMu.Unlock()
 
 	if force || (!alreadyScanned && len(existing) == 0) {
-		events, _, evErr := e.store.ReadEventsAfter(ctx, sessionID, 0, crqHistoryScanEventLimit)
+		events, evErr := e.readRecentSessionEventsForCRQ(ctx, sessionID, crqHistoryScanEventLimit)
 		if evErr == nil {
 			e.crqRefreshMu.Lock()
 			e.crqHistoryScanned[sessionID] = true
 			e.crqRefreshMu.Unlock()
 
-			refs := extractCRQRefsFromEvents(events, knownGH, knownGL)
+			refs := extractCRQRefsFromEventsFiltered(events, knownGH, knownGL, remoteToProject)
 			now := time.Now().UTC()
 			for _, ref := range refs {
 				k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
@@ -666,17 +761,63 @@ func (e *Engine) mapSessionRemotesToProjects(ctx context.Context, sessionID stri
 	return out
 }
 
+func (e *Engine) readRecentSessionEventsForCRQ(ctx context.Context, sessionID string, tailLimit int) ([]domain.StreamEvent, error) {
+	// Walk forward in bounded batches keeping only the trailing tailLimit events so long
+	// pre-existing sessions find PRs created near the end without unbounded memory allocation.
+	var (
+		afterSeq int64
+		ring     []domain.StreamEvent
+	)
+	const maxBatches = 20
+	for batch := 0; batch < maxBatches; batch++ {
+		events, hasMore, err := e.store.ReadEventsAfter(ctx, sessionID, afterSeq, tailLimit)
+		if err != nil {
+			return nil, err
+		}
+		if len(events) == 0 {
+			break
+		}
+		afterSeq = events[len(events)-1].Seq
+		if len(events) >= tailLimit {
+			ring = events[len(events)-tailLimit:]
+		} else {
+			ring = append(ring, events...)
+			if len(ring) > tailLimit {
+				ring = ring[len(ring)-tailLimit:]
+			}
+		}
+		if !hasMore {
+			break
+		}
+	}
+	return ring, nil
+}
+
 func extractCRQRefsFromEvents(
 	events []domain.StreamEvent,
 	knownGH, knownGL map[string]struct{},
 ) []domain.ChangeRequestRef {
+	return extractCRQRefsFromEventsFiltered(events, knownGH, knownGL, nil)
+}
+
+func extractCRQRefsFromEventsFiltered(
+	events []domain.StreamEvent,
+	knownGH, knownGL map[string]struct{},
+	remoteToProject map[string]string,
+) []domain.ChangeRequestRef {
 	seen := make(map[string]struct{})
 	var out []domain.ChangeRequestRef
-	add := func(text string) {
+	hasAttachedRepos := len(remoteToProject) > 0
+	add := func(text string, fromMsg bool) {
 		if len(out) >= crqMaxEventRefsPerSession {
 			return
 		}
 		for _, ref := range domain.ExtractChangeRequestRefs(text, knownGH, knownGL) {
+			if fromMsg && hasAttachedRepos {
+				if _, matched := remoteToProject[remoteRepoKey(ref.Host, ref.RepoPath)]; !matched {
+					continue
+				}
+			}
 			k := domain.ChangeRequestKey(ref.Provider, ref.Host, ref.RepoPath, ref.Number)
 			if _, dup := seen[k]; dup {
 				continue
@@ -699,14 +840,14 @@ func extractCRQRefsFromEvents(
 		case domain.StreamEventKindToolCall:
 			var p domain.ToolCallEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
-				add(p.RawArguments)
-				add(p.Output)
-				add(p.Summary)
+				add(p.RawArguments, false)
+				add(p.Output, false)
+				add(p.Summary, false)
 			}
 		case domain.StreamEventKindMessage:
 			var p domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
-				add(p.Text)
+				add(p.Text, true)
 			}
 		}
 	}

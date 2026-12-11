@@ -231,7 +231,11 @@ func (e *Engine) Start(ctx context.Context) error {
 		return err
 	}
 
-	return e.recoverIntakeOnStart(ctx)
+	if err := e.recoverIntakeOnStart(ctx); err != nil {
+		return err
+	}
+	e.startChangeRequestPoller()
+	return nil
 }
 
 // Shutdown gracefully stops all active driver processes, marks running turns interrupted,

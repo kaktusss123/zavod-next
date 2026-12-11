@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -146,10 +147,10 @@ func (c *Client) LoginWithToken(
 
 	c.invalidateAllCaches()
 	c.statusMu.Lock()
-	if prov == domain.ForgeProviderGitHub {
-		c.knownGitHub[host] = struct{}{}
-	} else {
-		c.knownGitLab[host] = struct{}{}
+	if prov == domain.ForgeProviderGitHub && host != "github.com" {
+		delete(c.knownGitHub, host)
+	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
+		delete(c.knownGitLab, host)
 	}
 	c.statusMu.Unlock()
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
@@ -203,10 +204,10 @@ func (c *Client) LogoutHost(
 
 	c.invalidateAllCaches()
 	c.statusMu.Lock()
-	if prov == domain.ForgeProviderGitHub {
-		c.knownGitHub[host] = struct{}{}
-	} else {
-		c.knownGitLab[host] = struct{}{}
+	if prov == domain.ForgeProviderGitHub && host != "github.com" {
+		delete(c.knownGitHub, host)
+	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
+		delete(c.knownGitLab, host)
 	}
 	c.statusMu.Unlock()
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
@@ -290,6 +291,15 @@ func (c *Client) probeHostStatus(
 		Args:   []string{"auth", "status", "--hostname", host},
 		Env:    env,
 	})
+	if runCtx.Err() == context.DeadlineExceeded {
+		return domain.ForgeHostStatus{
+			Host:              host,
+			Status:            domain.ForgeHostStatusNetworkError,
+			DetectedFromRepos: detectedFromRepos,
+			Message:           fmt.Sprintf("Таймаут подключения к %s — проверьте сеть или прокси", host),
+			TokenURL:          domain.ForgeTokenCreationURL(provider, host),
+		}
+	}
 	raw := combinedOutput(res)
 	hs := parseHostAuthStatus(provider, host, raw, res.ExitCode, res.Err)
 	hs.DetectedFromRepos = detectedFromRepos
@@ -730,6 +740,7 @@ func buildProbeSingleflightKey(extra map[domain.ForgeProvider][]string) string {
 			}
 		}
 		sort.Strings(normed)
+		normed = slices.Compact(normed)
 		parts = append(parts, string(prov)+"="+strings.Join(normed, ","))
 	}
 	if len(parts) == 0 {

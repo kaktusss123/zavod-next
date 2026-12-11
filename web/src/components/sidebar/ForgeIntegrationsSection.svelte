@@ -253,17 +253,25 @@
 
   async function handleSaveProviderConfig(provider: ForgeProvider): Promise<void> {
     if (!onSaveConfig || !isOnline || !status) return;
+    const parsedTarget = parseForgeEnvText(envDrafts[provider] ?? "");
+    if (parsedTarget.error) {
+      actionError = `${formatProviderDisplayName(provider)}: ${parsedTarget.error}`;
+      return;
+    }
     const providersPayload: UpdateForgeConfigRequest["providers"] = {};
     for (const p of status.providers) {
-      const parsed = parseForgeEnvText(envDrafts[p.provider] ?? "");
-      if (parsed.error) {
-        actionError = `${formatProviderDisplayName(p.provider)}: ${parsed.error}`;
-        return;
+      if (p.provider === provider) {
+        providersPayload[p.provider] = {
+          binary: (binaryDrafts[p.provider] ?? "").trim(),
+          env: parsedTarget.env,
+        };
+      } else {
+        const defaultBin = p.provider === "github" ? "gh" : "glab";
+        providersPayload[p.provider] = {
+          binary: p.binary === defaultBin ? "" : p.binary,
+          env: p.env ? { ...p.env } : {},
+        };
       }
-      providersPayload[p.provider] = {
-        binary: (binaryDrafts[p.provider] ?? "").trim(),
-        env: parsed.env,
-      };
     }
 
     const targetNode = nodeId;
