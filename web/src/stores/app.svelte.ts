@@ -107,6 +107,12 @@ export function createAppStores(options?: {
     knownProjects: projectCatalog,
   });
   const snooze = new SnoozeStore({
+    supportsServerSnooze: (nodeId) => {
+      const node = shell.nodes[nodeId];
+      // Before GET /api/nodes resolves, accept initial WS shell.snapshot frames as server-backed;
+      // once loaded, fall back to localStorage only for legacy nodes lacking supportsServerSnooze.
+      return node ? Boolean(node.supportsServerSnooze) : true;
+    },
     persistSnooze: async (nodeId, sessionId, patch) => {
       const res = await api.patchSession(nodeId, sessionId, { snooze: patch });
       return { seq: res.seq, nodeEpoch: res.nodeEpoch };

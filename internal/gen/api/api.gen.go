@@ -2414,6 +2414,9 @@ type NodeInfo struct {
 
 	// SupportsProjectDiscovery Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
 	SupportsProjectDiscovery *bool `json:"supportsProjectDiscovery,omitempty"`
+
+	// SupportsServerSnooze Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
+	SupportsServerSnooze *bool `json:"supportsServerSnooze,omitempty"`
 }
 
 // NodeRole defines model for NodeRole.

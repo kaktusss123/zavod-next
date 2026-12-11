@@ -445,6 +445,7 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsGuardedDelivery:   true,
 		SupportsGuardedResume:     true,
 		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
+		SupportsServerSnooze:      e.snoozeWake != nil,
 		Capabilities:              caps,
 	}, nil
 }

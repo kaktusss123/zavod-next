@@ -153,7 +153,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 }
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
-	return getSessionTx(ctx, db.New(s.readers), sessionID)
+	return getSessionAtTx(ctx, db.New(s.readers), sessionID, s.now())
 }
 
 func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
@@ -454,12 +454,10 @@ func (s *Store) updateSessionRuntime(
 			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
 		}
 
-		// Auto-wake a snoozed (non-archived) session when it transitions into
-		// waiting_input or error. Sessions already in those states when snoozed stay snoozed.
-		if current.ArchivedAt == nil && isWakeSessionStatus(status) && !isWakeSessionStatus(current.Status) {
-			if _, err := clearSessionSnoozeTx(ctx, q, sessionID, formatTime(now)); err != nil {
-				return err
-			}
+		// Auto-wake a snoozed (non-archived) session when it enters a new
+		// attention-requiring status (waiting_input or error).
+		if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, status, formatTime(now)); err != nil {
+			return err
 		}
 
 		if recordOrigin {
@@ -588,6 +586,10 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 }
 
 func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.Session, error) {
+	return getSessionAtTx(ctx, q, sessionID, time.Time{})
+}
+
+func getSessionAtTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.Session, error) {
 	row, err := q.GetSessionByID(ctx, sessionID)
 	if err != nil {
 		return domain.Session{}, mapSQLiteErr(err, "get session")
@@ -596,7 +598,7 @@ func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.
 	if err != nil {
 		return domain.Session{}, err
 	}
-	if err := attachSessionSnoozeTx(ctx, q, &sess); err != nil {
+	if err := attachSessionSnoozeTx(ctx, q, &sess, now); err != nil {
 		return domain.Session{}, err
 	}
 	return sess, nil

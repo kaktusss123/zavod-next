@@ -123,6 +123,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
 		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),
 		SupportsProjectDiscovery:  boolPtr(n.SupportsProjectDiscovery),
+		SupportsServerSnooze:      boolPtr(n.SupportsServerSnooze),
 		Capabilities:              caps,
 	}
 }

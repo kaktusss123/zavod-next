@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -157,6 +158,63 @@ func TestSessionSnoozeAutoWakeAndExpiry(t *testing.T) {
 		t.Fatalf("expected already-error snoozed session to stay snoozed, got %+v", sess)
 	}
 
+	// 2b. Transition waiting_input -> error IS a new attention status and wakes the session.
+	createAndSnooze("s-wait-to-err", domain.SessionStatusWaitingInput)
+	sess, _, err = st.UpdateSessionRuntime(ctx, "s-wait-to-err", domain.SessionStatusError, nil)
+	if err != nil {
+		t.Fatalf("UpdateSessionRuntime(waiting_input->error): %v", err)
+	}
+	if sess.SnoozeIndefinite || sess.SnoozedUntil != nil {
+		t.Fatalf("expected waiting_input->error to auto-wake, got %+v", sess)
+	}
+
+	// 2c. FinalizeRuntime crashing into error without a terminal turn event wakes the session.
+	createAndSnooze("s-crash", domain.SessionStatusRunning)
+	launch, err := st.ReserveLaunch(ctx, "s-crash")
+	if err != nil {
+		t.Fatalf("ReserveLaunch(s-crash): %v", err)
+	}
+	if _, err := st.FinalizeRuntime(ctx, domain.RuntimeFinalization{
+		SessionID:       "s-crash",
+		ConfirmedLaunch: launch.LaunchAttemptID,
+		Status:          domain.SessionStatusError,
+	}); err != nil {
+		t.Fatalf("FinalizeRuntime(s-crash): %v", err)
+	}
+	crashSess, err := st.GetSession(ctx, "s-crash")
+	if err != nil {
+		t.Fatalf("GetSession(s-crash): %v", err)
+	}
+	if crashSess.SnoozeIndefinite || crashSess.SnoozedUntil != nil {
+		t.Fatalf("expected FinalizeRuntime error transition to auto-wake, got %+v", crashSess)
+	}
+
+	// 2d. Live root TurnStatusFailed wakes a snoozed session even without status change.
+	createAndSnooze("s-turn-fail", domain.SessionStatusRunning)
+	rawTurnFail, err := json.Marshal(domain.TurnEventPayload{
+		Kind:         domain.StreamEventKindTurn,
+		Status:       domain.TurnStatusFailed,
+		ErrorMessage: "boom",
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal(turn failed): %v", err)
+	}
+	if _, err := st.AppendEvents(ctx, "s-turn-fail", []domain.NewStreamEvent{{
+		StreamID:    rootStreamID("s-turn-fail"),
+		TurnID:      "turn-fail-1",
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: rawTurnFail,
+	}}); err != nil {
+		t.Fatalf("AppendEvents(turn failed): %v", err)
+	}
+	failTurnSess, err := st.GetSession(ctx, "s-turn-fail")
+	if err != nil {
+		t.Fatalf("GetSession(s-turn-fail): %v", err)
+	}
+	if failTurnSess.SnoozeIndefinite || failTurnSess.SnoozedUntil != nil {
+		t.Fatalf("expected live failed root turn to auto-wake, got %+v", failTurnSess)
+	}
+
 	// 3. Opening a dialog wakes a snoozed session.
 	createAndSnooze("s-dlg", domain.SessionStatusRunning)
 	if _, err := st.OpenDialog(ctx, domain.Dialog{
@@ -209,8 +267,16 @@ func TestSessionSnoozeAutoWakeAndExpiry(t *testing.T) {
 		t.Fatalf("NextSnoozeExpiry = (%v, %v), want %v", next, err, t1)
 	}
 
-	// Advance clock to t1 (500ms): s-exp-1 expires, s-exp-2 stays snoozed.
+	// Advance clock to t1 (500ms): GetSession already suppresses expired snooze before WakeExpiredSnoozes runs.
 	now = t1
+	s1BeforeWake, err := st.GetSession(ctx, "s-exp-1")
+	if err != nil {
+		t.Fatalf("GetSession(s-exp-1 before wake): %v", err)
+	}
+	if s1BeforeWake.SnoozedUntil != nil {
+		t.Fatalf("expected GetSession to omit expired snooze, got %+v", s1BeforeWake)
+	}
+
 	evs, err := st.WakeExpiredSnoozes(ctx)
 	if err != nil {
 		t.Fatalf("WakeExpiredSnoozes: %v", err)

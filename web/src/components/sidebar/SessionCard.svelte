@@ -89,7 +89,14 @@
 
   let snoozeMenuOpen = $state(false);
   let crqPopoverOpen = $state(false);
+  let cardTooltipOpen = $state(false);
   let snoozeMenuNowMs = $state(Date.now());
+
+  $effect(() => {
+    if (isPhone || crqPopoverOpen || snoozeMenuOpen) {
+      cardTooltipOpen = false;
+    }
+  });
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
@@ -479,7 +486,7 @@
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
-    <BitsTooltip.Root disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}>
+    <BitsTooltip.Root bind:open={cardTooltipOpen} disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}>
       <BitsTooltip.Trigger>
         {#snippet child({ props })}
           <button
@@ -737,8 +744,13 @@
           bind:open={snoozeMenuOpen}
           onOpenChange={(next) => {
             if (next) {
+              cardTooltipOpen = false;
               snoozeMenuNowMs = Date.now();
               customSnoozeOpen = false;
+              customSnoozeDraft = "";
+            } else {
+              customSnoozeOpen = false;
+              customSnoozeDraft = "";
             }
           }}
         >
@@ -751,10 +763,15 @@
                 aria-label="Отложить: {item.title || item.id}"
                 onclick={(e) => {
                   e.stopPropagation();
+                  cardTooltipOpen = false;
                   const nextOpen = !snoozeMenuOpen;
                   if (nextOpen) {
                     snoozeMenuNowMs = Date.now();
                     customSnoozeOpen = false;
+                    customSnoozeDraft = "";
+                  } else {
+                    customSnoozeOpen = false;
+                    customSnoozeDraft = "";
                   }
                   snoozeMenuOpen = nextOpen;
                 }}
@@ -766,13 +783,14 @@
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content
-              side="right"
-              align="start"
+              side={isPhone ? "bottom" : "right"}
+              align={isPhone ? "end" : "start"}
               sideOffset={6}
-              collisionPadding={8}
+              avoidCollisions={true}
+              collisionPadding={12}
               data-testid="session-snooze-menu"
-              style="z-index: var(--zavod-z-menu);"
-              class="z-[var(--zavod-z-menu)] w-[15.75rem] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              style="z-index: 65;"
+              class="z-[65] w-[min(15.75rem,calc(100vw-24px))] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form
@@ -785,6 +803,7 @@
                     if (until !== null) {
                       snooze.snoozeTimed(item.nodeId, item.id, until);
                       customSnoozeOpen = false;
+                      customSnoozeDraft = "";
                       snoozeMenuOpen = false;
                     }
                   }}
@@ -808,12 +827,13 @@
                           e.preventDefault();
                           e.stopPropagation();
                           customSnoozeOpen = false;
+                          customSnoozeDraft = "";
                           void tick().then(() => focusSnoozeMenuButton(0));
                         }
                       }}
                       class="mt-1 w-full rounded-[0.375rem] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
                         ? 'border-status-danger'
-                        : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[0.8125rem] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                        : 'border-[#4a4b47]'} bg-[#171816] px-2 {isPhone ? 'min-h-[44px] py-2' : 'py-1'} text-[0.8125rem] text-[#eeeeee] focus:border-[#6e6d68] focus:outline-none"
                     />
                   </label>
                   {#if customSnoozePreview}
@@ -837,9 +857,10 @@
                       onclick={(e) => {
                         e.stopPropagation();
                         customSnoozeOpen = false;
+                        customSnoozeDraft = "";
                         void tick().then(() => focusSnoozeMenuButton(0));
                       }}
-                      class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                      class="rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px]' : 'py-1'} text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
                     >
                       Назад
                     </button>
@@ -847,7 +868,7 @@
                       type="submit"
                       data-testid="session-card-snooze-custom-submit"
                       disabled={parsedCustomSnooze === null}
-                      class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                      class="rounded-[0.375rem] bg-[#e6e5da] px-3 {isPhone ? 'min-h-[44px]' : 'py-1'} text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
                     >
                       Отложить
                     </button>
@@ -869,7 +890,7 @@
                         snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
                         snoozeMenuOpen = false;
                       }}
-                      class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                      class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                     >
                       <span>{preset.label}</span>
                       <span class="text-[0.8125rem] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
@@ -884,7 +905,7 @@
                       snooze.snoozeForever(item.nodeId, item.id);
                       snoozeMenuOpen = false;
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Без срока</span>
                   </button>
@@ -895,7 +916,7 @@
                       e.stopPropagation();
                       void openCustomSnooze();
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Другой срок…</span>
                   </button>

@@ -145,6 +145,15 @@ func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchS
 		}
 		return res, nil
 	}
+	if cmd.Snooze != nil {
+		pc, ok := h.getPeer(nodeID)
+		if !ok {
+			return domain.Session{}, domain.ErrNodeOffline
+		}
+		if !pc.nodeInfoSnapshot().SupportsServerSnooze {
+			return domain.Session{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
 	if err != nil {
 		return domain.Session{}, err

@@ -35,7 +35,7 @@ func isMissingSnoozeTableErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "no such table: session_snoozes")
 }
 
-func attachSessionSnoozeTx(ctx context.Context, q *db.Queries, sess *domain.Session) error {
+func attachSessionSnoozeTx(ctx context.Context, q *db.Queries, sess *domain.Session, now time.Time) error {
 	row, err := q.GetSessionSnooze(ctx, sess.ID)
 	if errors.Is(err, sql.ErrNoRows) || isMissingSnoozeTableErr(err) {
 		return nil
@@ -55,9 +55,28 @@ func attachSessionSnoozeTx(ctx context.Context, q *db.Queries, sess *domain.Sess
 	if err != nil {
 		return fmt.Errorf("parse session snoozed_until: %w", err)
 	}
+	if until != nil && !now.IsZero() && !until.After(now.UTC()) {
+		return nil
+	}
 	sess.SnoozedUntil = until
 	sess.SnoozeIndefinite = false
 	return nil
+}
+
+// maybeAutoWakeOnStatusTx clears snooze when a non-archived session enters a
+// new attention-requiring status (e.g. running -> waiting_input, running -> error,
+// or waiting_input -> error). Repeating the exact same status preserves a manual snooze.
+func maybeAutoWakeOnStatusTx(
+	ctx context.Context,
+	q *db.Queries,
+	current domain.Session,
+	nextStatus domain.SessionStatus,
+	updatedAt string,
+) (bool, error) {
+	if current.ArchivedAt != nil || !isWakeSessionStatus(nextStatus) || nextStatus == current.Status {
+		return false, nil
+	}
+	return clearSessionSnoozeTx(ctx, q, current.ID, updatedAt)
 }
 
 func applySnoozePatch(
@@ -166,7 +185,7 @@ func (s *Store) WakeExpiredSnoozes(ctx context.Context) ([]domain.StreamEvent, e
 			if !woken {
 				continue
 			}
-			sess, err := getSessionTx(ctx, q, id)
+			sess, err := getSessionAtTx(ctx, q, id, now)
 			if err != nil {
 				return err
 			}

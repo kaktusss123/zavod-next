@@ -74,7 +74,7 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err != nil {
 		return header, 0, err
 	}
-	session, err := getSessionTx(ctx, q, sessionID)
+	session, err := getSessionAtTx(ctx, q, sessionID, s.now())
 	if err != nil {
 		return header, 0, err
 	}

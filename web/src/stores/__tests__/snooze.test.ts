@@ -203,27 +203,42 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     store.destroy();
   });
 
-  it("persists snooze mutations to the server, reconciles server snapshots, rolls back on failure, and falls back on 501 peers", async () => {
+  it("persists snooze mutations to the server, serializes rapid ops, reconciles newer deltas during in-flight, rolls back safely, and keeps legacy peers in localStorage", async () => {
     const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
-    let resolvePending: (() => void) | null = null;
+    const sentOps: Array<{ sessionId: string; mode: string }> = [];
+    let resolveFirst: (() => void) | null = null;
+    let resolveSecond: (() => void) | null = null;
+    let resolveDeleteTarget: (() => void) | null = null;
+
     const persistSnooze = vi.fn().mockImplementation(
-      (nodeId: string, sessionId: string) => {
-        if (nodeId === "old-peer") {
-          return Promise.reject({ status: 501, code: "unsupported_capability" });
-        }
+      (_nodeId: string, sessionId: string, patch: { mode: string }) => {
+        sentOps.push({ sessionId, mode: patch.mode });
         if (sessionId === "s-fail") {
           return Promise.reject(new Error("offline"));
         }
         if (sessionId === "s-inflight") {
           return new Promise<{ seq: number; nodeEpoch: string }>((resolve) => {
-            resolvePending = () => resolve({ seq: 20, nodeEpoch: "ep-1" });
+            resolveFirst = () => resolve({ seq: 20, nodeEpoch: "ep-1" });
           });
         }
-        return Promise.resolve({ seq: 10, nodeEpoch: "ep-1" });
+        if (sessionId === "s-serial" && patch.mode === "forever") {
+          return new Promise<{ seq: number; nodeEpoch: string }>((resolve) => {
+            resolveSecond = () => resolve({ seq: 30, nodeEpoch: "ep-1" });
+          });
+        }
+        if (sessionId === "s-del") {
+          return new Promise<never>((_resolve, reject) => {
+            resolveDeleteTarget = () => reject(new Error("404 not found"));
+          });
+        }
+        return Promise.resolve({ seq: 31, nodeEpoch: "ep-1" });
       },
     );
 
-    const store = new SnoozeStore({ persistSnooze });
+    const store = new SnoozeStore({
+      supportsServerSnooze: (nodeId) => nodeId !== "old-peer",
+      persistSnooze,
+    });
     const futureIso = new Date(now + 3_600_000).toISOString();
 
     // 1. Server snapshot syncs timed & forever snoozes across devices.
@@ -234,6 +249,7 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
       [
         { nodeId: "n1", id: "s-timed", status: "idle", snoozedUntil: futureIso },
         { nodeId: "n1", id: "s-forever", status: "idle", snoozeIndefinite: true },
+        { nodeId: "n1", id: "s-del", status: "idle", snoozeIndefinite: true },
       ],
       now,
     );
@@ -243,22 +259,40 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     });
     expect(store.get("n1", "s-forever", now)).toEqual({ kind: "forever" });
 
-    // 2. Optimistic write is protected while in-flight AND against lagging WS frames (seq < 20).
+    // 2. Newer WS delta (seq=21) arriving while seq=20 HTTP PATCH is in flight is NOT dropped:
+    // once seq=20 resolves, store immediately reconciles to seq=21 (unsnoozed).
     store.snoozeForever("n1", "s-inflight");
-    expect(persistSnooze).toHaveBeenCalledWith("n1", "s-inflight", { mode: "forever" });
-    store.syncNodeDelta("n1", "ep-1", 12, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
-    expect(store.get("n1", "s-inflight", now)).toEqual({ kind: "forever" });
-    resolvePending!();
-    await Promise.resolve();
-    await Promise.resolve();
-    // Lagging delta with seq=15 (< committed seq=20) must NOT wipe the committed snooze.
-    store.syncNodeDelta("n1", "ep-1", 15, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
-    expect(store.get("n1", "s-inflight", now)).toEqual({ kind: "forever" });
-    // Authoritative delta with seq=21 (>= 20) clearing snooze (e.g. from another device) applies.
     store.syncNodeDelta("n1", "ep-1", 21, [{ nodeId: "n1", id: "s-inflight", status: "idle" }], [], now);
-    expect(store.get("n1", "s-inflight", now)).toBeNull();
+    expect(store.get("n1", "s-inflight", now)).toEqual({ kind: "forever" });
+    resolveFirst!();
+    await vi.waitFor(() => {
+      expect(store.get("n1", "s-inflight", now)).toBeNull();
+    });
 
-    // 3. Server rejection rolls back optimistic snooze, clears toast, and exposes errorNotice.
+    // 3. Rapid snoozeForever -> undoLast serializes requests in exact order (forever, then none).
+    store.snoozeForever("n1", "s-serial");
+    store.undoLast();
+    expect(sentOps.filter((o) => o.sessionId === "s-serial")).toEqual([
+      { sessionId: "s-serial", mode: "forever" },
+    ]);
+    resolveSecond!();
+    await vi.waitFor(() => {
+      expect(sentOps.filter((o) => o.sessionId === "s-serial")).toEqual([
+        { sessionId: "s-serial", mode: "forever" },
+        { sessionId: "s-serial", mode: "none" },
+      ]);
+    });
+    expect(store.get("n1", "s-serial", now)).toBeNull();
+
+    // 4. Deleting a session while unsnooze is in-flight never resurrects it on 404 rollback.
+    store.unsnooze("n1", "s-del");
+    store.syncNodeDelta("n1", "ep-1", 22, [], ["s-del"], now);
+    resolveDeleteTarget!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get("n1", "s-del", now)).toBeNull();
+
+    // 5. Server rejection rolls back optimistic snooze, clears toast, and exposes errorNotice.
     store.snoozeForever("n1", "s-fail");
     expect(store.get("n1", "s-fail", now)).toEqual({ kind: "forever" });
     await vi.waitFor(() => {
@@ -267,12 +301,13 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(store.undoToast).toBeNull();
     expect(store.errorNotice).toContain("Не удалось сохранить");
 
-    // 4. Legacy 501 peer falls back to local snooze without rolling back.
+    // 6. Legacy peer (supportsServerSnooze=false) skips RPC and persists to localStorage.
     store.snoozeForever("old-peer", "s-legacy");
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(persistSnooze).not.toHaveBeenCalledWith("old-peer", expect.anything(), expect.anything());
     expect(store.get("old-peer", "s-legacy", now)).toEqual({ kind: "forever" });
-    expect(store.errorNotice).toBeNull();
+    const rawSaved = window.localStorage.getItem("zavod:snoozed:v1") ?? "";
+    expect(rawSaved).toContain("old-peer");
+    expect(rawSaved).not.toContain("s-timed");
 
     store.destroy();
   });

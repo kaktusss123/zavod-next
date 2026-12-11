@@ -83,4 +83,27 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 	if sess.SnoozedUntil != nil || sess.SnoozeIndefinite {
 		t.Fatalf("expected persisted session to be woken, got %+v", sess)
 	}
+
+	// Verify IntakePatch command applies indefinite snooze and unsnooze via AcceptCommand.
+	meta, err := st.NodeMeta(ctx)
+	if err != nil {
+		t.Fatalf("NodeMeta: %v", err)
+	}
+	if _, err := eng.AcceptCommand(ctx, domain.IntakeSubmission{
+		Address: domain.IntakeAddress{
+			NodeID:    meta.NodeID,
+			NodeEpoch: meta.NodeEpoch,
+			CommandID: "11111111-1111-4111-8111-111111111111",
+		},
+		Request: []byte(`{"operation":"patch_session","sessionId":"` + sid + `","body":{"snooze":{"mode":"forever"}}}`),
+	}); err != nil {
+		t.Fatalf("AcceptCommand(patch_session snooze forever): %v", err)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetSession after intake snooze: %v", err)
+	}
+	if !sess.SnoozeIndefinite || sess.SnoozedUntil != nil {
+		t.Fatalf("expected intake snooze forever, got %+v", sess)
+	}
 }

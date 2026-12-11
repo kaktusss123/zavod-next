@@ -165,17 +165,21 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			events = append(events, ev)
 		}
 		if req.Status != "" {
-			current, err := getSessionTx(ctx, q, req.SessionID)
+			current, err := getSessionAtTx(ctx, q, req.SessionID, now)
 			if err != nil {
 				return err
 			}
+			nowStr := formatTime(now)
 			if _, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
 				Status:          string(req.Status),
 				NativeSessionID: current.NativeSessionID,
-				UpdatedAt:       formatTime(now),
+				UpdatedAt:       nowStr,
 				ID:              req.SessionID,
 			}); err != nil {
 				return mapSQLiteErr(err, "finalize session runtime")
+			}
+			if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, req.Status, nowStr); err != nil {
+				return err
 			}
 			ev, err := s.appendSessionUpdateTx(ctx, q, req.SessionID, now)
 			if err != nil {

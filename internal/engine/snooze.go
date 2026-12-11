@@ -80,17 +80,20 @@ func (e *Engine) startSnoozeWakeLoop() {
 
 		for {
 			opCtx, cancel := context.WithTimeout(e.baseCtx, snoozeWakeOpTimeout)
-			_ = e.wakeExpiredSnoozesOnce(opCtx)
+			wakeErr := e.wakeExpiredSnoozesOnce(opCtx)
 			next, err := e.snoozeWake.NextSnoozeExpiry(opCtx)
 			cancel()
 
 			if e.baseCtx.Err() != nil {
 				return
 			}
+			if wakeErr != nil && e.cfg.Logger != nil {
+				e.cfg.Logger.Warn("wake expired snoozes failed", "err", wakeErr)
+			}
 
 			var timerCh <-chan time.Time
 			switch {
-			case err != nil:
+			case wakeErr != nil || err != nil:
 				wait := maxSnoozeWakeSleep
 				if timer == nil {
 					timer = time.NewTimer(wait)
