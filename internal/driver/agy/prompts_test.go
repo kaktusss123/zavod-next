@@ -754,13 +754,13 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		cfg, _ := fakeConfig(t, "normal")
 		writeJournal(t, cfg.AppDataDir, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n")
 		sink := recordingSink()
-		s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-f5"}, sink, cfg.AppDataDir)
+		s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-cancel-steer"}, sink, cfg.AppDataDir)
 		s.nativeID = "native-1"
 		waitCtx, cancelWait := context.WithCancel(context.Background())
 		defer cancelWait()
 		steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
 		turn := &activeTurn{
-			id:                 "turn-f5",
+			id:                 "turn-cancel-steer",
 			promptsInFlight:    1,
 			writes:             make(map[*promptWrite]struct{}),
 			steers:             []*steerEntry{steer},
@@ -782,12 +782,12 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 			Written: true,
 			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
 		})
-		end, events := terminal(t, sink, "turn-f5")
+		end, events := terminal(t, sink, "turn-cancel-steer")
 		if end.Status != domain.TurnStatusInterrupted {
 			t.Fatalf("terminal status = %+v, want interrupted", end)
 		}
 		ev := extractEvidence(t, events)
-		assertEvidenceSequence(t, ev, "turn-f5", "att-steer",
+		assertEvidenceSequence(t, ev, "turn-cancel-steer", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
 		)
 	})
@@ -798,7 +798,7 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		var tracker parentJournalTracker
 		tracker.baseline(appDir, "native-1")
 
-		// Write a >1 MiB non-user record followed by a steer USER_INPUT record (F6).
+		// Write a >1 MiB non-user record followed by a steer USER_INPUT record.
 		bigPad := make([]byte, maxJournalRecord+4096)
 		for i := range bigPad {
 			bigPad[i] = 'a'

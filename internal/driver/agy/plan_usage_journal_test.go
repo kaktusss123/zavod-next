@@ -339,13 +339,13 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 		}
 	}
 
-	// Secret-marked stringified args must return empty (F4).
+	// Secret-marked stringified args must return empty.
 	if role, prompt := extractSubagentArgs(json.RawMessage(`"{\"Role\":\"Secret Role\",\"Prompt\":\"Secret\",\"isSecret\":true}"`)); role != "" || prompt != "" {
 		t.Fatalf("secret stringified args leaked: role=%q prompt=%q", role, prompt)
 	}
 
 	// Secret PLANNER_RESPONSE after an unconsumed pending call must clear pendingCalls so
-	// a following unmarked creation envelope is NOT misattributed to the earlier call (F4).
+	// a following unmarked creation envelope is NOT misattributed to the earlier call.
 	parentLog := filepath.Join(parentDir, "transcript.jsonl")
 	parentContent := "" +
 		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Stale Unlinked"}}]}` + "\n" +
@@ -378,7 +378,7 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 	turn := &activeTurn{
 		id: "turn-edge",
 		tools: map[string]toolSnapshot{
-			// F1: Generic summary + empty RawArguments -> must inherit child.role ("Journal Role").
+			// Generic summary + empty RawArguments -> must inherit child.role ("Journal Role").
 			"call-role-fb": {
 				payload: domain.ToolCallEventPayload{
 					Kind:       domain.StreamEventKindToolCall,
@@ -389,7 +389,7 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 					Summary:    "Run invoke_subagent",
 				},
 			},
-			// F2: Still Running when sibling completes -> must still link cleanly.
+			// Still Running when sibling completes -> must still link cleanly.
 			"call-running": {
 				payload: domain.ToolCallEventPayload{
 					Kind:         domain.StreamEventKindToolCall,
@@ -401,7 +401,7 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 					RawArguments: `{"Role":"Parallel Running","Prompt":"Run parallel"}`,
 				},
 			},
-			// F3: Prompt-only invoke_subagent (no Role) -> must link by prompt match.
+			// Prompt-only invoke_subagent (no Role) -> must link by prompt match.
 			"call-prompt-only": {
 				payload: domain.ToolCallEventPayload{
 					Kind:         domain.StreamEventKindToolCall,
@@ -434,12 +434,12 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 		streamsByID[st.ID] = st
 	}
 	if st := streamsByID["agy-child-role-fb"]; st.ParentToolCallID != "call-role-fb" || st.Title != "Journal Role" {
-		t.Fatalf("F1 role fallback stream = %+v", st)
+		t.Fatalf("role fallback stream = %+v", st)
 	}
 	if st := streamsByID["agy-child-running"]; st.ParentToolCallID != "call-running" || st.Title != "Parallel Running" {
-		t.Fatalf("F2 running parallel stream = %+v", st)
+		t.Fatalf("running parallel stream = %+v", st)
 	}
 	if st := streamsByID["agy-child-prompt-only"]; st.ParentToolCallID != "call-prompt-only" {
-		t.Fatalf("F3 prompt-only stream = %+v", st)
+		t.Fatalf("prompt-only stream = %+v", st)
 	}
 }
