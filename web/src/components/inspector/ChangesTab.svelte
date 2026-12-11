@@ -242,7 +242,7 @@
       : null,
   );
   let branchCommits = $derived(
-    currentDiff?.commits ?? retainedBranchMeta?.commits ?? [],
+    currentDiff ? (currentDiff.commits ?? []) : (retainedBranchMeta?.commits ?? []),
   );
   let branchAheadCount = $derived(
     currentDiff
@@ -250,7 +250,7 @@
       : (retainedBranchMeta?.aheadCount ?? 0),
   );
   let branchBaseRef = $derived(
-    currentDiff?.baseRef ?? retainedBranchMeta?.baseRef ?? "",
+    currentDiff ? (currentDiff.baseRef ?? "") : (retainedBranchMeta?.baseRef ?? ""),
   );
   let selectedCommitMissing = $derived(
     diffMode === "commit" &&
@@ -1006,12 +1006,8 @@
     if (!nodeId || !sessionId) return;
     inspector.changes.setNotice(null);
 
-    const isAddedOrUntracked =
-      file.status === "added" || file.status === "untracked";
-    const effectiveLeftRef =
-      file.leftRef || (!isAddedOrUntracked ? (currentDiff?.leftRef ?? "") : "");
-    const effectiveRightRef =
-      file.rightRef || (file.status !== "deleted" ? (currentDiff?.rightRef ?? "") : "");
+    const effectiveLeftRef = file.leftRef ?? "";
+    const effectiveRightRef = file.rightRef ?? "";
     const wantOldVersion = Boolean(options?.useOldVersion || file.status === "deleted");
 
     let targetRelPath = file.path;
@@ -1121,10 +1117,7 @@
   {@const open = Boolean(expandedPaths[key])}
   {@const selected = effectiveSelectedFileKey === key}
   {@const parts = splitPathParts(file.path)}
-  {@const isAddedOrUntracked =
-    file.status === "added" || file.status === "untracked"}
-  {@const effectiveLeftRef =
-    file.leftRef || (!isAddedOrUntracked ? (currentDiff?.leftRef ?? "") : "")}
+  {@const effectiveLeftRef = file.leftRef ?? ""}
   {@const shortLeftRef = formatShortRef(effectiveLeftRef)}
   {@const hasUnstagedSibling = Boolean(
     file.staged &&
@@ -1135,6 +1128,9 @@
           other.projectName === file.projectName &&
           other.path === file.path,
       ),
+  )}
+  {@const disableStagedExpand = Boolean(
+    file.staged && (hasUnstagedSibling || currentDiff?.nextCursor),
   )}
   {@const canOpenOldVersion = Boolean(
     effectiveLeftRef && (file.status === "modified" || file.status === "renamed"),
@@ -1233,9 +1229,7 @@
         sessionId={session.activeSessionId}
         changes={inspector.changes}
         {active}
-        diffLeftRef={currentDiff?.leftRef ?? ""}
-        diffRightRef={currentDiff?.rightRef ?? ""}
-        {hasUnstagedSibling}
+        {disableStagedExpand}
         onLoadFileLines={loadContextLines}
         onOpenLine={(targetFile, targetLine, triggerEl, opts) =>
           openFile(targetFile, triggerEl, targetLine, opts)}

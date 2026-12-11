@@ -44,9 +44,7 @@
     sessionId: string | null;
     changes: ChangesDiffStore;
     active: boolean;
-    diffLeftRef?: string;
-    diffRightRef?: string;
-    hasUnstagedSibling?: boolean;
+    disableStagedExpand?: boolean;
     onLoadFileLines?: (
       file: DiffFile,
       options: { readonly useOldVersion: boolean; readonly ref?: string },
@@ -66,9 +64,7 @@
     sessionId,
     changes,
     active,
-    diffLeftRef = "",
-    diffRightRef = "",
-    hasUnstagedSibling = false,
+    disableStagedExpand = false,
     onLoadFileLines,
     onOpenLine,
   }: Props = $props();
@@ -92,12 +88,8 @@
   const isWholeNewFile = $derived(
     file.status === "added" || file.status === "untracked",
   );
-  const effectiveLeftRef = $derived(
-    file.leftRef || (!isWholeNewFile ? diffLeftRef : "") || "",
-  );
-  const effectiveRightRef = $derived(
-    file.rightRef || (!isDeleted ? diffRightRef : "") || "",
-  );
+  const effectiveLeftRef = $derived(file.leftRef ?? "");
+  const effectiveRightRef = $derived(file.rightRef ?? "");
   const canExpandContext = $derived(
     Boolean(
       onLoadFileLines &&
@@ -105,7 +97,7 @@
         !file.truncated &&
         sections.hunks.length > 0 &&
         (!isDeleted || effectiveLeftRef) &&
-        !(file.staged && hasUnstagedSibling && !effectiveRightRef),
+        !(file.staged && disableStagedExpand && !effectiveRightRef),
     ),
   );
 
@@ -260,6 +252,12 @@
     if (!loaded) return;
     const cur = gapExpanded[gapId] ?? { top: 0, bottom: 0 };
 
+    if (direction === "up" && loaded.truncated && endLine !== null && endLine > loaded.lines.length) {
+      contextError =
+        "Файл обрезан по лимиту размера — скрытый контекст ниже загруженной части недоступен.";
+      return;
+    }
+
     // Determine whether the lines requested for this expansion exist in the loaded prefix.
     let neededMaxLine = startLine;
     if (direction === "all" && endLine !== null) {
@@ -299,18 +297,17 @@
       return;
     }
     if (direction === "down") {
-      const maxReachable =
-        totalGapSize !== null
-          ? totalGapSize - cur.bottom
-          : Math.max(0, loaded.lines.length - startLine + 1);
+      const availableInLoaded = Math.max(0, loaded.lines.length - startLine + 1);
+      let maxReachable =
+        totalGapSize !== null ? totalGapSize - cur.bottom : availableInLoaded;
+      if (loaded.truncated) {
+        maxReachable = Math.min(maxReachable, availableInLoaded);
+      }
       const nextTop = Math.min(maxReachable, cur.top + CONTEXT_EXPAND_STEP);
       gapExpanded = {
         ...gapExpanded,
         [gapId]: { top: Math.max(cur.top, nextTop), bottom: cur.bottom },
       };
-      return;
-    }
-    if (loaded.truncated && endLine !== null && endLine > loaded.lines.length) {
       return;
     }
     const nextBottom =
@@ -698,7 +695,7 @@
           gap.totalSize !== null &&
           gap.totalSize > 0 &&
           gap.remaining === 0 &&
-          (gap.topRows.length > 0 || gap.bottomRows.length > 0)}
+          gap.topRows.length + gap.bottomRows.length === gap.totalSize}
         {#each gap.topRows as row (`gt:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`)}
           {@render expandedRow(row)}
         {/each}

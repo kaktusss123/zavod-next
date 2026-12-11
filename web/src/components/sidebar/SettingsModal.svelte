@@ -228,16 +228,14 @@
     };
   });
 
+  const FORGE_SEARCH_RE =
+    /(github|gitlab|\bgh\b|\bglab\b|crq|интеграц|токен|token|\bpr\b|\bmr\b|\bci\b)/i;
+
   // When searching in the settings rail for Forge keywords (GitHub/GitLab/gh/glab/CRQ/CI),
   // highlight and scroll directly to the Forge section on the active node.
   $effect(() => {
     const q = railNeedle;
-    if (!open || !q) return;
-    const forgeMatch =
-      /(github|gitlab|\bgh\b|\bglab\b|crq|интеграц|токен|token|\bpr\b|\bmr\b|\bci\b)/i.test(
-        q,
-      );
-    if (!forgeMatch) return;
+    if (!open || !q || !FORGE_SEARCH_RE.test(q)) return;
     untrack(() => {
       if (activeSection !== "nodes") {
         activeSection = "nodes";
@@ -864,7 +862,10 @@
     requestLeaveOrRun(() => {
       activeSection = "nodes";
       selectedNodeId = nodeId;
-      highlightedFieldId = null;
+      highlightedFieldId =
+        railNeedle && FORGE_SEARCH_RE.test(railNeedle)
+          ? "nodes.forgeIntegrations"
+          : null;
       confirmingResetSection = null;
       pendingLeaveAction = null;
       mobileShowingNav = false;

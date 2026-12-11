@@ -512,6 +512,10 @@ func (i *Inspector) collectTrackedDiffStreaming(
 		if !staged && stagedPaths != nil {
 			if _, isStaged := stagedPaths[entry.path]; isStaged {
 				entryHeadSHA = ""
+			} else if entry.oldPath != "" {
+				if _, isOldStaged := stagedPaths[entry.oldPath]; isOldStaged {
+					entryHeadSHA = ""
+				}
 			}
 		}
 		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entryHeadSHA, entry, i.singleFileGitOutLimit(pag))
