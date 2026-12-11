@@ -921,11 +921,11 @@
     cursor: pointer;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-session-select-btn {
+  .zavod-session-card[data-phone="true"]:has(.zavod-card-meta-row:not([data-action-count="0"])) .zavod-session-select-btn {
     padding-top: 0.25rem;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-card-meta-row {
+  .zavod-session-card[data-phone="true"] .zavod-card-meta-row:not([data-action-count="0"]) {
     min-height: 2.5rem;
   }
 

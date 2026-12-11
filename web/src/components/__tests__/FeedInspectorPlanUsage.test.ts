@@ -620,11 +620,11 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
       unsnooze: () => {},
     } as unknown as import("../../stores/snooze.svelte.js").SnoozeStore;
 
-    // Live running card with snooze + archive -> eyebrow precedes title, action count 2 on eyebrow, no preview, 2-line title enabled
-    const liveComp = mount(SessionCard, {
+    // Live idle card with snooze + archive -> eyebrow precedes title, action count 2 on eyebrow, no preview, 2-line title enabled
+    const idleComp = mount(SessionCard, {
       target,
       props: {
-        item: baseItem,
+        item: { ...baseItem, status: "idle", runningSubagentCount: 0 },
         node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
         isLocalNode: true,
         active: false,
@@ -645,16 +645,54 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
 
+    const idleMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const idleTitleRow = target.querySelector(".zavod-card-title-row")!;
+    expect(idleMetaRow).not.toBeNull();
+    expect(idleTitleRow).not.toBeNull();
+    expect(
+      idleMetaRow.compareDocumentPosition(idleTitleRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(idleMetaRow.getAttribute("data-action-count")).toBe("2");
+    expect(idleMetaRow.querySelector(".zavod-card-icon-wrap")).not.toBeNull();
+    expect(idleTitleRow.getAttribute("data-action-count")).toBeNull();
+    expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
+    expect(target.querySelector(".zavod-card-preview")).toBeNull();
+    unmount(idleComp);
+
+    // Live running card -> eyebrow keeps executor icon + activity bars, omits quick actions (action count 0), no preview, 2-line title enabled
+    const liveComp = mount(SessionCard, {
+      target,
+      props: {
+        item: baseItem,
+        node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: true,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        snooze: fakeSnooze,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+    flushSync();
+
     const liveMetaRow = target.querySelector(".zavod-card-meta-row")!;
     const liveTitleRow = target.querySelector(".zavod-card-title-row")!;
-    expect(liveMetaRow).not.toBeNull();
-    expect(liveTitleRow).not.toBeNull();
     expect(
       liveMetaRow.compareDocumentPosition(liveTitleRow) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(liveMetaRow.getAttribute("data-action-count")).toBe("2");
+    expect(liveMetaRow.getAttribute("data-action-count")).toBe("0");
     expect(liveMetaRow.querySelector(".zavod-card-icon-wrap")).not.toBeNull();
     expect(liveMetaRow.querySelector('[data-testid="card-activity-bars"]')).not.toBeNull();
+    expect(target.querySelector(".zavod-card-action")).toBeNull();
     expect(liveTitleRow.getAttribute("data-action-count")).toBeNull();
     expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
     expect(target.querySelector(".zavod-card-preview")).toBeNull();
