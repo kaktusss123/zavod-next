@@ -334,8 +334,8 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
       expect(
-        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
-      ).toContain("Вопрос 2 из 2");
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim(),
+      ).toBe("2 из 2");
       expect(host.querySelector('button[data-question-option="fast"]')).not.toBeNull();
 
       // Navigate back to step 1: chosen option is highlighted; focusing Other does NOT clear selection
@@ -364,8 +364,8 @@ describe("QuestionDock forms, gesture guards, JSON mode, and secret blocking", (
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
       expect(
-        host.querySelector('[data-testid="question-series-counter"]')?.textContent,
-      ).toContain("Вопрос 2 из 2");
+        host.querySelector('[data-testid="question-series-counter"]')?.textContent?.trim(),
+      ).toBe("2 из 2");
 
       // Switch to JSON mode: Enter and held repeat Enter + IME must NOT be blocked in JSON textarea
       const toggleBtn = host.querySelector<HTMLButtonElement>(

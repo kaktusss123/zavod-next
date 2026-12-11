@@ -925,9 +925,6 @@
         restartPhase={sessionStore.restartPhase}
         restartError={sessionStore.restartError}
         resyncing={sessionStore.resyncing}
-        confirmedStop={sessionStore.confirmedStop}
-        canPromiseContinue={actionsState.primary.kind === "continue" && !actionsState.primary.disabled}
-        queuePaused={Boolean(session?.queuePaused)}
         canRestartProcess={processRestartAvailability.allowed}
         restartProcessDisabledReason={processRestartAvailability.reason ?? null}
         restartingProcess={sessionStore.restarting}

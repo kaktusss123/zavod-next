@@ -584,13 +584,9 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       expect(composerRegion.className.split(/\s+/)).toContain("max-h-[45%]");
       expect(dialogsRegion.className).toContain("pb-3");
       expect(dialogsRegion.className).toContain("max-h-[min(72dvh,calc(100%-140px))]");
-      expect(
-        host.querySelector('[data-testid="permission-scroll-hint"]')?.textContent?.trim(),
-      ).toBe("Внутри запроса есть прокрутка");
+      expect(host.querySelector('[data-testid="permission-scroll-hint"]')).toBeNull();
 
-      expect(host.querySelector('[data-testid="permission-scope-note"]')?.textContent?.trim()).toBe(
-        "Решение действует только для этой команды.",
-      );
+      expect(host.querySelector('[data-testid="permission-scope-note"]')).toBeNull();
       expect(host.querySelector('[data-testid="permission-option-meta"]')).toBeNull();
       expect(host.querySelector('[data-testid="permission-details"]')).toBeNull();
 
@@ -838,6 +834,113 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       if (mounted) {
         unmount(component);
       }
+    }
+  });
+
+  it("renders allow_always and deny_always as direct 1-click pills with native name tooltips, toggles header Детали, and hides FeedPlanStrip", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockResolvedValue({
+        commandId: "cmd-perm-always",
+        requestId: "perm-always",
+        replayed: false,
+        state: "answered",
+        deliveryState: "delivered",
+      });
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1365, storage: null }), autoStart: false },
+    });
+
+    try {
+      const perm = makeVerifiedPermission({
+        requestId: "perm-always",
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: {
+              anyOf: [
+                { const: "allow_once", "x-zavod-option": { kind: "allow_once", name: "Allow once" } },
+                {
+                  const: "allow_always",
+                  "x-zavod-option": {
+                    kind: "allow_always",
+                    optionId: "opt-always",
+                    name: "Always allow Bash(git:*)",
+                    nativeKind: "allow_always",
+                  },
+                },
+                {
+                  const: "deny_always",
+                  "x-zavod-option": {
+                    kind: "deny_always",
+                    optionId: "opt-deny-always",
+                    name: "Always deny Bash(git:*)",
+                    nativeKind: "reject_always",
+                  },
+                },
+              ],
+            },
+          },
+          "x-zavod-permission": {
+            command: "git status --short",
+            summary: "Run git status",
+          },
+        },
+        payloadJson: {
+          availableDecisions: ["allow_once", "allow_always", "deny_always"],
+        },
+      });
+      await openSnapshot(stores, {
+        dialogs: [perm],
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "t-plan",
+            createdAt: "2026-12-07T00:00:01Z",
+            payload: {
+              kind: "plan",
+              entries: [{ stepId: "p-1", text: "Inspect status", status: "in_progress" }],
+            },
+          },
+        ],
+      });
+
+      // FeedPlanStrip is hidden while permission card is active
+      expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
+
+      // Header Детали toggle reveals hidden technical details panel
+      const detailsPanel = host.querySelector<HTMLElement>('[data-testid="permission-technical-details"]')!;
+      expect(detailsPanel.hidden).toBe(true);
+      const detailsToggle = host.querySelector<HTMLButtonElement>('[data-testid="permission-details-toggle-btn"]')!;
+      detailsToggle.click();
+      await flushAll();
+      expect(detailsPanel.hidden).toBe(false);
+
+      // allow_always and deny_always render as direct 1-click buttons with native name tooltips
+      const allowAlwaysBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-allow_always"]',
+      )!;
+      const denyAlwaysBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="permission-option-deny_always"]',
+      )!;
+      expect(allowAlwaysBtn.textContent?.trim()).toBe("Всегда разрешать");
+      expect(allowAlwaysBtn.getAttribute("title")).toBe("Always allow Bash(git:*)");
+      expect(denyAlwaysBtn.textContent?.trim()).toBe("Всегда отклонять");
+      expect(denyAlwaysBtn.getAttribute("title")).toBe("Always deny Bash(git:*)");
+
+      allowAlwaysBtn.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="permission-confirm-step"]')).toBeNull();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][4]).toEqual({ decision: "allow_always" });
+    } finally {
+      unmount(component);
     }
   });
 

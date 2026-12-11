@@ -33,6 +33,7 @@
     type AttachmentPreviewTarget,
   } from "./lib/attachmentPreview.js";
   import {
+    hasActiveDialogPopup,
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
   } from "./lib/dialogReconciliation.js";
@@ -1016,6 +1017,18 @@
       app.dialogs.getOperation(nodeId, sessionId, requestId),
     );
   });
+  const hasVisibleDialogPopup = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return false;
+    return hasActiveDialogPopup({
+      dialogs: app.session.dialogs,
+      openDialogs: app.session.openDialogs,
+      questionDeferred: app.dialogs.isDeferred(nodeId, sessionId),
+      getOperation: (requestId) =>
+        app.dialogs.getOperation(nodeId, sessionId, requestId),
+    });
+  });
   let changesOverlayWidth = $state(900);
   let resizingChangesOverlay = $state(false);
   let changesResizeStartX = 0;
@@ -1773,17 +1786,7 @@
           onPermissionCloseFocus={restorePermissionFocus}
         />
       </div>
-      {#if hasVisiblePermission}
-        <div
-          data-testid="permission-scroll-hint"
-          class="permission-scroll-hint zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel/90 py-0.5 text-[11px] leading-4 text-text-secondary"
-        >
-          <div class="zavod-column-shell truncate">
-            Внутри запроса есть прокрутка
-          </div>
-        </div>
-      {/if}
-      {#if rootPlan && rootPlan.entries.length > 0}
+      {#if !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
         <FeedPlanStrip
           plan={rootPlan}
           isOffline={activeNodeOffline || app.ws.status !== "connected"}
@@ -2177,19 +2180,11 @@
     container-type: size;
   }
 
-  .permission-scroll-hint {
-    display: none;
-  }
-
   @container zavod-permission-pane (max-height: 480px) {
     .dialogs-region {
       max-height: max(80px, min(54%, calc(100% - 224px), 360px));
       padding-bottom: 8px;
       border-bottom: 1px solid var(--zavod-border-strong);
-    }
-
-    .permission-scroll-hint {
-      display: block;
     }
 
     .composer-region {

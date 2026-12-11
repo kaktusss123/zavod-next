@@ -39,6 +39,8 @@ export interface ReconciledActionContext {
 const VALID_OPTION_KINDS = new Set<string>([
   "allow_once",
   "deny_once",
+  "allow_always",
+  "deny_always",
   "cancel",
   "allow_session",
   "allow_rule",
@@ -466,6 +468,7 @@ export function reconcileVerifiedDecisions(
 
 export function isUnverifiedPersistentNativeOption(meta: PermissionOptionMetadata): boolean {
   if (meta.nativeKind !== "allow_always" && meta.nativeKind !== "reject_always") return false;
+  if (meta.kind === "allow_always" || meta.kind === "deny_always") return false;
   return !(meta.kind === "allow_rule" && Array.isArray(meta.prefix) && meta.prefix.length > 0);
 }
 

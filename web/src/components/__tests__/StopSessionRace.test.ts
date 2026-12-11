@@ -245,15 +245,9 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       expect(stores.session.confirmedStop).toBe(true);
       expect(stores.session.session?.queuePaused).toBe(true);
       expect(host.querySelector('[data-testid="session-stop-status"]')).toBeNull();
-      const completedHint = host.querySelector<HTMLElement>(
-        '[data-testid="session-continue-hint"]',
-      );
-      expect(host.querySelectorAll('[data-testid="session-continue-hint"]').length).toBe(1);
-      expect(completedHint?.dataset.stopPhase).toBe("completed");
-      expect(completedHint?.textContent).toContain("Процесс сессии остановлен");
-      expect(completedHint?.textContent).toContain("Продолжай");
-      expect(completedHint?.textContent).toContain("паузу очереди");
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
       expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Продолжить");
       expect(primaryBtn().disabled).toBe(false);
 
       now += 500;
@@ -343,43 +337,22 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       expect(stores.session.stopPhase).toBe("uncertain");
       expect(stopErrorAlert()?.dataset.stopPhase).toBe("uncertain");
       expect(stopErrorAlert()?.textContent).toContain("задержавшаяся команда");
-      const alertsScroll = host.querySelector<HTMLElement>(
-        '[data-testid="composer-alerts-scroll"]',
-      )!;
-      const continueHint = host.querySelector<HTMLElement>(
-        '[data-testid="session-continue-hint"]',
-      )!;
-      const fieldBox = host.querySelector<HTMLElement>(
-        '[data-testid="composer-field-box"]',
-      )!;
-      expect(continueHint).not.toBeNull();
-      expect(continueHint.dataset.stopPhase).toBe("continue-hint");
-      expect(continueHint.textContent).toContain("Продолжай");
-      expect(continueHint.textContent).toContain("паузу очереди");
-      expect(continueHint.textContent).not.toContain("Процесс сессии остановлен");
-      expect(alertsScroll.contains(continueHint)).toBe(false);
-      expect(
-        alertsScroll.compareDocumentPosition(continueHint) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        continueHint.compareDocumentPosition(fieldBox) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
+      expect(primaryBtn().dataset.action).toBe("continue");
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Typing draft switches primary action away from Continue -> hint does not promise "Продолжай"
+      // Typing draft switches primary action away from Continue and clearing restores Continue
       const textarea = host.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Message to agent"]',
       )!;
-      textarea.value = "Draft hides continue promise";
+      textarea.value = "Draft hides continue action";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(host.querySelector('[data-testid="session-continue-hint"]')).toBeNull();
+      expect(primaryBtn().dataset.action).toBe("send");
       textarea.value = "";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(host.querySelector('[data-testid="session-continue-hint"]')).not.toBeNull();
+      expect(primaryBtn().dataset.action).toBe("continue");
 
       // Turn-2 starts after client B's stop -> uncertain warning stays visible and blocks duplicate Stop
       stores.session.handleFrame({
@@ -571,14 +544,13 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
       });
       await flushAll();
 
-      // Available Continue shows single clean phrase with explicit separator and no duplicate pause
+      // Available Continue stays clean without the removed continue-hint banner
       expect(primaryBtn().dataset.action).toBe("continue");
+      expect(primaryBtn().getAttribute("aria-label")).toBe("Продолжить");
       expect(primaryBtn().disabled).toBe(false);
-      expect(continueHint()?.textContent?.trim()).toBe(
-        "Процесс сессии остановлен. Стрелка отправит «Продолжай» и сохранит паузу очереди.",
-      );
+      expect(continueHint()).toBeNull();
 
-      // In-flight upload disables Continue -> hint must not promise "Продолжай"
+      // In-flight upload disables Continue
       const uploadPromise = stores.composer.uploadFiles(
         "node-local",
         "sess-1",
@@ -588,36 +560,28 @@ describe("Session-wide Stop semantics, turn-change races, late HTTP ordering, an
 
       expect(primaryBtn().dataset.action).toBe("continue");
       expect(primaryBtn().disabled).toBe(true);
-      expect(continueHint()?.dataset.stopPhase).toBe("completed");
-      expect(continueHint()?.textContent?.trim()).toBe(
-        "Процесс сессии остановлен, очередь на паузе.",
-      );
-      expect(continueHint()?.textContent).not.toContain("Продолжай");
+      expect(continueHint()).toBeNull();
 
-      // Failed upload still blocks Continue; dismissing completed banner hides hint until upload is removed
+      // Failed upload still blocks Continue
       rejectUpload(new ApiError(500, "internal_error", "Upload failed"));
       await uploadPromise;
       await flushAll();
 
       expect(primaryBtn().dataset.action).toBe("continue");
       expect(primaryBtn().disabled).toBe(true);
-      expect(continueHint()?.textContent).not.toContain("Продолжай");
 
       stores.session.dismissStopError();
       await flushAll();
       expect(continueHint()).toBeNull();
 
-      // Removing the failed upload re-enables Continue and restores the continue-hint banner cleanly
+      // Removing the failed upload re-enables Continue cleanly
       const failedUploadId = stores.composer.getDraft("node-local", "sess-1").uploads[0]!.localId;
       stores.composer.removeUpload("node-local", "sess-1", failedUploadId);
       await flushAll();
 
       expect(primaryBtn().dataset.action).toBe("continue");
       expect(primaryBtn().disabled).toBe(false);
-      expect(continueHint()?.dataset.stopPhase).toBe("continue-hint");
-      expect(continueHint()?.textContent?.trim()).toBe(
-        "Работа сессии прервана. Стрелка отправит «Продолжай» и сохранит паузу очереди.",
-      );
+      expect(continueHint()).toBeNull();
     } finally {
       unmount(component);
     }

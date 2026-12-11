@@ -401,6 +401,60 @@ describe("permissionDialogs invariants", () => {
       },
     ]);
 
+    // Verified allow_always and deny_always options are directly selectable in 1 click (not hidden as unavailable)
+    const verifiedPersistent = inspectPermissionDialog(
+      makeDialog({
+        schemaJson: makeVerifiedSchema([
+          {
+            const: "allow_once",
+            "x-zavod-option": { kind: "allow_once", optionId: "once", name: "Allow", nativeKind: "allow_once" },
+          },
+          {
+            const: "allow_always",
+            "x-zavod-option": {
+              kind: "allow_always",
+              optionId: "always",
+              name: "Always allow Bash(git:*)",
+              nativeKind: "allow_always",
+            },
+          },
+          {
+            const: "deny_always",
+            "x-zavod-option": {
+              kind: "deny_always",
+              optionId: "reject-always",
+              name: "Always deny Bash(git:*)",
+              nativeKind: "reject_always",
+            },
+          },
+        ]),
+        payloadJson: {
+          availableDecisions: ["allow_once", "allow_always", "deny_always"],
+        },
+      }),
+    );
+    expect(verifiedPersistent.unavailableOptions).toEqual([]);
+    expect(verifiedPersistent.options.map((o) => ({
+      kind: o.kind,
+      label: o.label,
+      requiresConfirmation: o.requiresConfirmation,
+      nativeName: o.meta?.name,
+    }))).toEqual([
+      { kind: "allow_once", label: "Разрешить", requiresConfirmation: false, nativeName: "Allow" },
+      {
+        kind: "allow_always",
+        label: "Всегда разрешать",
+        requiresConfirmation: false,
+        nativeName: "Always allow Bash(git:*)",
+      },
+      {
+        kind: "deny_always",
+        label: "Всегда отклонять",
+        requiresConfirmation: false,
+        nativeName: "Always deny Bash(git:*)",
+      },
+    ]);
+
     // New ACP payloadJson.unavailablePermissionOptions stays out of actionDetails and supports cancel-only
     const acpCancelOnly = inspectPermissionDialog(
       makeDialog({

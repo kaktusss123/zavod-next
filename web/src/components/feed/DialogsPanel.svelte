@@ -232,7 +232,7 @@
         {@const mcpElicitation = inspectMCPElicitation(dialog)}
         <div
           data-dialog-id={dialog.requestId}
-          class="mb-[7px] rounded-[15px] border border-[#625034] bg-[#1b1a16] px-[15px] py-[12px] text-[#e5e4de] transition-colors focus-within:border-[#b38e50]"
+          class="mb-[7px] rounded-[18px] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#e5e4de] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45"
         >
           <div class="min-w-0 space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">

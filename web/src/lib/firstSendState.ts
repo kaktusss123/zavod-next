@@ -238,13 +238,29 @@ export function getAllowedThinkingLevels(
   return model?.thinkingLevels ?? [];
 }
 
+function pickDefaultModel(
+  cap: Capabilities,
+): Capabilities["models"][number] | null {
+  if (cap.defaultModelId) {
+    const nativeDefault = cap.models.find(
+      (entry) => entry.id === cap.defaultModelId,
+    );
+    if (nativeDefault) return nativeDefault;
+  }
+  return cap.models[0] ?? null;
+}
+
 export function resolveThinkingLevelForModel(
   cap: Capabilities | null | undefined,
   model: Capabilities["models"][number] | null | undefined,
   currentLevel: string | null,
 ): string | null {
   const levels = getAllowedThinkingLevels(cap, model);
-  return currentLevel && levels.includes(currentLevel) ? currentLevel : (levels[0] ?? null);
+  if (currentLevel && levels.includes(currentLevel)) return currentLevel;
+  if (cap?.defaultThinkingLevel && levels.includes(cap.defaultThinkingLevel)) {
+    return cap.defaultThinkingLevel;
+  }
+  return levels[0] ?? null;
 }
 
 function pickPreferredOrDefaultPermissionMode(
@@ -256,6 +272,13 @@ function pickPreferredOrDefaultPermissionMode(
     const kind = getPermissionModeKind(cap.permissionModeKinds, preferred);
     if (kind !== null) {
       return { mode: preferred, kind };
+    }
+  }
+  const nativeDefault = cap.defaultPermissionMode;
+  if (nativeDefault && cap.permissionModes.includes(nativeDefault)) {
+    const kind = getPermissionModeKind(cap.permissionModeKinds, nativeDefault);
+    if (kind !== null) {
+      return { mode: nativeDefault, kind };
     }
   }
   return pickDefaultPermissionMode(cap);
@@ -284,7 +307,8 @@ export function reconcileDraftWithCapabilities(
   const cap =
     capabilities.find((entry) => entry.harness === draft.harness) ?? capabilities[0];
   const model =
-    cap.models.find((entry) => entry.id === draft.modelId) ?? cap.models[0] ?? null;
+    cap.models.find((entry) => entry.id === draft.modelId) ??
+    pickDefaultModel(cap);
   const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
   let permissionMode: string | null;
   let permissionModeKind: PermissionModeKind | null;
@@ -324,13 +348,14 @@ export function populateMissingDraftCapabilities(
 
   const modelId =
     draft.modelId === null && cap.models.length > 0
-      ? cap.models[0].id
+      ? (pickDefaultModel(cap)?.id ?? null)
       : draft.modelId;
   const selectedModel =
     modelId !== null ? (cap.models.find((entry) => entry.id === modelId) ?? null) : null;
-  const levels = getAllowedThinkingLevels(cap, selectedModel);
   const thinkingLevel =
-    draft.thinkingLevel === null && levels.length > 0 ? levels[0] : draft.thinkingLevel;
+    draft.thinkingLevel === null
+      ? resolveThinkingLevelForModel(cap, selectedModel, null)
+      : draft.thinkingLevel;
   const defaultPermission =
     draft.permissionMode === null
       ? pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes)

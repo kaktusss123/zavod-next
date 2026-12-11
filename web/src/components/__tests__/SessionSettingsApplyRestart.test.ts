@@ -121,10 +121,11 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
         '[data-testid="session-runtime-settings-section"]',
       )!;
       expect(section).not.toBeNull();
-      expect(section.textContent).toContain("Последний ход со сведениями о запуске");
+      expect(section.textContent).not.toContain("Последний ход со сведениями о запуске");
       expect(section.textContent).toContain("Глубина");
       expect(section.textContent).toContain("high");
       expect(section.textContent).toContain("medium");
+      expect(section.textContent).toContain("Перезапустить процесс");
       expect(section.textContent).not.toContain("reported-by-thread");
       expect(section.textContent).not.toContain("Модель");
 
@@ -139,7 +140,7 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       expect(modal.textContent).toContain("на момент обработки запроса");
       expect(modal.textContent).toContain("Пауза очереди сохранится");
 
-      // External saved-settings change closes the stale modal automatically
+      // External saved-settings change matching launch closes stale modal and hides runtime section completely
       stores.session.session = {
         ...stores.session.session!,
         thinkingLevel: "medium",
@@ -148,7 +149,20 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       expect(document.body.querySelector('[data-testid="apply-restart-modal"]')).toBeNull();
       expect(restartSession).not.toHaveBeenCalled();
 
-      // Re-open with fresh saved values and confirm -> single restart call, no PATCH or input
+      modelTrigger.click();
+      await flushAll();
+      expect(
+        document.body.querySelector('[data-testid="session-runtime-settings-section"]'),
+      ).toBeNull();
+      modelTrigger.click();
+      await flushAll();
+
+      // Diverge again and confirm -> single restart call, no PATCH or input
+      stores.session.session = {
+        ...stores.session.session!,
+        thinkingLevel: "low",
+      };
+      await flushAll();
       modelTrigger.click();
       await flushAll();
       document.body
@@ -159,7 +173,7 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       const freshModal = document.body.querySelector<HTMLElement>(
         '[data-testid="apply-restart-modal"]',
       )!;
-      expect(freshModal.textContent).toContain("medium");
+      expect(freshModal.textContent).toContain("low");
       freshModal
         .querySelector<HTMLButtonElement>('[data-testid="apply-restart-confirm-btn"]')!
         .click();
@@ -174,7 +188,7 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
     }
   });
 
-  it("blocks apply-restart during pending parameter save, active turn, or address switch, and allows action without capabilities", async () => {
+  it("hides runtime section when launch is absent, closes modal on session switch, and shows pending notice during active turn or pending PATCH", async () => {
     let resolvePatch!: (session: Session) => void;
     const pendingPatch = new Promise<Session>((resolve) => {
       resolvePatch = resolve;
@@ -189,8 +203,30 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       ...stores.shell.nodes["node-local"],
       capabilities: [],
     };
+    const launchDiffEvents = (sessionId: string) => [
+      {
+        seq: 1,
+        sessionId,
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-06T00:00:00Z",
+        payload: {
+          kind: "turn" as const,
+          status: "completed" as const,
+          runtimeSettings: {
+            scope: "thread" as const,
+            launch: {
+              harness: "codex",
+              modelId: "qa-model",
+              thinkingLevel: "medium",
+            },
+          },
+        },
+      },
+    ];
+
     activateSession(stores, [], {
-      id: "sess-legacy",
+      id: "sess-no-launch",
       status: "idle",
       modelId: "custom/model-v1",
       thinkingLevel: "high",
@@ -211,30 +247,51 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       expect(modelTrigger.disabled).toBe(false);
       modelTrigger.click();
       await flushAll();
+      // No launch history -> runtime section renders nothing
+      expect(
+        document.body.querySelector('[data-testid="session-runtime-settings-section"]'),
+      ).toBeNull();
+      modelTrigger.click();
+      await flushAll();
 
+      // Session with launch divergence opens modal; switching active session closes modal without restarting
+      activateSession(stores, launchDiffEvents("sess-legacy"), {
+        id: "sess-legacy",
+        status: "idle",
+        modelId: "qa-model",
+        thinkingLevel: "high",
+      });
+      await flushAll();
+      modelTrigger.click();
+      await flushAll();
       const applyBtn = document.body.querySelector<HTMLButtonElement>(
         '[data-testid="composer-apply-restart-btn"]',
       )!;
-      expect(applyBtn.disabled).toBe(false);
-
-      // Open modal, then switch active session -> modal closes and restart is never called
+      expect(applyBtn).not.toBeNull();
       applyBtn.click();
       await flushAll();
       expect(document.body.querySelector('[data-testid="apply-restart-modal"]')).not.toBeNull();
-      activateSession(stores, [], { id: "sess-other", status: "running" });
+      activateSession(stores, launchDiffEvents("sess-other"), {
+        id: "sess-other",
+        status: "running",
+        modelId: "qa-model",
+        thinkingLevel: "high",
+      });
       await flushAll();
       expect(document.body.querySelector('[data-testid="apply-restart-modal"]')).toBeNull();
       expect(restartSession).not.toHaveBeenCalled();
 
-      // Active turn disables apply-restart in model menu
+      // Active turn replaces restart button with short pending status
       modelTrigger.click();
       await flushAll();
       expect(
-        document.body.querySelector<HTMLButtonElement>('[data-testid="composer-apply-restart-btn"]')
-          ?.disabled,
-      ).toBe(true);
+        document.body.querySelector('[data-testid="composer-apply-restart-btn"]'),
+      ).toBeNull();
+      expect(
+        document.body.querySelector('[data-testid="composer-apply-restart-pending"]')?.textContent?.trim(),
+      ).toBe("Применится после перезапуска");
 
-      // Idle session with pending local parameter PATCH also disables apply-restart
+      // Idle session with pending local parameter PATCH also shows short pending status instead of restart button
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
         capabilities: [
@@ -244,7 +301,7 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
           },
         ],
       };
-      activateSession(stores, [], {
+      activateSession(stores, launchDiffEvents("sess-save"), {
         id: "sess-save",
         status: "idle",
         modelId: "qa-model",
@@ -268,9 +325,11 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       modelTrigger.click();
       await flushAll();
       expect(
-        document.body.querySelector<HTMLButtonElement>('[data-testid="composer-apply-restart-btn"]')
-          ?.disabled,
-      ).toBe(true);
+        document.body.querySelector('[data-testid="composer-apply-restart-btn"]'),
+      ).toBeNull();
+      expect(
+        document.body.querySelector('[data-testid="composer-apply-restart-pending"]')?.textContent?.trim(),
+      ).toBe("Применится после перезапуска");
 
       expect(patchSession).toHaveBeenCalledTimes(1);
       resolvePatch({

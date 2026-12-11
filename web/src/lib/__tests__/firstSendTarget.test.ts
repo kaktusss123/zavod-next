@@ -6,6 +6,7 @@ import {
   findDraftCapabilityConflicts,
   populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
+  resolveThinkingLevelForModel,
   validateLaunchDraft,
 } from "../firstSendState.js";
 import {
@@ -265,6 +266,67 @@ describe("firstSendTarget helpers", () => {
     expect(conflicts.length).toBe(2);
     expect(conflicts.join(" ")).toContain("gpt-5.4");
     expect(conflicts.join(" ")).toContain("on-request");
+  });
+
+  it("prefers native harness defaults for model, thinking level, and permission mode when advertised, while respecting explicit per-harness preferences", () => {
+    const capWithDefaults: Capabilities = {
+      ...CAP_CODEX,
+      models: [
+        { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "medium", "high"] },
+        { id: "gpt-5.2", displayName: "GPT-5.2", thinkingLevels: ["low", "medium", "high"] },
+      ],
+      defaultModelId: "gpt-5.2",
+      defaultThinkingLevel: "high",
+      defaultPermissionMode: "untrusted",
+    };
+
+    const reconciled = reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [capWithDefaults]);
+    expect(reconciled).toMatchObject({
+      harness: "codex",
+      modelId: "gpt-5.2",
+      thinkingLevel: "high",
+      permissionMode: "untrusted",
+      permissionModeKind: "workspace_untrusted",
+    });
+
+    const populated = populateMissingDraftCapabilities(createEmptyFirstSendDraft(), [capWithDefaults]);
+    expect(populated).toMatchObject({
+      harness: "codex",
+      modelId: "gpt-5.2",
+      thinkingLevel: "high",
+      permissionMode: "untrusted",
+      permissionModeKind: "workspace_untrusted",
+    });
+
+    // Explicit per-harness preference overrides native defaultPermissionMode
+    const withPref = reconcileDraftWithCapabilities(
+      createEmptyFirstSendDraft(),
+      [capWithDefaults],
+      { codex: "never" },
+    );
+    expect(withPref).toMatchObject({
+      permissionMode: "never",
+      permissionModeKind: "unrestricted",
+    });
+
+    // resolveThinkingLevelForModel keeps a valid current selection, else prefers native default, else levels[0]
+    expect(resolveThinkingLevelForModel(capWithDefaults, capWithDefaults.models[0], "low")).toBe("low");
+    expect(resolveThinkingLevelForModel(capWithDefaults, capWithDefaults.models[0], null)).toBe("high");
+    expect(resolveThinkingLevelForModel(capWithDefaults, capWithDefaults.models[0], "invalid")).toBe("high");
+
+    // Unknown or unmapped native defaults fall back safely to catalog defaults
+    const badDefaults: Capabilities = {
+      ...CAP_CODEX,
+      defaultModelId: "missing-model",
+      defaultThinkingLevel: "xhigh",
+      defaultPermissionMode: "unknown-mode",
+    };
+    expect(reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [badDefaults])).toMatchObject({
+      modelId: "gpt-5.4",
+      thinkingLevel: "low",
+      permissionMode: "on-request",
+      permissionModeKind: "workspace_on_request",
+    });
   });
 
   it("resolves declarative executor visuals safely for known, unknown, and Object.prototype names", () => {

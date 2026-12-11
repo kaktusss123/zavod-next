@@ -104,11 +104,13 @@
   );
   const modelUnavailable = $derived(
     Boolean(activeCapability) &&
+      models.length > 0 &&
       modelId !== null &&
       !selectedModel,
   );
   const thinkingUnavailable = $derived(
     Boolean(activeCapability) &&
+      models.length > 0 &&
       thinkingLevel !== null &&
       !thinkingLevels.includes(thinkingLevel),
   );
@@ -116,7 +118,10 @@
     harnessUnavailable || modelUnavailable || thinkingUnavailable,
   );
   const canClearModel = $derived(
-    mode === "draft" && modelUnavailable && models.length === 0,
+    mode === "draft" &&
+      Boolean(activeCapability) &&
+      modelId !== null &&
+      models.length === 0,
   );
   const canClearThinking = $derived(
     mode === "draft" &&
@@ -175,7 +180,13 @@
   });
   const hasRuntimeSection = $derived(
     mode === "session" &&
-      Boolean(runtimeComparison && restartAvailability && onRequestApplyRestart),
+      Boolean(
+        runtimeComparison &&
+          runtimeComparison.hasLaunch &&
+          runtimeComparison.differences.length > 0 &&
+          restartAvailability &&
+          onRequestApplyRestart,
+      ),
   );
 
   $effect(() => {
@@ -343,11 +354,7 @@
                       Среда «{harness}» больше недоступна. Выберите доступную ниже.
                     {/if}
                   {:else if modelUnavailable}
-                    {#if models.length === 0}
-                      Модель «{modelId}» больше не предлагается узлом.
-                    {:else}
-                      Модель «{modelId}» больше не предлагается узлом. Выберите доступную ниже.
-                    {/if}
+                    Модель «{modelId}» больше не предлагается узлом. Выберите доступную ниже.
                   {:else if thinkingUnavailable}
                     {#if thinkingLevels.length === 0}
                       Глубина «{thinkingLevel}» не поддерживается выбранной моделью.
@@ -356,19 +363,7 @@
                     {/if}
                   {/if}
                 </div>
-                {#if canClearModel}
-                  <button
-                    type="button"
-                    data-testid="composer-model-clear"
-                    disabled={disabled || modelSaving}
-                    onclick={() => handleClear("modelId")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[11px] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
-                      ? 'min-h-[44px] px-3 text-xs'
-                      : ''}"
-                  >
-                    Использовать модель среды по умолчанию
-                  </button>
-                {:else if canClearThinking}
+                {#if canClearThinking}
                   <button
                     type="button"
                     data-testid="composer-thinking-clear"
@@ -433,24 +428,44 @@
                   </div>
                 {/if}
                 {#if models.length === 0}
-                  <div class="flex items-center gap-[7px] rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[13px] text-[#cccccc]">
-                    {#if !showExecutorRail && harness}
-                      <Tooltip
-                        text={harness}
-                        detail="Среда закреплена за сессией"
-                        placement="top"
-                      >
-                        <span
-                          role="img"
-                          data-testid="composer-model-locked-executor"
-                          aria-label="{harness}: Среда закреплена за сессией"
-                          class="inline-flex shrink-0 items-center justify-center"
+                  <div
+                    data-testid="composer-model-catalog-empty"
+                    class="flex flex-col gap-2 rounded-[7px] bg-[#1d1d1d] px-2.5 py-2 text-[12.5px] leading-snug text-[#aaaaaa]"
+                  >
+                    <div class="flex items-center gap-[7px]">
+                      {#if !showExecutorRail && harness}
+                        <Tooltip
+                          text={harness}
+                          detail="Среда закреплена за сессией"
+                          placement="top"
                         >
-                          <ExecutorIcon {harness} size={18} variant="color" />
-                        </span>
-                      </Tooltip>
+                          <span
+                            role="img"
+                            data-testid="composer-model-locked-executor"
+                            aria-label="{harness}: Среда закреплена за сессией"
+                            class="inline-flex shrink-0 items-center justify-center"
+                          >
+                            <ExecutorIcon {harness} size={18} variant="color" />
+                          </span>
+                        </Tooltip>
+                      {/if}
+                      <span>Список моделей временно не загружен</span>
+                    </div>
+                    {#if canClearModel}
+                      <div>
+                        <button
+                          type="button"
+                          data-testid="composer-model-clear"
+                          disabled={disabled || modelSaving}
+                          onclick={() => handleClear("modelId")}
+                          class="inline-flex items-center rounded-[7px] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[11.5px] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                            ? 'min-h-[44px] px-3 text-xs'
+                            : ''}"
+                        >
+                          Использовать модель среды по умолчанию
+                        </button>
+                      </div>
                     {/if}
-                    <span>Используется модель среды по умолчанию.</span>
                   </div>
                 {:else}
                   <div

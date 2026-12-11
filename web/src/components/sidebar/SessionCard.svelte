@@ -248,6 +248,10 @@
   const showPreview = $derived(
     (tone === "result" || tone === "error") && sanitizedPreview.length > 0,
   );
+  const previewVisible = $derived(showPreview && !snoozeEntry);
+  const actionCount = $derived(
+    (!isArchived && Boolean(snooze) ? 1 : 0) + (!snoozeEntry ? 1 : 0),
+  );
 
   const archiveBlock = $derived(
     getArchiveBlockReason(item, { nodeOnline, wsConnected, summarySynced }),
@@ -299,6 +303,7 @@
   data-snoozed={snoozeEntry ? "true" : "false"}
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
+  data-snooze-menu-open={snoozeMenuOpen ? "true" : undefined}
   class="zavod-session-card"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
@@ -313,19 +318,22 @@
             onclick={() => onSelect(item.nodeId, item.id)}
             class="zavod-session-select-btn"
           >
-            <!-- Line 1: status-colored executor mark + strict 1-line truncated title -->
-            <div class="zavod-card-title-row {snoozeEntry ? 'pr-7' : ''}">
+            <!-- Line 1: status-colored executor mark + title (1-line with preview, up to 2 lines without preview) -->
+            <div class="zavod-card-title-row" data-action-count={actionCount}>
               <span class="zavod-card-icon-wrap">
                 <ExecutorIcon harness={item.harness} size={15} variant="status" />
               </span>
-              <span class="zavod-card-title">
+              <span
+                class="zavod-card-title"
+                data-multiline={previewVisible ? "false" : "true"}
+              >
                 {item.title || item.id}
               </span>
               <span class="sr-only">{stateLabel}</span>
             </div>
 
             <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
-            {#if showPreview && !snoozeEntry}
+            {#if previewVisible}
               <p class="zavod-card-preview">
                 {sanitizedPreview}
               </p>
@@ -334,7 +342,7 @@
             <!-- Line 3: machine, offline, project, queue/uncertain/dialogs, proven activity bars -->
             <div
               class="zavod-card-meta"
-              data-has-preview={showPreview && !snoozeEntry ? "true" : "false"}
+              data-has-preview={previewVisible ? "true" : "false"}
             >
               <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <span
@@ -763,6 +771,7 @@
     --sig: #999992;
     --sub: #8c8b85;
     position: relative;
+    min-height: 78px;
     border: 0;
     border-radius: 8px;
     background: transparent;
@@ -846,8 +855,11 @@
   }
 
   .zavod-session-select-btn {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
     width: 100%;
+    min-height: 78px;
     border: 0;
     border-radius: 8px;
     padding: 10px 10px 9px;
@@ -858,9 +870,16 @@
     cursor: pointer;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-session-select-btn {
-    min-height: 44px;
+  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="2"] {
+    padding-right: 94px;
+  }
+
+  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="1"] {
     padding-right: 50px;
+  }
+
+  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="0"] {
+    padding-right: 0;
   }
 
   .zavod-session-select-btn:focus {
@@ -874,7 +893,7 @@
 
   .zavod-card-title-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 7px;
     min-width: 0;
   }
@@ -882,6 +901,7 @@
   .zavod-card-icon-wrap {
     display: inline-flex;
     flex: none;
+    height: 19px;
     align-items: center;
     justify-content: center;
     color: var(--sig);
@@ -899,6 +919,16 @@
     font-weight: 440;
     line-height: 19px;
     color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-card-title[data-multiline="true"] {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-title {
@@ -1157,10 +1187,25 @@
     pointer-events: auto;
   }
 
-  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row,
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row,
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row {
-    padding-right: 24px;
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="2"] {
+    padding-right: 56px;
+  }
+
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="1"] {
+    padding-right: 28px;
+  }
+
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="0"] {
+    padding-right: 0;
   }
 
   @media (hover: none) {
@@ -1168,8 +1213,14 @@
       opacity: 1;
       pointer-events: auto;
     }
-    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row {
-      padding-right: 24px;
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="2"] {
+      padding-right: 56px;
+    }
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="1"] {
+      padding-right: 28px;
+    }
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="0"] {
+      padding-right: 0;
     }
   }
 </style>

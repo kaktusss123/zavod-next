@@ -232,11 +232,53 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     const heading = host.querySelector("h2")!.textContent?.trim();
     expect(heading).toBe("Разрешить чтение состояния проекта?");
     expect(host.querySelector('[data-testid="permission-description"]')).toBeNull();
-    expect(host.querySelector('[data-testid="permission-scope-note"]')?.textContent?.trim()).toBe(
-      "Решение действует только для этой команды.",
-    );
+    expect(host.querySelector('[data-testid="permission-scope-note"]')).toBeNull();
     const fullText = host.textContent ?? "";
-    expect(fullText.split("Решение действует только для этой команды.").length - 1).toBe(1);
+    expect(fullText).not.toContain("Решение действует только для этой команды.");
+
+    unmount(comp);
+  });
+
+  it("keeps model trigger calm and shows quiet empty-catalog note when capability has zero models", () => {
+    const emptyModelsCap: Capabilities = {
+      harness: "codex",
+      models: [],
+      permissionModes: ["workspace-write"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [emptyModelsCap],
+          activeCapability: emptyModelsCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-5.4",
+          thinkingLevel: "high",
+          permissionMode: "workspace-write",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+    expect(trigger.className).not.toContain("ring-[#efb17e]");
+    expect(trigger.getAttribute("aria-label")).not.toContain("требуется выбор");
+
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    expect(menu.querySelector('[role="alert"]')).toBeNull();
+    expect(menu.textContent).toContain("Список моделей временно не загружен");
+    expect(menu.textContent).not.toContain("больше не предлагается узлом");
 
     unmount(comp);
   });
