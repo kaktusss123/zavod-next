@@ -256,7 +256,25 @@
   // (debounced on cache misses, deduplicated for in-flight requests, immediate on cache hit).
   $effect(() => {
     if (!open || !pathMode || !canBrowseFs || !nodeId || !parsedPath) {
-      untrack(() => clearPathDebounce());
+      untrack(() => {
+        clearPathDebounce();
+        if (inFlightDirKey === null) {
+          dirLoading = false;
+        }
+        if (
+          open &&
+          browseMode &&
+          canBrowseFs &&
+          !dirListing &&
+          !dirError &&
+          inFlightDirKey === null
+        ) {
+          void loadDirectory(
+            lastDirRequestPath ?? resolveSmartInitialBrowseDir(),
+            browseIncludeHidden,
+          );
+        }
+      });
       return;
     }
     const targetDir = parsedPath.dirPath;
@@ -1066,10 +1084,13 @@
         {#if dirLoading && flatRows.length === 0}
           <div class="px-2.5 py-3 text-xs text-[#999999]">Открытие папки…</div>
         {:else if flatRows.length === 0}
+          {@const activeDirFilter = pathMode
+            ? (parsedPath?.leafFilter ?? "")
+            : query.trim()}
           <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
             <p>
-              {pathMode && parsedPath?.leafFilter
-                ? `Нет папок по шаблону «${parsedPath.leafFilter}».`
+              {activeDirFilter
+                ? `Нет папок по шаблону «${activeDirFilter}».`
                 : "В этой папке нет подпапок."}
             </p>
             {#if browseMode && !browseIncludeHidden}
@@ -1117,7 +1138,7 @@
                         <Icon name="loader-circle" size={13} class="animate-spin text-[#cccccc]" />
                       {:else}
                         <span
-                          class="inline-flex h-[0.9375rem] w-[15px] items-center justify-center rounded-[0.25rem] border {checked
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] items-center justify-center rounded-[0.25rem] border {checked
                             ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
                             : 'border-[#555555] bg-[#1e1e1e]'}"
                         >
@@ -1163,7 +1184,7 @@
                         <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#cccccc]" />
                       {:else}
                         <span
-                          class="inline-flex h-[0.9375rem] w-[15px] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
                             ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
                             : 'border-[#555555] bg-[#1e1e1e]'}"
                         >
@@ -1321,7 +1342,7 @@
                     />
                   {:else}
                     <span
-                      class="mt-0.5 inline-flex h-[0.9375rem] w-[15px] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
+                      class="mt-0.5 inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
                         ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
                         : 'border-[#555555] bg-[#1e1e1e]'}"
                     >
