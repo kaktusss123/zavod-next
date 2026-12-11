@@ -62,6 +62,10 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
+	defaultMode := cat.defaultPermissionMode
+	if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
+		defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig())
+	}
 	return domain.Capabilities{
 		Harness:               HarnessName,
 		SupportsThinking:      true,
@@ -74,7 +78,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		Models:                cat.models,
 		DefaultModelID:        cat.defaultModelID,
 		DefaultThinkingLevel:  cat.defaultThinkingLevel,
-		DefaultPermissionMode: cat.defaultPermissionMode,
+		DefaultPermissionMode: defaultMode,
 	}, nil
 }
 
@@ -268,8 +272,11 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 
 	opts := metadata.options()
 	initialObserved := observedFromOptions(opts, metadata.Models.CurrentModelID, metadata.Modes.CurrentModeID)
+	modeUseConfigOption := len(metadata.Modes.AvailableModes) == 0 && opts.mode.ID != ""
 	s.mu.Lock()
 	s.nativeID = nativeID
+	s.modeUseConfigOption = modeUseConfigOption
+	s.modeConfigID = opts.mode.ID
 	s.observed = initialObserved
 	s.mu.Unlock()
 	model, err := s.applyInitialOptions(ctx, tr, metadata, opts)
@@ -286,26 +293,74 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	})
 }
 
+func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {
+	if id == "" {
+		id = fallbackID
+	}
+	beforeSeq := s.observedVersion()
+	var updated sessionMetadata
+	params := map[string]string{"sessionId": nativeID, "configId": id, "value": value}
+	if err := call(ctx, tr, "session/set_config_option", params, &updated); err != nil {
+		return sessionOptions{}, err
+	}
+	updatedOpts := updated.options()
+	if current := updatedOpts.valueFor(target); current != "" && current != value {
+		return sessionOptions{}, fmt.Errorf("agy did not apply %s %q", label, value)
+	}
+	returned, hasSnapshot := observedFromMetadata(updated, updatedOpts)
+	s.reconcileObservedSetter(beforeSeq, returned, hasSnapshot, target, value)
+	return updatedOpts, nil
+}
+
+func (s *Session) applyMode(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, mode string, useConfigOption bool, modeConfigID string) error {
+	if !useConfigOption {
+		beforeSeq := s.observedVersion()
+		params := map[string]string{"sessionId": nativeID, "modeId": mode}
+		if err := call(ctx, tr, "session/set_mode", params, nil); err != nil {
+			return err
+		}
+		s.reconcileObservedSetter(beforeSeq, nil, false, setterTargetMode, mode)
+		return nil
+	}
+	_, err := s.setConfigOption(ctx, tr, nativeID, modeConfigID, "mode", mode, setterTargetMode, "permission mode")
+	return err
+}
+
+// SetPermissionMode switches the active ACP session mode without restarting the process.
+func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return nil
+	}
+	select {
+	case <-s.ready:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	tr := s.tr.Load()
+	if tr == nil {
+		return transport.ErrTransportClosed
+	}
+	s.mu.Lock()
+	closed := s.closed
+	nativeID := s.nativeID
+	useConfigOption := s.modeUseConfigOption
+	modeConfigID := s.modeConfigID
+	alreadyApplied := s.observed != nil && s.observed.PermissionMode == mode
+	s.mu.Unlock()
+	if closed || nativeID == "" {
+		return transport.ErrTransportClosed
+	}
+	if alreadyApplied {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, s.cfg.InterruptTimeout)
+	defer cancel()
+	return s.applyMode(callCtx, tr, nativeID, mode, useConfigOption, modeConfigID)
+}
+
 func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpcStdioTransport, m sessionMetadata, opts sessionOptions) (string, error) {
 	nativeID := s.NativeSessionID()
-	setConfig := func(id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {
-		if id == "" {
-			id = fallbackID
-		}
-		beforeSeq := s.observedVersion()
-		var updated sessionMetadata
-		params := map[string]string{"sessionId": nativeID, "configId": id, "value": value}
-		if err := call(ctx, tr, "session/set_config_option", params, &updated); err != nil {
-			return sessionOptions{}, err
-		}
-		updatedOpts := updated.options()
-		if current := updatedOpts.valueFor(target); current != "" && current != value {
-			return sessionOptions{}, fmt.Errorf("agy did not apply %s %q", label, value)
-		}
-		returned, hasSnapshot := observedFromMetadata(updated, updatedOpts)
-		s.reconcileObservedSetter(beforeSeq, returned, hasSnapshot, target, value)
-		return updatedOpts, nil
-	}
 
 	model, thought := opts.model.CurrentValue, opts.thought.CurrentValue
 	if model == "" {
@@ -322,7 +377,7 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 	if requested := s.spec.ModelID; requested != "" && model != requested {
-		updatedOpts, err := setConfig(opts.model.ID, "model", requested, setterTargetModel, "model")
+		updatedOpts, err := s.setConfigOption(ctx, tr, nativeID, opts.model.ID, "model", requested, setterTargetModel, "model")
 		if err != nil {
 			return "", err
 		}
@@ -333,7 +388,7 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 	if requested := s.spec.ThinkingLevel; requested != "" && thought != requested {
-		if _, err := setConfig(opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level"); err != nil {
+		if _, err := s.setConfigOption(ctx, tr, nativeID, opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level"); err != nil {
 			return "", err
 		}
 	}
@@ -343,14 +398,8 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		mode = m.Modes.CurrentModeID
 	}
 	if requested := s.spec.PermissionMode; requested != "" && mode != requested {
-		if len(m.Modes.AvailableModes) > 0 || opts.mode.ID == "" {
-			beforeSeq := s.observedVersion()
-			params := map[string]string{"sessionId": nativeID, "modeId": requested}
-			if err := call(ctx, tr, "session/set_mode", params, nil); err != nil {
-				return "", err
-			}
-			s.reconcileObservedSetter(beforeSeq, nil, false, setterTargetMode, requested)
-		} else if _, err := setConfig(opts.mode.ID, "mode", requested, setterTargetMode, "permission mode"); err != nil {
+		useConfigOption := len(m.Modes.AvailableModes) == 0 && opts.mode.ID != ""
+		if err := s.applyMode(ctx, tr, nativeID, requested, useConfigOption, opts.mode.ID); err != nil {
 			return "", err
 		}
 	}

@@ -327,6 +327,43 @@ describe("firstSendTarget helpers", () => {
       permissionMode: "on-request",
       permissionModeKind: "workspace_on_request",
     });
+
+    // accept-edits with verified accept_edits kind works as both native default and user preference
+    const agyCap: Capabilities = {
+      harness: "agy",
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "written_to_stdin",
+      models: [{ id: "gemini-4-neon", displayName: "Gemini 4 Neon", thinkingLevels: ["high"] }],
+      permissionModes: ["default", "accept-edits", "auto", "plan"],
+      permissionModeKinds: {
+        default: "manual",
+        "accept-edits": "accept_edits",
+        auto: "automatic",
+        plan: "plan",
+      },
+      defaultModelId: "gemini-4-neon",
+      defaultThinkingLevel: "high",
+      defaultPermissionMode: "accept-edits",
+    };
+    expect(reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [agyCap])).toMatchObject({
+      harness: "agy",
+      permissionMode: "accept-edits",
+      permissionModeKind: "accept_edits",
+    });
+    expect(
+      reconcileDraftWithCapabilities(
+        createEmptyFirstSendDraft(),
+        [{ ...agyCap, defaultPermissionMode: "default" }],
+        { agy: "accept-edits" },
+      ),
+    ).toMatchObject({
+      harness: "agy",
+      permissionMode: "accept-edits",
+      permissionModeKind: "accept_edits",
+    });
   });
 
   it("resolves declarative executor visuals safely for known, unknown, and Object.prototype names", () => {

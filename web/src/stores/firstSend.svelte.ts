@@ -54,6 +54,7 @@ export interface FirstSendStoreOptions {
 
 const VALID_PERMISSION_MODE_KINDS = new Set<PermissionModeKind>([
   "manual",
+  "accept_edits",
   "automatic",
   "plan",
   "workspace_on_request",

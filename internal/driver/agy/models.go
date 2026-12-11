@@ -241,9 +241,10 @@ func fallbackCatalog() catalog {
 }
 
 var knownPermissionModeKinds = map[string]domain.PermissionModeKind{
-	"default": domain.PermissionModeKindManual,
-	"auto":    domain.PermissionModeKindAutomatic,
-	"plan":    domain.PermissionModeKindPlan,
+	"default":      domain.PermissionModeKindManual,
+	"accept-edits": domain.PermissionModeKindAcceptEdits,
+	"auto":         domain.PermissionModeKindAutomatic,
+	"plan":         domain.PermissionModeKindPlan,
 }
 
 // permissionModeKinds classifies only advertised ACP modes with verified runtime semantics.
