@@ -242,4 +242,17 @@ export class KnownProjectsCatalog {
       ...(includeHidden ? { includeHidden: true } : {}),
     });
   }
+
+  async cloneProject(
+    nodeId: string,
+    request: Schemas["CloneProjectRequest"],
+  ): Promise<ProjectCatalogItem> {
+    if (!this.api.cloneProject) {
+      throw new Error("Клонирование репозиториев не поддерживается на этом узле.");
+    }
+    const res = await this.api.cloneProject(nodeId, request);
+    const project = res.project;
+    this.promoteRecent(nodeId, [project.path], { [project.path]: project.kind });
+    return project;
+  }
 }

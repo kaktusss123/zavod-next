@@ -5,6 +5,7 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
+  import Tooltip from "../ui/Tooltip.svelte";
   import type { SessionStore } from "../../stores/session.svelte.js";
 
   interface Props {
@@ -25,6 +26,8 @@
     projectSessionUsage(session.events, session.streams, activeStreamId, {
       ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
       isStale,
+      fallbackModelId: session.session?.modelId,
+      fallbackHarness: session.session?.harness,
     }),
   );
 
@@ -216,10 +219,27 @@
         </div>
       {/if}
 
-      {#if rootCost}
-        <div class="zavod-uk">
-          <span>Стоимость</span>
-          <b data-testid="usage-cost" class="zavod-uc">{rootCost}</b>
+      {#if rootCost && usage.root}
+        {@const root = usage.root}
+        <div class="zavod-ug">
+          <div class="zavod-uk">
+            <span>Стоимость</span>
+            <Tooltip
+              text={root.costEstimated
+                ? root.pricingRatesSummary ?? "Оценка по тарифу модели"
+                : "Стоимость передана средой"}
+              placement="left"
+            >
+              <b data-testid="usage-cost" data-cost-estimated={root.costEstimated ? "true" : "false"} class="zavod-uc">
+                {root.costEstimated ? "~" : ""}{rootCost}
+              </b>
+            </Tooltip>
+          </div>
+          {#if root.costEstimated}
+            <div data-testid="usage-cost-note" class="zavod-uk zavod-mu">
+              <span>{root.pricingModelLabel ? `Оценка · ${root.pricingModelLabel}` : "Оценка среды"}</span>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -248,7 +268,20 @@
                     <code class="zavod-code">{formatShortStreamId(child.streamId)}</code>
                   </span>
                   {#if childCost}
-                    <b class="shrink-0">{childCost}</b>
+                    <Tooltip
+                      text={child.costEstimated
+                        ? child.pricingRatesSummary ?? "Оценка по тарифу модели"
+                        : "Стоимость передана средой"}
+                      placement="left"
+                    >
+                      <b
+                        data-testid="usage-child-cost"
+                        data-cost-estimated={child.costEstimated ? "true" : "false"}
+                        class="shrink-0"
+                      >
+                        {child.costEstimated ? "~" : ""}{childCost}
+                      </b>
+                    </Tooltip>
                   {/if}
                 </div>
                 <div class="zavod-mu flex flex-wrap gap-x-2.5">

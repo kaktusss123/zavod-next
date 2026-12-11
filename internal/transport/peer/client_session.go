@@ -215,6 +215,19 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.ListDirectories(ctx, req.Path, req.IncludeHidden)
 
+	case MethodCloneProject:
+		svc, ok := eng.(domain.ProjectCloneService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.CloneProjectRequest
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.CloneProject(ctx, req)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {

@@ -75,6 +75,17 @@ func (s *stubTransportServer) ListNodeDirectories(context.Context, api.ListNodeD
 	}, nil
 }
 
+func (s *stubTransportServer) CloneProject(context.Context, api.CloneProjectRequestObject) (api.CloneProjectResponseObject, error) {
+	return api.CloneProject200JSONResponse{
+		Project: api.ProjectCatalogEntry{
+			Path:   "/repos/demo",
+			Name:   "demo",
+			Kind:   api.ProjectKindRepo,
+			Exists: true,
+		},
+	}, nil
+}
+
 func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
 	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }

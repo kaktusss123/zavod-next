@@ -707,6 +707,9 @@
       ? (nId, path, includeHidden) =>
           projectCatalog.listDirectories(nId, path, includeHidden)
       : undefined}
+    onCloneProject={projectCatalog
+      ? (nId, req) => projectCatalog.cloneProject(nId, req)
+      : undefined}
     onTogglePath={(path, nextSelected) =>
       handleToggleProjectPath(path, nextSelected)}
   >

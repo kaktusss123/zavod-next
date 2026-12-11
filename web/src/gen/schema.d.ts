@@ -132,6 +132,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/projects/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clone a git repository into a directory on the owning node
+         * @description Validates a remote https/http/ssh git URL and target directory, runs a bounded
+         *     non-interactive `git clone` on the owning node, and returns the resulting project entry.
+         *     Returns `409 Conflict` when the destination directory already exists.
+         */
+        post: operations["cloneProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/projects/files": {
         parameters: {
             query?: never;
@@ -817,6 +839,17 @@ export interface components {
             recent: components["schemas"]["ProjectCatalogEntry"][];
             discovered: components["schemas"]["ProjectCatalogEntry"][];
             roots: components["schemas"]["DirectoryRoot"][];
+        };
+        CloneProjectRequest: {
+            /** @description Remote git repository URL (https://, http://, ssh://, or git@host:org/repo). */
+            url: string;
+            /** @description Optional parent directory path on the owning node (supports leading ~; defaults to standard repos directory). */
+            targetDir?: string;
+            /** @description Optional destination directory name (defaults to repository name derived from URL). */
+            folderName?: string;
+        };
+        CloneProjectResponse: {
+            project: components["schemas"]["ProjectCatalogEntry"];
         };
         DirectoryEntry: {
             path: string;
@@ -2468,6 +2501,40 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    cloneProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Repository cloned successfully */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloneProjectResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

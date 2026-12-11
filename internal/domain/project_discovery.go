@@ -69,3 +69,20 @@ type ProjectDiscoveryService interface {
 	GetProjectCatalog(ctx context.Context) (ProjectCatalog, error)
 	ListDirectories(ctx context.Context, rawPath string, includeHidden bool) (DirectoryListing, error)
 }
+
+// CloneProjectRequest describes a repository clone request executed on the owning node.
+type CloneProjectRequest struct {
+	URL        string `json:"url"`
+	TargetDir  string `json:"targetDir,omitempty"`
+	FolderName string `json:"folderName,omitempty"`
+}
+
+// ProjectCloner is an optional WorkspaceInspector capability for cloning git repositories.
+type ProjectCloner interface {
+	CloneProject(ctx context.Context, req CloneProjectRequest) (ProjectCatalogEntry, error)
+}
+
+// ProjectCloneService is an optional EngineService capability for cloning git repositories.
+type ProjectCloneService interface {
+	CloneProject(ctx context.Context, req CloneProjectRequest) (ProjectCatalogEntry, error)
+}

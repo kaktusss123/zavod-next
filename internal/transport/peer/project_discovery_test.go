@@ -92,5 +92,8 @@ func TestPeerProjectDiscoveryAndLegacyRejection(t *testing.T) {
 		if _, err := hub.ListDirectories(ctx, "legacy-peer", "/", false); !errors.Is(err, domain.ErrUnsupportedCapability) {
 			t.Fatalf("ListDirectories(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
+		if _, err := hub.CloneProject(ctx, "legacy-peer", domain.CloneProjectRequest{URL: "https://github.com/org/repo.git"}); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("CloneProject(legacy) err = %v, want ErrUnsupportedCapability", err)
+		}
 	})
 }

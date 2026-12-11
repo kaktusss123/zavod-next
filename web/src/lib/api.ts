@@ -138,6 +138,10 @@ export interface ZavodApi {
     nodeId: string,
     options?: { readonly path?: string; readonly includeHidden?: boolean },
   ): Promise<Schemas["DirectoryListingResponse"]>;
+  cloneProject?(
+    nodeId: string,
+    body: Schemas["CloneProjectRequest"],
+  ): Promise<Schemas["CloneProjectResponse"]>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -542,6 +546,17 @@ export function createZavodApi(
                 ...(options?.includeHidden ? { includeHidden: true } : {}),
               },
             },
+          }),
+        ),
+      );
+    },
+
+    cloneProject(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/projects/clone", {
+            params: { path: { nodeId } },
+            body,
           }),
         ),
       );

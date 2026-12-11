@@ -1835,6 +1835,23 @@ type ChildOutcome struct {
 	Status        *StreamStatus `json:"status,omitempty"`
 }
 
+// CloneProjectRequest defines model for CloneProjectRequest.
+type CloneProjectRequest struct {
+	// FolderName Optional destination directory name (defaults to repository name derived from URL).
+	FolderName *string `json:"folderName,omitempty"`
+
+	// TargetDir Optional parent directory path on the owning node (supports leading ~; defaults to standard repos directory).
+	TargetDir *string `json:"targetDir,omitempty"`
+
+	// Url Remote git repository URL (https://, http://, ssh://, or git@host:org/repo).
+	Url string `json:"url"`
+}
+
+// CloneProjectResponse defines model for CloneProjectResponse.
+type CloneProjectResponse struct {
+	Project ProjectCatalogEntry `json:"project"`
+}
+
 // CommandIntakeReceipt defines model for CommandIntakeReceipt.
 type CommandIntakeReceipt struct {
 	AcceptedAt        *time.Time         `json:"acceptedAt,omitempty"`
@@ -3591,6 +3608,9 @@ type UpdateForgeConfigJSONRequestBody = UpdateForgeConfigRequest
 // UpdateHarnessLaunchConfigJSONRequestBody defines body for UpdateHarnessLaunchConfig for application/json ContentType.
 type UpdateHarnessLaunchConfigJSONRequestBody = UpdateHarnessLaunchConfigRequest
 
+// CloneProjectJSONRequestBody defines body for CloneProject for application/json ContentType.
+type CloneProjectJSONRequestBody = CloneProjectRequest
+
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSessionRequest
 
@@ -5263,6 +5283,9 @@ type ServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// CloneProject Clone a git repository into a directory on the owning node
+	// (POST /api/nodes/{nodeId}/projects/clone)
+	CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams)
@@ -5436,6 +5459,12 @@ func (_ Unimplemented) ListKnownProjects(w http.ResponseWriter, r *http.Request,
 // GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 // (GET /api/nodes/{nodeId}/project-catalog)
 func (_ Unimplemented) GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CloneProject Clone a git repository into a directory on the owning node
+// (POST /api/nodes/{nodeId}/projects/clone)
+func (_ Unimplemented) CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6147,6 +6176,32 @@ func (siw *ServerInterfaceWrapper) GetProjectCatalog(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetProjectCatalog(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CloneProject operation middleware
+func (siw *ServerInterfaceWrapper) CloneProject(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CloneProject(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7618,6 +7673,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/fs/dirs", wrapper.ListNodeDirectories)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/projects/clone", wrapper.CloneProject)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/files", wrapper.SearchProjectFiles)
 	})
 	r.Group(func(r chi.Router) {
@@ -9065,6 +9123,129 @@ func (response GetProjectCatalog502JSONResponse) VisitGetProjectCatalogResponse(
 type GetProjectCatalog503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetProjectCatalog503JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProjectRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *CloneProjectJSONRequestBody
+}
+
+type CloneProjectResponseObject interface {
+	VisitCloneProjectResponse(w http.ResponseWriter) error
+}
+
+type CloneProject200JSONResponse CloneProjectResponse
+
+func (response CloneProject200JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CloneProject400JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CloneProject401JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CloneProject403JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CloneProject404JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CloneProject409JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response CloneProject502JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CloneProject503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response CloneProject503JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -11996,6 +12177,9 @@ type StrictServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(ctx context.Context, request GetProjectCatalogRequestObject) (GetProjectCatalogResponseObject, error)
+	// CloneProject Clone a git repository into a directory on the owning node
+	// (POST /api/nodes/{nodeId}/projects/clone)
+	CloneProject(ctx context.Context, request CloneProjectRequestObject) (CloneProjectResponseObject, error)
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(ctx context.Context, request SearchProjectFilesRequestObject) (SearchProjectFilesResponseObject, error)
@@ -12556,6 +12740,39 @@ func (sh *strictHandler) GetProjectCatalog(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetProjectCatalogResponseObject); ok {
 		if err := validResponse.VisitGetProjectCatalogResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CloneProject operation middleware
+func (sh *strictHandler) CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request CloneProjectRequestObject
+
+	request.NodeId = nodeId
+
+	var body CloneProjectJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CloneProject(ctx, request.(CloneProjectRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CloneProject")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CloneProjectResponseObject); ok {
+		if err := validResponse.VisitCloneProjectResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

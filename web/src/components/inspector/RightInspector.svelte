@@ -99,6 +99,8 @@
           {
             ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
             isStale,
+            fallbackModelId: session.session?.modelId,
+            fallbackHarness: session.session?.harness,
           },
         )
       : null,
@@ -293,9 +295,10 @@
             {#if footerCostLabel}
               <span
                 data-testid="work-footer-cost"
+                data-cost-estimated={usageSummary?.root?.costEstimated ? "true" : "false"}
                 class="shrink-0 font-mono text-[0.75rem] leading-[1.125rem] font-semibold tabular-nums text-[#ecebe6]"
               >
-                {footerCostLabel}
+                {usageSummary?.root?.costEstimated ? "~" : ""}{footerCostLabel}
               </span>
             {/if}
 

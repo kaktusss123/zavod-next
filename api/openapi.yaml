@@ -203,6 +203,44 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/projects/clone:
+    post:
+      operationId: cloneProject
+      summary: Clone a git repository into a directory on the owning node
+      description: |
+        Validates a remote https/http/ssh git URL and target directory, runs a bounded
+        non-interactive `git clone` on the owning node, and returns the resulting project entry.
+        Returns `409 Conflict` when the destination directory already exists.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloneProjectRequest'
+      responses:
+        '200':
+          description: Repository cloned successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloneProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/projects/files:
     get:
       operationId: searchProjectFiles
@@ -1831,6 +1869,27 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DirectoryRoot'
+
+    CloneProjectRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: Remote git repository URL (https://, http://, ssh://, or git@host:org/repo).
+        targetDir:
+          type: string
+          description: Optional parent directory path on the owning node (supports leading ~; defaults to standard repos directory).
+        folderName:
+          type: string
+          description: Optional destination directory name (defaults to repository name derived from URL).
+
+    CloneProjectResponse:
+      type: object
+      required: [project]
+      properties:
+        project:
+          $ref: '#/components/schemas/ProjectCatalogEntry'
 
     DirectoryEntry:
       type: object

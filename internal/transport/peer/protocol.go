@@ -39,6 +39,7 @@ const (
 	MethodListProjectPaths           = "list_project_paths"
 	MethodGetProjectCatalog          = "get_project_catalog"
 	MethodListDirectories            = "list_directories"
+	MethodCloneProject               = "clone_project"
 	MethodShellSnapshot              = "shell_snapshot"
 	MethodCreateSession              = "create_session"
 	MethodLookupCreateReceipt        = "lookup_create_receipt"

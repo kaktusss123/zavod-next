@@ -1,5 +1,10 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
+import {
+  estimateModelCostUsd,
+  formatPricingRatesSummary,
+  type ModelPricingEntry,
+} from "./modelPricing.js";
 import type { TokenUsage } from "./xray.js";
 
 export type ContextBand = "normal" | "warning" | "danger";
@@ -31,6 +36,8 @@ export interface StreamUsageTotals {
   readonly costUsd: number | null;
   readonly costEstimated: boolean;
   readonly costPartial: boolean;
+  readonly pricingModelLabel?: string;
+  readonly pricingRatesSummary?: string;
   readonly scope: "request" | "turn" | "session" | "partial" | "unknown";
   readonly scopeLabel: string;
   readonly turnCountWithUsage: number;
@@ -105,6 +112,32 @@ interface TurnUsageEntry {
   readonly seq: number;
   readonly turnId?: string;
   readonly usage: TokenUsage;
+  readonly modelId?: string;
+  readonly harness?: string;
+}
+
+function extractTurnModelId(
+  payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
+): string | undefined {
+  const rs = payload.runtimeSettings;
+  if (!rs) return undefined;
+  const candidate =
+    rs.observed?.modelId?.trim() ||
+    rs.sent?.modelId?.trim() ||
+    rs.launch?.modelId?.trim();
+  return candidate || undefined;
+}
+
+function extractTurnHarness(
+  payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
+): string | undefined {
+  const rs = payload.runtimeSettings;
+  if (!rs) return undefined;
+  const candidate =
+    rs.observed?.harness?.trim() ||
+    rs.sent?.harness?.trim() ||
+    rs.launch?.harness?.trim();
+  return candidate || undefined;
 }
 
 function isDeliveryReceiptTurn(
@@ -138,6 +171,8 @@ function aggregateStreamUsage(
   role: Stream["role"],
   entries: readonly TurnUsageEntry[],
   totalTurnCount: number,
+  streamModelId?: string,
+  streamHarness?: string,
 ): StreamUsageTotals | null {
   if (entries.length === 0) return null;
 
@@ -164,6 +199,9 @@ function aggregateStreamUsage(
   let costSum = 0;
   let costKnownCount = 0;
   let costEstimated = false;
+  let lastMatchedPricing: ModelPricingEntry | null = null;
+  let matchedPricingIds = 0;
+  let firstPricingId: string | null = null;
 
   const scopes = new Set<string>();
   for (const entry of effectiveEntries) {
@@ -193,6 +231,22 @@ function aggregateStreamUsage(
       costSum += u.costUsd;
       costKnownCount += 1;
       if (u.costEstimated) costEstimated = true;
+    } else {
+      const effectiveModel = entry.modelId || streamModelId;
+      const effectiveHarness = entry.harness || streamHarness;
+      const estimated = estimateModelCostUsd(effectiveModel, u, effectiveHarness);
+      if (estimated) {
+        costSum += estimated.costUsd;
+        costKnownCount += 1;
+        costEstimated = true;
+        lastMatchedPricing = estimated.pricing;
+        if (firstPricingId === null) {
+          firstPricingId = estimated.pricing.id;
+          matchedPricingIds = 1;
+        } else if (firstPricingId !== estimated.pricing.id) {
+          matchedPricingIds = 2;
+        }
+      }
     }
   }
 
@@ -223,6 +277,19 @@ function aggregateStreamUsage(
     (cacheReadKnownCount > 0 && cacheReadKnownCount < count) ||
     (cacheWriteKnownCount > 0 && cacheWriteKnownCount < count);
 
+  const pricingModelLabel =
+    lastMatchedPricing === null
+      ? undefined
+      : matchedPricingIds > 1
+        ? "тарифы моделей"
+        : lastMatchedPricing.label;
+  const pricingRatesSummary =
+    lastMatchedPricing === null
+      ? undefined
+      : matchedPricingIds > 1
+        ? "Оценка по тарифам моделей за каждый ход"
+        : formatPricingRatesSummary(lastMatchedPricing);
+
   return {
     streamId,
     title,
@@ -235,6 +302,8 @@ function aggregateStreamUsage(
     costUsd: costKnownCount > 0 ? costSum : null,
     costEstimated,
     costPartial,
+    ...(pricingModelLabel ? { pricingModelLabel } : {}),
+    ...(pricingRatesSummary ? { pricingRatesSummary } : {}),
     scope,
     scopeLabel: formatScopeLabel(scope),
     turnCountWithUsage: entries.length,
@@ -279,7 +348,12 @@ export function projectSessionUsage(
   events: readonly StreamEvent[],
   streams: readonly Stream[],
   activeStreamId: string | null,
-  options?: { readonly sessionId?: string; readonly isStale?: boolean },
+  options?: {
+    readonly sessionId?: string;
+    readonly isStale?: boolean;
+    readonly fallbackModelId?: string | null;
+    readonly fallbackHarness?: string | null;
+  },
 ): SessionUsageProjection {
   const scoped = normalizeScopedEvents(events, options?.sessionId);
   const streamById = new Map<string, Stream>();
@@ -291,6 +365,8 @@ export function projectSessionUsage(
 
   const usageByStream = new Map<string, Map<string, TurnUsageEntry>>();
   const turnsSeenByStream = new Map<string, Set<string>>();
+  const turnModelByStreamTurn = new Map<string, string>();
+  const turnHarnessByStreamTurn = new Map<string, string>();
   let latestContextStreamTurnId: string | undefined;
   let latestContext: ContextOccupancy | null = null;
 
@@ -300,6 +376,16 @@ export function projectSessionUsage(
     }
 
     const turnKey = ev.turnId?.trim() || `seq:${ev.seq}`;
+    const streamTurnKey = `${ev.streamId}\u0000${turnKey}`;
+    const evModel = extractTurnModelId(ev.payload);
+    if (evModel) {
+      turnModelByStreamTurn.set(streamTurnKey, evModel);
+    }
+    const evHarness = extractTurnHarness(ev.payload);
+    if (evHarness) {
+      turnHarnessByStreamTurn.set(streamTurnKey, evHarness);
+    }
+
     let turnSet = turnsSeenByStream.get(ev.streamId);
     if (!turnSet) {
       turnSet = new Set<string>();
@@ -321,11 +407,15 @@ export function projectSessionUsage(
       streamMap = new Map<string, TurnUsageEntry>();
       usageByStream.set(ev.streamId, streamMap);
     }
+    const modelId = evModel ?? turnModelByStreamTurn.get(streamTurnKey);
+    const harness = evHarness ?? turnHarnessByStreamTurn.get(streamTurnKey);
     streamMap.set(turnKey, {
       key: turnKey,
       seq: ev.seq,
       turnId: ev.turnId?.trim() || undefined,
       usage,
+      ...(modelId ? { modelId } : {}),
+      ...(harness ? { harness } : {}),
     });
 
     if (ev.streamId === targetContextStreamId) {
@@ -365,12 +455,22 @@ export function projectSessionUsage(
         : stream?.title || streamId;
     const entries = Array.from(entryMap.values()).sort((a, b) => a.seq - b.seq);
     const totalTurns = turnsSeenByStream.get(streamId)?.size ?? entries.length;
+    const streamModelId =
+      stream?.modelId?.trim() ||
+      (role === "root" ? options?.fallbackModelId?.trim() : undefined) ||
+      undefined;
+    const streamHarness =
+      stream?.harness?.trim() ||
+      (role === "root" ? options?.fallbackHarness?.trim() : undefined) ||
+      undefined;
     const aggregated = aggregateStreamUsage(
       streamId,
       title,
       role,
       entries,
       totalTurns,
+      streamModelId,
+      streamHarness,
     );
     if (!aggregated) continue;
     if (role === "root" && !rootTotals) {

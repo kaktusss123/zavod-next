@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -505,6 +506,10 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 }
 
 func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
+	return h.callRPCRawWithTimeout(ctx, pc, h.rpcTimeout, method, reqPayload, uploadData)
+}
+
+func (h *Hub) callRPCRawWithTimeout(ctx context.Context, pc *peerConn, timeout time.Duration, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
@@ -529,7 +534,10 @@ func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPa
 		return nil, domain.ErrPeerUncertain
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
+	if timeout <= 0 {
+		timeout = h.rpcTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {

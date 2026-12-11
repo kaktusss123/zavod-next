@@ -427,6 +427,7 @@
     onLoadCatalog={(nId) => void firstSend.knownProjects.load(nId)}
     onListDirectories={(nId, path, includeHidden) =>
       firstSend.knownProjects.listDirectories(nId, path, includeHidden)}
+    onCloneProject={(nId, req) => firstSend.knownProjects.cloneProject(nId, req)}
     onTogglePath={handleToggleDraftPath}
     onClearAll={() => firstSend.setProjectPaths([])}
   />
