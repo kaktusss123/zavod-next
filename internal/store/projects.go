@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -212,6 +213,84 @@ func (s *Store) ListProjectPaths(ctx context.Context) ([]string, error) {
 	}
 	return paths, nil
 }
+
+const listRecentProjectsQuery = `
+SELECT sp.canonical_path, sp.kind, sp.added_at, s.updated_at
+FROM session_projects sp
+JOIN sessions s ON s.id = sp.session_id
+WHERE s.deleted_at IS NULL
+  AND sp.canonical_path <> ''
+`
+
+// ListRecentProjects returns distinct non-deleted project paths ordered by most recent
+// session or attachment timestamp using parsed UTC instants (avoiding RFC3339Nano string-sort skew).
+func (s *Store) ListRecentProjects(ctx context.Context, limit int) ([]domain.RecentProjectRecord, error) {
+	rows, err := s.readers.QueryContext(ctx, listRecentProjectsQuery)
+	if err != nil {
+		return nil, fmt.Errorf("list recent projects: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	byPath := make(map[string]domain.RecentProjectRecord)
+	for rows.Next() {
+		var (
+			canonicalPath string
+			kind          string
+			addedAtRaw    string
+			updatedAtRaw  string
+		)
+		if err := rows.Scan(&canonicalPath, &kind, &addedAtRaw, &updatedAtRaw); err != nil {
+			return nil, fmt.Errorf("scan recent project: %w", err)
+		}
+
+		addedAt, err := parseTime(addedAtRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse recent project added_at: %w", err)
+		}
+		updatedAt, err := parseTime(updatedAtRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse recent project updated_at: %w", err)
+		}
+		lastUsed := addedAt
+		if updatedAt.After(lastUsed) {
+			lastUsed = updatedAt
+		}
+
+		projectKind := domain.ProjectKind(kind)
+		if projectKind == "" {
+			projectKind = domain.ProjectKindDir
+		}
+
+		prev, exists := byPath[canonicalPath]
+		if !exists || lastUsed.After(prev.LastUsedAt) || (lastUsed.Equal(prev.LastUsedAt) && prev.Kind == domain.ProjectKindDir && projectKind != domain.ProjectKindDir) {
+			byPath[canonicalPath] = domain.RecentProjectRecord{
+				CanonicalPath: canonicalPath,
+				Kind:          projectKind,
+				LastUsedAt:    lastUsed,
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent projects: %w", err)
+	}
+
+	out := make([]domain.RecentProjectRecord, 0, len(byPath))
+	for _, rec := range byPath {
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastUsedAt.Equal(out[j].LastUsedAt) {
+			return out[i].LastUsedAt.After(out[j].LastUsedAt)
+		}
+		return out[i].CanonicalPath < out[j].CanonicalPath
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+var _ domain.RecentProjectStore = (*Store)(nil)
 
 func projectFromRow(r db.ListSessionProjectsRow) (domain.ProjectRef, error) {
 	addedAt, err := parseTime(r.AddedAt)

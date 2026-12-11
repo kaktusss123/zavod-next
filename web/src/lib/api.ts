@@ -130,6 +130,11 @@ export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "ar
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
+  getProjectCatalog?(nodeId: string): Promise<Schemas["ProjectCatalogResponse"]>;
+  listNodeDirectories?(
+    nodeId: string,
+    options?: { readonly path?: string; readonly includeHidden?: boolean },
+  ): Promise<Schemas["DirectoryListingResponse"]>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -468,6 +473,32 @@ export function createZavodApi(
             params: { path: { nodeId } },
           }),
           validateKnownProjectsResponse,
+        ),
+      );
+    },
+
+    getProjectCatalog(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/project-catalog", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    listNodeDirectories(nodeId, options) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/fs/dirs", {
+            params: {
+              path: { nodeId },
+              query: {
+                ...(options?.path ? { path: options.path } : {}),
+                ...(options?.includeHidden ? { includeHidden: true } : {}),
+              },
+            },
+          }),
         ),
       );
     },

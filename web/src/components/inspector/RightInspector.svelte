@@ -11,6 +11,7 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
+  import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -25,6 +26,9 @@
   interface Props {
     session: SessionStore;
     inspector: InspectorStore;
+    projectCatalog?: KnownProjectsCatalog;
+    nodeDisplayName?: string;
+    isPhone?: boolean;
     readingState?: ReadingStateStore;
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
@@ -40,6 +44,9 @@
   let {
     session,
     inspector,
+    projectCatalog,
+    nodeDisplayName = "",
+    isPhone = false,
     readingState,
     writeDisabledReason,
     activeTab,
@@ -217,6 +224,9 @@
         <WorkspaceTab
           {session}
           {inspector}
+          {projectCatalog}
+          {nodeDisplayName}
+          {isPhone}
           {writeDisabledReason}
           active={activeTab === "workspace"}
           onInspectSubagent={(id) => {

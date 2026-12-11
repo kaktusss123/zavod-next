@@ -1808,6 +1808,30 @@ type DiffFile struct {
 // DiffFileStatus defines model for DiffFileStatus.
 type DiffFileStatus string
 
+// DirectoryEntry defines model for DirectoryEntry.
+type DirectoryEntry struct {
+	Hidden bool        `json:"hidden"`
+	Kind   ProjectKind `json:"kind"`
+	Name   string      `json:"name"`
+	Path   string      `json:"path"`
+}
+
+// DirectoryListingResponse defines model for DirectoryListingResponse.
+type DirectoryListingResponse struct {
+	CurrentKind ProjectKind      `json:"currentKind"`
+	CurrentPath string           `json:"currentPath"`
+	Entries     []DirectoryEntry `json:"entries"`
+	HomeDir     *string          `json:"homeDir,omitempty"`
+	ParentPath  *string          `json:"parentPath,omitempty"`
+	Truncated   bool             `json:"truncated"`
+}
+
+// DirectoryRoot defines model for DirectoryRoot.
+type DirectoryRoot struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
 // DisconnectPeerCommand defines model for DisconnectPeerCommand.
 type DisconnectPeerCommand struct {
 	Body      DisconnectPeerCommandBody      `json:"body"`
@@ -2018,6 +2042,9 @@ type NodeInfo struct {
 
 	// SupportsGuardedResume Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
 	SupportsGuardedResume *bool `json:"supportsGuardedResume,omitempty"`
+
+	// SupportsProjectDiscovery Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
+	SupportsProjectDiscovery *bool `json:"supportsProjectDiscovery,omitempty"`
 }
 
 // NodeRole defines model for NodeRole.
@@ -2164,6 +2191,23 @@ type PlanEventPayload struct {
 
 // PlanEventPayloadKind defines model for PlanEventPayload.Kind.
 type PlanEventPayloadKind string
+
+// ProjectCatalogEntry defines model for ProjectCatalogEntry.
+type ProjectCatalogEntry struct {
+	Exists     bool        `json:"exists"`
+	Kind       ProjectKind `json:"kind"`
+	LastUsedAt *time.Time  `json:"lastUsedAt,omitempty"`
+	Name       string      `json:"name"`
+	Path       string      `json:"path"`
+}
+
+// ProjectCatalogResponse defines model for ProjectCatalogResponse.
+type ProjectCatalogResponse struct {
+	Discovered []ProjectCatalogEntry `json:"discovered"`
+	HomeDir    *string               `json:"homeDir,omitempty"`
+	Recent     []ProjectCatalogEntry `json:"recent"`
+	Roots      []DirectoryRoot       `json:"roots"`
+}
 
 // ProjectKind defines model for ProjectKind.
 type ProjectKind string
@@ -2940,6 +2984,15 @@ type Unauthorized = ErrorResponse
 // AcceptCommandUploadMultipartBody defines body for AcceptCommandUpload for multipart/form-data ContentType.
 type AcceptCommandUploadMultipartBody struct {
 	File openapi_types.File `json:"file"`
+}
+
+// ListNodeDirectoriesParams defines parameters for ListNodeDirectories.
+type ListNodeDirectoriesParams struct {
+	// Path Target directory path on the owning node (defaults to node user home directory; supports leading `~`).
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+
+	// IncludeHidden Include hidden dot-directories when true (defaults to false).
+	IncludeHidden *bool `form:"includeHidden,omitempty" json:"includeHidden,omitempty"`
 }
 
 // CreateSessionParams defines parameters for CreateSession.
@@ -4651,6 +4704,9 @@ type ServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, commandId CommandId)
+	// ListNodeDirectories List subdirectories of a single directory on the owning node
+	// (GET /api/nodes/{nodeId}/fs/dirs)
+	ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams)
 	// GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
 	// (GET /api/nodes/{nodeId}/harness-launch-config)
 	GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId)
@@ -4660,6 +4716,9 @@ type ServerInterface interface {
 	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
 	// (GET /api/nodes/{nodeId}/known-projects)
 	ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
+	// (GET /api/nodes/{nodeId}/project-catalog)
+	GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams)
@@ -4767,6 +4826,12 @@ func (_ Unimplemented) GetCreationReceipt(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListNodeDirectories List subdirectories of a single directory on the owning node
+// (GET /api/nodes/{nodeId}/fs/dirs)
+func (_ Unimplemented) ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
 // (GET /api/nodes/{nodeId}/harness-launch-config)
 func (_ Unimplemented) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
@@ -4782,6 +4847,12 @@ func (_ Unimplemented) UpdateHarnessLaunchConfig(w http.ResponseWriter, r *http.
 // ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
 // (GET /api/nodes/{nodeId}/known-projects)
 func (_ Unimplemented) ListKnownProjects(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
+// (GET /api/nodes/{nodeId}/project-catalog)
+func (_ Unimplemented) GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5137,6 +5208,61 @@ func (siw *ServerInterfaceWrapper) GetCreationReceipt(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListNodeDirectories operation middleware
+func (siw *ServerInterfaceWrapper) ListNodeDirectories(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListNodeDirectoriesParams
+
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "includeHidden" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "includeHidden", r.URL.Query(), &params.IncludeHidden, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "includeHidden"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "includeHidden", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListNodeDirectories(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetHarnessLaunchConfig operation middleware
 func (siw *ServerInterfaceWrapper) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request) {
 
@@ -5206,6 +5332,32 @@ func (siw *ServerInterfaceWrapper) ListKnownProjects(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListKnownProjects(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetProjectCatalog operation middleware
+func (siw *ServerInterfaceWrapper) GetProjectCatalog(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetProjectCatalog(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6452,6 +6604,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/known-projects", wrapper.ListKnownProjects)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/project-catalog", wrapper.GetProjectCatalog)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/fs/dirs", wrapper.ListNodeDirectories)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.GetHarnessLaunchConfig)
 	})
 	r.Group(func(r chi.Router) {
@@ -6925,6 +7083,115 @@ func (response GetCreationReceipt503JSONResponse) VisitGetCreationReceiptRespons
 	return err
 }
 
+type ListNodeDirectoriesRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params ListNodeDirectoriesParams
+}
+
+type ListNodeDirectoriesResponseObject interface {
+	VisitListNodeDirectoriesResponse(w http.ResponseWriter) error
+}
+
+type ListNodeDirectories200JSONResponse DirectoryListingResponse
+
+func (response ListNodeDirectories200JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListNodeDirectories400JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListNodeDirectories401JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListNodeDirectories403JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListNodeDirectories404JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListNodeDirectories502JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListNodeDirectories503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListNodeDirectories503JSONResponse) VisitListNodeDirectoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetHarnessLaunchConfigRequestObject struct {
 	NodeId NodeId `json:"nodeId"`
 }
@@ -7197,6 +7464,100 @@ func (response ListKnownProjects502JSONResponse) VisitListKnownProjectsResponse(
 type ListKnownProjects503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response ListKnownProjects503JSONResponse) VisitListKnownProjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalogRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type GetProjectCatalogResponseObject interface {
+	VisitGetProjectCatalogResponse(w http.ResponseWriter) error
+}
+
+type GetProjectCatalog200JSONResponse ProjectCatalogResponse
+
+func (response GetProjectCatalog200JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalog400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetProjectCatalog400JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalog401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetProjectCatalog401JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalog404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetProjectCatalog404JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalog502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetProjectCatalog502JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectCatalog503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetProjectCatalog503JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -9812,6 +10173,9 @@ type StrictServerInterface interface {
 	// GetCreationReceipt Look up an accepted session creation receipt by commandId
 	// (GET /api/nodes/{nodeId}/creation-receipts/{commandId})
 	GetCreationReceipt(ctx context.Context, request GetCreationReceiptRequestObject) (GetCreationReceiptResponseObject, error)
+	// ListNodeDirectories List subdirectories of a single directory on the owning node
+	// (GET /api/nodes/{nodeId}/fs/dirs)
+	ListNodeDirectories(ctx context.Context, request ListNodeDirectoriesRequestObject) (ListNodeDirectoriesResponseObject, error)
 	// GetHarnessLaunchConfig Read per-harness launch wrapper commands and environment overrides configured on a node
 	// (GET /api/nodes/{nodeId}/harness-launch-config)
 	GetHarnessLaunchConfig(ctx context.Context, request GetHarnessLaunchConfigRequestObject) (GetHarnessLaunchConfigResponseObject, error)
@@ -9821,6 +10185,9 @@ type StrictServerInterface interface {
 	// ListKnownProjects List known project paths recorded by the owning node without scanning the filesystem
 	// (GET /api/nodes/{nodeId}/known-projects)
 	ListKnownProjects(ctx context.Context, request ListKnownProjectsRequestObject) (ListKnownProjectsResponseObject, error)
+	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
+	// (GET /api/nodes/{nodeId}/project-catalog)
+	GetProjectCatalog(ctx context.Context, request GetProjectCatalogRequestObject) (GetProjectCatalogResponseObject, error)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(ctx context.Context, request CreateSessionRequestObject) (CreateSessionResponseObject, error)
@@ -10088,6 +10455,33 @@ func (sh *strictHandler) GetCreationReceipt(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// ListNodeDirectories operation middleware
+func (sh *strictHandler) ListNodeDirectories(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListNodeDirectoriesParams) {
+	var request ListNodeDirectoriesRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListNodeDirectories(ctx, request.(ListNodeDirectoriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListNodeDirectories")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListNodeDirectoriesResponseObject); ok {
+		if err := validResponse.VisitListNodeDirectoriesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetHarnessLaunchConfig operation middleware
 func (sh *strictHandler) GetHarnessLaunchConfig(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	var request GetHarnessLaunchConfigRequestObject
@@ -10166,6 +10560,32 @@ func (sh *strictHandler) ListKnownProjects(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListKnownProjectsResponseObject); ok {
 		if err := validResponse.VisitListKnownProjectsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetProjectCatalog operation middleware
+func (sh *strictHandler) GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request GetProjectCatalogRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetProjectCatalog(ctx, request.(GetProjectCatalogRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetProjectCatalog")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetProjectCatalogResponseObject); ok {
+		if err := validResponse.VisitGetProjectCatalogResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

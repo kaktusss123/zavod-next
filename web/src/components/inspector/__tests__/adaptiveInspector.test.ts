@@ -145,7 +145,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     return { stores: appStores, layout };
   }
 
-  it("preserves attach path, pending protection, and late rejection across 1204<->1203, phone, and Details close/reopen", async () => {
+  it("preserves pending attach protection and late rejection across 1204<->1203, phone, and Details close/reopen using shared ProjectPickerPopover", async () => {
     let rejectAttach!: (error: Error) => void;
     const attachProject = vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
       () =>
@@ -157,6 +157,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     const { stores: app, layout } = await mountShell(
       {
         attachProject,
+        listKnownProjects: async () => ({ paths: ["/repo/existing", "/repo/new-proj"] }),
         inspectWorkspace: async (_nodeId, sessionId) => ({
           sessionDir: `/tmp/${sessionId}`,
           projects: [
@@ -177,72 +178,44 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    const openAttachForm = async () => {
-      if (!document.getElementById("attach-project-path")) {
+    const openPicker = async () => {
+      if (!document.body.querySelector('[data-testid="workspace-projects-menu"]')) {
         document
           .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
           .click();
         await flushAll();
       }
+      return document.body.querySelector<HTMLElement>('[data-testid="workspace-projects-menu"]')!;
     };
-    const getInput = () =>
-      document.getElementById("attach-project-path") as HTMLInputElement | null;
-    const getAttachBtn = () =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>("button[type='submit']")).find(
-        (btn) => btn.textContent?.includes("Привязать"),
-      ) ?? null;
-
-    // Enter draft at 1204 (pinned).
-    await openAttachForm();
-    const inputPinned = getInput();
-    expect(inputPinned).not.toBeNull();
-    inputPinned!.value = "/repo/new-proj";
-    inputPinned!.dispatchEvent(new Event("input", { bubbles: true }));
+    // Open shared picker at 1204 (pinned) and click /repo/new-proj -> starts pending attach.
+    const menuPinned = await openPicker();
+    const newProjBtn = menuPinned.querySelector<HTMLButtonElement>(
+      'button[data-project-path="/repo/new-proj"]',
+    )!;
+    expect(newProjBtn).not.toBeNull();
+    newProjBtn.click();
     await flushAll();
+    expect(attachProject).toHaveBeenCalledTimes(1);
+    expect(attachProject).toHaveBeenCalledWith("node-A", "sess-A", "/repo/new-proj");
+    expect(app.inspector.getPendingProjectPaths("node-A", "sess-A")).toEqual(["/repo/new-proj"]);
+    expect(newProjBtn.disabled).toBe(true);
 
-    // 1204 -> 1203 (overlay) and open overlay Details: draft preserved.
+    // Duplicate click on pending path across 1204 -> 1203 -> 390 -> 1204 does not re-send attach.
     layout.setViewportWidth(1203);
     await flushAll();
     layout.openRight();
     await flushAll();
-    expect(getInput()?.value).toBe("/repo/new-proj");
-
-    // 1203 -> 390 (phone sheet): draft preserved.
     layout.setViewportWidth(390);
     await flushAll();
     expect(document.querySelector('[data-testid="details-sheet"]')).not.toBeNull();
-    expect(getInput()?.value).toBe("/repo/new-proj");
-
-    // Close and reopen Details in same session: draft preserved.
-    layout.closeRight();
-    await flushAll();
-    layout.openRight();
-    await flushAll();
-    expect(getInput()?.value).toBe("/repo/new-proj");
-
-    // Submit attach (stays pending).
-    getInput()!.closest("form")!.dispatchEvent(
-      new Event("submit", { bubbles: true, cancelable: true }),
-    );
-    await flushAll();
-    expect(attachProject).toHaveBeenCalledTimes(1);
-    expect(attachProject).toHaveBeenCalledWith("node-A", "sess-A", "/repo/new-proj");
-    expect(getInput()?.disabled).toBe(true);
-    expect(getAttachBtn()?.disabled).toBe(true);
-
-    // 390 -> 1204 (pinned), close & reopen Details: pending lock blocks duplicate submit.
     layout.setViewportWidth(1204);
     await flushAll();
-    expect(getInput()?.disabled).toBe(true);
-    layout.closeRight();
-    await flushAll();
-    layout.openRight();
-    await flushAll();
-    expect(getInput()?.disabled).toBe(true);
-
-    getInput()!.closest("form")!.dispatchEvent(
-      new Event("submit", { bubbles: true, cancelable: true }),
-    );
+    const reopenedMenu = await openPicker();
+    const pendingBtn = reopenedMenu.querySelector<HTMLButtonElement>(
+      'button[data-project-path="/repo/new-proj"]',
+    )!;
+    expect(pendingBtn.disabled).toBe(true);
+    pendingBtn.click();
     await flushAll();
     expect(attachProject).toHaveBeenCalledTimes(1);
 
@@ -252,22 +225,20 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     rejectAttach(new Error("Project path is not readable"));
     await flushAll();
 
-    // Reopen Details at 1204 and switch to 1203: late error and path are visible.
+    // Reopen Details at 1204 and switch to 1203: late error is surfaced cleanly.
     layout.openRight();
     await flushAll();
     expect(document.body.textContent).toContain("Project path is not readable");
-    expect(getInput()?.value).toBe("/repo/new-proj");
-    expect(getInput()?.disabled).toBe(false);
+    expect(app.inspector.getPendingProjectPaths("node-A", "sess-A")).toEqual([]);
 
     layout.setViewportWidth(1203);
     await flushAll();
     layout.openRight();
     await flushAll();
     expect(document.body.textContent).toContain("Project path is not readable");
-    expect(getInput()?.value).toBe("/repo/new-proj");
   });
 
-  it("isolates workspace form and late rejection across session and node switches, and preserves lock on return", async () => {
+  it("isolates workspace picker pending state and late rejection across session and node switches", async () => {
     let rejectNodeA!: (error: Error) => void;
     const attachProject = vi.fn<ZavodApi["attachProject"]>().mockImplementationOnce(
       () =>
@@ -276,47 +247,47 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
         }),
     );
 
-    const { stores: app } = await mountShell({ attachProject }, 1204);
+    const { stores: app } = await mountShell(
+      {
+        attachProject,
+        listKnownProjects: async () => ({ paths: ["/repo/only-node-a"] }),
+      },
+      1204,
+    );
     openSession(app, "node-A", "shared-id");
     await flushAll();
 
-    const openAttachForm = async () => {
-      if (!document.getElementById("attach-project-path")) {
-        document
-          .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
-          .click();
-        await flushAll();
-      }
+    const openPicker = async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
+        .click();
+      await flushAll();
+      return document.body.querySelector<HTMLElement>('[data-testid="workspace-projects-menu"]')!;
     };
-    const getInput = () =>
-      document.getElementById("attach-project-path") as HTMLInputElement | null;
 
-    await openAttachForm();
-    getInput()!.value = "/repo/only-node-a";
-    getInput()!.dispatchEvent(new Event("input", { bubbles: true }));
+    const menuA = await openPicker();
+    menuA
+      .querySelector<HTMLButtonElement>('button[data-project-path="/repo/only-node-a"]')!
+      .click();
     await flushAll();
+    expect(app.inspector.getPendingProjectPaths("node-A", "shared-id")).toEqual([
+      "/repo/only-node-a",
+    ]);
 
-    getInput()!.closest("form")!.dispatchEvent(
-      new Event("submit", { bubbles: true, cancelable: true }),
-    );
-    await flushAll();
-    expect(getInput()?.disabled).toBe(true);
-
-    // Switch to same sessionId on node-B: clean form, not locked.
+    // Switch to same sessionId on node-B: completely isolated pending state.
     openSession(app, "node-B", "shared-id");
     await flushAll();
-    await openAttachForm();
-    expect(getInput()?.value).toBe("");
-    expect(getInput()?.disabled).toBe(false);
+    expect(app.inspector.getPendingProjectPaths("node-B", "shared-id")).toEqual([]);
 
-    // Return to node-A/shared-id while still pending: lock and path still active.
+    // Return to node-A/shared-id while still pending: duplicate click is ignored.
     openSession(app, "node-A", "shared-id");
     await flushAll();
-    expect(getInput()?.value).toBe("/repo/only-node-a");
-    expect(getInput()?.disabled).toBe(true);
-    getInput()!.closest("form")!.dispatchEvent(
-      new Event("submit", { bubbles: true, cancelable: true }),
-    );
+    const menuAReturn = await openPicker();
+    const btnAReturn = menuAReturn.querySelector<HTMLButtonElement>(
+      'button[data-project-path="/repo/only-node-a"]',
+    )!;
+    expect(btnAReturn.disabled).toBe(true);
+    btnAReturn.click();
     await flushAll();
     expect(attachProject).toHaveBeenCalledTimes(1);
 
@@ -326,14 +297,11 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     rejectNodeA(new Error("Denied on node-A"));
     await flushAll();
     expect(document.body.textContent).not.toContain("Denied on node-A");
-    await openAttachForm();
-    expect(getInput()?.value).toBe("");
 
     // Return to node-A/shared-id: late rejection is shown on its owning session.
     openSession(app, "node-A", "shared-id");
     await flushAll();
     expect(document.body.textContent).toContain("Denied on node-A");
-    expect(getInput()?.value).toBe("/repo/only-node-a");
   });
 
   it("keeps FileViewerModal open across 1204<->1203 and phone, handles nested overlay Escape, and restores focus cleanly", async () => {
@@ -970,13 +938,18 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     ).map((el) => el.textContent?.trim());
     expect(tabs).toEqual(["В работе", "Агенты", "Ресурсы"]);
 
-    // Inline attach input is hidden until the + toggle button is clicked.
-    expect(document.getElementById("attach-project-path")).toBeNull();
+    // Project picker popover opens via + toggle button.
+    expect(document.body.querySelector('[data-testid="workspace-projects-menu"]')).toBeNull();
     document
       .querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!
       .click();
     await flushAll();
-    expect(document.getElementById("attach-project-path")).not.toBeNull();
+    const pickerMenu = document.body.querySelector<HTMLElement>(
+      '[data-testid="workspace-projects-menu"]',
+    )!;
+    expect(pickerMenu).not.toBeNull();
+    pickerMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushAll();
 
     // Clicking the git project row opens the wide Changes overlay.
     document

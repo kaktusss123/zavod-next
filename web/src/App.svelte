@@ -2037,6 +2037,9 @@
         bind:this={rightInspectorRef}
         session={app.session}
         inspector={app.inspector}
+        projectCatalog={app.projectCatalog}
+        nodeDisplayName={activeNode ? activeNode.name : ""}
+        isPhone={layout.isPhone}
         readingState={app.readingState}
         {writeDisabledReason}
         activeTab={inspectorTab}

@@ -87,6 +87,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/project-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
+         * @description Returns recent projects ordered by most recent usage, bounded depth-1 discovered directories from
+         *     recent parent roots and standard developer folders, and quick-jump roots for filesystem browsing.
+         *     Returns `400 Bad Request` when the target node does not advertise `supportsProjectDiscovery`.
+         */
+        get: operations["getProjectCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/fs/dirs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List subdirectories of a single directory on the owning node
+         * @description Performs a strictly read-only depth-1 directory listing on the owning node for project selection.
+         *     Supports `~` expansion and trailing `/`, resolves symlinks to canonical paths, excludes protected
+         *     secret storage paths, and caps entries at 250.
+         *     Returns `400 Bad Request` when the target node does not advertise `supportsProjectDiscovery` or path syntax is invalid.
+         */
+        get: operations["listNodeDirectories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/harness-launch-config": {
         parameters: {
             query?: never;
@@ -605,6 +650,8 @@ export interface components {
             supportsGuardedDelivery?: boolean;
             /** @description Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation. */
             supportsGuardedResume?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry. */
+            supportsProjectDiscovery?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -614,6 +661,38 @@ export interface components {
         /** @description Known project paths currently recorded by the owning node without filesystem traversal. */
         KnownProjectsResponse: {
             paths: string[];
+        };
+        ProjectCatalogEntry: {
+            path: string;
+            name: string;
+            kind: components["schemas"]["ProjectKind"];
+            exists: boolean;
+            /** Format: date-time */
+            lastUsedAt?: string;
+        };
+        DirectoryRoot: {
+            path: string;
+            label: string;
+        };
+        ProjectCatalogResponse: {
+            homeDir?: string;
+            recent: components["schemas"]["ProjectCatalogEntry"][];
+            discovered: components["schemas"]["ProjectCatalogEntry"][];
+            roots: components["schemas"]["DirectoryRoot"][];
+        };
+        DirectoryEntry: {
+            path: string;
+            name: string;
+            kind: components["schemas"]["ProjectKind"];
+            hidden: boolean;
+        };
+        DirectoryListingResponse: {
+            currentPath: string;
+            parentPath?: string;
+            homeDir?: string;
+            currentKind: components["schemas"]["ProjectKind"];
+            entries: components["schemas"]["DirectoryEntry"][];
+            truncated: boolean;
         };
         Session: {
             id: string;
@@ -1997,6 +2076,68 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getProjectCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project catalog for the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCatalogResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    listNodeDirectories: {
+        parameters: {
+            query?: {
+                /** @description Target directory path on the owning node (defaults to node user home directory; supports leading `~`). */
+                path?: string;
+                /** @description Include hidden dot-directories when true (defaults to false). */
+                includeHidden?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-level directory listing on the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryListingResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];

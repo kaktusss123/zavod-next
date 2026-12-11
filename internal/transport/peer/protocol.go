@@ -37,6 +37,8 @@ const (
 const (
 	MethodNodeInfo                   = "node_info"
 	MethodListProjectPaths           = "list_project_paths"
+	MethodGetProjectCatalog          = "get_project_catalog"
+	MethodListDirectories            = "list_directories"
 	MethodShellSnapshot              = "shell_snapshot"
 	MethodCreateSession              = "create_session"
 	MethodLookupCreateReceipt        = "lookup_create_receipt"
@@ -164,6 +166,11 @@ type saveUploadReq struct {
 
 type knownProjectsResp struct {
 	Paths []string `json:"paths"`
+}
+
+type listDirectoriesReq struct {
+	Path          string `json:"path,omitempty"`
+	IncludeHidden bool   `json:"includeHidden,omitempty"`
 }
 
 type createReceiptReq struct {
