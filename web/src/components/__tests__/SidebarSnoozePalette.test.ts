@@ -754,9 +754,10 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
           `[data-testid="session-card-node-local-${id}"]`,
         )!;
         expect(card).not.toBeNull();
-        expect(card.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe(
+        expect(card.querySelector(".zavod-card-meta-row")?.getAttribute("data-action-count")).toBe(
           "0",
         );
+        expect(card.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBeNull();
         expect(card.querySelector(".zavod-card-action")).toBeNull();
         expect(card.querySelector(`[data-testid="session-snooze-btn-node-local-${id}"]`)).toBeNull();
         expect(card.querySelector(`[data-testid="session-archive-btn-node-local-${id}"]`)).toBeNull();
@@ -767,8 +768,11 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         '[data-testid="session-card-node-local-sess-dialog"]',
       )!;
       expect(
-        dialogCard.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count"),
+        dialogCard.querySelector(".zavod-card-meta-row")?.getAttribute("data-action-count"),
       ).toBe("2");
+      expect(
+        dialogCard.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count"),
+      ).toBeNull();
       expect(
         dialogCard.querySelector('[data-testid="session-snooze-btn-node-local-sess-dialog"]'),
       ).not.toBeNull();
