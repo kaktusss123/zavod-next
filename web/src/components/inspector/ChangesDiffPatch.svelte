@@ -680,6 +680,33 @@
     patchRows.length > VIRTUALIZE_THRESHOLD && Boolean(scrollContainerEl),
   );
 
+  const MAX_VIRTUAL_MIN_WIDTH_CH = 400;
+
+  function visualLineCols(text: string): number {
+    let cols = 0;
+    for (let i = 0; i < text.length && cols < MAX_VIRTUAL_MIN_WIDTH_CH; i++) {
+      cols += text.charCodeAt(i) === 9 ? 4 : 1;
+    }
+    return Math.min(cols, MAX_VIRTUAL_MIN_WIDTH_CH);
+  }
+
+  const virtualMinWidthStyle = $derived.by(() => {
+    if (!isVirtualized || wrapLines) return undefined;
+    let maxCols = 0;
+    for (const row of patchRows) {
+      if (row.kind === "diff_line") {
+        const cols = visualLineCols(row.line.content);
+        if (cols > maxCols) maxCols = cols;
+      } else if (row.kind === "expanded") {
+        const cols = visualLineCols(row.row.content);
+        if (cols > maxCols) maxCols = cols;
+      }
+      if (maxCols >= MAX_VIRTUAL_MIN_WIDTH_CH) break;
+    }
+    if (maxCols === 0) return undefined;
+    return `min-width: max(100%, calc(${maxCols}ch + 7.5rem));`;
+  });
+
   function estimateRowSize(index: number): number {
     const item = patchRows[index];
     if (!item) return ESTIMATED_LINE_HEIGHT_PX;
@@ -1040,7 +1067,7 @@
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)]"
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)]"
           data-old-line={row.oldLine ?? ""}
         >
           {row.oldLine ?? ""}
@@ -1069,13 +1096,13 @@
               );
             }
           }}
-          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
         >
           {row.newLine}
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)]"
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)]"
           data-new-line={row.newLine ?? ""}
         >
           {row.newLine ?? ""}
@@ -1139,7 +1166,7 @@
               +{CONTEXT_EXPAND_STEP} строк выше
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-[var(--chalk-3)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {:else if gap.barKind === "tail"}
             <button
@@ -1161,7 +1188,7 @@
               +{CONTEXT_EXPAND_STEP} строк ниже
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-4)]">осталось {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-[var(--chalk-3)]">осталось {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {:else}
             <button
@@ -1201,7 +1228,7 @@
               +{CONTEXT_EXPAND_STEP} выше
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-[var(--chalk-3)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {/if}
         </div>
@@ -1311,7 +1338,7 @@
     {@render diffLineRow(item.hunkIndex, item.lineIdxInHunk, item.line, item.inlineRanges)}
   {:else}
     <div
-      class="px-3.5 py-0.5 text-[0.6875rem] leading-[1.375rem] text-[var(--chalk-4)] {item.italic
+      class="px-3.5 py-0.5 text-[0.6875rem] leading-[1.375rem] text-[var(--chalk-3)] {item.italic
         ? 'italic'
         : ''}"
     >
@@ -1328,7 +1355,7 @@
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         {#if file.staged}
-          <Badge tone="accent" title={sideLabel}>Индекс (HEAD → Index)</Badge>
+          <Badge tone="accent" title={sideLabel}>Индекс ({sideLabel})</Badge>
         {/if}
         {#if file.oldPath && file.oldPath !== file.path}
           <span class="truncate font-mono text-[var(--chalk-3)]" data-testid="changes-old-path">
@@ -1368,6 +1395,7 @@
         data-row-count={patchRows.length}
         onfocusin={handlePatchFocusIn}
         onfocusout={handlePatchFocusOut}
+        style={virtualMinWidthStyle}
         class={wrapLines ? "w-full" : "min-w-full w-max"}
       >
         {#if isVirtualized}

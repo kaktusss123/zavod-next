@@ -517,18 +517,16 @@ func (i *Inspector) streamBatchedDiff(
 	if stoppedEarly {
 		return nil
 	}
-	if readErr != nil {
+	timedOutInBatch := errors.Is(cmdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	if readErr != nil && !timedOutInBatch {
 		return readErr
 	}
-	if waitErr != nil {
+	if waitErr != nil && !timedOutInBatch {
 		res := gitRunResult{
 			stderr: strings.TrimSpace(stderrBuf.buf.String()),
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("git command timed out after %s: %w", timeout, context.DeadlineExceeded)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {

@@ -115,8 +115,8 @@ describe("parseUnifiedDiffPatch and diff summaries", () => {
       unstagedEntries: 1,
       untrackedEntries: 0,
     });
-    expect(diffSideLabel(files[0]!)).toBe("HEAD → Index (staged)");
-    expect(diffSideLabel(files[1]!)).toBe("Index → Working tree");
+    expect(diffSideLabel(files[0]!)).toBe("HEAD → индекс");
+    expect(diffSideLabel(files[1]!)).toBe("Индекс → рабочее дерево");
     expect(matchesDiffPathFilter(files[2]!, "legacy-old")).toBe(true);
     expect(matchesDiffPathFilter(files[2]!, "renamed-new")).toBe(true);
   });

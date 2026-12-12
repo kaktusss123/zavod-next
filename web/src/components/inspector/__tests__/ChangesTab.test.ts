@@ -1348,6 +1348,12 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(firstLineBtn.isConnected).toBe(true);
       expect(document.activeElement).toBe(firstLineBtn);
 
+      // Opus-F4: Virtualized unwrapped patch sets stable min-width based on longest row.
+      expect(bigCard.querySelector<HTMLElement>("[data-virtualized]")?.style.minWidth).toContain("ch");
+
+      // Opus-F2: Status glyph uses Russian aria-label with role="img".
+      expect(host.querySelector('[role="img"][aria-label="изменён"]')).not.toBeNull();
+
       // F9: Filtering to zero loaded matches with nextCursor still shows «Загрузить ещё изменения».
       const filterInput = host.querySelector<HTMLInputElement>('[data-testid="changes-path-filter"]')!;
       filterInput.value = "on-page-two.ts";
@@ -1357,6 +1363,21 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
         "Среди загруженных файлов",
       );
       expect(host.querySelector('[data-testid="changes-load-more-btn"]')).not.toBeNull();
+
+      // Opus-F3: Clearing filter while desktop tree is collapsed moves focus to Row 2 reopen button instead of body.
+      host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-file-tree"] [data-testid="changes-tree-toggle-btn"]',
+      )!.click();
+      await flushAll();
+      const clearBtnHiddenTree = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-clear-filter-btn"]',
+      )!;
+      clearBtnHiddenTree.click();
+      await flushAll();
+      const reopenAfterClear = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-scope-bar"] [data-testid="changes-tree-toggle-btn"]',
+      )!;
+      expect(document.activeElement).toBe(reopenAfterClear);
     } finally {
       unmount(activeMount);
       stores.destroy();

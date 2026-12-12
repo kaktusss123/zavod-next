@@ -275,6 +275,15 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 		}
 	}
 
+	for _, cand := range defaultBaseCandidates(originHead, currentBranch) {
+		if present[cand] {
+			return cand, nil
+		}
+	}
+	return "", nil
+}
+
+func defaultBaseCandidates(originHead, currentBranch string) []string {
 	candidates := make([]string, 0, 10)
 	seen := make(map[string]struct{}, 10)
 	addCandidate := func(ref string) {
@@ -308,55 +317,21 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 			addCandidate(spec.shortName)
 		}
 	}
-
-	for _, cand := range candidates {
-		if present[cand] {
-			return cand, nil
-		}
-	}
-	return "", nil
+	return candidates
 }
 
 // detectDefaultBaseRefExact resolves candidate default base refs individually
 // when git for-each-ref output is truncated by large prefix subtrees (e.g. many
 // refs/heads/develop/* branches).
 func (i *Inspector) detectDefaultBaseRefExact(ctx context.Context, vp *verifiedProject, currentBranch string) (string, error) {
-	candidates := make([]string, 0, 10)
-	seen := make(map[string]struct{}, 10)
-	addCandidate := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if ref == "" || ValidateGitRef(ref) != nil {
-			return
-		}
-		if _, dup := seen[ref]; dup {
-			return
-		}
-		seen[ref] = struct{}{}
-		candidates = append(candidates, ref)
-	}
-
+	originHead := ""
 	if originHeadRes, err := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		addCandidate(string(originHeadRes.stdout))
+		originHead = strings.TrimSpace(string(originHeadRes.stdout))
 	} else if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
 		return "", err
 	}
 
-	switch currentBranch {
-	case "main", "master", "develop":
-		addCandidate("origin/" + currentBranch)
-	}
-	for _, spec := range defaultBaseRefSpecs {
-		if spec.shortName != currentBranch {
-			addCandidate(spec.shortName)
-		}
-	}
-	for _, spec := range defaultBaseRefSpecs {
-		if spec.shortName == currentBranch {
-			addCandidate(spec.shortName)
-		}
-	}
-
-	for _, cand := range candidates {
+	for _, cand := range defaultBaseCandidates(originHead, currentBranch) {
 		if _, ok, err := i.resolveCommitSHA(ctx, vp, cand); err != nil {
 			return "", err
 		} else if ok {

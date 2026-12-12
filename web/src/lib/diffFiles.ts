@@ -104,8 +104,8 @@ export function matchesDiffPathFilter(file: DiffFile, query: string): boolean {
 }
 
 export function diffSideLabel(file: Pick<DiffFile, "staged" | "status">): string {
-  if (file.status === "untracked") return "Untracked";
-  return file.staged ? "HEAD → Index (staged)" : "Index → Working tree";
+  if (file.status === "untracked") return "Не отслеживается";
+  return file.staged ? "HEAD → индекс" : "Индекс → рабочее дерево";
 }
 
 export function diffStatusTone(

@@ -966,6 +966,21 @@
     void tick().then(() => {
       if (pathFilterInputEl && pathFilterInputEl.isConnected) {
         pathFilterInputEl.focus();
+        return;
+      }
+      if (treeReopenBtnEl && treeReopenBtnEl.isConnected) {
+        treeReopenBtnEl.focus();
+        return;
+      }
+      const firstCardBtn = listScrollEl?.querySelector<HTMLButtonElement>(
+        'button[data-testid="changes-card-toggle-btn"]',
+      );
+      if (firstCardBtn && firstCardBtn.isConnected) {
+        firstCardBtn.focus();
+        return;
+      }
+      if (refreshButtonEl && refreshButtonEl.isConnected && !isDisabledControl(refreshButtonEl)) {
+        refreshButtonEl.focus();
       }
     });
   }
@@ -1195,35 +1210,40 @@
 {#snippet statusGlyph(status: DiffFile["status"])}
   {#if status === "added"}
     <span
-      aria-label="added"
+      role="img"
+      aria-label="добавлен"
       class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-online-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-run)]"
     >
       A
     </span>
   {:else if status === "modified"}
     <span
-      aria-label="modified"
+      role="img"
+      aria-label="изменён"
       class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-warning-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-wait)]"
     >
       M
     </span>
   {:else if status === "deleted"}
     <span
-      aria-label="deleted"
+      role="img"
+      aria-label="удалён"
       class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-danger-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-fault)]"
     >
       D
     </span>
   {:else if status === "renamed"}
     <span
-      aria-label="renamed"
+      role="img"
+      aria-label="переименован"
       class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-accent-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-outcome)]"
     >
       R
     </span>
   {:else if status === "untracked"}
     <span
-      aria-label="untracked"
+      role="img"
+      aria-label="не отслеживается"
       class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-bg-elevated)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--chalk-3)]"
     >
       ?

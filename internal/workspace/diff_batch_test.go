@@ -684,9 +684,10 @@ func TestDetectDefaultBaseRefHandlesDevelopSubtreeRefs(t *testing.T) {
 	runGitTest(t, repoDir, "commit", "-m", "init")
 	headSHA := runGitTest(t, repoDir, "rev-parse", "HEAD")
 
-	// Create many refs/heads/develop/* branches that would overflow a 4 KiB for-each-ref buffer.
+	// Create enough refs/heads/develop/* branches to exceed the 64 KiB for-each-ref
+	// buffer (~75 KiB) so truncation genuinely triggers detectDefaultBaseRefExact.
 	var batchRefs strings.Builder
-	for i := 0; i < 120; i++ {
+	for i := 0; i < 1150; i++ {
 		fmt.Fprintf(&batchRefs, "create refs/heads/develop/feature-branch-with-long-name-%04d %s\n", i, headSHA)
 	}
 	cmd := exec.Command("git", "update-ref", "--stdin")
