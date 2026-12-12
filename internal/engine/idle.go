@@ -32,7 +32,7 @@ func (e *Engine) startIdleCleanup() {
 				}
 				e.sessionsMu.Unlock()
 				for _, rt := range candidates {
-					e.releaseIfIdle(rt)
+					_ = e.releaseIfIdle(rt)
 				}
 			}
 		}
@@ -58,46 +58,60 @@ func (e *Engine) setArchiveReleaseLocked(id string, archived bool) {
 	if release && e.admitWorker() {
 		go func() {
 			defer e.wg.Done()
-			e.releaseIfIdle(rt)
+			// Retry short storage timeouts outside commitPublishMu. The normal
+			// sweep will pick up persistent failures or active background work.
+			for attempt := 0; ; attempt++ {
+				if err := e.releaseIfIdle(rt); err == nil || attempt == 3 {
+					return
+				}
+				select {
+				case <-e.baseCtx.Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
 		}()
 	}
 }
 
-func (e *Engine) releaseIfIdle(rt *sessionRuntime) {
+func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 	rt.mu.Lock()
 	ds, launchID, since := rt.driverSession, rt.activeLaunchID, rt.idleSince
 	rt.mu.Unlock()
 	if ds == nil {
-		return
+		return nil
 	}
 	// Process inspection can block. Revalidate the generation and activity
 	// under the same lock that protects input reservation and archive.
 	if watcher, ok := ds.(interface{ HasBackgroundWork() bool }); ok && watcher.HasBackgroundWork() {
-		return
+		return nil
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	if e.isShuttingDown() {
-		return
+		return nil
 	}
 	if _, busy := e.liveArchiveBlockReasonLocked(rt.sessionID); busy {
-		return
+		return nil
 	}
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	summary, err := e.store.GetShellSession(ctx, meta.NodeID, rt.sessionID)
-	if err != nil || summary.Archive == nil || summary.Archive.BlockedBy != "" {
-		return
+	if err != nil {
+		return err
+	}
+	if summary.Archive == nil || summary.Archive.BlockedBy != "" {
+		return nil
 	}
 	rt.lockWriteState()
 	defer rt.unlockWriteState()
 	if rt.activeLaunchID != launchID || rt.idleSince != since ||
 		!rt.releaseDue(time.Now(), e.cfg.HarnessIdleTimeout) || !e.admitWorker() {
-		return
+		return nil
 	}
 	// No stopGen bump: a concurrent send waits for the close barrier and
 	// opens the same native session. The archive revision remains valid.
@@ -112,4 +126,5 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) {
 		defer e.wg.Done()
 		e.closeRetiredSession(rt, ds, launchID, done)
 	}()
+	return nil
 }

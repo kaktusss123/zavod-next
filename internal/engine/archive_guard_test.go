@@ -141,6 +141,17 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 
 	// Active lease at idle MUST NOT block archiving.
 	rev := mockArchiveRevision(t, st, sess.ID)
+	// No shell subscribers here. The first release check hits a transient
+	// summary timeout and must retry even with automatic expiry disabled.
+	var reads atomic.Int32
+	st.mu.Lock()
+	st.onGetShellSession = func(context.Context, string, string) error {
+		if reads.Add(1) == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	st.mu.Unlock()
 	archived, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
 		SessionID: sess.ID,
 		GuardedArchive: &domain.GuardedArchiveCmd{
@@ -155,6 +166,9 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 		remaining, err := st.ListStaleLeases(ctx)
 		return err == nil && len(remaining) == 0
 	})
+	if reads.Load() < 2 {
+		t.Fatal("archive did not recheck failed summary")
+	}
 	// Restore using returned ArchiveRevision.
 	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
 		SessionID: sess.ID,
