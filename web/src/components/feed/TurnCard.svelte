@@ -841,12 +841,25 @@
         {workDurationLabel}
       </button>
     {/if}
-    {@const isHiddenByFold =
+    {#if foldPartition && segIndex === foldPartition.finalAssistantIndex}
+      <div
+        aria-hidden="true"
+        data-testid="turn-fold-divider"
+        class="fold-divider"
+      ></div>
+    {/if}
+    {@const isPriorWorkSegment =
       foldPartition !== null &&
-      !isFoldExpanded &&
       segIndex >= foldPartition.workStartIndex &&
       segIndex < foldPartition.finalAssistantIndex}
+    {@const isHiddenByFold = isPriorWorkSegment && !isFoldExpanded}
+    {@const isExpandedFoldItem =
+      isPriorWorkSegment && isFoldExpanded && segment.kind !== "compaction"}
     {#if !isHiddenByFold || segment.kind === "compaction"}
+    <div
+      class="min-w-0 {isExpandedFoldItem ? 'fold-work-seg' : ''}"
+      data-fold-work-segment={isExpandedFoldItem ? "true" : undefined}
+    >
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
@@ -1197,22 +1210,18 @@
       <CompactionDivider compaction={segment} />
     {:else}
       {@const msg = segment.message}
-      {@const isEarlierAssistant = turn.segments
-        .slice(segIndex + 1)
-        .some((s) => s.kind === "assistant_message")}
       {@const formattedTime = formatMessageTime(msg.createdAt)}
       {@const copyState = clipboard.getStatus(msg.id)}
       <div
         data-segment-id={segment.id}
         data-segment-kind="assistant_message"
         data-message-id={msg.id}
-        data-assistant-earlier={isEarlierAssistant ? "true" : "false"}
         class="zavod-assistant-msg min-w-0"
       >
         {#if msg.text}
           <MarkdownBody
             content={msg.text}
-            class={isEarlierAssistant ? "earlier text-[#b9bab4]" : "text-[#ecebe6]"}
+            class="text-[#ecebe6]"
             {onOpenFileLink}
           />
         {/if}
@@ -1254,6 +1263,7 @@
         {/if}
       </div>
     {/if}
+    </div>
     {/if}
   {/each}
 
@@ -1413,6 +1423,18 @@
     padding: 0.25rem 0;
   }
 
+  .zavod-turn-compact .fold-btn[aria-expanded="true"] {
+    margin-block-end: 0.375rem;
+  }
+
+  .zavod-turn-compact .fold-work-seg + .fold-work-seg {
+    padding-top: 0.5rem;
+  }
+
+  .zavod-turn-compact .fold-work-seg + .fold-divider {
+    margin-top: 0.5rem;
+  }
+
   .zavod-active-series {
     display: flex;
     align-items: baseline;
@@ -1490,9 +1512,38 @@
     box-shadow: none;
   }
 
+  .fold-btn[aria-expanded="false"] {
+    margin-block-end: 0.25rem;
+  }
+
+  .fold-btn[aria-expanded="true"] {
+    margin-block-end: 0.5rem;
+  }
+
   .fold-btn:focus-visible {
     outline: 2px solid #efbd69;
     outline-offset: 2px;
+  }
+
+  .fold-work-seg {
+    margin-left: 0.25rem;
+    padding-left: 0.875rem;
+    border-left: 1px solid rgba(240, 236, 224, 0.12);
+    margin-block-end: 0;
+  }
+
+  .fold-work-seg + .fold-work-seg {
+    padding-top: 0.75rem;
+  }
+
+  .fold-divider {
+    height: 1px;
+    width: 100%;
+    background-color: rgba(240, 236, 224, 0.09);
+  }
+
+  .fold-work-seg + .fold-divider {
+    margin-top: 0.75rem;
   }
 
   .msg-tools {

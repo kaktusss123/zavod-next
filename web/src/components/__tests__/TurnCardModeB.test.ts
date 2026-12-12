@@ -180,8 +180,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     unmount(invalidComp);
   });
 
-  it("dims earlier assistant messages only when a subsequent assistant_message exists", () => {
-    // 1. Consecutive assistant messages without an action_group in between: first dims, second stays bright.
+  it("renders all assistant messages in full primary contrast without dimming earlier messages", () => {
     const consecutiveEvents: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),
       makeEvent(2, { kind: "message", role: "assistant", text: "First note", messageId: "m1" }),
@@ -205,13 +204,15 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       target.querySelectorAll<HTMLElement>('[data-segment-kind="assistant_message"]'),
     );
     expect(msgEls).toHaveLength(2);
-    expect(msgEls[0].dataset.assistantEarlier).toBe("true");
-    expect(msgEls[0].querySelector(".markdown-body")?.className).toContain("text-[#b9bab4]");
-    expect(msgEls[1].dataset.assistantEarlier).toBe("false");
-    expect(msgEls[1].querySelector(".markdown-body")?.className).toContain("text-[#ecebe6]");
+    for (const el of msgEls) {
+      expect(el.dataset.assistantEarlier).toBeUndefined();
+      const bodyClass = el.querySelector(".markdown-body")?.className ?? "";
+      expect(bodyClass).toContain("text-[#ecebe6]");
+      expect(bodyClass).not.toContain("text-[#b9bab4]");
+      expect(bodyClass).not.toContain("earlier");
+    }
     unmount(comp1);
 
-    // 2. Assistant message followed only by an action_group (no later assistant_message) must NOT dim.
     const trailingGroupEvents: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),
       makeEvent(2, { kind: "message", role: "assistant", text: "Checking now", messageId: "m1" }),
@@ -241,7 +242,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     const singleMsg = target.querySelector<HTMLElement>(
       '[data-segment-kind="assistant_message"]',
     )!;
-    expect(singleMsg.dataset.assistantEarlier).toBe("false");
+    expect(singleMsg.dataset.assistantEarlier).toBeUndefined();
     expect(singleMsg.querySelector(".markdown-body")?.className).toContain("text-[#ecebe6]");
     unmount(comp2);
   });
@@ -293,20 +294,43 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(target.querySelectorAll('[data-segment-kind="user_message"]')).toHaveLength(1);
     expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(0);
     expect(target.querySelectorAll('[data-segment-kind="assistant_message"]')).toHaveLength(1);
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(0);
+    const collapsedDivider = target.querySelector<HTMLElement>('[data-testid="turn-fold-divider"]')!;
+    expect(collapsedDivider).not.toBeNull();
+    const finalMsgEl = target.querySelector<HTMLElement>('[data-segment-kind="assistant_message"]')!;
+    expect(Boolean(foldBtn.compareDocumentPosition(collapsedDivider) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(collapsedDivider.compareDocumentPosition(finalMsgEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(target.textContent).toContain("Final summary answer");
     expect(target.textContent).not.toContain("Intermediate commentary");
 
-    // Manual click expands prior work; clicking again collapses it.
+    // Manual click expands prior work inside the left-rail fold segments; divider stays before final answer.
     foldBtn.click();
     flushSync();
     expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
     expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(2);
+    const expandedWorkSegs = Array.from(
+      target.querySelectorAll<HTMLElement>('[data-fold-work-segment="true"]'),
+    );
+    expect(expandedWorkSegs).toHaveLength(3);
+    expect(expandedWorkSegs.every((el) => el.classList.contains("fold-work-seg"))).toBe(true);
+    const expandedDivider = target.querySelector<HTMLElement>('[data-testid="turn-fold-divider"]')!;
+    expect(expandedDivider).not.toBeNull();
+    expect(
+      Boolean(
+        expandedWorkSegs[expandedWorkSegs.length - 1].compareDocumentPosition(expandedDivider) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(Boolean(expandedDivider.compareDocumentPosition(finalMsgEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(finalMsgEl.closest('[data-fold-work-segment="true"]')).toBeNull();
     expect(target.textContent).toContain("Intermediate commentary");
 
     foldBtn.click();
     flushSync();
     expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
     expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(0);
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(0);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
     unmount(comp);
 
     // Sub-second duration -> "Работа заняла меньше секунды"
@@ -363,6 +387,8 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       });
       flushSync();
       expect(target.querySelector('[data-testid="turn-summary-fold"]')).toBeNull();
+      expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+      expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(0);
       expect(target.querySelectorAll('[data-segment-kind="action_group"]')).toHaveLength(1);
       unmount(comp);
     }
