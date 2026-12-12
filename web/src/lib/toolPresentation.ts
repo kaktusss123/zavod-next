@@ -1,7 +1,7 @@
 import {
+  classifySubagentControlTool,
   formatToolSummary,
   isSubagentLaunchTool,
-  isSubagentWaitTool,
   redactSecretsInSummary,
   type ToolCallCategory,
   type XRayActionItem,
@@ -9,7 +9,7 @@ import {
   type XRayToolCall,
 } from "./xray.js";
 
-export { isSubagentLaunchTool, isSubagentWaitTool };
+export { classifySubagentControlTool, isSubagentLaunchTool };
 
 export interface SubjectSegment {
   readonly text: string;
@@ -1705,28 +1705,6 @@ function formatRussianAwaitedSubagents(count: number): string {
   return `${count} субагентов`;
 }
 
-function classifyCollabControlAction(
-  name: string,
-): "wait" | "close" | "send" | "resume" | null {
-  switch (name.trim().toLowerCase()) {
-    case "wait":
-    case "waitagent":
-    case "wait_agent":
-      return "wait";
-    case "closeagent":
-    case "close_agent":
-      return "close";
-    case "sendinput":
-    case "send_input":
-      return "send";
-    case "resumeagent":
-    case "resume_agent":
-      return "resume";
-    default:
-      return null;
-  }
-}
-
 export function formatToolStation(
   tool: XRayToolCall,
   childStreamTitle?: string | null,
@@ -1746,7 +1724,7 @@ export function formatToolStation(
   let subjectParts: readonly SubjectSegment[] = [{ text: safeSummary, tone: "bright" }];
   let scriptLines: readonly ParsedScriptLine[] = [];
   let moreScriptCount = 0;
-  const collabAction = classifyCollabControlAction(tool.name);
+  const collabAction = classifySubagentControlTool(tool);
 
   if (tool.category === "bash") {
     const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
@@ -1913,7 +1891,7 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
     };
   }
 
-  const collabAction = classifyCollabControlAction(tool.name);
+  const collabAction = classifySubagentControlTool(tool);
   if (collabAction === "wait") {
     return {
       verb: "Жду",

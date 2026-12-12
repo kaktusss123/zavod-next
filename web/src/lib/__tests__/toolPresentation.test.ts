@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifySubagentControlTool,
   formatActiveActionCaption,
   formatRussianFileCount,
   formatToolStation,
   groupExpandedActions,
   isSubagentLaunchTool,
-  isSubagentWaitTool,
   parseCleanPath,
   parseDefineSubagentArgs,
   parseShellCommand,
@@ -312,12 +312,22 @@ describe("toolPresentation", () => {
       summary: "wait",
       rawArguments: JSON.stringify({ model: null, prompt: null, receiverThreadIds: [], tool: "wait" }),
     });
-    expect(isSubagentWaitTool(waitAll)).toBe(true);
+    expect(classifySubagentControlTool(waitAll)).toBe("wait");
     expect(isSubagentLaunchTool(waitAll)).toBe(false);
     expect(formatActiveActionCaption(waitAll)).toEqual({ verb: "Жду", detail: "субагентов" });
     const waitAllStation = formatToolStation(waitAll);
     expect(waitAllStation.verb).toBe("WAIT");
     expect(waitAllStation.subjectParts.map((p) => p.text).join("")).toBe("Ожидание субагентов");
+
+    // Non-subagent custom/MCP tool named "wait" must not be mislabeled as subagent coordination.
+    const genericWait = makeTool({
+      category: "other",
+      name: "wait",
+      summary: "wait 5s",
+    });
+    expect(classifySubagentControlTool(genericWait)).toBeNull();
+    expect(formatToolStation(genericWait).verb).toBe("TOOL");
+    expect(formatActiveActionCaption(genericWait)).toEqual({ verb: "Выполняю", detail: "wait 5s" });
 
     const waitTwo = makeTool({
       category: "subagent",

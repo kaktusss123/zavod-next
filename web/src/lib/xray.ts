@@ -363,33 +363,46 @@ export function isTurnActiveInFeed(
   return sessionStatus === "running";
 }
 
-const SUBAGENT_WAIT_TOOL_NAMES = new Set(["wait", "waitagent", "wait_agent"]);
+export type SubagentControlAction = "wait" | "close" | "send" | "resume";
 
-const SUBAGENT_CONTROL_TOOL_NAMES = new Set([
-  "wait",
-  "waitagent",
-  "wait_agent",
-  "closeagent",
-  "close_agent",
-  "sendinput",
-  "send_input",
-  "resumeagent",
-  "resume_agent",
+const SUBAGENT_NON_LAUNCH_TOOL_NAMES = new Set([
   "manage_subagents",
   "send_message",
   "define_subagent",
 ]);
 
-export function isSubagentWaitTool(
-  tool: { readonly name: string },
-): boolean {
-  return SUBAGENT_WAIT_TOOL_NAMES.has(tool.name.trim().toLowerCase());
+export function classifySubagentControlTool(
+  tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
+): SubagentControlAction | null {
+  if (tool.category !== "subagent" && !tool.childStreamId) {
+    return null;
+  }
+  switch (tool.name.trim().toLowerCase()) {
+    case "wait":
+    case "waitagent":
+    case "wait_agent":
+      return "wait";
+    case "closeagent":
+    case "close_agent":
+      return "close";
+    case "sendinput":
+    case "send_input":
+      return "send";
+    case "resumeagent":
+    case "resume_agent":
+      return "resume";
+    default:
+      return null;
+  }
 }
 
 export function isSubagentLaunchTool(
   tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
 ): boolean {
-  if (SUBAGENT_CONTROL_TOOL_NAMES.has(tool.name.trim().toLowerCase())) {
+  if (
+    classifySubagentControlTool(tool) !== null ||
+    SUBAGENT_NON_LAUNCH_TOOL_NAMES.has(tool.name.trim().toLowerCase())
+  ) {
     return false;
   }
   return tool.category === "subagent" || Boolean(tool.childStreamId);
