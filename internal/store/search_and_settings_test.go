@@ -287,7 +287,37 @@ func TestSearchSessionsFTS5AndNodeSettingsCAS(t *testing.T) {
 			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
 				Kind: domain.StreamEventKindMessage,
 				Role: "assistant",
-				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text",
+				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text 1",
+			}),
+		},
+		{
+			StreamID: secretChildID,
+			TurnID:   "turn-mixed-secret",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text 2",
+			}),
+		},
+		{
+			StreamID: secretChildID,
+			TurnID:   "turn-mixed-secret",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text 3",
+			}),
+		},
+		{
+			StreamID: secretChildID,
+			TurnID:   "turn-mixed-secret",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text 4",
 			}),
 		},
 	}); err != nil {

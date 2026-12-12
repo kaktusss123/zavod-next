@@ -34,6 +34,10 @@ func TestCodexCompactionEmissionAndDedup(t *testing.T) {
 	// 2. Standalone contextCompaction item in a different turn -> emits compaction event.
 	sess.handleNotification("item/completed", json.RawMessage(`{"threadId":"th-1","turnId":"turn-2","item":{"id":"ci-2","type":"contextCompaction"}}`))
 
+	// 3. Reversed order: contextCompaction arrives first, then thread/compacted with token stats -> stats preserved.
+	sess.handleNotification("item/completed", json.RawMessage(`{"threadId":"th-1","turnId":"turn-3","item":{"id":"ci-3","type":"contextCompaction"}}`))
+	sess.handleNotification("thread/compacted", json.RawMessage(`{"threadId":"th-1","turnId":"turn-3","tokensBefore":150000,"tokensAfter":30000}`))
+
 	var compactions []domain.CompactionEventPayload
 	for _, ev := range sink.events {
 		if ev.Kind == domain.StreamEventKindCompaction {
@@ -44,10 +48,14 @@ func TestCodexCompactionEmissionAndDedup(t *testing.T) {
 			compactions = append(compactions, p)
 		}
 	}
-	if len(compactions) != 2 {
-		t.Fatalf("got %d compaction events, want 2: %+v", len(compactions), compactions)
+	if len(compactions) != 4 {
+		t.Fatalf("got %d compaction events, want 4: %+v", len(compactions), compactions)
 	}
 	if compactions[0].TokensBefore == nil || *compactions[0].TokensBefore != 120000 || compactions[0].TokensAfter == nil || *compactions[0].TokensAfter != 28000 {
 		t.Fatalf("unexpected first compaction payload: %+v", compactions[0])
+	}
+	last := compactions[len(compactions)-1]
+	if last.TokensBefore == nil || *last.TokensBefore != 150000 || last.TokensAfter == nil || *last.TokensAfter != 30000 {
+		t.Fatalf("reversed thread/compacted dropped token stats: %+v", last)
 	}
 }

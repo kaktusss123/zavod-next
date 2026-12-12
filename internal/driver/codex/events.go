@@ -503,14 +503,23 @@ func (s *Session) emitCompactionOnce(
 	summary string,
 ) {
 	if turnID != "" {
+		hasDetails := tokensBefore != nil || tokensAfter != nil || strings.TrimSpace(summary) != ""
 		s.eventMu.Lock()
 		if fromNotification {
 			if s.lastCompactionItemTurn[streamID] == turnID {
 				delete(s.lastCompactionItemTurn, streamID)
+				if !hasDetails {
+					s.eventMu.Unlock()
+					return
+				}
+				// Allow thread/compacted carrying token stats/summary to upgrade
+				// an earlier bare contextCompaction item (UI merges adjacent markers).
+				s.lastCompactionNotif[streamID] = turnID
 				s.eventMu.Unlock()
-				return
+			} else {
+				s.lastCompactionNotif[streamID] = turnID
+				s.eventMu.Unlock()
 			}
-			s.lastCompactionNotif[streamID] = turnID
 		} else {
 			if s.lastCompactionNotif[streamID] == turnID {
 				delete(s.lastCompactionNotif, streamID)
@@ -518,8 +527,8 @@ func (s *Session) emitCompactionOnce(
 				return
 			}
 			s.lastCompactionItemTurn[streamID] = turnID
+			s.eventMu.Unlock()
 		}
-		s.eventMu.Unlock()
 	}
 	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
 		Kind:         domain.StreamEventKindCompaction,

@@ -124,6 +124,23 @@ WITH raw_hits AS (
 	WHERE session_search_fts MATCH ?
 	  AND s.deleted_at IS NULL
 	  AND (? = 1 OR s.archived_at IS NULL)
+	  AND (
+	      f.stream_id = ''
+	      OR NOT EXISTS (
+	          SELECT 1
+	          FROM stream_events stm
+	          JOIN stream_events te
+	            ON te.session_id = stm.session_id
+	           AND te.stream_id = stm.stream_id
+	           AND te.turn_id = stm.turn_id
+	           AND te.kind = 'tool_call'
+	          WHERE stm.session_id = f.session_id
+	            AND stm.secret_tool_call_id <> ''
+	            AND json_valid(te.payload_json)
+	            AND json_extract(te.payload_json, '$.toolCallId') = stm.secret_tool_call_id
+	            AND CAST(json_extract(te.payload_json, '$.childStreamId') AS TEXT) = f.stream_id
+	      )
+	  )
 ),
 matched AS (
 	SELECT

@@ -784,11 +784,210 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
         isStale: false,
       });
       expect(summary.activeActionLabel).toBe("Читаю streams.go");
+
+      // Reversed Codex compaction (bare event followed by stats event) merges into one divider keeping token stats.
+      const mergedTurns = projectStreamTurns(
+        [
+          {
+            seq: 1,
+            sessionId: "sess-m",
+            streamId: "sess-m:root",
+            turnId: "tm1",
+            createdAt: "2026-12-12T00:00:00Z",
+            payload: { kind: "compaction" },
+          },
+          {
+            seq: 2,
+            sessionId: "sess-m",
+            streamId: "sess-m:root",
+            turnId: "tm1",
+            createdAt: "2026-12-12T00:00:01Z",
+            payload: { kind: "compaction", tokensBefore: 150000, tokensAfter: 30000 },
+          },
+        ],
+        "sess-m:root",
+      );
+      expect(mergedTurns[0]?.segments).toHaveLength(1);
+      const mergedSeg = mergedTurns[0]?.segments[0];
+      expect(mergedSeg?.kind === "compaction" ? mergedSeg.tokensBefore : null).toBe(150000);
+      expect(mergedSeg?.kind === "compaction" ? mergedSeg.tokensAfter : null).toBe(30000);
     } finally {
       unmount(turnComp);
       unmount(bubbleComp);
       host.remove();
       bubbleHost.remove();
     }
+  });
+
+  it("isolates remote rules before serverSyncNodeId loads, isolates node switches/v0 nodes, merges per-harness modes, and coalesces background alerts", async () => {
+    // 1. Remote node before serverSyncNodeId is known must never expose local rules or skip remote GET.
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+    prefs.addPermissionRule("codex", "allow", "local-startup-rule*");
+    expect(prefs.serverSyncNodeId).toBeNull();
+
+    const remoteNode = makeNode({
+      nodeId: "node-remote-startup",
+      name: "Remote Startup",
+      role: "node",
+      state: "online",
+      supportsNodeSettings: true,
+    });
+    const onLoadRemote = vi.fn(async () => ({
+      version: 1,
+      updatedAt: "2026-12-12T00:00:00Z",
+      settings: {
+        busySubmitMode: "steer" as const,
+        actionGroupDefault: "collapsed" as const,
+        readingFont: "system" as const,
+        feedColumnWidth: "normal" as const,
+        notificationsEnabled: false,
+        notificationsSound: false,
+        harnessDefaultModes: {},
+        permissionRules: { codex: { allow: ["remote-only*"], deny: [] } },
+      },
+    }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const modal = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        activeNode: remoteNode,
+        nodes: [remoteNode],
+        onLoadNodeSettings: onLoadRemote,
+        onSaveNodeSettings: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(onLoadRemote).toHaveBeenCalledWith("node-remote-startup");
+      });
+      await tick();
+      expect(document.body.textContent).not.toContain("local-startup-rule*");
+      expect(document.body.textContent).toContain("remote-only*");
+    } finally {
+      unmount(modal);
+      host.remove();
+    }
+
+    // 2. Switching to a fresh v0 node or failed GET must never leak old node rules.
+    const putCalls: Array<{ nodeId: string; body: Schemas["UpdateNodeSettingsRequest"] }> = [];
+    const api: NodeSettingsSyncApi = {
+      getNodeSettings: vi.fn(async (nodeId) => {
+        if (nodeId === "node-a") {
+          return {
+            version: 2,
+            updatedAt: "2026-12-12T00:00:00Z",
+            settings: {
+              busySubmitMode: "steer",
+              actionGroupDefault: "collapsed",
+              readingFont: "system",
+              feedColumnWidth: "normal",
+              notificationsEnabled: false,
+              notificationsSound: false,
+              harnessDefaultModes: { codex: "auto" },
+              permissionRules: { codex: { allow: ["node-a-rule*"], deny: [] } },
+            },
+          };
+        }
+        if (nodeId === "node-fail") {
+          throw new Error("boom");
+        }
+        return {
+          version: 0,
+          updatedAt: "2026-12-12T00:00:00Z",
+          settings: {
+            busySubmitMode: "steer",
+            actionGroupDefault: "collapsed",
+            readingFont: "system",
+            feedColumnWidth: "normal",
+            notificationsEnabled: false,
+            notificationsSound: false,
+            harnessDefaultModes: {},
+            permissionRules: {},
+          },
+        };
+      }),
+      updateNodeSettings: vi.fn(async (nodeId, body) => {
+        putCalls.push({ nodeId, body });
+        return {
+          version: body.expectedVersion + 1,
+          updatedAt: "2026-12-12T00:01:00Z",
+          settings: body.settings,
+        };
+      }),
+    };
+
+    const p2 = new PreferencesStore({ storage: createMemoryStorage() });
+    await p2.loadNodeSettings("node-a", api);
+    expect(p2.permissionRules.codex?.allow).toEqual(["node-a-rule*"]);
+
+    // Failed GET on node-fail must clear serverSyncLoaded so font change does NOT PUT to node-fail.
+    expect(await p2.loadNodeSettings("node-fail", api)).toBe(false);
+    p2.setReadingFont("mono");
+    await Promise.resolve();
+    expect(putCalls).toHaveLength(0);
+
+    // Loading fresh v0 node-b must clear node-a rules before PUT.
+    expect(await p2.loadNodeSettings("node-b", api)).toBe(true);
+    expect(p2.permissionRules).toEqual({});
+    p2.setReadingFont("sans");
+    await vi.waitFor(() => {
+      expect(putCalls).toHaveLength(1);
+    });
+    expect(putCalls[0]!.nodeId).toBe("node-b");
+    expect(putCalls[0]!.body.settings.permissionRules).toEqual({});
+
+    // 3. Per-harness mode edit during GET & rule edit during reloadNodeSettings are preserved.
+    let resolveReload!: (v: Schemas["NodeSettingsResponse"]) => void;
+    const reloadPuts: Schemas["UpdateNodeSettingsRequest"][] = [];
+    const reloadApi: NodeSettingsSyncApi = {
+      getNodeSettings: vi.fn(
+        () =>
+          new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+            resolveReload = resolve;
+          }),
+      ),
+      updateNodeSettings: vi.fn(async (_n, body) => {
+        reloadPuts.push(body);
+        return { version: body.expectedVersion + 1, updatedAt: "2026-12-12T00:02:00Z", settings: body.settings };
+      }),
+    };
+    const p3 = new PreferencesStore({ storage: createMemoryStorage() });
+    const loadP3 = p3.loadNodeSettings("node-c", reloadApi, { forceOverwrite: true });
+    p3.setHarnessDefaultMode("pi", "plan");
+    p3.addPermissionRule("pi", "allow", "ls*");
+    resolveReload({
+      version: 4,
+      updatedAt: "2026-12-12T00:01:00Z",
+      settings: {
+        busySubmitMode: "steer",
+        actionGroupDefault: "collapsed",
+        readingFont: "system",
+        feedColumnWidth: "normal",
+        notificationsEnabled: false,
+        notificationsSound: false,
+        harnessDefaultModes: { codex: "auto" },
+        permissionRules: { agy: { allow: [], deny: ["rm -rf*"] } },
+      },
+    });
+    await loadP3;
+    expect(p3.harnessDefaultModes).toEqual({ codex: "auto", pi: "plan" });
+    expect(p3.permissionRules.agy?.deny).toEqual(["rm -rf*"]);
+    expect(p3.permissionRules.pi?.allow).toEqual(["ls*"]);
+    await vi.waitFor(() => {
+      expect(reloadPuts).toHaveLength(1);
+    });
+
+    // 4. BackgroundNotificationTracker coalesces running/0 -> running/1 -> waiting_input/1 into one alert.
+    const tracker = new BackgroundNotificationTracker();
+    const opts = { enabled: true, isDocumentHidden: true, isSnoozed: () => false };
+    expect(tracker.evaluate([makeSummary({ status: "running", pendingDialogsCount: 0 })], opts)).toHaveLength(0);
+    expect(tracker.evaluate([makeSummary({ status: "running", pendingDialogsCount: 1 })], opts)).toHaveLength(1);
+    expect(tracker.evaluate([makeSummary({ status: "waiting_input", pendingDialogsCount: 1 })], opts)).toHaveLength(0);
   });
 });

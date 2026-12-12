@@ -1,13 +1,53 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
+
+const maxNodeSettingsBodyBytes = 256 * 1024
+
+func (l inputBodyLimiter) UpdateNodeSettings(w http.ResponseWriter, r *http.Request, nodeID api.NodeId) {
+	if r.Body == nil {
+		convert.WriteError(w, fmt.Errorf("%w: request body is required", domain.ErrBadRequest))
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxNodeSettingsBodyBytes+1))
+	if err != nil {
+		convert.WriteError(w, fmt.Errorf("%w: read request body: %w", domain.ErrBadRequest, err))
+		return
+	}
+	if int64(len(raw)) > maxNodeSettingsBodyBytes {
+		convert.WriteError(w, fmt.Errorf("%w: settings payload too large", domain.ErrPayloadTooLarge))
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		convert.WriteError(w, fmt.Errorf("%w: invalid JSON object", domain.ErrBadRequest))
+		return
+	}
+	expRaw, hasExp := fields["expectedVersion"]
+	settingsRaw, hasSettings := fields["settings"]
+	if !hasExp || len(bytes.TrimSpace(expRaw)) == 0 || bytes.Equal(bytes.TrimSpace(expRaw), []byte("null")) {
+		convert.WriteError(w, fmt.Errorf("%w: expectedVersion is required", domain.ErrBadRequest))
+		return
+	}
+	trimmedSettings := bytes.TrimSpace(settingsRaw)
+	if !hasSettings || len(trimmedSettings) == 0 || trimmedSettings[0] != '{' {
+		convert.WriteError(w, fmt.Errorf("%w: settings object is required", domain.ErrBadRequest))
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	l.ServerInterface.UpdateNodeSettings(w, r, nodeID)
+}
 
 type searchAndSettingsPeerRouter interface {
 	SearchSessions(ctx context.Context, nodeID, query string, limit int, includeArchived bool) (domain.SessionSearchResult, error)

@@ -109,9 +109,12 @@ export class BackgroundNotificationTracker {
 
       const title = s.title?.trim() || s.id;
       const enteredError = s.status === "error" && prev.status !== "error";
+      const wasWaiting =
+        prev.status === "waiting_input" || prev.pendingDialogsCount > 0;
+      const isWaiting = s.status === "waiting_input" || pendingDialogs > 0;
       const enteredWaiting =
-        (s.status === "waiting_input" && prev.status !== "waiting_input") ||
-        (pendingDialogs > prev.pendingDialogsCount && pendingDialogs > 0);
+        isWaiting &&
+        (!wasWaiting || pendingDialogs > prev.pendingDialogsCount);
 
       if (enteredError) {
         alerts.push({

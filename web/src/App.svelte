@@ -2329,6 +2329,7 @@
   initialFieldId={settingsInitialField}
   session={app.session.session}
   {activeNode}
+  localNodeId={app.shell.localNodeId}
   nodes={app.shell.nodeList}
   canReturnToSearch={navReturn.canReturnToSearch}
   onReturnToSearch={() => {

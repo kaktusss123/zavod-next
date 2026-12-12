@@ -412,6 +412,7 @@ export class PreferencesStore {
   private serverSyncEpoch = 0;
   private serverLoadInFlight = false;
   private dirtyDuringLoad: Record<string, true> = Object.create(null);
+  private pendingHarnessModeOps: Record<string, string> = Object.create(null);
   private pendingRuleOps: Array<{
     readonly op: "add" | "remove";
     readonly harness: string;
@@ -520,15 +521,28 @@ export class PreferencesStore {
   async loadNodeSettings(
     nodeId: string,
     api: NodeSettingsSyncApi,
-    options?: { readonly forceOverwrite?: boolean },
+    _options?: { readonly forceOverwrite?: boolean },
   ): Promise<boolean> {
     if (!api.getNodeSettings) return false;
     const epoch = ++this.serverSyncEpoch;
+    const nodeChanged = this.serverSyncNodeId !== nodeId;
     this.serverSyncApi = api;
     this.serverSyncNodeId = nodeId;
+    if (nodeChanged) {
+      this.serverSyncLoaded = false;
+      this.serverSyncVersion = 0;
+      this.serverSyncConflict = false;
+      this.suppressServerSave = true;
+      try {
+        this.permissionRules = {};
+      } finally {
+        this.suppressServerSave = false;
+      }
+    }
     this.serverLoadInFlight = true;
     this.activeSaveEpoch = null;
     this.dirtyDuringLoad = Object.create(null);
+    this.pendingHarnessModeOps = Object.create(null);
     this.pendingRuleOps = [];
     this.serverSavePending = false;
     this.serverSyncBusy = true;
@@ -541,29 +555,49 @@ export class PreferencesStore {
       this.serverSyncLoaded = true;
       this.serverSyncConflict = false;
       this.serverSyncError = null;
-      const dirtyKeys = options?.forceOverwrite
-        ? (Object.create(null) as Record<string, true>)
-        : this.dirtyDuringLoad;
-      const ruleOps = options?.forceOverwrite ? [] : this.pendingRuleOps;
+      // Preserve edits performed *after* this load/reload started (including during forceOverwrite reload).
+      const dirtyKeys = this.dirtyDuringLoad;
+      const modeOps = this.pendingHarnessModeOps;
+      const ruleOps = this.pendingRuleOps;
+      const hasModeOps = Object.keys(modeOps).length > 0;
       const hadLocalEditsDuringLoad =
-        Object.keys(dirtyKeys).length > 0 || ruleOps.length > 0;
+        Object.keys(dirtyKeys).length > 0 || hasModeOps || ruleOps.length > 0;
       this.dirtyDuringLoad = Object.create(null);
+      this.pendingHarnessModeOps = Object.create(null);
       this.pendingRuleOps = [];
       if (res.version > 0) {
         this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
-        if (ruleOps.length > 0 && !dirtyKeys.permissionRules) {
-          this.suppressServerSave = true;
-          try {
-            for (const op of ruleOps) {
-              if (op.op === "add") {
-                this.addPermissionRule(op.harness, op.kind, op.pattern);
-              } else {
-                this.removePermissionRule(op.harness, op.kind, op.pattern);
-              }
-            }
-          } finally {
-            this.suppressServerSave = false;
+      } else if (!dirtyKeys.permissionRules) {
+        // Fresh v0 node must never inherit stale cached rules from a previous node.
+        this.suppressServerSave = true;
+        try {
+          this.setPermissionRules({});
+        } finally {
+          this.suppressServerSave = false;
+        }
+      }
+      if (hasModeOps && !dirtyKeys.harnessDefaultModes) {
+        this.suppressServerSave = true;
+        try {
+          for (const [harness, mode] of Object.entries(modeOps)) {
+            this.setHarnessDefaultMode(harness, mode);
           }
+        } finally {
+          this.suppressServerSave = false;
+        }
+      }
+      if (ruleOps.length > 0 && !dirtyKeys.permissionRules) {
+        this.suppressServerSave = true;
+        try {
+          for (const op of ruleOps) {
+            if (op.op === "add") {
+              this.addPermissionRule(op.harness, op.kind, op.pattern);
+            } else {
+              this.removePermissionRule(op.harness, op.kind, op.pattern);
+            }
+          }
+        } finally {
+          this.suppressServerSave = false;
         }
       }
       if (hadLocalEditsDuringLoad) {
@@ -574,6 +608,7 @@ export class PreferencesStore {
       if (epoch !== this.serverSyncEpoch) return false;
       this.serverLoadInFlight = false;
       this.dirtyDuringLoad = Object.create(null);
+      this.pendingHarnessModeOps = Object.create(null);
       this.pendingRuleOps = [];
       this.serverSyncError =
         err instanceof Error && err.message
@@ -802,10 +837,16 @@ export class PreferencesStore {
     } else {
       delete next[harness];
     }
-    this.setHarnessDefaultModes(next);
+    if (!this.suppressServerSave && this.serverLoadInFlight) {
+      this.pendingHarnessModeOps[harness] = trimmed;
+    }
+    this.applyHarnessDefaultModesState(next, false);
   }
 
-  setHarnessDefaultModes(nextModes: Readonly<Record<string, string>>): void {
+  private applyHarnessDefaultModesState(
+    nextModes: Readonly<Record<string, string>>,
+    markFullDirty: boolean,
+  ): void {
     const cleaned: Record<string, string> = {};
     for (const [key, val] of Object.entries(nextModes)) {
       const trimmed = val.trim();
@@ -814,9 +855,18 @@ export class PreferencesStore {
       }
     }
     this.harnessDefaultModes = cleaned;
-    this.markDirtyIfLoading("harnessDefaultModes");
+    if (markFullDirty) {
+      this.markDirtyIfLoading("harnessDefaultModes");
+      if (!this.suppressServerSave && this.serverLoadInFlight) {
+        this.pendingHarnessModeOps = Object.create(null);
+      }
+    }
     this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, serializeStringRecord(cleaned));
     this.scheduleServerSave();
+  }
+
+  setHarnessDefaultModes(nextModes: Readonly<Record<string, string>>): void {
+    this.applyHarnessDefaultModesState(nextModes, true);
   }
 
   private applyPermissionRulesState(

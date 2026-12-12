@@ -1034,18 +1034,35 @@ export function projectStreamTurns(
       case "compaction": {
         const turn = resolveTurn(ev);
         closeOpenAssistant(turn);
+        const lastSeg = turn.segments[turn.segments.length - 1];
+        const nextTokensBefore =
+          typeof payload.tokensBefore === "number" ? payload.tokensBefore : undefined;
+        const nextTokensAfter =
+          typeof payload.tokensAfter === "number" ? payload.tokensAfter : undefined;
+        const nextSummary = payload.summary || undefined;
+        if (
+          lastSeg &&
+          lastSeg.kind === "compaction" &&
+          lastSeg.tokensBefore === undefined &&
+          lastSeg.tokensAfter === undefined &&
+          !lastSeg.summary &&
+          (nextTokensBefore !== undefined ||
+            nextTokensAfter !== undefined ||
+            nextSummary !== undefined)
+        ) {
+          if (nextTokensBefore !== undefined) lastSeg.tokensBefore = nextTokensBefore;
+          if (nextTokensAfter !== undefined) lastSeg.tokensAfter = nextTokensAfter;
+          if (nextSummary !== undefined) lastSeg.summary = nextSummary;
+          break;
+        }
         turn.segments.push({
           kind: "compaction",
           id: `cmp-${ev.seq}`,
           seq: ev.seq,
           createdAt: ev.createdAt,
-          ...(typeof payload.tokensBefore === "number"
-            ? { tokensBefore: payload.tokensBefore }
-            : {}),
-          ...(typeof payload.tokensAfter === "number"
-            ? { tokensAfter: payload.tokensAfter }
-            : {}),
-          ...(payload.summary ? { summary: payload.summary } : {}),
+          ...(nextTokensBefore !== undefined ? { tokensBefore: nextTokensBefore } : {}),
+          ...(nextTokensAfter !== undefined ? { tokensAfter: nextTokensAfter } : {}),
+          ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
         });
         break;
       }

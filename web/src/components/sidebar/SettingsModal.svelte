@@ -51,6 +51,7 @@
     initialFieldId?: string | null;
     session?: Session | null;
     activeNode?: NodeInfo;
+    localNodeId?: string | null;
     nodes?: readonly NodeInfo[];
     canReturnToSearch?: boolean;
     onReturnToSearch?: () => void;
@@ -98,6 +99,7 @@
     initialFieldId = null,
     session = null,
     activeNode,
+    localNodeId = null,
     nodes = [],
     canReturnToSearch = false,
     onReturnToSearch,
@@ -722,11 +724,15 @@
   const isSelectedNodeOnline = $derived(selectedNode?.state === "online");
   const accessNode = $derived(activeNode ?? selectedNode);
   const permTargetNode = $derived(accessNode ?? null);
+  const effectiveLocalNodeId = $derived(
+    localNodeId ?? preferences.serverSyncNodeId ?? null,
+  );
   const isRemotePermTarget = $derived(
     Boolean(
       permTargetNode &&
-        preferences.serverSyncNodeId &&
-        permTargetNode.nodeId !== preferences.serverSyncNodeId,
+        (effectiveLocalNodeId !== null
+          ? permTargetNode.nodeId !== effectiveLocalNodeId
+          : permTargetNode.role !== "local"),
     ),
   );
   const remoteSupportsNodeSettings = $derived(

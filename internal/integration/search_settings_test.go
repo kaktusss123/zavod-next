@@ -176,6 +176,34 @@ func TestHTTPFTS5SearchAndVersionedNodeSettings(t *testing.T) {
 		t.Fatalf("stale PUT status = %d, want 409", stale.StatusCode)
 	}
 
+	// Missing required `settings` or `expectedVersion` must return 400 and leave v1 intact.
+	missingSettings := putSettings(map[string]any{
+		"expectedVersion": 1,
+	})
+	_ = missingSettings.Body.Close()
+	if missingSettings.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PUT missing settings status = %d, want 400", missingSettings.StatusCode)
+	}
+	missingVersion := putSettings(map[string]any{
+		"settings": map[string]any{"feedColumnWidth": "narrow"},
+	})
+	_ = missingVersion.Body.Close()
+	if missingVersion.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PUT missing expectedVersion status = %d, want 400", missingVersion.StatusCode)
+	}
+	afterBadGet, err := http.Get(ts.URL + "/api/nodes/" + localID + "/settings")
+	if err != nil {
+		t.Fatalf("GET settings after 400: %v", err)
+	}
+	defer func() { _ = afterBadGet.Body.Close() }()
+	var afterBad api.NodeSettingsResponse
+	if err := json.NewDecoder(afterBadGet.Body).Decode(&afterBad); err != nil {
+		t.Fatalf("decode settings after 400: %v", err)
+	}
+	if afterBad.Version != 1 || afterBad.Settings.PermissionRules == nil || len(afterBad.Settings.PermissionRules["codex"].Allow) != 1 {
+		t.Fatalf("bad PUT mutated v1 settings: %+v", afterBad)
+	}
+
 	// Verify permission rule evaluation (deny always beats allow).
 	rules := domain.HarnessPermissionRules{
 		Allow: []string{"git *", "rm *"},

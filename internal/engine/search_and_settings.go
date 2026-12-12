@@ -204,6 +204,7 @@ func matchPermissionDialogAgainstRules(
 		FilePath           string            `json:"file_path"`
 		FilePathCamel      string            `json:"filePath"`
 		Title              string            `json:"title"`
+		Message            string            `json:"message"`
 		Description        string            `json:"description"`
 		AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 		ToolCall           *struct {
@@ -295,14 +296,18 @@ func matchPermissionDialogAgainstRules(
 		addFreeform(payload.ToolCall.Title)
 	}
 	addFreeform(payload.Title)
+	addFreeform(payload.Message)
 	addFreeform(payload.Description)
 
 	// Defense-in-depth against prompt injection and conflicting raw arguments:
-	// 1. Deny rules check authoritative, structured, AND freeform descriptors.
+	// 1. Deny rules check authoritative, structured, AND freeform descriptors
+	//    (including Pi confirm `message` text).
 	// 2. When schema x-zavod-permission is present, Allow rules check ONLY
 	//    authoritative descriptors (never raw payload/toolCall fallbacks).
-	// 3. Otherwise Allow rules check structured descriptors, falling back to
-	//    freeform title/description only for generic confirm dialogs (e.g. Pi).
+	// 3. Otherwise Allow rules check structured descriptors; for generic confirm
+	//    dialogs without structured fields (e.g. Pi confirm), when `message` is
+	//    present require Allow to match `message` (or `title: message`) rather
+	//    than letting `title` alone override an unrelated `message`.
 	denyCandidates := make([]string, 0, len(authoritative)+len(structured)+len(freeform))
 	for _, src := range [][]string{authoritative, structured, freeform} {
 		for _, item := range src {
@@ -318,6 +323,8 @@ func matchPermissionDialogAgainstRules(
 			allowCandidates = authoritative
 		case len(structured) > 0:
 			allowCandidates = structured
+		case strings.TrimSpace(payload.Message) != "":
+			allowCandidates = []string{strings.TrimSpace(payload.Message)}
 		default:
 			allowCandidates = freeform
 		}
