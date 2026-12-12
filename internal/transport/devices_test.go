@@ -22,7 +22,7 @@ func TestDevicePairingAcrossDirectTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	home := httptest.NewServer(server)
 	defer home.Close()
 	_, mac, mgr := startPeerHTTPNode(t, "mac", "Work", domain.NodeRoleLocal, true)
@@ -76,7 +76,7 @@ func TestDevicePairingAcrossDirectTunnel(t *testing.T) {
 		return rec
 	}
 	result := exchange().Result()
-	defer result.Body.Close()
+	defer func() { _ = result.Body.Close() }()
 	if result.StatusCode != 200 || len(result.Cookies()) != 1 || !result.Cookies()[0].Secure || !result.Cookies()[0].HttpOnly || exchange().Code != 401 {
 		t.Fatal("one-time exchange failed")
 	}
