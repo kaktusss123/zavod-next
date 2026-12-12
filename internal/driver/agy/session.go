@@ -46,6 +46,7 @@ type Session struct {
 	journals       map[string]string
 	childCancels   map[string]context.CancelFunc
 	killedChildren map[string]bool
+	killAllGen     uint64
 	journalWG      sync.WaitGroup
 	parentJournal  parentJournalTracker // protected by eventMu
 	drained        chan struct{}

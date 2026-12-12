@@ -629,4 +629,96 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(sentOps).toEqual([{ sessionId: "sess-1", mode: "forever" }]);
     store.destroy();
   });
+
+  it("preserves woken highlight when server snapshot or delta clears an expired timed snooze before local timer", () => {
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    const untilMs = now + 60_000;
+    const store = new SnoozeStore({
+      supportsServerSnooze: () => true,
+      persistSnooze: async () => ({ seq: 1, nodeEpoch: "ep-1" }),
+    });
+
+    // 1. Delta clears expired timed snooze -> wokenEntries must record untilMs
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      10,
+      [
+        {
+          id: "sess-delta",
+          nodeId: "local",
+          status: "idle",
+          snoozedUntil: new Date(untilMs).toISOString(),
+        },
+        {
+          id: "sess-snap",
+          nodeId: "local",
+          status: "idle",
+          snoozedUntil: new Date(untilMs).toISOString(),
+        },
+      ],
+      now,
+    );
+    expect(store.get("local", "sess-delta", now)).toEqual({ kind: "timed", untilMs });
+
+    store.syncNodeDelta(
+      "local",
+      "ep-1",
+      11,
+      [{ id: "sess-delta", nodeId: "local", status: "idle" }],
+      [],
+      untilMs + 1000,
+    );
+    expect(store.get("local", "sess-delta", untilMs + 1000)).toBeNull();
+    expect(store.getWokenAt("local", "sess-delta", untilMs + 1000)).toBe(untilMs);
+
+    // 2. Snapshot clears expired timed snooze -> wokenEntries must record untilMs
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      12,
+      [
+        { id: "sess-delta", nodeId: "local", status: "idle" },
+        { id: "sess-snap", nodeId: "local", status: "idle" },
+      ],
+      untilMs + 1000,
+    );
+    expect(store.get("local", "sess-snap", untilMs + 1000)).toBeNull();
+    expect(store.getWokenAt("local", "sess-snap", untilMs + 1000)).toBe(untilMs);
+    store.destroy();
+  });
+
+  it("clearWoken does not write server-backed snooze entries into localStorage", () => {
+    const now = Date.now();
+    const expiredMs = now - 5_000;
+    const futureMs = now + 3_600_000;
+    localStorage.clear();
+
+    const store = new SnoozeStore({
+      supportsServerSnooze: (nodeId) => nodeId === "server-node",
+      persistSnooze: async () => ({ seq: 1, nodeEpoch: "ep-1" }),
+    });
+    store.syncNodeSnapshot(
+      "server-node",
+      "ep-1",
+      1,
+      [
+        {
+          id: "sess-active",
+          nodeId: "server-node",
+          status: "idle",
+          snoozedUntil: new Date(futureMs).toISOString(),
+        },
+      ],
+      now,
+    );
+    // Simulate an expired entry in memory before promoteExpired runs, plus another active server entry
+    store.snoozeTimed("server-node", "sess-expired", expiredMs, { silent: true });
+    localStorage.removeItem("zavod.snoozed.v1");
+
+    store.clearWoken("server-node", "sess-expired");
+    const raw = localStorage.getItem("zavod.snoozed.v1");
+    expect(raw ? JSON.parse(raw) : {}).toEqual({});
+    store.destroy();
+  });
 });

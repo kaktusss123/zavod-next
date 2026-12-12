@@ -182,9 +182,9 @@ func (i *Inspector) LocalDiff(
 
 	// When inspecting multiple repos/worktrees in working-tree mode, quickly
 	// check in parallel which ones have dirty entries so clean worktrees skip
-	// sequential git diff commands.
+	// sequential working-tree git diff commands while still resolving branch meta.
 	var skipClean []bool
-	if mode == domain.DiffModeWorking && len(targets) > 1 && gitTargets <= 1 {
+	if mode == domain.DiffModeWorking && len(targets) > 1 {
 		skipClean = i.probeCleanDiffTargets(ctx, targets)
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
@@ -229,9 +229,7 @@ func (i *Inspector) LocalDiff(
 			if err := ctx.Err(); err != nil {
 				return domain.WorkspaceDiff{}, err
 			}
-			if skipClean != nil && skipClean[idx] {
-				continue
-			}
+			skipWorkingDiff := skipClean != nil && skipClean[idx]
 			if pag.done() {
 				if gitTargets > 1 && aheadTargets <= 1 && p.Kind != domain.ProjectKindDir {
 					if vp, vpErr := verifyProjectDir(p); vpErr == nil {
@@ -249,7 +247,7 @@ func (i *Inspector) LocalDiff(
 				}
 				break
 			}
-			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, &pag)
+			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, skipWorkingDiff, &pag)
 			if err != nil {
 				return domain.WorkspaceDiff{}, err
 			}
@@ -442,6 +440,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	p domain.ProjectRef,
 	mode domain.DiffMode,
 	explicitBase string,
+	skipWorkingDiff bool,
 	pag *diffPaginator,
 ) (branchDiffMeta, string, string, bool, error) {
 	vp, err := verifyProjectDir(p)
@@ -491,6 +490,9 @@ func (i *Inspector) collectProjectDiffStreaming(
 		return meta, baseTree, "", true, nil
 
 	default:
+		if skipWorkingDiff {
+			return meta, meta.headSHA, "", true, nil
+		}
 		if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, meta.headSHA, pag); err != nil {
 			return branchDiffMeta{}, "", "", false, err
 		}

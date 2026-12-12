@@ -553,7 +553,7 @@
             aria-label="Отменить создание worktree"
             onclick={clearWorktreeBranch}
             class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaaaaa] transition-colors hover:bg-[#383838] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'h-6 w-6 before:absolute before:-inset-2'
+              ? 'h-6 w-6 before:absolute before:-inset-y-1.5 before:-right-1.5 before:left-0'
               : 'h-5 w-5'}"
           >
             <Icon name="x" size={11} />

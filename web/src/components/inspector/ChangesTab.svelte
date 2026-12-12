@@ -1341,9 +1341,9 @@
           role="status"
           data-testid="changes-stale-banner"
           data-stale-reason={backgroundSyncStatus.staleReason}
-          class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 text-[0.6875rem] text-[#9c9b95]"
+          class="sr-only"
         >
-          <span class="hidden sm:inline">{backgroundSyncStatus.label}</span>
+          {backgroundSyncStatus.label}
         </span>
       {/if}
 
@@ -1354,7 +1354,8 @@
         data-changes-focus-fallback="true"
         onclick={refreshDiff}
         aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
-        aria-label="Refresh changes"
+        aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Refresh changes"}
+        title={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
         class="zavod-review-btn inline-flex h-7 w-7 items-center justify-center p-0 {diffView.loadingCurrentRevision
           ? 'opacity-45 cursor-not-allowed'
           : ''}"

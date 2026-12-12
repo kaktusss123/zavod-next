@@ -343,4 +343,23 @@ func TestBranchDiffModesAndReadFileAtRef(t *testing.T) {
 	if combinedDiff.AheadCount != 2 || len(combinedDiff.Commits) != 2 || combinedDiff.BaseRef != "main" {
 		t.Fatalf("expected repo+wt view to expose sole ahead worktree metadata, got ahead=%d commits=%d base=%q", combinedDiff.AheadCount, len(combinedDiff.Commits), combinedDiff.BaseRef)
 	}
+
+	// 8. Clean git repo ahead of base + plain non-git directory must preserve branch metadata
+	// even when probeCleanDiffTargets skips working-tree diffing for clean targets.
+	plainDir := filepath.Join(tmp, "notes")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plainProj, err := ins.CanonicalizeProject(plainDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(plain): %v", err)
+	}
+	gitPlusDirDiff, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj, plainProj}, domain.DiffOpts{Mode: domain.DiffModeWorking})
+	if err != nil {
+		t.Fatalf("LocalDiff(clean-git+plain-dir): %v", err)
+	}
+	if gitPlusDirDiff.AheadCount != 2 || len(gitPlusDirDiff.Commits) != 2 || gitPlusDirDiff.BaseRef != "main" || gitPlusDirDiff.HeadSHA == "" || gitPlusDirDiff.MergeBaseSHA == "" {
+		t.Fatalf("expected clean-git+plain-dir to preserve branch metadata, got ahead=%d commits=%d base=%q head=%q mergeBase=%q",
+			gitPlusDirDiff.AheadCount, len(gitPlusDirDiff.Commits), gitPlusDirDiff.BaseRef, gitPlusDirDiff.HeadSHA, gitPlusDirDiff.MergeBaseSHA)
+	}
 }

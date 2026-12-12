@@ -282,18 +282,8 @@
           : [];
     return rawNames.filter((name) => name && !linkedNames[name]);
   });
-  const forgeSlotRightPx = $derived.by(() => {
-    if (activityBars.kind === "active") {
-      // Each pip is 3px + 2.5px gap, plus card right padding (9px) + 6px breathing room.
-      return 15 + activityBars.count * 6;
-    }
-    if (activityBars.kind === "error") {
-      return 22;
-    }
-    return 9;
-  });
-  const metaCrqPaddingPx = $derived(
-    crqSummary ? (crqSummary.count > 9 ? 46 : crqSummary.count > 1 ? 38 : 28) : 0,
+  const crqBottomPaddingPx = $derived(
+    crqSummary ? (crqSummary.count > 9 ? 52 : crqSummary.count > 1 ? 44 : 32) : 0,
   );
 
   const sanitizedPreview = $derived(
@@ -528,7 +518,6 @@
             >
               <div
                 class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
-                style={metaCrqPaddingPx > 0 ? `padding-right: ${metaCrqPaddingPx}px;` : undefined}
               >
                 <span class="zavod-card-icon-wrap">
                   <ExecutorIcon harness={item.harness} size={14} variant="status" />
@@ -631,7 +620,12 @@
             </div>
 
             <!-- Line 2: full-width title (1 line with preview, up to 2 lines without preview; never clipped by top-right actions) -->
-            <div class="zavod-card-title-row">
+            <div
+              class="zavod-card-title-row"
+              style={crqBottomPaddingPx > 0 && !previewVisible && !snoozeUntilLabel
+                ? `padding-right: ${crqBottomPaddingPx}px;`
+                : undefined}
+            >
               <span
                 class="zavod-card-title"
                 data-multiline={previewVisible ? "false" : "true"}
@@ -645,7 +639,12 @@
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
-              <p class="zavod-card-preview">
+              <p
+                class="zavod-card-preview"
+                style={crqBottomPaddingPx > 0 && !snoozeUntilLabel
+                  ? `padding-right: ${crqBottomPaddingPx}px;`
+                  : undefined}
+              >
                 {sanitizedPreview}
               </p>
             {/if}
@@ -654,6 +653,7 @@
             {#if snoozeUntilLabel}
               <div
                 data-testid="card-snooze-until"
+                style={crqBottomPaddingPx > 0 ? `padding-right: ${crqBottomPaddingPx}px;` : undefined}
                 class="mt-1.5 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
               >
                 {snoozeUntilLabel}
@@ -691,11 +691,7 @@
 
   <!-- Compact CRQ (PR/MR + CI) badge button & pinned summary popover (matching 4Zh / 6.html) -->
   {#if crqSummary}
-    <div
-      class="zavod-card-forge-slot"
-      style="right: {forgeSlotRightPx}px;"
-      data-has-snooze-due={snoozeUntilLabel ? "true" : "false"}
-    >
+    <div class="zavod-card-forge-slot">
       <Popover.Root bind:open={crqPopoverOpen}>
         <Popover.Trigger>
           {#snippet child({ props })}
@@ -1270,10 +1266,6 @@
     z-index: 2;
     display: inline-flex;
     align-items: center;
-  }
-
-  .zavod-card-forge-slot[data-has-snooze-due="true"] {
-    bottom: 1.625rem;
   }
 
   .zavod-card-forge-btn {

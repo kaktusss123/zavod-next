@@ -149,6 +149,7 @@ type toolSnapshot struct {
 	planSteps      []domain.PlanEntry
 	hasPlanSteps   bool
 	planEmitted    bool
+	spawnGen       uint64
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -217,7 +218,10 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		tool := turn.tools[update.ID]
+		tool, existed := turn.tools[update.ID]
+		if !existed {
+			tool.spawnGen = s.currentKillAllGen()
+		}
 		if tool.secret {
 			if !tool.capturedSecret {
 				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {

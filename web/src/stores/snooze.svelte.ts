@@ -529,6 +529,28 @@ function sameSnoozeEntry(a: SnoozeEntry | undefined | null, b: SnoozeEntry | und
   return true;
 }
 
+function resolvedExpiredSnoozeMs(
+  prevEntry: SnoozeEntry | undefined,
+  session: AutoWakeSessionSnapshot,
+  nowMs: number,
+): number | null {
+  if (session.archivedAt) return null;
+  if (
+    prevEntry?.kind === "timed" &&
+    isValidSnoozeTimestamp(prevEntry.untilMs) &&
+    prevEntry.untilMs <= nowMs
+  ) {
+    return prevEntry.untilMs;
+  }
+  if (session.snoozedUntil) {
+    const parsed = Date.parse(session.snoozedUntil);
+    if (isValidSnoozeTimestamp(parsed) && parsed <= nowMs) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 function parseServerSnoozeEntry(
   session: AutoWakeSessionSnapshot,
   nowMs: number,
@@ -849,11 +871,18 @@ export class SnoozeStore {
 
     const seenKeys: Record<string, true> = Object.create(null);
     let next: Record<string, SnoozeEntry> | null = null;
+    let nextWoken: Record<string, number> | null = null;
     const ensureMutable = (): Record<string, SnoozeEntry> => {
       if (next === null) {
         next = { ...this.entries };
       }
       return next;
+    };
+    const ensureMutableWoken = (): Record<string, number> => {
+      if (nextWoken === null) {
+        nextWoken = { ...this.wokenEntries };
+      }
+      return nextWoken;
     };
 
     for (const session of items) {
@@ -864,12 +893,31 @@ export class SnoozeStore {
       if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
         continue;
       }
-      if (!sameSnoozeEntry(this.entries[key], serverEntry)) {
+      const prevEntry = this.entries[key];
+      if (!sameSnoozeEntry(prevEntry, serverEntry)) {
         const mutable = ensureMutable();
         if (serverEntry === null) {
           delete mutable[key];
+          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          if (expiredAt !== null) {
+            ensureMutableWoken()[key] = expiredAt;
+          } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
         } else {
           mutable[key] = serverEntry;
+          if (Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
+        }
+      } else if (serverEntry === null) {
+        if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+          delete ensureMutableWoken()[key];
+        } else {
+          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          if (expiredAt !== null && !Object.hasOwn(this.wokenEntries, key)) {
+            ensureMutableWoken()[key] = expiredAt;
+          }
         }
       }
     }
@@ -894,6 +942,11 @@ export class SnoozeStore {
       }
       delete ensureMutable()[key];
     }
+    for (const key of Object.keys(this.wokenEntries)) {
+      if (key.startsWith(prefix) && !Object.hasOwn(seenKeys, key)) {
+        delete ensureMutableWoken()[key];
+      }
+    }
 
     if (next !== null) {
       this.entries = next;
@@ -901,6 +954,10 @@ export class SnoozeStore {
         this.saveLocalOnlyEntries();
       }
       this.scheduleNextExpiry();
+    }
+    if (nextWoken !== null) {
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
     }
     for (const key of Object.keys(this.desiredMutationByKey)) {
       if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
@@ -930,11 +987,18 @@ export class SnoozeStore {
     this.cursorByNode[nodeId] = { nodeEpoch, seq };
 
     let next: Record<string, SnoozeEntry> | null = null;
+    let nextWoken: Record<string, number> | null = null;
     const ensureMutable = (): Record<string, SnoozeEntry> => {
       if (next === null) {
         next = { ...this.entries };
       }
       return next;
+    };
+    const ensureMutableWoken = (): Record<string, number> => {
+      if (nextWoken === null) {
+        nextWoken = { ...this.wokenEntries };
+      }
+      return nextWoken;
     };
 
     for (const id of removedIds) {
@@ -948,6 +1012,9 @@ export class SnoozeStore {
       if (Object.hasOwn(this.entries, key)) {
         delete ensureMutable()[key];
       }
+      if (Object.hasOwn(this.wokenEntries, key)) {
+        delete ensureMutableWoken()[key];
+      }
     }
 
     for (const session of upserts) {
@@ -957,12 +1024,31 @@ export class SnoozeStore {
       if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
         continue;
       }
-      if (!sameSnoozeEntry(this.entries[key], serverEntry)) {
+      const prevEntry = this.entries[key];
+      if (!sameSnoozeEntry(prevEntry, serverEntry)) {
         const mutable = ensureMutable();
         if (serverEntry === null) {
           delete mutable[key];
+          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          if (expiredAt !== null) {
+            ensureMutableWoken()[key] = expiredAt;
+          } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
         } else {
           mutable[key] = serverEntry;
+          if (Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
+        }
+      } else if (serverEntry === null) {
+        if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+          delete ensureMutableWoken()[key];
+        } else {
+          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          if (expiredAt !== null && !Object.hasOwn(this.wokenEntries, key)) {
+            ensureMutableWoken()[key] = expiredAt;
+          }
         }
       }
     }
@@ -970,6 +1056,10 @@ export class SnoozeStore {
     if (next !== null) {
       this.entries = next;
       this.scheduleNextExpiry();
+    }
+    if (nextWoken !== null) {
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
     }
   }
 
@@ -1024,26 +1114,18 @@ export class SnoozeStore {
 
   clearWoken(nodeId: string, sessionId: string): void {
     const key = sessionAddressKey(nodeId, sessionId);
-    let entriesChanged = false;
     const activeEntry = this.entries[key];
     if (
       activeEntry?.kind === "timed" &&
       (!isValidSnoozeTimestamp(activeEntry.untilMs) || activeEntry.untilMs <= Date.now())
     ) {
-      const nextEntries: Record<string, SnoozeEntry> = { ...this.entries };
-      delete nextEntries[key];
-      this.entries = nextEntries;
-      saveEntries(nextEntries);
-      entriesChanged = true;
+      this.applyEntryLocal(key, null);
     }
     if (Object.hasOwn(this.wokenEntries, key)) {
       const nextWoken: Record<string, number> = { ...this.wokenEntries };
       delete nextWoken[key];
       this.wokenEntries = nextWoken;
       saveWokenEntries(nextWoken);
-    }
-    if (entriesChanged) {
-      this.scheduleNextExpiry();
     }
   }
 

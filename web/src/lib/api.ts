@@ -130,6 +130,15 @@ export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "ar
   readonly nodeEpoch?: string;
 };
 
+export interface LocalDiffQuery {
+  project?: string;
+  cursor?: string;
+  limit?: number;
+  mode?: Schemas["DiffMode"];
+  base?: string;
+  commit?: string;
+}
+
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
@@ -295,19 +304,12 @@ export interface ZavodApi {
   getLocalDiff(
     nodeId: string,
     sessionId: string,
-    opts?: {
-      project?: string;
-      cursor?: string;
-      limit?: number;
-      mode?: Schemas["DiffMode"];
-      base?: string;
-      commit?: string;
-    },
+    opts?: LocalDiffQuery,
   ): Promise<WorkspaceDiff>;
   getLocalDiffWithSignal?(
     nodeId: string,
     sessionId: string,
-    opts?: { project?: string; cursor?: string; limit?: number },
+    opts?: LocalDiffQuery,
     signal?: AbortSignal,
   ): Promise<WorkspaceDiff>;
   readSessionFile(
