@@ -30,6 +30,7 @@ func TestRejectInvalidNetworkOptionsBeforeOpeningData(t *testing.T) {
 		{"serve", "--tls-cert", "unused"},
 		{"serve", "--public-url", "https://example.test"},
 		{"peer", "join", "--hub", "http://example.test", "--token", "dummy"},
+		{"peer", "join", "--hub", "https://example.test", "--token", "dummy", "--pin", ""},
 		{"peer", "invite", "--hub-url", "http://example.test", "--name", "test"},
 		{"auth", "link", "--url", "http://example.test"},
 	} {

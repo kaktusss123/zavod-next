@@ -14,6 +14,7 @@ import (
 
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
@@ -25,14 +26,7 @@ const (
 	sqliteDBFile      = "zavod.sqlite"
 )
 
-type peerConfig struct {
-	Pin        string `json:"pin,omitempty"`
-	HubURL     string `json:"hubUrl"`
-	PeerID     string `json:"peerId"`
-	HubNodeID  string `json:"hubNodeId,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Credential string `json:"credential"`
-}
+type peerConfig = peer.OutboundPeerConfig
 
 func main() {
 	drivertransport.MaybeRunWatchdog()

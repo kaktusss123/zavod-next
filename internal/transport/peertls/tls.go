@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -82,14 +83,23 @@ func Server(dir string) (*tls.Config, string, error) {
 	}, Fingerprint(cert.Leaf), nil
 }
 
+func ValidatePin(pin string) error {
+	if len(pin) == 2*sha256.Size && strings.ToLower(pin) == pin {
+		if _, err := hex.DecodeString(pin); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: invalid peer key fingerprint", domain.ErrBadRequest)
+}
+
 // Client uses the invitation's public key pin as the sole trust anchor.
 func Client(dir, hubURL, pin string) (*http.Client, error) {
 	u, err := url.Parse(hubURL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return nil, fmt.Errorf("%w: direct peer requires HTTPS", domain.ErrBadRequest)
 	}
-	if _, err := hex.DecodeString(pin); err != nil || len(pin) != 2*sha256.Size || strings.ToLower(pin) != pin {
-		return nil, fmt.Errorf("%w: invalid peer key fingerprint", domain.ErrBadRequest)
+	if err := ValidatePin(pin); err != nil {
+		return nil, err
 	}
 	cert, err := identity(dir)
 	if err != nil {
@@ -109,7 +119,11 @@ func Client(dir, hubURL, pin string) (*http.Client, error) {
 		},
 	}
 	return &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true},
+		Transport: &http.Transport{
+			DialContext:       (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSClientConfig:   cfg,
+			DisableKeepAlives: true,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }

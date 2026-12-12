@@ -14,6 +14,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 const cliHTTPTimeout = 15 * time.Second
@@ -126,10 +127,20 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	var (
 		hubURL  = fs.String("hub", "", "Hub base URL (required, e.g. https://home-vm:7443)")
 		token   = fs.String("token", "", "One-time invite token from zavod peer invite (required)")
-		pin     = fs.String("pin", "", "Direct peer public key fingerprint from the invitation")
+		pin     string
 		name    = fs.String("name", defaultHostname(), "Display name for this node")
 		dataDir = fs.String("data-dir", defaultDataDir(), "Local node data directory")
 	)
+	fs.Func("pin", "Direct peer public key fingerprint from the invitation", func(value string) error {
+		if pin != "" {
+			return errors.New("duplicate peer key fingerprint")
+		}
+		if err := peertls.ValidatePin(value); err != nil {
+			return err
+		}
+		pin = value
+		return nil
+	})
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: zavod peer join --hub <url> --token <token> [--pin <sha256>] [--name <node-name>] [--data-dir ~/.zavod-next]")
 		fs.PrintDefaults()
@@ -169,7 +180,7 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 
 	joinResp, err := peer.JoinHub(ctx, dir, nil, peer.ConnectRequest{
-		HubURL: cleanHub, Pin: *pin, Token: *token, Name: *name,
+		HubURL: cleanHub, Pin: peer.InvitationPin(pin), Token: *token, Name: *name,
 	}, meta.NodeID)
 	if err != nil {
 		return err
@@ -177,7 +188,8 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 	cfgPath, err := savePeerConfig(dir, peerConfig{
 		HubURL:     cleanHub,
-		Pin:        *pin,
+		PairedAt:   time.Now().UnixNano(),
+		Pin:        pin,
 		PeerID:     joinResp.PeerID,
 		HubNodeID:  joinResp.HubNodeID,
 		Name:       strings.TrimSpace(joinResp.HubName),

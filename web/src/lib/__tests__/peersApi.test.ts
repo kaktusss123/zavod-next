@@ -121,6 +121,8 @@ describe("ZavodApi peer endpoints via CommandIntake", () => {
     ["peer_unreachable", "адрес и порт"],
     ["invitation_rejected", "приглашение"],
   ])("submits the peer key and explains a %s receipt", async (reason, hint) => {
+    vi.useFakeTimers();
+    const started = Date.now();
     const body = { hubUrl: "https://node:7444", token: "once", pin: "cd".repeat(32) };
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
@@ -133,14 +135,20 @@ describe("ZavodApi peer endpoints via CommandIntake", () => {
         nodeEpoch: localNode.nodeEpoch,
         commandId: url.split("/").pop(),
         operation: "connect_peer",
-        state: init?.method === "POST" ? "accepted" : "failed",
+        state: Date.now() - started < 5_000 ? "accepted" : "failed",
         reason,
         replayed: false,
       });
     });
     const api = createZavodApi(createApiClient(), "", fetchMock, new CommandIntake(() => localNode));
     await api.listPeers();
-    await expect(api.connectPeer(body)).rejects.toThrow(hint);
+    try {
+      const feedback = expect(api.connectPeer(body)).rejects.toThrow(hint);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await feedback;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("surfaces structured ApiError responses on failure", async () => {

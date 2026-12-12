@@ -625,12 +625,16 @@ func testCLIPeerRevoke(t *testing.T, peerListen string) {
 
 	out.Reset()
 	errBuf.Reset()
-	if err := run(ctx, []string{"peer", "join", "--hub", target, "--pin", pin, "--token", token, "--name", "work-mac", "--data-dir", nodeDir}, &out, &errBuf); err != nil {
+	joinArgs := []string{"peer", "join", "--hub", target, "--token", token, "--name", "work-mac", "--data-dir", nodeDir}
+	if pin != "" {
+		joinArgs = append(joinArgs, "--pin", pin)
+	}
+	if err := run(ctx, joinArgs, &out, &errBuf); err != nil {
 		t.Fatalf("peer join: %v (stderr=%s)", err, errBuf.String())
 	}
 	peerID := extractField(out.String(), "Peer ID:")
 	peerCfg, err := loadPeerConfig(nodeDir)
-	if err != nil || peerCfg == nil || peerCfg.Pin != pin {
+	if err != nil || peerCfg == nil || peerCfg.Pin != pin || peerCfg.PairedAt == 0 {
 		t.Fatalf("missing peer config or pin: %v", err)
 	}
 
