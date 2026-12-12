@@ -12,7 +12,7 @@
     <p class="text-sm leading-6 text-text-secondary">
       На подключённом компьютере откройте настройки и выберите узел
       <strong class="break-all font-medium text-text-primary">{window.location.host}</strong>.
-      В разделе «Устройства» создайте QR-код и отсканируйте его камерой телефона.
+      В разделе «Устройства» нажмите «Создать QR-код». Отсканируйте код или скопируйте ссылку и откройте её в этом браузере.
     </p>
     <Button size="md" onclick={() => window.location.reload()}>Проверить вход</Button>
   </section>

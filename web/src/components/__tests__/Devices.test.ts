@@ -68,6 +68,8 @@ afterEach(async () => {
 
 describe("Browser devices in node settings", () => {
   it("uses the chosen machine, clears the QR after exchange, and confirms revocation", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
     request
       .mockResolvedValueOnce(Response.json({ publicUrl: "", devices: [] }))
       .mockResolvedValueOnce(Response.json({ publicUrl: origin, devices: [] }))
@@ -90,11 +92,17 @@ describe("Browser devices in node settings", () => {
       headers: expect.objectContaining({ "X-Zavod-Devices": "1" }),
     }));
     expect(document.querySelector<HTMLImageElement>('img[alt*="QR"]')?.src).toMatch(/^data:image\/svg\+xml,/);
+    expect(writeText).not.toHaveBeenCalled();
+    button("Скопировать ссылку").click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith(fixture);
+    expect(document.body.textContent).toContain("Ссылка скопирована");
     expect(document.body.innerHTML).not.toContain(fixture);
     await vi.advanceTimersByTimeAsync(3500);
     await settle();
     expect(document.querySelector('img[alt*="QR"]')).toBeNull();
     expect(document.body.textContent).toContain("Устройство подключено");
+    expect(document.body.textContent).not.toContain("Скопировать ссылку");
     button("Отозвать").click();
     await settle();
     expect(request).toHaveBeenCalledTimes(5);
@@ -102,6 +110,27 @@ describe("Browser devices in node settings", () => {
     await settle();
     expect(request).toHaveBeenNthCalledWith(6, "/api/auth/devices/vm/one", expect.objectContaining({ method: "DELETE" }));
     expect(document.body.textContent).not.toContain("Phone");
+  });
+
+  it("keeps the same QR available if copying fails and removes both on revoke", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error(fixture)) } });
+    request.mockResolvedValueOnce(listed(true)).mockResolvedValueOnce(issue()).mockResolvedValueOnce(listed(true))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ publicUrl: origin, devices: [] }));
+    mountSettings();
+    await settle();
+    button("Создать QR-код").click();
+    await settle();
+    button("Скопировать ссылку").click();
+    await settle();
+    expect(document.body.textContent).toContain("Не удалось скопировать ссылку");
+    expect(document.body.innerHTML).not.toContain(fixture);
+    expect(document.querySelector('img[alt*="QR"]')).not.toBeNull();
+    button("Отозвать доступ").click();
+    await settle();
+    expect(document.body.textContent).not.toContain("Скопировать ссылку");
+    expect(document.querySelector('img[alt*="QR"]')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("cancels a pending link request when switching nodes", async () => {
@@ -132,6 +161,7 @@ describe("Browser devices in node settings", () => {
     await vi.advanceTimersByTimeAsync(300001);
     await settle();
     expect(document.querySelector('img[alt*="QR"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Скопировать ссылку");
     expect(document.body.textContent).toContain("Время входа истекло");
   });
 
