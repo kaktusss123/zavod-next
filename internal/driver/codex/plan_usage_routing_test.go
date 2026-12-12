@@ -333,3 +333,80 @@ func TestCodexTokenUsageHonestTurnDeltaAndDedup(t *testing.T) {
 		t.Fatalf("turn 1 outcomeConfidence = %q, want confirmed", turns[0].OutcomeConfidence)
 	}
 }
+
+func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
+	t.Parallel()
+	sink := &localEventSink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-sub-lifecycle"}, sink)
+	sess.setNativeThread("thread-root", "gpt-5.3-codex")
+
+	// 1. Late thread/started after collab wait(completed) must not flip child back to running.
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-1",
+		"item": map[string]any{
+			"type": "collabAgentToolCall", "id": "wait-1", "tool": "wait", "status": "completed",
+			"receiverThreadIds": []string{"child-done"},
+			"agentsStates":      map[string]any{"child-done": map[string]any{"status": "completed"}},
+		},
+	}))
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "child-done", "parentThreadId": "thread-root", "name": "Worker"},
+	}))
+
+	// 2. thread/status/changed -> idle transitions a running subagent to completed.
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "child-idle", "parentThreadId": "thread-root", "name": "Reviewer"},
+	}))
+	sess.handleNotification("thread/status/changed", mustMarshalRaw(t, map[string]any{
+		"threadId": "child-idle", "status": map[string]any{"type": "idle"},
+	}))
+
+	// 3. closeAgent without agentsStates transitions a running subagent to interrupted.
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "child-closed", "parentThreadId": "thread-root", "name": "Closer"},
+	}))
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-1",
+		"item": map[string]any{
+			"type": "collabAgentToolCall", "id": "close-1", "tool": "closeAgent", "status": "completed",
+			"receiverThreadIds": []string{"child-closed"},
+		},
+	}))
+
+	// 4. subAgentActivity failed/shutdown maps to failed/interrupted rather than running.
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-1",
+		"item": map[string]any{
+			"type": "subAgentActivity", "id": "act-1", "kind": "failed",
+			"agentThreadId": "child-fail", "agentPath": "Failer",
+		},
+	}))
+
+	// 5. thread/closed transitions a running subagent to interrupted.
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "child-tclosed", "parentThreadId": "thread-root", "name": "Closing"},
+	}))
+	sess.handleNotification("thread/closed", mustMarshalRaw(t, map[string]any{
+		"threadId": "child-tclosed",
+	}))
+
+	latest := make(map[string]domain.StreamStatus)
+	sink.mu.Lock()
+	for _, st := range sink.streams {
+		latest[st.ID] = st.Status
+	}
+	sink.mu.Unlock()
+
+	want := map[string]domain.StreamStatus{
+		"child-done":    domain.StreamStatusCompleted,
+		"child-idle":    domain.StreamStatusCompleted,
+		"child-closed":  domain.StreamStatusInterrupted,
+		"child-fail":    domain.StreamStatusFailed,
+		"child-tclosed": domain.StreamStatusInterrupted,
+	}
+	for id, wantStatus := range want {
+		if got := latest[id]; got != wantStatus {
+			t.Errorf("subagent %s final status = %q, want %q", id, got, wantStatus)
+		}
+	}
+}

@@ -28,6 +28,10 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	switch method {
 	case "thread/started":
 		s.onThreadStarted(ctx, params)
+	case "thread/status/changed":
+		s.onThreadStatusChanged(ctx, params)
+	case "thread/closed":
+		s.onThreadClosed(ctx, params)
 	case "thread/settings/updated":
 		s.onThreadSettingsUpdated(params)
 	case "turn/started":
@@ -291,8 +295,67 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 	if !ok {
 		return
 	}
-	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, domain.StreamStatusRunning)
+	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, "")
 	s.seedObservedThreadModel(n.Thread.ID, childModel)
+}
+
+func (s *Session) onThreadStatusChanged(ctx context.Context, params json.RawMessage) {
+	var n threadStatusChangedNotification
+	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID == "" {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok || streamID == "root" {
+		return
+	}
+	var nextStatus domain.StreamStatus
+	switch n.Status.Type {
+	case "active":
+		nextStatus = domain.StreamStatusRunning
+	case "idle", "notLoaded":
+		nextStatus = domain.StreamStatusCompleted
+	case "systemError":
+		nextStatus = domain.StreamStatusFailed
+	default:
+		return
+	}
+	s.eventMu.Lock()
+	stream, exists := s.subagentStreams[streamID]
+	if !exists || stream.Status == nextStatus || (nextStatus == domain.StreamStatusCompleted && stream.Status != domain.StreamStatusRunning) {
+		s.eventMu.Unlock()
+		return
+	}
+	setSubagentStatus(&stream, nextStatus, time.Now().UTC())
+	s.subagentStreams[streamID] = stream
+	s.eventMu.Unlock()
+
+	if s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, stream)
+	}
+}
+
+func (s *Session) onThreadClosed(ctx context.Context, params json.RawMessage) {
+	var n threadClosedNotification
+	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID == "" {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok || streamID == "root" {
+		return
+	}
+	s.eventMu.Lock()
+	stream, exists := s.subagentStreams[streamID]
+	if !exists || stream.Status != domain.StreamStatusRunning {
+		s.eventMu.Unlock()
+		return
+	}
+	setSubagentStatus(&stream, domain.StreamStatusInterrupted, time.Now().UTC())
+	s.subagentStreams[streamID] = stream
+	s.eventMu.Unlock()
+
+	if s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, stream)
+	}
 }
 
 func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {

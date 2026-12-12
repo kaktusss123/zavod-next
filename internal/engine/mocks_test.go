@@ -267,6 +267,13 @@ func (s *mockStore) archivePolicyLocked(sess domain.Session) domain.ArchivePolic
 			hasNonRunnable = true
 		}
 	}
+	hasRunningSubagent := false
+	for _, st := range s.streams {
+		if st.SessionID == sess.ID && st.Role == domain.StreamRoleSubagent && st.Status == domain.StreamStatusRunning {
+			hasRunningSubagent = true
+			break
+		}
+	}
 	return domain.EvaluateArchivePolicy(domain.ArchivePolicyInput{
 		Revision:            revision,
 		Status:              sess.Status,
@@ -276,6 +283,7 @@ func (s *mockStore) archivePolicyLocked(sess domain.Session) domain.ArchivePolic
 		HasDispatching:      hasDispatching,
 		HasQueuedMessage:    hasQueued,
 		HasNonRunnableQueue: hasNonRunnable,
+		HasRunningSubagent:  hasRunningSubagent,
 	})
 }
 

@@ -53,6 +53,9 @@ func TestShellSummaryRunningSubagentCount(t *testing.T) {
 	if summary.RunningSubagentCount == nil || *summary.RunningSubagentCount != 2 {
 		t.Fatalf("RunningSubagentCount = %v, want 2", summary.RunningSubagentCount)
 	}
+	if summary.Archive == nil || summary.Archive.BlockedBy != domain.ArchiveBlockReasonRunning {
+		t.Fatalf("Archive policy with running subagents = %+v, want blockedBy=running", summary.Archive)
+	}
 
 	snap, err := st.ListShellSnapshot(ctx)
 	if err != nil {
@@ -100,6 +103,9 @@ func TestShellSummaryRunningSubagentCount(t *testing.T) {
 	}
 	if summary.RunningSubagentCount == nil || *summary.RunningSubagentCount != 0 {
 		t.Fatalf("RunningSubagentCount after finalize = %v, want 0", summary.RunningSubagentCount)
+	}
+	if summary.Archive == nil || summary.Archive.BlockedBy != "" {
+		t.Fatalf("Archive policy after subagent finalize = %+v, want unblocked", summary.Archive)
 	}
 
 	// Verify SQLite uses the covering index idx_streams_session_role_status for the subagent count.

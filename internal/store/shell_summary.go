@@ -25,6 +25,7 @@ func archivePolicyFromSummaryRow(r db.ShellSessionSummary) domain.ArchivePolicy 
 		HasDispatching:      r.HasDispatching != 0,
 		HasQueuedMessage:    r.HasQueuedMessage != 0,
 		HasNonRunnableQueue: r.HasNonRunnableQueue != 0,
+		HasRunningSubagent:  r.RunningSubagents > 0,
 	})
 }
 

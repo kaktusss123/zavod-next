@@ -404,6 +404,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 
 	var stopDone chan struct{}
 	var finalizeStatus domain.SessionStatus
+	clearOrphanedSubagents := false
 	switch {
 	case ds != nil:
 		stopDone = make(chan struct{})
@@ -421,15 +422,34 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 		rt.stopping = false
 		finalizeStatus = nonBlockingStopStatus(prevSess.Status)
 		rt.status = finalizeStatus
+		clearOrphanedSubagents = true
+		clear(rt.runningSubagents)
 	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(events...)
-	if finalizeStatus != "" {
+	if finalizeStatus != "" || clearOrphanedSubagents {
 		finCtx, cancelFin := newFinalizationContext()
-		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
-			if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
-				e.publishSessionAndShell(finEv)
+		if clearOrphanedSubagents {
+			if snap, sErr := e.store.ReadSessionSnapshot(finCtx, sessionID); sErr == nil {
+				now := time.Now().UTC()
+				for _, st := range snap.Streams {
+					if st.Role != domain.StreamRoleSubagent || st.Status != domain.StreamStatusRunning {
+						continue
+					}
+					st.Status = domain.StreamStatusInterrupted
+					st.FinishedAt = &now
+					if stEv, uErr := e.store.UpsertStream(finCtx, st); uErr == nil && stEv != nil {
+						e.publishSessionAndShell(*stEv)
+					}
+				}
+			}
+		}
+		if finalizeStatus != "" {
+			if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
+				if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
+					e.publishSessionAndShell(finEv)
+				}
 			}
 		}
 		cancelFin()

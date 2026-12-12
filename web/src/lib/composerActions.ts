@@ -23,6 +23,7 @@ export interface ComposerActionsState {
 export interface ResolveComposerActionsInput {
   readonly mode: "draft" | "session";
   readonly isBusySession: boolean;
+  readonly hasRunningSubagents?: boolean;
   readonly hasInput: boolean;
   readonly hasQueuedMessages?: boolean;
   readonly hasPendingDialogs?: boolean;
@@ -222,7 +223,20 @@ export function resolveComposerActions(
     };
   }
 
-  const menuItems = input.hasInput ? [queueAction] : [];
+  if (!input.hasInput && input.hasRunningSubagents && !input.canContinueAfterStop) {
+    return {
+      primary: stopAction,
+      alternative: null,
+      menuItems: [],
+      canOpenMenu: false,
+    };
+  }
+
+  const menuItems = input.hasInput
+    ? input.hasRunningSubagents
+      ? [queueAction, stopAction]
+      : [queueAction]
+    : [];
   return {
     primary: sendAction,
     alternative: null,

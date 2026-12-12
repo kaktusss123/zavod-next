@@ -395,11 +395,18 @@
           sessionWriteDisabledReason,
         ),
   );
+  const hasRunningSubagents = $derived(
+    mode === "session" &&
+      session !== null &&
+      sessionStore.streams.some(
+        (s) => s.role === "subagent" && s.status === "running",
+      ),
+  );
   const canStop = $derived(
     mode === "session" &&
       sessionReady &&
       sessionStopDisabledReason === null &&
-      isBusySession,
+      (isBusySession || hasRunningSubagents),
   );
   const sessionSecrets = $derived(
     mode === "session" && nodeId && activeSessionId
@@ -461,6 +468,7 @@
     resolveComposerActions({
       mode,
       isBusySession,
+      hasRunningSubagents,
       hasInput: hasSessionInput,
       hasQueuedMessages: mode === "session" && sessionStore.queue.length > 0,
       hasPendingDialogs: mode === "session" && sessionStore.openDialogs.length > 0,
