@@ -310,6 +310,50 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     }
   });
 
+  it.each([true, false])("places card snooze on the available axis and accepts a custom duration (phone=%s)", async (isPhone) => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 11, 10, 12).getTime();
+    vi.setSystemTime(now);
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = { "node-local": [makeSummary()] };
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        isPhone,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+    try {
+      await flushFake();
+      host.querySelector<HTMLButtonElement>('[data-testid="session-snooze-btn-node-local-sess-1"]')!.click();
+      await flushFake();
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="session-snooze-menu"]')!;
+      expect(isPhone ? ["top", "bottom"] : ["left", "right"]).toContain(menu.dataset.side);
+      menu.querySelector<HTMLButtonElement>('[data-testid="session-card-snooze-custom-btn"]')!.click();
+      await flushFake();
+      const input = menu.querySelector<HTMLInputElement>('[data-testid="session-card-snooze-custom-input"]')!;
+      input.value = "45м";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushFake();
+      menu.querySelector<HTMLButtonElement>('[data-testid="session-card-snooze-custom-submit"]')!.click();
+      await flushFake();
+      expect(stores.snooze.get("node-local", "sess-1")).toEqual({
+        kind: "timed",
+        untilMs: now + 45 * 60_000,
+      });
+      expect(menu.isConnected).toBe(false);
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
   it("auto-wakes snoozed sessions on waiting_input/error transitions, renders snooze undo toast with pause/reduced-motion/undo, and supports card digit shortcuts", async () => {
     vi.useFakeTimers();
     const start = new Date(2026, 11, 10, 12, 0, 0, 0).getTime();
