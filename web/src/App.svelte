@@ -386,7 +386,8 @@
   function handleGlobalKeydown(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229 || event.altKey) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (!mod) return;
+    // Native modal dialogs make the feed inert, but toolbar keys still bubble to window.
+    if (!mod || document.querySelector('dialog[open][aria-modal="true"]')) return;
     const key = event.key.toLowerCase();
 
     // Cmd/Ctrl+K opens global command/search palette even when sidebar is hidden.

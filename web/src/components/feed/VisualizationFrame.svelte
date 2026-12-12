@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getContext } from "svelte";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { Visualization } from "../../lib/markdown.js";
   import {
     visualizationDocument,
@@ -8,6 +9,7 @@
   } from "../../lib/visualization.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     nodeId: string;
@@ -60,7 +62,7 @@
       panel.showModal();
     }
     expanded = !expanded;
-    toggleButton?.focus({ preventScroll: true });
+    restoreFocusWithoutTooltip(toggleButton);
   }
 </script>
 
@@ -88,21 +90,23 @@
         }}
       >
         <div class="flex h-10 items-center text-text-muted">
-          <span class="mr-auto truncate text-xs" title={page.title}>{page.title}</span>
-          <button
-            type="button"
-            title="Запустить заново"
-            aria-label="Запустить заново"
-            onclick={() => restart++}
-          ><Icon name="rotate-ccw" /></button>
-          <button
-            type="button"
-            bind:this={toggleButton}
-            title={label}
-            aria-label={label}
-            aria-expanded={expanded}
-            onclick={toggle}
-          ><Icon name={expanded ? "minimize-2" : "maximize-2"} /></button>
+          <span class="mr-auto truncate text-xs">{page.title}</span>
+          <Tooltip text="Запустить заново" portalTarget={panel}>
+            <button
+              type="button"
+              aria-label="Запустить заново"
+              onclick={() => restart++}
+            ><Icon name="rotate-ccw" /></button>
+          </Tooltip>
+          <Tooltip text={label} portalTarget={panel}>
+            <button
+              type="button"
+              bind:this={toggleButton}
+              aria-label={label}
+              aria-expanded={expanded}
+              onclick={toggle}
+            ><Icon name={expanded ? "minimize-2" : "maximize-2"} /></button>
+          </Tooltip>
         </div>
         {#key restart}
           <iframe

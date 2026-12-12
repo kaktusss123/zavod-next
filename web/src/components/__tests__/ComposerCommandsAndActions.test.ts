@@ -1253,6 +1253,22 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(macDesc).toContain("⌘. — остановить ход");
       expect(macDesc).toContain("ПКМ");
 
+      // Only an expanded native dialog owns shortcuts. Keep it inline for the
+      // positive search and stop checks below.
+      const preview = document.createElement("dialog");
+      preview.open = true;
+      preview.setAttribute("aria-modal", "true");
+      host.append(preview);
+      for (const key of [".", "k", "f"]) {
+        const command = new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
+        window.dispatchEvent(command);
+        expect(command.defaultPrevented).toBe(false);
+      }
+      await flushAll();
+      expect(stopSession).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-testid="command-palette"], [data-testid="session-search-bar"]')).toBeNull();
+      preview.setAttribute("aria-modal", "false");
+
       // Guard: while focus is in sidebar, Cmd+. does NOT trigger stop
       const sidebarBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="sidebar-new-session-btn"]',
