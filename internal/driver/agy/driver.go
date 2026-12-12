@@ -289,6 +289,7 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	s.modeConfigID = opts.mode.ID
 	s.observed = initialObserved
 	s.mu.Unlock()
+	s.baselineParentChildDiscovery(nativeID)
 	model, err := s.applyInitialOptions(ctx, tr, metadata, opts)
 	if err != nil {
 		return err

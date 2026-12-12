@@ -40,14 +40,15 @@ type Session struct {
 	dialogByRPC         map[string]string
 	dialogSeq           uint64
 
-	journalDir     string
-	journalCtx     context.Context
-	journalCancel  context.CancelFunc
-	journals       map[string]string
-	childCancels   map[string]context.CancelFunc
-	killedChildren map[string]bool
-	killAllGen     uint64
-	journalWG      sync.WaitGroup
+	journalDir            string
+	journalCtx            context.Context
+	journalCancel         context.CancelFunc
+	journals              map[string]string
+	childCancels          map[string]context.CancelFunc
+	killedChildren        map[string]bool
+	killAllGen            uint64
+	parentDiscoveryOffset int64
+	journalWG             sync.WaitGroup
 	parentJournal  parentJournalTracker // protected by eventMu
 	drained        chan struct{}
 }

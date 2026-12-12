@@ -289,6 +289,9 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 	if n.Thread.ParentThreadID == nil || *n.Thread.ParentThreadID == "" {
 		return
 	}
+	if rootID := s.NativeSessionID(); rootID != "" && n.Thread.ID == rootID {
+		return
+	}
 
 	childModel := derefStr(n.Thread.Model)
 	parentStreamID, ok := s.streamIDForThread(*n.Thread.ParentThreadID)
@@ -745,6 +748,15 @@ func (s *Session) registerSubagentStream(
 	modelID string,
 	status domain.StreamStatus,
 ) {
+	// Never register the root session's own native thread as a subagent stream:
+	// streamIDForThread always routes root thread events to "root", so a bogus
+	// subagent row for the root thread can never complete and stays running.
+	if childThreadID == "" || childThreadID == "root" {
+		return
+	}
+	if rootID := s.NativeSessionID(); rootID != "" && childThreadID == rootID {
+		return
+	}
 	if s.server != nil && !s.server.claim(s, childThreadID) {
 		return
 	}

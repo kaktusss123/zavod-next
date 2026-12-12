@@ -1,11 +1,15 @@
 import {
   formatToolSummary,
+  isSubagentLaunchTool,
+  isSubagentWaitTool,
   redactSecretsInSummary,
   type ToolCallCategory,
   type XRayActionItem,
   type XRayThinking,
   type XRayToolCall,
 } from "./xray.js";
+
+export { isSubagentLaunchTool, isSubagentWaitTool };
 
 export interface SubjectSegment {
   readonly text: string;
@@ -1658,6 +1662,71 @@ export function parseDefineSubagentArgs(
   }
 }
 
+function extractCollabReceiverCount(tool: XRayToolCall): number {
+  const ids = new Set<string>();
+  if (tool.childOutcomes) {
+    for (const outcome of tool.childOutcomes) {
+      if (outcome.childStreamId) ids.add(outcome.childStreamId);
+    }
+  }
+  if (tool.rawArguments) {
+    const trimmed = tool.rawArguments.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const rec = parsed as Record<string, unknown>;
+          const list = rec.receiverThreadIds ?? rec.receiver_thread_ids;
+          if (Array.isArray(list)) {
+            for (const item of list) {
+              if (typeof item === "string" && item.trim()) {
+                ids.add(item.trim());
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore non-JSON rawArguments.
+      }
+    }
+  }
+  if (ids.size === 0 && tool.childStreamId) {
+    ids.add(tool.childStreamId);
+  }
+  return ids.size;
+}
+
+function formatRussianAwaitedSubagents(count: number): string {
+  if (count <= 0) return "субагентов";
+  if (count === 1) return "субагента";
+  const mod100 = count % 100;
+  const mod10 = mod100 % 10;
+  if (mod10 === 1 && mod100 !== 11) return `${count} субагента`;
+  return `${count} субагентов`;
+}
+
+function classifyCollabControlAction(
+  name: string,
+): "wait" | "close" | "send" | "resume" | null {
+  switch (name.trim().toLowerCase()) {
+    case "wait":
+    case "waitagent":
+    case "wait_agent":
+      return "wait";
+    case "closeagent":
+    case "close_agent":
+      return "close";
+    case "sendinput":
+    case "send_input":
+      return "send";
+    case "resumeagent":
+    case "resume_agent":
+      return "resume";
+    default:
+      return null;
+  }
+}
+
 export function formatToolStation(
   tool: XRayToolCall,
   childStreamTitle?: string | null,
@@ -1677,6 +1746,7 @@ export function formatToolStation(
   let subjectParts: readonly SubjectSegment[] = [{ text: safeSummary, tone: "bright" }];
   let scriptLines: readonly ParsedScriptLine[] = [];
   let moreScriptCount = 0;
+  const collabAction = classifyCollabControlAction(tool.name);
 
   if (tool.category === "bash") {
     const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
@@ -1701,6 +1771,33 @@ export function formatToolStation(
   } else if (tool.category === "search") {
     const cleaned = safeSummary.replace(/^(?:Search|Grep|Find)\s+/i, "").trim();
     subjectParts = [{ text: cleaned || safeSummary, tone: "bright" }];
+  } else if (collabAction === "wait") {
+    verb = "WAIT";
+    const receiverCount = extractCollabReceiverCount(tool);
+    const targetTitle = childStreamTitle?.trim();
+    if (targetTitle && receiverCount <= 1) {
+      subjectParts = [{ text: `Ожидание ${targetTitle}`, tone: "bright" }];
+    } else {
+      subjectParts = [
+        { text: `Ожидание ${formatRussianAwaitedSubagents(receiverCount)}`, tone: "bright" },
+      ];
+    }
+  } else if (collabAction !== null) {
+    verb = "AGENT";
+    const targetTitle = childStreamTitle?.trim();
+    const label =
+      collabAction === "close"
+        ? targetTitle ? `Остановка ${targetTitle}` : "Остановка субагента"
+        : collabAction === "send"
+          ? targetTitle ? `Сообщение ${targetTitle}` : "Сообщение субагенту"
+          : targetTitle ? `Возобновление ${targetTitle}` : "Возобновление субагента";
+    const task = collabAction === "send" ? extractSubagentDescriptor(tool, childStreamTitle).task : null;
+    subjectParts = task
+      ? [
+          { text: label, tone: "bright" },
+          { text: ` · ${truncateText(task, 72)}`, tone: "dim" },
+        ]
+      : [{ text: label, tone: "bright" }];
   } else if (tool.category === "subagent") {
     const sub = extractSubagentDescriptor(tool, childStreamTitle);
     subjectParts = sub.task
@@ -1769,11 +1866,15 @@ export function formatToolStation(
 
   const visibleSubject = subjectParts.map((p) => p.text).join("").trim();
   const rawTooltip =
-    tool.category === "subagent"
-      ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
-      : tool.name.toLowerCase() === "define_subagent"
-        ? (parseDefineSubagentArgs(tool.rawArguments)?.description ?? "")
-        : safeSummary;
+    collabAction !== null
+      ? (collabAction === "send"
+          ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
+          : "")
+      : tool.category === "subagent"
+        ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
+        : tool.name.toLowerCase() === "define_subagent"
+          ? (parseDefineSubagentArgs(tool.rawArguments)?.description ?? "")
+          : safeSummary;
   const fullTooltip =
     rawTooltip &&
     rawTooltip.trim() !== visibleSubject &&
@@ -1810,6 +1911,23 @@ export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCapti
       verb: "Настраиваю",
       detail: truncateText(spec ? spec.name : "субагента", 48),
     };
+  }
+
+  const collabAction = classifyCollabControlAction(tool.name);
+  if (collabAction === "wait") {
+    return {
+      verb: "Жду",
+      detail: formatRussianAwaitedSubagents(extractCollabReceiverCount(tool)),
+    };
+  }
+  if (collabAction === "close") {
+    return { verb: "Останавливаю", detail: "субагента" };
+  }
+  if (collabAction === "send") {
+    return { verb: "Отправляю", detail: "субагенту" };
+  }
+  if (collabAction === "resume") {
+    return { verb: "Возобновляю", detail: "субагента" };
   }
 
   switch (tool.category) {

@@ -501,9 +501,14 @@ func (s *Session) emitImageView(ctx context.Context, threadID, streamID, turnID 
 }
 
 func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
+	rootID := s.NativeSessionID()
+	isRootTarget := func(id string) bool {
+		return id == "root" || (rootID != "" && id == rootID)
+	}
+
 	childStreamID := ""
 	for _, receiverID := range item.ReceiverThreadIDs {
-		if receiverID != "" {
+		if receiverID != "" && !isRootTarget(receiverID) {
 			childStreamID = receiverID
 			break
 		}
@@ -524,6 +529,9 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 	}
 	toolStatus := mapToolStatus(item.Status, completed)
 	for _, receiverID := range orderedIDs {
+		if isRootTarget(receiverID) {
+			continue
+		}
 		state, hasState := item.AgentsStates[receiverID]
 		status := mapSubagentStatus(state.Status)
 		switch {
@@ -581,7 +589,10 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 }
 
 func (s *Session) emitSubAgentActivity(ctx context.Context, parentStreamID string, item threadItemWire) {
-	if item.AgentThreadID == "" {
+	if item.AgentThreadID == "" || item.AgentThreadID == "root" {
+		return
+	}
+	if rootID := s.NativeSessionID(); rootID != "" && item.AgentThreadID == rootID {
 		return
 	}
 	var status domain.StreamStatus

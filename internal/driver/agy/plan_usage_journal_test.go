@@ -443,3 +443,135 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 		t.Fatalf("prompt-only stream = %+v", st)
 	}
 }
+
+func TestAgyParentDiscoverySkipsHistoricalChildrenAfterResumeBaseline(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	parentDir := filepath.Join(appDir, "brain", "parent-resumed", ".system_generated", "logs")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id      string
+		content string
+	}{
+		{
+			id: "child-old-cancelled",
+			content: `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","tool_calls":[{"name":"run_command"}]}` + "\n" +
+				`{"type":"GENERIC","status":"CANCELED","content":"Step was canceled"}` + "\n",
+		},
+		{
+			id: "child-new-launch",
+			content: `{"type":"USER_INPUT","content":"Check new work"}` + "\n" +
+				`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","response":"All good"}` + "\n",
+		},
+	} {
+		cdir := filepath.Join(appDir, "brain", tc.id, ".system_generated", "logs")
+		if err := os.MkdirAll(cdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cdir, "transcript.jsonl"), []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	parentLog := filepath.Join(parentDir, "transcript.jsonl")
+	historical := "" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Old Cancelled Child"}}]}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-12\nCreated the following subagent: {\"conversationId\":\"child-old-cancelled\"}"}` + "\n"
+	if err := os.WriteFile(parentLog, []byte(historical), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-resumed"}, sink, appDir)
+	s.nativeID = "parent-resumed"
+	s.baselineParentChildDiscovery("parent-resumed")
+
+	// New launch appends one new subagent invocation after the baseline offset.
+	newLines := "" +
+		`{"type":"USER_INPUT","content":"Continue"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent","args":{"Role":"New Reviewer","Prompt":"Check new work"}}]}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-12\nCreated the following subagent: {\"conversationId\":\"child-new-launch\"}"}` + "\n"
+	f, err := os.OpenFile(parentLog, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(newLines); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	turn := &activeTurn{
+		id: "turn-resumed",
+		tools: map[string]toolSnapshot{
+			"call-new": {
+				payload: domain.ToolCallEventPayload{
+					Kind:         domain.StreamEventKindToolCall,
+					ToolCallID:   "call-new",
+					Name:         "invoke_subagent",
+					Category:     domain.ToolCallCategorySubagent,
+					Status:       domain.ToolCallStatusCompleted,
+					Summary:      "Run invoke_subagent",
+					RawArguments: `{"Role":"New Reviewer","Prompt":"Check new work"}`,
+				},
+			},
+		},
+	}
+	s.turn = turn
+	s.triggerParentJournalDiscovery("parent-resumed", turn, "call-new")
+	defer func() {
+		s.journalCancel()
+		s.journalWG.Wait()
+	}()
+
+	st := receive(t, sink.streams)
+	if st.ID != "agy-child-new-launch" || st.ParentToolCallID != "call-new" || st.Title != "New Reviewer" {
+		t.Fatalf("unexpected discovered stream: %+v", st)
+	}
+	select {
+	case extra := <-sink.streams:
+		t.Fatalf("historical subagent must not be resurrected after resume baseline, got %+v", extra)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestAgyChildJournalCompletesOnEmptyDonePlannerResponse(t *testing.T) {
+	t.Parallel()
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-empty-done"}, sink, t.TempDir())
+	child := childJournal{session: s, streamID: "agy-child-silent"}
+	child.beginTurn(t.Context())
+
+	lines := []string{
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","tool_calls":[{"name":"send_message","args":{"Message":"done"}}]}`,
+		`{"type":"GENERIC","status":"DONE","content":"Message sent to parent."}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","thinking":"Reported result to parent."}`,
+	}
+	for _, line := range lines {
+		if err := child.apply(t.Context(), []byte(line)); err != nil {
+			t.Fatalf("apply %s: %v", line, err)
+		}
+	}
+
+	var completed bool
+	for len(sink.events) > 0 {
+		ev := <-sink.events
+		if ev.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var payload domain.TurnEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Status == domain.TurnStatusCompleted {
+			completed = true
+		}
+	}
+	if !completed {
+		t.Fatalf("expected child turn to complete on empty DONE PLANNER_RESPONSE without tool calls")
+	}
+}

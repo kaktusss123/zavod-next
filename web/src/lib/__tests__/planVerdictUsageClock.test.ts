@@ -475,28 +475,36 @@ describe("Confirmed clocks, serverTime offset, and 5s active tool series", () =>
 });
 
 describe("Background runningSubagentCount in sessionList", () => {
-  it("distinguishes known 0 vs unknown undefined and caps visual bars at 6 while keeping exact count in label", () => {
-    const unknown = computeActivityBars(
-      makeSummary({ status: "running", runningSubagentCount: undefined }),
-      null,
-      false,
-    );
-    expect(unknown.kind).toBe("active");
-    if (unknown.kind === "active") {
-      expect(unknown.knownTotal).toBe(false);
-      expect(unknown.runningSubagents).toBeNull();
-    }
+  it("renders bars strictly for running subagents (never the main agent) and caps visual bars at 6 while keeping exact count in label", () => {
+    // Unknown or 0 subagents on a running main session renders no subagent bars.
+    expect(
+      computeActivityBars(
+        makeSummary({ status: "running", runningSubagentCount: undefined }),
+        null,
+        false,
+      ),
+    ).toEqual({ kind: "none" });
 
-    const knownZero = computeActivityBars(
-      makeSummary({ status: "running", runningSubagentCount: 0 }),
+    expect(
+      computeActivityBars(
+        makeSummary({ status: "running", runningSubagentCount: 0 }),
+        null,
+        false,
+      ),
+    ).toEqual({ kind: "none" });
+
+    // Running root with 2 subagents -> 2 visual bars (not 3).
+    const withChildren = computeActivityBars(
+      makeSummary({ status: "running", runningSubagentCount: 2 }),
       null,
       false,
     );
-    expect(knownZero.kind).toBe("active");
-    if (knownZero.kind === "active") {
-      expect(knownZero.knownTotal).toBe(true);
-      expect(knownZero.count).toBe(1);
-      expect(knownZero.total).toBe(1);
+    expect(withChildren.kind).toBe("active");
+    if (withChildren.kind === "active") {
+      expect(withChildren.knownTotal).toBe(true);
+      expect(withChildren.count).toBe(2);
+      expect(withChildren.total).toBe(2);
+      expect(withChildren.runningSubagents).toBe(2);
     }
 
     // Idle root with 8 running background subagents -> 6 visual bars, exact count 8 in label!

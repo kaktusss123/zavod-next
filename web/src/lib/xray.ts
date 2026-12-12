@@ -363,6 +363,38 @@ export function isTurnActiveInFeed(
   return sessionStatus === "running";
 }
 
+const SUBAGENT_WAIT_TOOL_NAMES = new Set(["wait", "waitagent", "wait_agent"]);
+
+const SUBAGENT_CONTROL_TOOL_NAMES = new Set([
+  "wait",
+  "waitagent",
+  "wait_agent",
+  "closeagent",
+  "close_agent",
+  "sendinput",
+  "send_input",
+  "resumeagent",
+  "resume_agent",
+  "manage_subagents",
+  "send_message",
+  "define_subagent",
+]);
+
+export function isSubagentWaitTool(
+  tool: { readonly name: string },
+): boolean {
+  return SUBAGENT_WAIT_TOOL_NAMES.has(tool.name.trim().toLowerCase());
+}
+
+export function isSubagentLaunchTool(
+  tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
+): boolean {
+  if (SUBAGENT_CONTROL_TOOL_NAMES.has(tool.name.trim().toLowerCase())) {
+    return false;
+  }
+  return tool.category === "subagent" || Boolean(tool.childStreamId);
+}
+
 // Codex can report a child stream without a matching spawn tool call. Index
 // the whole scoped history first so a delayed receipt wins over the fallback.
 function childLaunches(events: readonly StreamEvent[], parentId: string) {
@@ -372,7 +404,9 @@ function childLaunches(events: readonly StreamEvent[], parentId: string) {
   for (const { seq, streamId, payload } of events) {
     if (payload.kind === "tool_call" && streamId === parentId) {
       tools.add(payload.toolCallId);
-      if (payload.childStreamId) linkedChildren.add(payload.childStreamId);
+      if (payload.childStreamId && isSubagentLaunchTool(payload)) {
+        linkedChildren.add(payload.childStreamId);
+      }
     } else if (payload.kind === "stream") {
       const { stream } = payload;
       if (

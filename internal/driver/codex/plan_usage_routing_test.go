@@ -413,4 +413,50 @@ func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
 	if _, created := latest["child-unknown"]; created {
 		t.Errorf("closeAgent must not create unknown subagent stream, got %+v", latest)
 	}
+
+	// 6. Subagent activity, collab calls, or thread/started referencing the root
+	//    session's native thread (/root) must never register a subagent stream.
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "child-reporter", "parentThreadId": "thread-root", "name": "/root/drivers"},
+	}))
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "child-reporter", "turnId": "child-turn-1",
+		"item": map[string]any{
+			"type": "subAgentActivity", "id": "act-root", "kind": "running",
+			"agentThreadId": "thread-root", "agentPath": "/root",
+		},
+	}))
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "child-reporter", "turnId": "child-turn-1",
+		"item": map[string]any{
+			"type": "collabAgentToolCall", "id": "send-root", "tool": "sendInput", "status": "completed",
+			"receiverThreadIds": []string{"thread-root"},
+			"agentsStates":      map[string]any{"thread-root": map[string]any{"status": "running"}},
+		},
+	}))
+	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
+		"thread": map[string]any{"id": "thread-root", "parentThreadId": "child-reporter", "name": "/root"},
+	}))
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, st := range sink.streams {
+		if st.ID == "thread-root" {
+			t.Fatalf("root native thread must never be registered as a subagent stream: %+v", st)
+		}
+	}
+	for _, ev := range sink.events {
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var tc domain.ToolCallEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &tc) == nil && tc.ToolCallID == "send-root" {
+			if tc.ChildStreamID == "thread-root" {
+				t.Fatalf("collab call targeting root must not link ChildStreamID to root thread: %+v", tc)
+			}
+			if len(tc.ChildOutcomes) != 0 {
+				t.Fatalf("collab call targeting root must not emit root as child outcome: %+v", tc.ChildOutcomes)
+			}
+		}
+	}
 }
