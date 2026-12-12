@@ -178,6 +178,9 @@ describe("Stage 5: deriveInitialSessionTitle meaningful auto-naming", () => {
     expect(
       deriveInitialSessionTitle("/plan\nУпрости парсер диффов"),
     ).toBe("Упрости парсер диффов");
+    expect(deriveInitialSessionTitle("`git status` показывает лишние файлы")).toBe(
+      "git status показывает лишние файлы",
+    );
   });
 });
 
@@ -197,6 +200,12 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
     expect(lookupModelPricing("gemini-2.5-flash")?.inputPerMillion).toBe(0.3);
     expect(lookupModelPricing("gpt-5.4")?.inputPerMillion).toBe(2.5);
     expect(lookupModelPricing("gpt-5.4")?.outputPerMillion).toBe(15);
+    expect(lookupModelPricing("gpt-5.4-mini")?.inputPerMillion).toBe(0.75);
+    expect(lookupModelPricing("gpt-5.4-mini")?.outputPerMillion).toBe(4.5);
+    expect(lookupModelPricing("gpt-5.4-nano")?.inputPerMillion).toBe(0.2);
+    expect(lookupModelPricing("gpt-5.4-nano")?.outputPerMillion).toBe(1.25);
+    expect(lookupModelPricing("gpt-5.5")?.inputPerMillion).toBe(5);
+    expect(lookupModelPricing("gpt-5.5")?.outputPerMillion).toBe(30);
     expect(lookupModelPricing("gpt-5.3-codex")?.inputPerMillion).toBe(1.75);
     expect(lookupModelPricing("gpt-5-codex-mini")?.inputPerMillion).toBe(0.25);
     expect(lookupModelPricing("gpt-4o-mini")?.inputPerMillion).toBe(0.15);
@@ -371,6 +380,30 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
     });
     expect(mixedSessionProj.root?.costEstimated).toBe(true);
     expect(mixedSessionProj.root?.costPartial).toBe(true);
+    expect(mixedSessionProj.root?.pricingRatesSummary).toContain("последней модели");
+
+    // Switching from an unknown model (or a turn without usage) to a known model with
+    // cumulative session usage must ALSO flag costPartial: true.
+    const unknownPriorSessionEvents: StreamEvent[] = [
+      makeTurnEvent(30, {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: { observed: { harness: "pi", modelId: "local/custom-llm" }, scope: "response" },
+      }),
+      makeTurnEvent(31, {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: { observed: { harness: "agy", modelId: "claude-sonnet-4" }, scope: "response" },
+        usage: { inputTokens: 80_000, outputTokens: 8_000, usageScope: "session" },
+      }),
+    ];
+    const unknownPriorProj = projectSessionUsage(unknownPriorSessionEvents, [root], root.id, {
+      sessionId: "sess-1",
+      fallbackModelId: "claude-sonnet-4",
+      fallbackHarness: "agy",
+    });
+    expect(unknownPriorProj.root?.costEstimated).toBe(true);
+    expect(unknownPriorProj.root?.costPartial).toBe(true);
   });
 
   it("defers project discovery while node catalog is loading and upgrades legacy fallback once confirmed", async () => {

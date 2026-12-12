@@ -4,6 +4,7 @@ import {
   estimateModelCostUsd,
   formatPricingRatesSummary,
   lookupModelPricing,
+  normalizeModelIdForPricing,
   type ModelPricingEntry,
 } from "./modelPricing.js";
 import type { TokenUsage } from "./xray.js";
@@ -174,6 +175,7 @@ function aggregateStreamUsage(
   totalTurnCount: number,
   streamModelId?: string,
   streamHarness?: string,
+  observedStreamModels?: ReadonlySet<string>,
 ): StreamUsageTotals | null {
   if (entries.length === 0) return null;
 
@@ -258,18 +260,25 @@ function aggregateStreamUsage(
   const mixedScopes = scopes.size > 1;
 
   // When cumulative session-scoped usage is estimated after a mid-session model
-  // switch, earlier tokens are priced with the latest model's tariff — flag the
-  // estimate as partial so the UI does not overstate its precision.
+  // switch (including switches from unknown/:free models or turns without usage),
+  // earlier tokens are priced with the latest model's tariff — flag the estimate
+  // as partial so the UI does not overstate its precision.
   let sessionMixedEstimatedModels = false;
-  if (latest.usage.usageScope === "session" && costEstimated && entries.length > 1) {
-    const distinctPricingIds = new Set<string>();
-    for (const entry of entries) {
-      const p = lookupModelPricing(entry.modelId || streamModelId);
-      if (p) distinctPricingIds.add(p.id);
+  if (latest.usage.usageScope === "session" && costEstimated) {
+    const distinctModels = new Set<string>();
+    if (observedStreamModels) {
+      for (const m of observedStreamModels) {
+        distinctModels.add(m);
+      }
     }
-    if (distinctPricingIds.size > 1) {
+    for (const entry of entries) {
+      const rawModel = entry.modelId || streamModelId;
+      if (!rawModel) continue;
+      const pricing = lookupModelPricing(rawModel);
+      distinctModels.add(pricing ? `p:${pricing.id}` : `m:${normalizeModelIdForPricing(rawModel) || rawModel.trim().toLowerCase()}`);
+    }
+    if (distinctModels.size > 1) {
       sessionMixedEstimatedModels = true;
-      matchedPricingIds = 2;
     }
   }
   const costPartial =
@@ -298,15 +307,17 @@ function aggregateStreamUsage(
   const pricingModelLabel =
     lastMatchedPricing === null
       ? undefined
-      : matchedPricingIds > 1
+      : sessionMixedEstimatedModels || matchedPricingIds > 1
         ? "тарифы моделей"
         : lastMatchedPricing.label;
   const pricingRatesSummary =
     lastMatchedPricing === null
       ? undefined
-      : matchedPricingIds > 1
-        ? "Оценка по тарифам моделей за каждый ход"
-        : formatPricingRatesSummary(lastMatchedPricing);
+      : sessionMixedEstimatedModels
+        ? `Оценка по тарифу последней модели (${lastMatchedPricing.label}); модель менялась в сессии`
+        : matchedPricingIds > 1
+          ? "Оценка по тарифам моделей за каждый ход"
+          : formatPricingRatesSummary(lastMatchedPricing);
 
   return {
     streamId,
@@ -385,6 +396,7 @@ export function projectSessionUsage(
   const turnsSeenByStream = new Map<string, Set<string>>();
   const turnModelByStreamTurn = new Map<string, string>();
   const turnHarnessByStreamTurn = new Map<string, string>();
+  const observedModelsByStream = new Map<string, Set<string>>();
   let latestContextStreamTurnId: string | undefined;
   let latestContext: ContextOccupancy | null = null;
 
@@ -398,6 +410,13 @@ export function projectSessionUsage(
     const evModel = extractTurnModelId(ev.payload);
     if (evModel) {
       turnModelByStreamTurn.set(streamTurnKey, evModel);
+      let modelSet = observedModelsByStream.get(ev.streamId);
+      if (!modelSet) {
+        modelSet = new Set<string>();
+        observedModelsByStream.set(ev.streamId, modelSet);
+      }
+      const p = lookupModelPricing(evModel);
+      modelSet.add(p ? `p:${p.id}` : `m:${normalizeModelIdForPricing(evModel) || evModel.trim().toLowerCase()}`);
     }
     const evHarness = extractTurnHarness(ev.payload);
     if (evHarness) {
@@ -489,6 +508,7 @@ export function projectSessionUsage(
       totalTurns,
       streamModelId,
       streamHarness,
+      observedModelsByStream.get(streamId),
     );
     if (!aggregated) continue;
     if (role === "root" && !rootTotals) {

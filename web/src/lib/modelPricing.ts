@@ -121,7 +121,27 @@ const PRICING_RULES: readonly PricingRule[] = [
     },
   },
 
-  // OpenAI / Codex (match nano/mini variants BEFORE base/codex variants)
+  // OpenAI / Codex (match versioned nano/mini variants BEFORE generic rules)
+  {
+    match: (m) => /^gpt-5\.4[-_.]?nano\b/.test(m),
+    entry: {
+      id: "gpt-5.4-nano",
+      label: "GPT-5.4 Nano",
+      inputPerMillion: 0.2,
+      outputPerMillion: 1.25,
+      cacheReadPerMillion: 0.02,
+    },
+  },
+  {
+    match: (m) => /^gpt-5\.4[-_.]?mini\b/.test(m),
+    entry: {
+      id: "gpt-5.4-mini",
+      label: "GPT-5.4 Mini",
+      inputPerMillion: 0.75,
+      outputPerMillion: 4.5,
+      cacheReadPerMillion: 0.075,
+    },
+  },
   {
     match: (m) =>
       /^gpt-[56](?:\.\d+)?(?:[-_.]?codex)?[-_.]?nano\b/.test(m) ||
@@ -152,6 +172,16 @@ const PRICING_RULES: readonly PricingRule[] = [
       inputPerMillion: 2.5,
       outputPerMillion: 15.0,
       cacheReadPerMillion: 0.25,
+    },
+  },
+  {
+    match: (m) => /^gpt-5\.5\b/.test(m),
+    entry: {
+      id: "gpt-5.5",
+      label: "GPT-5.5",
+      inputPerMillion: 5.0,
+      outputPerMillion: 30.0,
+      cacheReadPerMillion: 0.5,
     },
   },
   {

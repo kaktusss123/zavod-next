@@ -232,11 +232,13 @@ function compactUrlForTitle(rawUrl: string): string {
   }
 }
 
-function cleanPromptLineForTitle(rawLine: string): string {
-  let s = rawLine
+function cleanPromptLineForTitle(rawLine: string): { readonly text: string; readonly startsWithCode: boolean } {
+  const strippedLead = rawLine
     .replace(/^\s*(?:#{1,6}\s+|[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|>\s+)+/, "")
     .trim();
-  if (!s) return "";
+  if (!strippedLead) return { text: "", startsWithCode: false };
+  const startsWithCode = strippedLead.startsWith("`");
+  let s = strippedLead;
 
   // Convert markdown links [label](url) -> label.
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1");
@@ -258,12 +260,14 @@ function cleanPromptLineForTitle(rawLine: string): string {
   // Strip markdown **bold** markers without touching dunder identifiers like __init__.py.
   s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
   s = s.replace(/\s+/g, " ").trim();
-  if (!s) return "";
+  if (!s) return { text: "", startsWithCode: false };
 
   // Strip leading slash command or $skill invocation ONLY if substantive task text follows.
+  let effectiveStartsWithCode = startsWithCode;
   const cmdMatch = /^(?:\/[a-zA-Z0-9._:-]+|\$[a-zA-Z0-9._:-]+)\s+(.+)$/.exec(s);
   if (cmdMatch && cmdMatch[1].trim().length >= 4) {
     s = cmdMatch[1].trim();
+    effectiveStartsWithCode = false;
   }
 
   // Peel conversational greetings / polite preambles when substantive text remains.
@@ -273,6 +277,7 @@ function cleanPromptLineForTitle(rawLine: string): string {
       const next = s.replace(pattern, "").trim();
       if (next !== s && next.length >= 8) {
         s = next;
+        effectiveStartsWithCode = false;
         changed = true;
         break;
       }
@@ -280,7 +285,10 @@ function cleanPromptLineForTitle(rawLine: string): string {
     if (!changed) break;
   }
 
-  return s.replace(/^[,:;—–-]+\s*/, "").trim();
+  return {
+    text: s.replace(/^[,:;—–-]+\s*/, "").trim(),
+    startsWithCode: effectiveStartsWithCode,
+  };
 }
 
 function capitalizeInitialTitleWord(text: string): string {
@@ -324,6 +332,7 @@ export function deriveInitialSessionTitle(
   const rawLines = text.split(/\r?\n/);
   let inFence = false;
   let proseCandidate = "";
+  let proseStartsWithCode = false;
   let weakFallback = "";
   let codeFallback = "";
 
@@ -344,13 +353,14 @@ export function deriveInitialSessionTitle(
     if (/^<\/?[a-zA-Z0-9_-]+(?:\s[^>]*)?>$/.test(trimmed)) {
       continue;
     }
-    const cleaned = cleanPromptLineForTitle(trimmed);
+    const { text: cleaned, startsWithCode } = cleanPromptLineForTitle(trimmed);
     if (!cleaned) continue;
     if (PURE_GREETING_OR_COMMAND_RE.test(cleaned)) {
       if (!weakFallback) weakFallback = cleaned;
       continue;
     }
     proseCandidate = cleaned;
+    proseStartsWithCode = startsWithCode;
     break;
   }
 
@@ -361,7 +371,8 @@ export function deriveInitialSessionTitle(
 
   const isProse = Boolean(proseCandidate || weakFallback);
   const sentence = isProse ? pickMeaningfulFirstSentence(chosen) : chosen;
-  const formatted = isProse ? capitalizeInitialTitleWord(sentence) : sentence;
+  const formatted =
+    isProse && !proseStartsWithCode ? capitalizeInitialTitleWord(sentence) : sentence;
 
   const chars = Array.from(formatted);
   if (chars.length <= MAX_AUTO_TITLE_CHARS) return formatted;
