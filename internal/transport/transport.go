@@ -23,6 +23,7 @@ type Config struct {
 	Engine           domain.EngineService
 	AuthStore        domain.AuthPeerStore
 	PublicURL        string
+	DirectPeer       *DirectPeerEndpoint
 	OutboundManager  *peer.OutboundManager
 	StaticFS         fs.FS
 	TrustedLAN       bool
@@ -117,6 +118,7 @@ func NewServer(cfg Config) (*Server, error) {
 	authSvc.SetOnAuthRevoked(wsHandler.DisconnectSession)
 
 	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
+	pHandlers.direct, pHandlers.publicURL = cfg.DirectPeer, cfg.PublicURL
 	pHandlers.intake, _ = cfg.AuthStore.(domain.PeerIntakeStore)
 	restSrv, err := httpapi.NewServer(httpapi.ServerConfig{
 		Engine:         cfg.Engine,

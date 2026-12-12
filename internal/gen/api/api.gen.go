@@ -2040,6 +2040,9 @@ type ConnectPeerCommandBody struct {
 	HubUrl string  `json:"hubUrl"`
 	Name   *string `json:"name,omitempty"`
 
+	// Pin SHA-256 of the direct peer's DER SubjectPublicKeyInfo. Requires HTTPS and mutual TLS.
+	Pin *string `json:"pin,omitempty"`
+
 	// Token One-time invitation. It is never returned by receipt lookup.
 	Token string `json:"token"`
 }

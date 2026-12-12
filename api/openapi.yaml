@@ -3159,6 +3159,10 @@ components:
         token:
           type: string
           description: One-time invitation. It is never returned by receipt lookup.
+        pin:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 of the direct peer's DER SubjectPublicKeyInfo. Requires HTTPS and mutual TLS.
         name:
           type: string
     DisconnectPeerCommandBody:

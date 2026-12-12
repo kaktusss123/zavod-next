@@ -1485,6 +1485,8 @@ export interface components {
             hubUrl: string;
             /** @description One-time invitation. It is never returned by receipt lookup. */
             token: string;
+            /** @description SHA-256 of the direct peer's DER SubjectPublicKeyInfo. Requires HTTPS and mutual TLS. */
+            pin?: string;
             name?: string;
         };
         DisconnectPeerCommandBody: {

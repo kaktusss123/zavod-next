@@ -32,7 +32,15 @@ type inboundPeerView struct {
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 }
 
+// DirectPeerEndpoint describes the optional node-only TLS listener.
+type DirectPeerEndpoint struct {
+	URL string `json:"url"`
+	Pin string `json:"pin"`
+}
+
 type listPeersResponse struct {
+	Direct    *DirectPeerEndpoint       `json:"direct,omitempty"`
+	PublicURL string                    `json:"publicUrl,omitempty"`
 	LocalNode peerLocalNodeView         `json:"localNode"`
 	Inbound   []inboundPeerView         `json:"inbound"`
 	Outbound  []peer.OutboundPeerStatus `json:"outbound"`
@@ -45,6 +53,8 @@ type connectPeerRequest struct {
 }
 
 type peerHandlers struct {
+	direct       *DirectPeerEndpoint
+	publicURL    string
 	engine       domain.EngineService
 	authSvc      *auth.Service
 	hasAuthStore bool
@@ -134,6 +144,8 @@ func (h *peerHandlers) HandleListPeers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeTransportJSON(w, http.StatusOK, listPeersResponse{
+		Direct:    h.direct,
+		PublicURL: h.publicURL,
 		LocalNode: peerLocalNodeView{
 			NodeID: localInfo.NodeID,
 			Name:   localInfo.Name,
