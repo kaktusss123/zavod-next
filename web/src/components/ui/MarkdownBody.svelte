@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { renderMarkdown } from "../../lib/markdown.js";
+  import { renderMarkdown, type MarkdownSource } from "../../lib/markdown.js";
 
   interface Props {
-    content: string;
+    content: MarkdownSource;
     class?: string;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
   }

@@ -1,11 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { renderMarkdown } from "../markdown.js";
+import { answerBlocks, renderMarkdown } from "../markdown.js";
 
 function parseHtml(html: string): DocumentFragment {
   const template = document.createElement("template");
   template.innerHTML = html;
   return template.content;
 }
+
+describe("assistant visualization markers", () => {
+  const path = "zavod-viz:" + "b".repeat(64);
+  const marker = "![Chart](" + path + ")";
+  const native = '\ue200visualize\ue202{"path":"/home/example/.codex/visualizations/T_1/name-2.html","mode":"wide"}\ue201';
+
+  it("accepts a complete paragraph, counting title length in Unicode code points", () => {
+    const title = "📈".repeat(120);
+    expect(answerBlocks(marker.replace("Chart", title))).toMatchObject([
+      { kind: "visualization", path, title, wide: false },
+    ]);
+    expect(answerBlocks(native)).toMatchObject([
+      { kind: "visualization", path: "zavod-viz:codex/T_1/name-2.html", wide: true },
+    ]);
+  });
+
+  it("leaves examples, invalid identifiers and unfinished markers in Markdown", () => {
+    for (const source of [
+      "> " + marker, "- " + marker, "    " + marker, "`" + marker + "`",
+      "Before\n" + marker, marker + "\nAfter", "~~~\n" + native + "\n~~~",
+      marker.slice(0, -1), marker.replace(path, path + "?other"),
+      marker.replace(path, path.toUpperCase()), marker.replace(path, path.slice(0, -1)),
+      ...["", " ", "bad\\title", "bad[title]", "bad\u0080title", "📈".repeat(121)]
+        .map((title) => marker.replace("Chart", title)),
+      native.slice(0, -1), native.replace("T_1", ".."), native.replace(".codex/", ""),
+      native.replace("name-2", "x".repeat(129)), native.replace("name-2", "path/file"),
+      native.replace(".html", ".txt"), native.replace("path", "file"),
+    ]) {
+      const blocks = answerBlocks(source);
+      expect(blocks, source).toHaveLength(1);
+      const [block] = blocks;
+      expect(block.kind, source).toBe("markdown");
+      if (block.kind === "markdown") {
+        expect(renderMarkdown(block.content), source).toEqual(renderMarkdown(source));
+      }
+    }
+  });
+});
 
 describe("renderMarkdown", () => {
   it("returns empty string for empty input", () => {

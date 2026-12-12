@@ -1,0 +1,149 @@
+import { mount, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import StreamFeed from "../feed/StreamFeed.svelte";
+import type { FileContent } from "../../gen/client.js";
+import { visualizationReader, type VisualizationReader } from "../../lib/visualization.js";
+import { buildSixtyParagraphEvents, settleFrames } from "./readingFixtures.js";
+import { makeRootStream } from "./shellFixtures.js";
+
+const path = "zavod-viz:" + "a".repeat(64);
+const marker = `![Preview](${path}?wide)`;
+const native = '\ue200visualize\ue202{"path":"/home/example/.codex/visualizations/thread-1/demo.html"}\ue201';
+const page = (path: string): FileContent => ({
+  path,
+  content: "<input><script>window.ready = true</script>",
+  binary: false,
+  truncated: false,
+  sizeBytes: 43,
+});
+
+describe("visual replies", () => {
+  const host = document.createElement("div");
+  const read = vi.fn<VisualizationReader>(async (_, _s, path) => page(path));
+  let cleanup: () => void;
+
+  async function open(text: string, streaming = false) {
+    document.body.appendChild(host);
+    const address = new SvelteMap([["node", "node-local"]]);
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: marker };
+    events[1].payload = { kind: "message", role: "assistant", text, delta: streaming };
+    if (streaming) events.pop();
+    const component = mount(StreamFeed, {
+      target: host,
+      context: new Map([[visualizationReader, read]]),
+      props: {
+        get nodeId() { return address.get("node"); },
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeRootStream()],
+        nested: true,
+      },
+    });
+    cleanup = () => {
+      unmount(component);
+      host.remove();
+    };
+    await settleFrames();
+    return address;
+  }
+
+  afterEach(() => {
+    cleanup();
+    read.mockReset();
+  });
+
+  it("keeps two isolated frames in the requested order within assistant Markdown", async () => {
+    await open([
+      "[Before][ref]", marker, "**Between**", native, "After", "[ref]: https://example.org",
+      "```md\n" + marker + "\n```",
+    ].join("\n\n"));
+    expect(read.mock.calls).toEqual([
+      ["node-local", "sess-1", path],
+      ["node-local", "sess-1", "zavod-viz:codex/thread-1/demo.html"],
+    ]);
+    const reply = host.querySelector(".zavod-assistant-msg")!;
+    expect(reply.querySelector("a")?.textContent).toBe("Before");
+    expect(reply.querySelector("code")?.textContent).toBe(marker);
+    expect(Array.from(reply.querySelectorAll("p, iframe")).map((el) => el.textContent || el.tagName))
+      .toEqual(["Before", "IFRAME", "Between", "IFRAME", "After"]);
+    expect(reply.querySelector("script")).toBeNull();
+    const frame = reply.querySelector("iframe")!;
+    expect(frame.title).toBe("Preview");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame.srcdoc).toContain("default-src 'none'");
+    expect(frame.srcdoc).toContain("form-action 'none'");
+    expect(frame.srcdoc).toContain(page(path).content);
+  });
+
+  it("never loads an unfinished reply, even after the marker closes", async () => {
+    await open(marker, true);
+    expect(host.textContent).toContain("Подготовка визуализации");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit click after eight embedded pages", async () => {
+    await open(Array(9).fill(marker).join("\n\n"));
+    expect(read).toHaveBeenCalledTimes(8);
+    expect(host.querySelectorAll("iframe")).toHaveLength(8);
+    host.querySelectorAll(".visualization")[8].querySelector("button")!.click();
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(9);
+    expect(host.querySelectorAll("iframe")).toHaveLength(9);
+  });
+
+  it.each([
+    { path: "different" },
+    { binary: true },
+    { truncated: true },
+    { sizeBytes: 1024 * 1024 + 1 },
+    { content: "" },
+  ])("rejects an invalid snapshot %o and retries on demand", async (patch) => {
+    read.mockResolvedValueOnce({ ...page(path), ...patch });
+    await open(marker);
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.textContent).toContain("Не удалось открыть визуализацию");
+    host.querySelector<HTMLButtonElement>(".visualization button")!.click();
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
+  });
+
+  it("ignores a late reply from a previous node with the same session and file IDs", async () => {
+    let resolveOld!: (file: FileContent) => void;
+    read.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
+    const address = await open(marker);
+    expect(host.textContent).toContain("Загружаем визуализацию");
+    address.set("node", "node-other");
+    await settleFrames();
+    expect(read).toHaveBeenLastCalledWith("node-other", "sess-1", path);
+    resolveOld({ ...page(path), content: "stale" });
+    await settleFrames();
+    expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
+  });
+
+  it("accepts only a bounded height from the current opaque frame", async () => {
+    await open(marker);
+    const panel = host.querySelector<HTMLElement>(".visualization")!;
+    const frame = panel.querySelector("iframe")!;
+    function resize(source: Window, height: number, origin = "null") {
+      window.dispatchEvent(new MessageEvent("message", {
+        source, origin, data: { type: "zavod-viz-height", height },
+      }));
+    }
+    resize(frame.contentWindow!, 2000);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    resize(window, 140);
+    resize(frame.contentWindow!, 180, location.origin);
+    resize(frame.contentWindow!, Infinity);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    resize(frame.contentWindow!, 120);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("120px");
+  });
+});

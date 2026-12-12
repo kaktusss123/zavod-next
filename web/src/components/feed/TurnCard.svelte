@@ -11,6 +11,7 @@
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { formatMessageTime } from "../../lib/deliveryPresentation.js";
+  import { answerBlocks } from "../../lib/markdown.js";
   import {
     computeConfirmedElapsedMs,
     formatElapsedClock,
@@ -45,6 +46,7 @@
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
+  import VisualizationFrame from "./VisualizationFrame.svelte";
 
   const CAPTION_FADE_MS = 320;
   const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
@@ -1232,11 +1234,23 @@
         class="zavod-assistant-msg min-w-0"
       >
         {#if msg.text}
-          <MarkdownBody
-            content={msg.text}
-            class="text-[#ecebe6]"
-            {onOpenFileLink}
-          />
+          {#each answerBlocks(msg.text) as block, index (index)}
+            {#if block.kind === "markdown"}
+              <MarkdownBody content={block.content} class="text-[#ecebe6]" {onOpenFileLink} />
+            {:else if msg.streaming}
+              <div class="py-3 text-xs text-text-muted">Подготовка визуализации…</div>
+            {:else if isOffline || !streamAddress}
+              <div class="py-3 text-xs text-text-muted">Для просмотра требуется подключение к машине</div>
+            {:else}
+              {#key JSON.stringify([streamAddress.nodeId, streamAddress.sessionId, block.path])}
+                <VisualizationFrame
+                  nodeId={streamAddress.nodeId}
+                  sessionId={streamAddress.sessionId}
+                  page={block}
+                />
+              {/key}
+            {/if}
+          {/each}
         {/if}
         {#if msg.streaming}
           <span
