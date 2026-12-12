@@ -384,7 +384,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(shiftedBanner.dataset.cursorShifted).toBe("true");
       expect(
         host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')?.textContent,
-      ).toContain("Reload from start");
+      ).toContain("Загрузить сначала");
       expect(
         host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')?.disabled,
       ).toBe(true);
@@ -500,7 +500,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
 
       expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
         project: "repo-b",
-        limit: 50,
+        limit: 200,
       });
       expect(host.textContent).toContain("src/b.ts");
 
@@ -531,10 +531,11 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       });
       await flushAll();
 
-      expect(filter.value).toBe("");
+      expect(stores.inspector.changes.getEffectiveProjectFilter("node-local", "sess-1")).toBe("");
+      expect(host.querySelector('[data-testid="changes-project-filter"]')).toBeNull();
       expect(getLocalDiff).toHaveBeenCalledTimes(4);
       expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
-        limit: 50,
+        limit: 200,
       });
       expect(host.textContent).toContain("src/a.ts");
       expect(host.textContent).not.toContain("src/b.ts");
@@ -679,7 +680,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(
         host.querySelector('[data-testid="changes-pagination-note"]')?.textContent,
       ).toContain(
-        "Files can be missed if the list changes between pages. Use Refresh changes above to reload from the start.",
+        "Файлы могут быть пропущены, если список изменился между страницами. Нажмите «Обновить» выше, чтобы загрузить сначала.",
       );
       expect(host.querySelector('[data-testid="changes-reload-all-btn"]')).toBeNull();
 
@@ -843,7 +844,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       await flushAll();
       expect(readSessionFile).not.toHaveBeenCalled();
       expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')?.textContent).toContain(
-        "deleted",
+        "удалён",
       );
 
       // Switching attached projects to a plain non-git directory shows Git unavailable instead of clean empty.
@@ -853,6 +854,237 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       await flushAll();
       expect(host.querySelector('[data-testid="changes-git-unavailable"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="changes-empty-clean"]')).toBeNull();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("caches up to 8 visited scopes with LRU eviction and stale-while-revalidate, and evicts on generation/filter/session reset", async () => {
+    const pendingByScope = new Map<string, ReturnType<typeof deferred<WorkspaceDiff>>>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockImplementation((_node, _sess, opts) => {
+        const key = `${opts?.mode ?? "working"}:${opts?.commit ?? ""}`;
+        const existing = pendingByScope.get(key);
+        if (existing) return existing.promise;
+        return Promise.resolve(makeDiff([{ path: `src/${key}.ts` }]));
+      });
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    const makeScope = (idx: number) => ({
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      openGeneration: stores.session.openGeneration,
+      scopeKey: `scope-${idx}`,
+      project: "",
+      mode: "commit" as const,
+      commit: `sha-${idx}`,
+      revision: stores.session.workspaceRevision,
+    });
+
+    try {
+      // Load 8 scopes (1..8) into cache.
+      for (let i = 1; i <= 8; i++) {
+        stores.inspector.changes.activate(makeScope(i));
+        await flushAll();
+      }
+      expect(stores.inspector.changes.getView(makeScope(1)).data?.files[0]?.path).toBe(
+        "src/commit:sha-1.ts",
+      );
+      expect(stores.inspector.changes.getView(makeScope(2)).data?.files[0]?.path).toBe(
+        "src/commit:sha-2.ts",
+      );
+
+      // Revisit scope 1 with a deferred background refresh -> cached data shows IMMEDIATELY (0ms)
+      // while stale-while-revalidate refreshes in the background, and scope 1 moves to MRU tail.
+      const reval1 = deferred<WorkspaceDiff>();
+      pendingByScope.set("commit:sha-1", reval1);
+      stores.inspector.changes.activate(makeScope(1));
+      const viewWhileRefreshing = stores.inspector.changes.getView(makeScope(1));
+      expect(viewWhileRefreshing.data?.files[0]?.path).toBe("src/commit:sha-1.ts");
+      expect(viewWhileRefreshing.stale).toBe(true);
+      expect(viewWhileRefreshing.staleReason).toBe("refreshing");
+      reval1.resolve(makeDiff([{ path: "src/commit:sha-1-fresh.ts" }]));
+      pendingByScope.delete("commit:sha-1");
+      await flushAll();
+      expect(stores.inspector.changes.getView(makeScope(1)).data?.files[0]?.path).toBe(
+        "src/commit:sha-1-fresh.ts",
+      );
+      expect(stores.inspector.changes.getView(makeScope(1)).stale).toBe(false);
+
+      // Loading a 9th scope evicts least-recently-used scope 2, keeping touched scope 1.
+      stores.inspector.changes.activate(makeScope(9));
+      await flushAll();
+      expect(stores.inspector.changes.getView(makeScope(2)).data).toBeNull();
+      expect(stores.inspector.changes.getView(makeScope(1)).data?.files[0]?.path).toBe(
+        "src/commit:sha-1-fresh.ts",
+      );
+
+      // setProjectFilter evicts cached scopes for the session.
+      stores.inspector.changes.setProjectFilter("node-local", "sess-1", "repo-x");
+      expect(stores.inspector.changes.getView(makeScope(1)).data).toBeNull();
+      expect(stores.inspector.changes.getView(makeScope(9)).data).toBeNull();
+    } finally {
+      stores.destroy();
+    }
+  });
+
+  it("renders loading state before first diff, clears filtered-to-zero state via button, and transfers focus on desktop tree collapse/reopen", async () => {
+    const initialDeferred = deferred<WorkspaceDiff>();
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockReturnValueOnce(initialDeferred.promise);
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const loadingEl = host.querySelector('[data-testid="changes-loading-state"]');
+      expect(loadingEl).not.toBeNull();
+      expect(loadingEl?.textContent).toContain("Загрузка изменений…");
+
+      initialDeferred.resolve(
+        makeDiff([{ path: "src/alpha.ts" }, { path: "src/beta.ts" }]),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="changes-loading-state"]')).toBeNull();
+
+      // Filter to zero -> both tree and reader offer «Сбросить фильтр» which clears the filter.
+      const filterInput = host.querySelector<HTMLInputElement>('[data-testid="changes-path-filter"]')!;
+      filterInput.value = "does-not-exist";
+      filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="changes-empty-filtered"]')).not.toBeNull();
+      const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-clear-filter-btn"]')!;
+      expect(clearBtn.textContent?.trim()).toBe("Сбросить фильтр");
+      clearBtn.click();
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="changes-empty-filtered"]')).toBeNull();
+      expect(host.textContent).toContain("src/alpha.ts");
+      expect(host.textContent).toContain("src/beta.ts");
+
+      // Desktop tree collapse button lives inside the tree header and moves focus to Row 2 re-open button.
+      const treeAside = host.querySelector<HTMLElement>('[data-testid="changes-file-tree"]')!;
+      const collapseBtn = treeAside.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-tree-toggle-btn"]',
+      )!;
+      expect(collapseBtn).not.toBeNull();
+      collapseBtn.click();
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="changes-file-tree"]')).toBeNull();
+      const reopenBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-tree-toggle-btn"]',
+      )!;
+      expect(reopenBtn).not.toBeNull();
+      expect(reopenBtn.textContent).toContain("Файлы (2)");
+      expect(document.activeElement).toBe(reopenBtn);
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("hides raw git plumbing, highlights intra-line edits, toggles wrapLines, and virtualizes large (>250 rows) patches without inner max-h", async () => {
+    const smallPatch = [
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "index 1111111..2222222",
+      "--- a/scripts/run.sh",
+      "+++ b/scripts/run.sh",
+      "@@ -1,3 +1,3 @@",
+      " #!/bin/sh",
+      "-export LIMIT=50",
+      "+export LIMIT=200",
+      " echo done",
+    ].join("\n");
+
+    const bigPatch = [
+      "diff --git a/src/generated.ts b/src/generated.ts",
+      "index 1111111..3333333 100644",
+      "--- a/src/generated.ts",
+      "+++ b/src/generated.ts",
+      "@@ -1,2 +1,350 @@",
+      ...Array.from({ length: 350 }, (_, idx) => `+export const generatedLine_${idx + 1} = ${idx + 1};`),
+    ].join("\n");
+
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockResolvedValueOnce(
+      makeDiff([
+        { path: "scripts/run.sh", patch: smallPatch },
+        { path: "src/generated.ts", patch: bigPatch },
+      ]),
+    );
+
+    const stores = createTestStores({ getLocalDiff });
+    activateSession(stores);
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+
+      // Expand small patch: raw git plumbing hidden, mode-change badge visible, intra-line spans present, no max-h.
+      const smallCard = host.querySelector<HTMLElement>('[data-diff-card-key*="scripts/run.sh"]')!;
+      smallCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      await flushAll();
+
+      const smallPre = smallCard.querySelector<HTMLElement>('[data-testid="changes-patch-pre"]')!;
+      expect(smallPre.className).not.toContain("max-h-");
+      expect(smallPre.className).toContain("overflow-x-auto");
+      expect(smallPre.dataset.wrapLines).toBe("false");
+      expect(smallCard.textContent).not.toContain("diff --git");
+      expect(smallCard.textContent).not.toContain("--- a/scripts/run.sh");
+      expect(smallCard.querySelector('[data-testid="changes-patch-meta-bar"]')?.textContent).toContain(
+        "права: 100644 → 100755",
+      );
+
+      const inlineSpans = Array.from(
+        smallCard.querySelectorAll<HTMLElement>('[data-inline-diff="true"]'),
+      ).map((el) => el.textContent);
+      expect(inlineSpans).toEqual(["50", "200"]);
+
+      // Toggle wrapLines from toolbar.
+      const wrapBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-wrap-toggle-btn"]')!;
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("false");
+      wrapBtn.click();
+      await flushAll();
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(smallPre.dataset.wrapLines).toBe("true");
+
+      // Expand large 350-line patch: virtualized against outer scroll container with bounded DOM node count.
+      const bigCard = host.querySelector<HTMLElement>('[data-diff-card-key*="src/generated.ts"]')!;
+      bigCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      await flushAll();
+
+      const bigBody = bigCard.querySelector<HTMLElement>("[data-virtualized]")!;
+      expect(bigBody.dataset.virtualized).toBe("true");
+      expect(Number(bigBody.dataset.rowCount)).toBe(352);
+      const renderedBigLines = bigCard.querySelectorAll('[data-testid="diff-code-line"]');
+      expect(renderedBigLines.length).toBeGreaterThan(0);
+      expect(renderedBigLines.length).toBeLessThan(150);
     } finally {
       unmount(activeMount);
       stores.destroy();

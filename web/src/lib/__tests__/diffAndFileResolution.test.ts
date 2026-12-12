@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectRef } from "../../gen/client.js";
 import {
+  computeHunkInlineDiffs,
+  computeInlineDiff,
   diffSideLabel,
+  extractMeaningfulGitMeta,
   matchesDiffPathFilter,
+  parseDiffHunkSections,
   parseUnifiedDiffPatch,
   resolveTargetLine,
   summarizeDiffFiles,
@@ -115,6 +119,115 @@ describe("parseUnifiedDiffPatch and diff summaries", () => {
     expect(diffSideLabel(files[1]!)).toBe("Index → Working tree");
     expect(matchesDiffPathFilter(files[2]!, "legacy-old")).toBe(true);
     expect(matchesDiffPathFilter(files[2]!, "renamed-new")).toBe(true);
+  });
+
+  it("computes bounded word-level intra-line diff ranges and skips oversized or unrelated lines", () => {
+    const simple = computeInlineDiff(
+      "const DIFF_PAGE_LIMIT = 50;",
+      "const DIFF_PAGE_LIMIT = 200;",
+    );
+    expect(simple.delRanges).toEqual([{ start: 24, end: 26 }]);
+    expect(simple.addRanges).toEqual([{ start: 24, end: 27 }]);
+
+    const multiEdit = computeInlineDiff(
+      "func render(oldName string, count int) error {",
+      "func render(newName string, total int) error {",
+    );
+    expect(multiEdit.delRanges.map((r) => "func render(oldName string, count int) error {".slice(r.start, r.end))).toEqual([
+      "oldName",
+      "count",
+    ]);
+    expect(multiEdit.addRanges.map((r) => "func render(newName string, total int) error {".slice(r.start, r.end))).toEqual([
+      "newName",
+      "total",
+    ]);
+
+    // Lines exceeding 1000 chars are skipped for O(1) safety.
+    const longA = "a".repeat(1001);
+    const longB = "a".repeat(1000) + "b";
+    expect(computeInlineDiff(longA, longB)).toEqual({ delRanges: [], addRanges: [] });
+
+    // Completely unrelated non-trivial lines do not produce noisy full-line highlights.
+    expect(
+      computeInlineDiff(
+        "return computeLegacyDigest(payload);",
+        "if err := ctx.Err(); err != nil {",
+      ),
+    ).toEqual({ delRanges: [], addRanges: [] });
+
+    // Paired del/add runs in a hunk map ranges by line.index.
+    const parsed = parseUnifiedDiffPatch(
+      [
+        "@@ -1,3 +1,3 @@",
+        " keep",
+        "-let limit = 50;",
+        "+let limit = 200;",
+        " tail",
+      ].join("\n"),
+    );
+    const hunk = parseDiffHunkSections(parsed).hunks[0]!;
+    const inlineMap = computeHunkInlineDiffs(hunk.lines);
+    expect(inlineMap.size).toBe(2);
+    const delLine = hunk.lines.find((l) => l.kind === "del")!;
+    const addLine = hunk.lines.find((l) => l.kind === "add")!;
+    expect(inlineMap.get(delLine.index)).toEqual([{ start: 12, end: 14 }]);
+    expect(inlineMap.get(addLine.index)).toEqual([{ start: 12, end: 15 }]);
+  });
+
+  it("extracts meaningful git metadata badges while hiding standard git plumbing", () => {
+    const routine = parseDiffHunkSections(
+      parseUnifiedDiffPatch(
+        [
+          "diff --git a/src/a.ts b/src/a.ts",
+          "new file mode 100644",
+          "index 0000000..1111111",
+          "--- /dev/null",
+          "+++ b/src/a.ts",
+          "@@ -0,0 +1 @@",
+          "+export const x = 1;",
+        ].join("\n"),
+      ),
+    );
+    expect(extractMeaningfulGitMeta(routine.leadingMeta)).toEqual([]);
+
+    const meaningful = parseDiffHunkSections(
+      parseUnifiedDiffPatch(
+        [
+          "diff --git a/scripts/run.sh b/scripts/deploy.sh",
+          "old mode 100644",
+          "new mode 100755",
+          "similarity index 92%",
+          "rename from scripts/run.sh",
+          "rename to scripts/deploy.sh",
+          "--- a/scripts/run.sh",
+          "+++ b/scripts/deploy.sh",
+          "@@ -1 +1 @@",
+          "-echo old",
+          "+echo new",
+        ].join("\n"),
+      ),
+    );
+    expect(extractMeaningfulGitMeta(meaningful.leadingMeta)).toEqual([
+      { label: "сходство 92%", tone: "accent" },
+      { label: "права: 100644 → 100755", tone: "warning" },
+    ]);
+
+    const symlink = parseDiffHunkSections(
+      parseUnifiedDiffPatch(
+        [
+          "diff --git a/bin/link b/bin/link",
+          "new file mode 120000",
+          "index 0000000..2222222",
+          "--- /dev/null",
+          "+++ b/bin/link",
+          "@@ -0,0 +1 @@",
+          "+../target",
+        ].join("\n"),
+      ),
+    );
+    expect(extractMeaningfulGitMeta(symlink.leadingMeta)).toEqual([
+      { label: "симлинк (120000)", tone: "accent" },
+    ]);
   });
 });
 

@@ -267,10 +267,10 @@ describe("BranchDiffAndContext", () => {
       await flushAll();
 
       // Auto-switched from clean working tree to commits mode!
-      expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", { limit: 50 });
+      expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", { limit: 200 });
       expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", {
         mode: "commits",
-        limit: 50,
+        limit: 200,
       });
       expect(host.querySelector('[data-testid="changes-ahead-count"]')?.textContent?.trim()).toBe("2");
       expect(host.querySelector('[data-testid="changes-commit-select"]')).not.toBeNull();
@@ -323,7 +323,7 @@ describe("BranchDiffAndContext", () => {
       expect(getLocalDiff).toHaveBeenLastCalledWith("node-local", "sess-1", {
         mode: "commit",
         commit: headSha,
-        limit: 50,
+        limit: 200,
       });
 
       // Explicitly switch back to working tree -> stays on working tree with 1-click button!
@@ -368,6 +368,222 @@ describe("BranchDiffAndContext", () => {
       expect(refBadge?.textContent?.trim()).toBe("@ abcdef1");
     } finally {
       unmount(modal);
+    }
+  });
+
+  it("steps through commits with prev/next buttons, suppresses pagination shift note on immutable commits mode, and shows cached commit immediately on return", async () => {
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    const olderSha = "3333333333333333333333333333333333333333";
+
+    const commitsList = [
+      {
+        sha: headSha,
+        shortSha: "2222222",
+        subject: "feat: second commit",
+        authorName: "Dev",
+        authoredAt: "2026-12-11T10:00:00Z",
+      },
+      {
+        sha: olderSha,
+        shortSha: "3333333",
+        subject: "feat: first commit",
+        authorName: "Dev",
+        authoredAt: "2026-12-11T09:00:00Z",
+      },
+    ];
+
+    let holdNextHeadResolve: ((diff: WorkspaceDiff) => void) | null = null;
+    let headFetches = 0;
+
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockImplementation(async (_node, _sess, opts) => {
+      if (!opts?.mode || opts.mode === "working") {
+        return {
+          files: [],
+          truncated: false,
+          mode: "working",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      if (opts.mode === "commits") {
+        return {
+          files: [
+            {
+              projectName: "repo-a",
+              path: "src/all.ts",
+              status: "modified",
+              staged: false,
+              additions: 1,
+              deletions: 0,
+              binary: false,
+              truncated: false,
+              patch: "@@ -1 +1 @@\n+all",
+            },
+          ],
+          nextCursor: "200",
+          truncated: false,
+          mode: "commits",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      if (opts.mode === "commit" && opts.commit === headSha) {
+        headFetches += 1;
+        const payload: WorkspaceDiff = {
+          files: [
+            {
+              projectName: "repo-a",
+              path: "src/head-commit.ts",
+              status: "modified",
+              staged: false,
+              additions: 1,
+              deletions: 0,
+              binary: false,
+              truncated: false,
+              patch: "@@ -1 +1 @@\n+head",
+            },
+          ],
+          truncated: false,
+          mode: "commit",
+          baseRef: "main",
+          mergeBaseSha: baseSha,
+          headSha,
+          aheadCount: 2,
+          commits: commitsList,
+        };
+        if (headFetches >= 2) {
+          return new Promise<WorkspaceDiff>((resolve) => {
+            holdNextHeadResolve = resolve;
+          });
+        }
+        return payload;
+      }
+      return {
+        files: [
+          {
+            projectName: "repo-a",
+            path: "src/older-commit.ts",
+            status: "modified",
+            staged: false,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            truncated: false,
+            patch: "@@ -1 +1 @@\n+older",
+          },
+        ],
+        truncated: false,
+        mode: "commit",
+        baseRef: "main",
+        mergeBaseSha: baseSha,
+        headSha,
+        aheadCount: 2,
+        commits: commitsList,
+      } satisfies WorkspaceDiff;
+    });
+
+    const stores = createTestStores({ getLocalDiff });
+    stores.session.activeNodeId = "node-local";
+    stores.session.activeSessionId = "sess-1";
+    stores.session.session = {
+      id: "sess-1",
+      title: "Commit step test",
+      harness: "pi",
+      status: "idle",
+      workspaceDir: "/tmp/sess-1",
+      createdAt: "2026-12-11T00:00:00Z",
+      updatedAt: "2026-12-11T00:00:00Z",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+    };
+    stores.session.projects = [
+      {
+        name: "repo-a",
+        canonicalPath: "/repo/a",
+        kind: "repo",
+        addedAt: "2026-12-11T00:00:00Z",
+      },
+    ];
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      await flushAll();
+
+      // Auto-switched to commits mode with nextCursor: pagination button shows Russian label,
+      // and mutable-disk pagination warning is suppressed for immutable commits mode.
+      expect(host.querySelector('[data-testid="changes-load-more-btn"]')?.textContent?.trim()).toBe(
+        "Загрузить ещё изменения",
+      );
+      expect(host.querySelector('[data-testid="changes-pagination-note"]')).toBeNull();
+
+      const prevBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-commit-prev-btn"]')!;
+      const nextBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-commit-next-btn"]')!;
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(true);
+
+      // Step prev -> headSha (index 0).
+      prevBtn.click();
+      await flushAll();
+      expect(host.textContent).toContain("src/head-commit.ts");
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(true);
+
+      // Step prev again -> olderSha (index 1).
+      prevBtn.click();
+      await flushAll();
+      expect(host.textContent).toContain("src/older-commit.ts");
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+
+      // Step next -> returns to headSha; cached file renders IMMEDIATELY while refresh is pending.
+      nextBtn.click();
+      await flushAll();
+      expect(host.textContent).toContain("src/head-commit.ts");
+      expect(host.querySelector('[data-testid="changes-loading-state"]')).toBeNull();
+      expect(holdNextHeadResolve).not.toBeNull();
+      holdNextHeadResolve!({
+        files: [
+          {
+            projectName: "repo-a",
+            path: "src/head-commit.ts",
+            status: "modified",
+            staged: false,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            truncated: false,
+            patch: "@@ -1 +1 @@\n+head",
+          },
+        ],
+        truncated: false,
+        mode: "commit",
+        baseRef: "main",
+        mergeBaseSha: baseSha,
+        headSha,
+        aheadCount: 2,
+        commits: commitsList,
+      });
+      await flushAll();
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
     }
   });
 });

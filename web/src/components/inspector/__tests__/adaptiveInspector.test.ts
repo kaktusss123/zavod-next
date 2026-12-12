@@ -688,7 +688,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       .click();
     await flushAll();
     expect(document.activeElement).toBe(
-      document.querySelector('[data-testid="changes-project-filter"]'),
+      document.querySelector('[data-testid="changes-refresh-btn"]'),
     );
     const lossNotice = document.querySelector<HTMLElement>(
       '[data-testid="changes-focus-loss-notice"]',

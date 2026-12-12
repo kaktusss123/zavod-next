@@ -1,10 +1,10 @@
 <script lang="ts">
   import ArrowLeft from "lucide-svelte/icons/arrow-left";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronLeft from "lucide-svelte/icons/chevron-left";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import ChevronsDownUp from "lucide-svelte/icons/chevrons-down-up";
   import ChevronsUpDown from "lucide-svelte/icons/chevrons-up-down";
-  import CornerUpRight from "lucide-svelte/icons/corner-up-right";
   import File from "lucide-svelte/icons/file";
   import FileCode from "lucide-svelte/icons/file-code";
   import FileText from "lucide-svelte/icons/file-text";
@@ -12,11 +12,11 @@
   import History from "lucide-svelte/icons/history";
   import List from "lucide-svelte/icons/list";
   import ListTree from "lucide-svelte/icons/list-tree";
-  import Minus from "lucide-svelte/icons/minus";
+  import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import PanelLeft from "lucide-svelte/icons/panel-left";
   import PanelLeftClose from "lucide-svelte/icons/panel-left-close";
-  import Plus from "lucide-svelte/icons/plus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import WrapText from "lucide-svelte/icons/wrap-text";
   import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
@@ -85,7 +85,9 @@
   const treeRegionId = `${uid}-changes-tree`;
 
   let rootEl = $state<HTMLDivElement | null>(null);
-  let treeToggleBtnEl = $state<HTMLButtonElement | null>(null);
+  let treeReopenBtnEl = $state<HTMLButtonElement | null>(null);
+  let treeCollapseBtnEl = $state<HTMLButtonElement | null>(null);
+  let pathFilterInputEl = $state<HTMLInputElement | null>(null);
   let listScrollEl = $state<HTMLDivElement | null>(null);
   let filterSelectEl = $state<HTMLSelectElement | null>(null);
   let refreshButtonEl = $state<HTMLButtonElement | null>(null);
@@ -95,6 +97,7 @@
   let containerWidth = $state(0);
   let desktopTreeOpen = $state(true);
   let narrowTreeOpen = $state(false);
+  let wrapLines = $state(false);
 
   let isNarrow = $derived(containerWidth > 0 && containerWidth < 700);
 
@@ -263,6 +266,34 @@
       Boolean(selectedCommit) &&
       !branchCommits.some((c) => c.sha === selectedCommit),
   );
+  let selectedCommitIndex = $derived(
+    diffMode === "commit" && selectedCommit
+      ? branchCommits.findIndex((c) => c.sha === selectedCommit)
+      : -1,
+  );
+  let canStepPrevCommit = $derived(
+    branchCommits.length > 0 &&
+      (diffMode === "commits" ||
+        (selectedCommitIndex >= 0 && selectedCommitIndex < branchCommits.length - 1)),
+  );
+  let canStepNextCommit = $derived(
+    diffMode === "commit" && selectedCommitIndex > 0,
+  );
+  let showProjectFilter = $derived(
+    session.projects.length + linkedWorktrees.length > 1 || Boolean(projectFilter),
+  );
+  let loadingLabel = $derived.by(() => {
+    if (diffMode === "commit" && selectedCommit) {
+      return `Загрузка коммита ${formatShortRef(selectedCommit)}…`;
+    }
+    if (diffMode === "commits") {
+      return "Загрузка коммитов ветки…";
+    }
+    if (diffMode === "branch") {
+      return "Загрузка изменений ветки…";
+    }
+    return "Загрузка изменений…";
+  });
   let treeVisible = $derived(
     files.length > 0 && (isNarrow ? narrowTreeOpen : desktopTreeOpen),
   );
@@ -492,10 +523,10 @@
             : "Показан прошлый diff — требуется обновление.",
         detail: diffView.error,
         actionLabel: diffView.cursorShifted
-          ? "Reload from start"
+          ? "Загрузить сначала"
           : reason === "refresh_failed"
-            ? "Retry"
-            : "Refresh now",
+            ? "Повторить"
+            : "Обновить",
       };
     }
     if (!diffView.error) return null;
@@ -507,7 +538,7 @@
       cursorShifted: diffView.cursorShifted ? "true" : undefined,
       headline: diffView.error,
       detail: null,
-      actionLabel: diffView.cursorShifted ? "Reload from start" : "Retry",
+      actionLabel: diffView.cursorShifted ? "Загрузить сначала" : "Повторить",
     };
   });
 
@@ -798,8 +829,8 @@
       }
       inspector.changes.setNotice(
         prevPath
-          ? `File ${prevPath} is no longer in the changes list.`
-          : "Previously focused file is no longer in the changes list.",
+          ? `Файл ${prevPath} больше не в списке изменений.`
+          : "Ранее выбранный файл больше не в списке изменений.",
       );
       const fallback =
         filterSelectEl ??
@@ -894,6 +925,26 @@
     });
   }
 
+  function stepCommit(direction: "prev" | "next"): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId || branchCommits.length === 0) return;
+    let targetIdx = -1;
+    if (direction === "prev") {
+      targetIdx = diffMode === "commits" ? 0 : selectedCommitIndex + 1;
+    } else if (diffMode === "commit" && selectedCommitIndex > 0) {
+      targetIdx = selectedCommitIndex - 1;
+    }
+    const target = branchCommits[targetIdx];
+    if (!target) return;
+    restoredScrollTarget = null;
+    inspector.changes.setNotice(null);
+    inspector.changes.setDiffMode(nodeId, sessionId, "commit", {
+      commit: target.sha,
+      userInitiated: true,
+    });
+  }
+
   function handlePathFilterInput(event: Event): void {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
@@ -903,6 +954,18 @@
       sessionId,
       (event.currentTarget as HTMLInputElement).value,
     );
+  }
+
+  function clearPathFilter(): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    inspector.changes.setPathFilter(nodeId, sessionId, "");
+    void tick().then(() => {
+      if (pathFilterInputEl && pathFilterInputEl.isConnected) {
+        pathFilterInputEl.focus();
+      }
+    });
   }
 
   function setNavMode(mode: "tree" | "list"): void {
@@ -926,7 +989,17 @@
       }
       return;
     }
-    desktopTreeOpen = !desktopTreeOpen;
+    if (desktopTreeOpen) {
+      desktopTreeOpen = false;
+      void tick().then(() => {
+        restoreFocusWithoutTooltip(treeReopenBtnEl);
+      });
+    } else {
+      desktopTreeOpen = true;
+      void tick().then(() => {
+        restoreFocusWithoutTooltip(treeCollapseBtnEl);
+      });
+    }
   }
 
   function closeNarrowTree(restoreFocus = false): void {
@@ -934,7 +1007,7 @@
     narrowTreeOpen = false;
     if (restoreFocus) {
       void tick().then(() => {
-        restoreFocusWithoutTooltip(treeToggleBtnEl);
+        restoreFocusWithoutTooltip(treeReopenBtnEl);
       });
     }
   }
@@ -1046,7 +1119,7 @@
       if (!effectiveLeftRef) {
         if (file.status === "deleted") {
           inspector.changes.setNotice(
-            `File ${file.path} was deleted in this diff; its previous version is not available via current file read.`,
+            `Файл ${file.path} удалён в этом диффе — его предыдущая версия недоступна.`,
           );
         }
         return;
@@ -1060,7 +1133,7 @@
     const resolved = resolveProjectTargetForFile(file);
     if (!resolved) {
       inspector.changes.setNotice(
-        `Project "${file.projectName}" is no longer attached — target file ${file.path} is unavailable.`,
+        `Проект «${file.projectName}» больше не подключён — файл ${file.path} недоступен.`,
       );
       return;
     }
@@ -1107,37 +1180,51 @@
 
 {#snippet fileGlyph(filePath: string, deleted: boolean, extraClass = "")}
   {@const meta = fileTypeIcon(filePath)}
-  {@const iconClass = `h-3.5 w-3.5 shrink-0 ${meta.colorClass} ${deleted ? "opacity-75" : ""} ${extraClass}`}
+  {@const iconClass = `h-4 w-4 shrink-0 ${meta.colorClass} ${deleted ? "opacity-75" : ""} ${extraClass}`}
   {#if meta.kind === "code"}
-    <FileCode class={iconClass} />
+    <FileCode class={iconClass} strokeWidth={1.7} />
   {:else if meta.kind === "text"}
-    <FileText class={iconClass} />
+    <FileText class={iconClass} strokeWidth={1.7} />
   {:else}
-    <File class={iconClass} />
+    <File class={iconClass} strokeWidth={1.7} />
   {/if}
 {/snippet}
 
 {#snippet statusGlyph(status: DiffFile["status"])}
-  {#if status === "added" || status === "untracked"}
+  {#if status === "added"}
     <span
-      aria-label={status}
-      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#4fd69c] text-[#0c0d0c]"
+      aria-label="added"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-online-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-run)]"
     >
-      <Plus class="h-2.5 w-2.5" strokeWidth={2.75} />
+      A
+    </span>
+  {:else if status === "modified"}
+    <span
+      aria-label="modified"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-warning-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-wait)]"
+    >
+      M
     </span>
   {:else if status === "deleted"}
     <span
       aria-label="deleted"
-      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#ff766e] text-[#0c0d0c]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-danger-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-fault)]"
     >
-      <Minus class="h-2.5 w-2.5" strokeWidth={2.75} />
+      D
     </span>
   {:else if status === "renamed"}
     <span
       aria-label="renamed"
-      class="inline-flex h-[1.0625rem] w-[1.0625rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[#ffc658] text-[#0c0d0c]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-accent-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-outcome)]"
     >
-      <CornerUpRight class="h-2.5 w-2.5" strokeWidth={2.5} />
+      R
+    </span>
+  {:else if status === "untracked"}
+    <span
+      aria-label="untracked"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-bg-elevated)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--chalk-3)]"
+    >
+      ?
     </span>
   {/if}
 {/snippet}
@@ -1170,18 +1257,18 @@
     class="zavod-diff-card {selected ? 'is-selected' : ''}"
     onfocusin={() => handleFileRowFocus(file)}
   >
-    <div class="zavod-diff-card-head flex items-center gap-2">
+    <div class="zavod-diff-card-head flex items-center gap-2 {open ? 'is-open' : ''}">
       <button
         type="button"
         onclick={() => toggleExpanded(file)}
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
         aria-label="Toggle diff patch"
         aria-expanded={open}
       >
         {#if open}
-          <ChevronDown class="h-3.5 w-3.5" />
+          <ChevronDown class="h-[15px] w-[15px]" strokeWidth={1.8} />
         {:else}
-          <ChevronRight class="h-3.5 w-3.5" />
+          <ChevronRight class="h-[15px] w-[15px]" strokeWidth={1.8} />
         {/if}
       </button>
 
@@ -1190,13 +1277,13 @@
         onclick={() => toggleExpanded(file)}
         class="min-w-0 flex-1 truncate text-left font-mono text-[0.78125rem] cursor-pointer {file.status ===
         'deleted'
-          ? 'line-through text-[#ff766e]'
-          : 'text-[#ecebe6]'}"
-      >{#if parts.dir}<span class={file.status === "deleted" ? "text-[#ff766e]/75" : "text-[#8e8e88]"}>{parts.dir}</span>{/if}<strong class="font-semibold {file.status === 'deleted' ? 'text-[#ff766e]' : 'text-[#ecebe6]'}">{parts.name}</strong></button>
+          ? 'line-through text-[var(--lamp-fault)]'
+          : 'text-[var(--chalk)]'}"
+      >{#if parts.dir}<span class={file.status === "deleted" ? "text-[var(--lamp-fault)]/75" : "text-[var(--chalk-3)]"}>{parts.dir}</span>{/if}<strong class="font-semibold {file.status === 'deleted' ? 'text-[var(--lamp-fault)]' : 'text-[var(--chalk)]'}">{parts.name}</strong></button>
 
       <div class="zavod-delta flex shrink-0 items-center gap-1.5">
         {#if file.staged}
-          <Badge tone="accent">staged</Badge>
+          <Badge tone="accent">индекс</Badge>
         {/if}
         {#if file.additions > 0}
           <span class="zavod-delta-add">
@@ -1222,21 +1309,21 @@
             onclick={(event) =>
               openFile(file, event.currentTarget, null, { useOldVersion: true })}
             aria-label="Открыть старую версию {file.oldPath || file.path}"
-            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] text-[#8e8e88] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
           >
-            <History class="h-3.5 w-3.5" />
+            <History class="h-[15px] w-[15px]" strokeWidth={1.8} />
           </button>
         </Tooltip>
       {/if}
 
       <Tooltip
         text={file.oldPath && file.oldPath !== file.path
-          ? `Open file ${file.path} (renamed from ${file.oldPath})`
+          ? `Открыть файл ${file.path} (переименован из ${file.oldPath})`
           : file.status === "deleted"
             ? shortLeftRef
               ? `Открыть удалённый файл (${shortLeftRef})`
-              : `Deleted file ${file.path}`
-            : `Open file ${file.path}`}
+              : `Удалённый файл ${file.path}`
+            : `Открыть файл ${file.path}`}
         placement="left"
       >
         <button
@@ -1244,9 +1331,9 @@
           data-file-viewer-key={key}
           onclick={(event) => openFile(file, event.currentTarget)}
           aria-label="Open file {file.path}"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaa9a2] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
         >
-          <FileText class="h-3.5 w-3.5" />
+          <FileText class="h-[15px] w-[15px]" strokeWidth={1.8} />
         </button>
       </Tooltip>
     </div>
@@ -1259,6 +1346,8 @@
         sessionId={session.activeSessionId}
         changes={inspector.changes}
         {active}
+        scrollContainerEl={listScrollEl}
+        {wrapLines}
         {disableStagedExpand}
         onLoadFileLines={loadContextLines}
         onOpenLine={(targetFile, targetLine, triggerEl, opts) =>
@@ -1271,75 +1360,59 @@
 <div
   bind:this={rootEl}
   data-narrow={isNarrow ? "true" : "false"}
-  class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[#10100f] text-[#ecece7]"
+  class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[var(--bench)] text-[var(--chalk)]"
 >
-  <!-- Top 50px review header -->
-  <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
+  <!-- Row 1: 50px review header -->
+  <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--seam)] bg-[var(--bench)] px-4">
     <div class="flex min-w-0 items-center gap-2">
-      {#if files.length > 0}
-        <button
-          bind:this={treeToggleBtnEl}
-          type="button"
-          data-testid="changes-tree-toggle-btn"
-          aria-label={treeVisible ? "Скрыть панель файлов" : "Показать панель файлов"}
-          aria-expanded={treeVisible}
-          aria-controls={treeRegionId}
-          onclick={toggleTree}
-          class="zavod-review-btn inline-flex h-7 w-7 shrink-0 items-center justify-center p-0"
-        >
-          {#if treeVisible}
-            <PanelLeftClose class="h-3.5 w-3.5" />
-          {:else}
-            <PanelLeft class="h-3.5 w-3.5" />
-          {/if}
-        </button>
-      {/if}
       {#if onClose}
         <button
           type="button"
           data-testid="changes-back-btn"
           onclick={onClose}
-          aria-label="Back to Work"
-          class="inline-flex min-w-0 items-center gap-2 rounded-[0.375rem] py-1 pr-2 text-[0.9375rem] font-[550] text-[#ecece7] transition-colors hover:text-white cursor-pointer"
+          aria-label="Вернуться к сессии"
+          class="inline-flex min-w-0 items-center gap-2 rounded-[0.375rem] py-1 pr-2 text-[0.9375rem] font-[550] text-[var(--chalk)] transition-colors hover:text-white cursor-pointer"
         >
-          <ArrowLeft class="h-4 w-4 shrink-0 text-[#aaa9a2]" />
+          <ArrowLeft class="h-4 w-4 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
           <span class="truncate">{headerTitle}</span>
           {#if headerBranch}
-            <span class="shrink-0 font-normal text-[#8e8e88]">/</span>
-            <span class="truncate font-normal text-[#b4b2aa]">{headerBranch}</span>
+            <span class="shrink-0 font-normal text-[var(--chalk-4)]">/</span>
+            <span class="truncate font-normal text-[var(--chalk-2)]">{headerBranch}</span>
           {/if}
         </button>
       {:else}
-        <span class="inline-flex min-w-0 items-center gap-2 text-[0.9375rem] font-[550] text-[#ecece7]">
+        <span class="inline-flex min-w-0 items-center gap-2 text-[0.9375rem] font-[550] text-[var(--chalk)]">
           <span class="truncate">{headerTitle}</span>
           {#if headerBranch}
-            <span class="shrink-0 font-normal text-[#8e8e88]">/</span>
-            <span class="truncate font-normal text-[#b4b2aa]">{headerBranch}</span>
+            <span class="shrink-0 font-normal text-[var(--chalk-4)]">/</span>
+            <span class="truncate font-normal text-[var(--chalk-2)]">{headerBranch}</span>
           {/if}
         </span>
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
-      <select
-        bind:this={filterSelectEl}
-        data-testid="changes-project-filter"
-        data-changes-focus-fallback="true"
-        aria-label="Filter diff by project"
-        value={projectFilter}
-        onchange={handleProjectFilterChange}
-        class="max-w-[11.25rem] truncate rounded-[0.375rem] border-0 bg-transparent px-2 py-[0.3125rem] text-[0.75rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecece7] focus:outline-none cursor-pointer"
-      >
-        <option value="" class="bg-[#171716] text-[#ecece7]">Все проекты</option>
-        {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
-          <option value={proj.name} class="bg-[#171716] text-[#ecece7]">{proj.name}</option>
-        {/each}
-        {#each linkedWorktrees as wt (wt.path)}
-          <option value={wt.name} class="bg-[#171716] text-[#ecece7]">
-            {wt.branch ? `${wt.parentName} · ${wt.branch}` : wt.name}
-          </option>
-        {/each}
-      </select>
+    <div class="flex shrink-0 items-center gap-1">
+      {#if showProjectFilter}
+        <select
+          bind:this={filterSelectEl}
+          data-testid="changes-project-filter"
+          data-changes-focus-fallback="true"
+          aria-label="Фильтр диффа по проекту"
+          value={projectFilter}
+          onchange={handleProjectFilterChange}
+          class="max-w-[11.25rem] truncate rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2 py-1 text-[0.75rem] text-[var(--chalk-2)] transition-colors hover:border-[var(--seam-strong)] hover:text-[var(--chalk)] focus:border-[var(--lamp-run)] focus:outline-none cursor-pointer"
+        >
+          <option value="" class="bg-[var(--plate)] text-[var(--chalk)]">Все проекты</option>
+          {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
+            <option value={proj.name} class="bg-[var(--plate)] text-[var(--chalk)]">{proj.name}</option>
+          {/each}
+          {#each linkedWorktrees as wt (wt.path)}
+            <option value={wt.name} class="bg-[var(--plate)] text-[var(--chalk)]">
+              {wt.branch ? `${wt.parentName} · ${wt.branch}` : wt.name}
+            </option>
+          {/each}
+        </select>
+      {/if}
 
       {#if backgroundSyncStatus}
         <span
@@ -1361,11 +1434,14 @@
         aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
         aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Refresh changes"}
         title={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
-        class="zavod-review-btn inline-flex h-7 w-7 items-center justify-center p-0 {diffView.loadingCurrentRevision
+        class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center {diffView.loadingCurrentRevision
           ? 'opacity-45 cursor-not-allowed'
           : ''}"
       >
-        <RefreshCw class="h-3.5 w-3.5 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}" />
+        <RefreshCw
+          class="h-4 w-4 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}"
+          strokeWidth={1.8}
+        />
       </button>
 
       {#if onClose}
@@ -1373,173 +1449,236 @@
           type="button"
           data-testid="changes-close-btn"
           onclick={onClose}
-          aria-label="Close changes"
-          class="zavod-review-btn inline-flex h-7 w-7 items-center justify-center p-0"
+          aria-label="Закрыть изменения"
+          class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center"
         >
-          <X class="h-4 w-4" />
+          <X class="h-4 w-4" strokeWidth={1.8} />
         </button>
       {/if}
     </div>
   </div>
 
-  <!-- Diff scope bar (Working tree / Branch commits / Full branch / Single commit) -->
-  {#if hasGitProject}
+  <!-- Row 2: Unified sub-toolbar (tree re-open, mode switcher, commit stepper, inline stats, wrap & expand/collapse) -->
+  {#if hasGitProject || files.length > 0}
     <div
       data-testid="changes-scope-bar"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-1.5 text-[0.75rem]"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-1.5 text-[0.75rem]"
     >
-      <div
-        role="group"
-        aria-label="Режим диффа"
-        data-testid="changes-mode-switcher"
-        class="inline-flex flex-wrap items-center rounded-[0.4375rem] border border-white/[0.08] bg-[#161615] p-0.5"
-      >
-        <button
-          type="button"
-          data-testid="changes-mode-working"
-          aria-pressed={diffMode === "working"}
-          onclick={() => selectDiffMode("working")}
-          class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
-          'working'
-            ? 'bg-[#262624] font-medium text-[#ecebe6]'
-            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
-        >
-          Рабочее дерево
-        </button>
-        <button
-          type="button"
-          data-testid="changes-mode-commits"
-          aria-pressed={diffMode === "commits" || diffMode === "commit"}
-          onclick={() => selectDiffMode("commits")}
-          class="inline-flex items-center gap-1.5 rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
-            'commits' || diffMode === 'commit'
-            ? 'bg-[#262624] font-medium text-[#ecebe6]'
-            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
-        >
-          <span>Коммиты</span>
-          {#if branchAheadCount > 0}
-            <span
-              data-testid="changes-ahead-count"
-              class="rounded-full bg-white/[0.08] px-1.5 py-0.2 text-[0.65625rem] tabular-nums text-[#cfcec8]"
-            >
-              {branchAheadCount}
-            </span>
-          {/if}
-        </button>
-        <button
-          type="button"
-          data-testid="changes-mode-branch"
-          aria-pressed={diffMode === "branch"}
-          onclick={() => selectDiffMode("branch")}
-          class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
-          'branch'
-            ? 'bg-[#262624] font-medium text-[#ecebe6]'
-            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
-        >
-          Вся ветка
-        </button>
-      </div>
-
-      <div class="flex min-w-0 items-center gap-2 max-sm:w-full">
-        {#if (branchCommits.length > 0 || selectedCommitMissing) && (diffMode === "commits" || diffMode === "commit")}
-          <select
-            data-testid="changes-commit-select"
-            aria-label="Выбрать коммит ветки"
-            value={diffMode === "commit" ? selectedCommit : ""}
-            onchange={handleCommitSelectChange}
-            class="max-w-[18rem] max-sm:w-full max-sm:max-w-none truncate rounded-[0.375rem] border border-white/[0.09] bg-[#171716] px-2 py-1 font-mono text-[0.71875rem] text-[#dcdbd4] focus:border-[#4fd69c] focus:outline-none cursor-pointer"
-          >
-            <option value="" class="bg-[#171716] text-[#ecece7]">
-              Все коммиты ({branchBaseRef ? `${branchBaseRef}..HEAD` : "ветка"})
-            </option>
-            {#if selectedCommitMissing}
-              <option value={selectedCommit} class="bg-[#171716] text-[#ecece7]">
-                {formatShortRef(selectedCommit)} · выбранный коммит
-              </option>
-            {/if}
-            {#each branchCommits as commit (commit.sha)}
-              <option value={commit.sha} class="bg-[#171716] text-[#ecece7]">
-                {commit.shortSha} · {commit.subject}
-              </option>
-            {/each}
-          </select>
-        {:else if branchBaseRef && diffMode !== "working"}
-          <span
-            data-testid="changes-range-label"
-            class="truncate font-mono text-[0.6875rem] text-[#8e8e88]"
-          >
-            {diffMode === "branch"
-              ? `${branchBaseRef}..working`
-              : `${branchBaseRef}..HEAD`}
-          </span>
-        {/if}
-      </div>
-    </div>
-  {/if}
-
-  <!-- Compact stats & expand/collapse bar -->
-  {#if files.length > 0}
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-[0.75rem]">
-      <div
-        data-testid="changes-summary-bar"
-        class="zavod-delta flex flex-wrap items-center gap-2 text-[#aaa9a2]"
-      >
-        <span class="tabular-nums text-[#ecece7]">
-          {formatRussianFileCount(summaryCounts.uniquePaths)}
-        </span>
-        {#if aggregateLineStats.canShowLineTotals}
-          {#if aggregateLineStats.additions > 0}
-            <span class="zavod-delta-add">
-              +{aggregateLineStats.additions}
-            </span>
-          {/if}
-          {#if aggregateLineStats.deletions > 0}
-            <span class="zavod-delta-del">
-              −{aggregateLineStats.deletions}
-            </span>
-          {/if}
-        {/if}
-        {#if summaryCounts.stagedEntries > 0}
-          <Badge tone="accent">{summaryCounts.stagedEntries} staged</Badge>
-        {/if}
-        {#if summaryCounts.unstagedEntries > 0 && summaryCounts.stagedEntries > 0}
-          <Badge tone="warning">{summaryCounts.unstagedEntries} unstaged</Badge>
-        {/if}
-        {#if summaryCounts.untrackedEntries > 0}
-          <Badge tone="neutral">{summaryCounts.untrackedEntries} untracked</Badge>
-        {/if}
-        {#if diffView.incomplete}
-          <span
-            data-testid="changes-incomplete-badge"
-            title="Показаны не все файлы из-за пагинации или лимита размера"
-          >
-            <Badge tone="warning">часть файлов</Badge>
-          </span>
-        {/if}
-      </div>
-
-      <div class="flex items-center">
-        <Tooltip
-          text={hasExpandedVisible ? "Свернуть все" : "Развернуть все"}
-          placement="left"
-        >
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        {#if files.length > 0 && (!treeVisible || isNarrow)}
           <button
+            bind:this={treeReopenBtnEl}
             type="button"
-            data-testid={hasExpandedVisible
-              ? "changes-collapse-all-btn"
-              : "changes-expand-all-btn"}
-            onclick={() => (hasExpandedVisible ? collapseAll() : expandAllVisible())}
-            aria-label={hasExpandedVisible ? "Свернуть все правки" : "Развернуть все правки"}
-            class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+            data-testid="changes-tree-toggle-btn"
+            aria-label={treeVisible ? "Скрыть панель файлов" : "Показать панель файлов"}
+            aria-expanded={treeVisible}
+            aria-controls={treeRegionId}
+            onclick={toggleTree}
+            class="zavod-ghost-icon-btn inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-[0.75rem] font-medium text-[var(--chalk-2)]"
           >
-            {#if hasExpandedVisible}
-              <ChevronsDownUp class="h-3.5 w-3.5" />
-            {:else}
-              <ChevronsUpDown class="h-3.5 w-3.5" />
-            {/if}
+            <PanelLeft class="h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span class="tabular-nums">Файлы ({files.length})</span>
           </button>
-        </Tooltip>
+        {/if}
+
+        {#if hasGitProject}
+          <div
+            role="group"
+            aria-label="Режим диффа"
+            data-testid="changes-mode-switcher"
+            class="inline-flex flex-wrap items-center rounded-[0.4375rem] border border-[var(--seam)] bg-[var(--well)] p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="changes-mode-working"
+              aria-pressed={diffMode === "working"}
+              onclick={() => selectDiffMode("working")}
+              class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+              'working'
+                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
+                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+            >
+              Рабочее дерево
+            </button>
+            <button
+              type="button"
+              data-testid="changes-mode-commits"
+              aria-pressed={diffMode === "commits" || diffMode === "commit"}
+              onclick={() => selectDiffMode("commits")}
+              class="inline-flex items-center gap-1.5 rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+                'commits' || diffMode === 'commit'
+                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
+                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+            >
+              <span>Коммиты</span>
+              {#if branchAheadCount > 0}
+                <span
+                  data-testid="changes-ahead-count"
+                  class="rounded-full bg-[var(--zavod-bg-active)] px-1.5 py-0.2 text-[0.65625rem] tabular-nums text-[var(--chalk-2)]"
+                >
+                  {branchAheadCount}
+                </span>
+              {/if}
+            </button>
+            <button
+              type="button"
+              data-testid="changes-mode-branch"
+              aria-pressed={diffMode === "branch"}
+              onclick={() => selectDiffMode("branch")}
+              class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+              'branch'
+                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
+                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+            >
+              Вся ветка
+            </button>
+          </div>
+
+          {#if (branchCommits.length > 0 || selectedCommitMissing) && (diffMode === "commits" || diffMode === "commit")}
+            <div class="flex min-w-0 items-center gap-1 max-sm:w-full">
+              <Tooltip text="Предыдущий коммит" placement="bottom">
+                <button
+                  type="button"
+                  data-testid="changes-commit-prev-btn"
+                  aria-label="Предыдущий коммит"
+                  disabled={!canStepPrevCommit}
+                  onclick={() => stepCommit("prev")}
+                  class="zavod-ghost-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft class="h-4 w-4" strokeWidth={1.8} />
+                </button>
+              </Tooltip>
+              <select
+                data-testid="changes-commit-select"
+                aria-label="Выбрать коммит ветки"
+                value={diffMode === "commit" ? selectedCommit : ""}
+                onchange={handleCommitSelectChange}
+                class="max-w-[16rem] max-sm:flex-1 max-sm:max-w-none truncate rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2 py-1 font-mono text-[0.71875rem] text-[var(--chalk-2)] focus:border-[var(--lamp-run)] focus:outline-none cursor-pointer"
+              >
+                <option value="" class="bg-[var(--plate)] text-[var(--chalk)]">
+                  Все коммиты ({branchBaseRef ? `${branchBaseRef}..HEAD` : "ветка"})
+                </option>
+                {#if selectedCommitMissing}
+                  <option value={selectedCommit} class="bg-[var(--plate)] text-[var(--chalk)]">
+                    {formatShortRef(selectedCommit)} · выбранный коммит
+                  </option>
+                {/if}
+                {#each branchCommits as commit (commit.sha)}
+                  <option value={commit.sha} class="bg-[var(--plate)] text-[var(--chalk)]">
+                    {commit.shortSha} · {commit.subject}
+                  </option>
+                {/each}
+              </select>
+              <Tooltip text="Следующий коммит" placement="bottom">
+                <button
+                  type="button"
+                  data-testid="changes-commit-next-btn"
+                  aria-label="Следующий коммит"
+                  disabled={!canStepNextCommit}
+                  onclick={() => stepCommit("next")}
+                  class="zavod-ghost-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
+                >
+                  <ChevronRight class="h-4 w-4" strokeWidth={1.8} />
+                </button>
+              </Tooltip>
+            </div>
+          {:else if branchBaseRef && diffMode !== "working"}
+            <span
+              data-testid="changes-range-label"
+              class="truncate font-mono text-[0.6875rem] text-[var(--chalk-3)]"
+            >
+              {diffMode === "branch"
+                ? `${branchBaseRef}..working`
+                : `${branchBaseRef}..HEAD`}
+            </span>
+          {/if}
+        {/if}
       </div>
+
+      {#if files.length > 0}
+        <div class="flex shrink-0 flex-wrap items-center gap-2">
+          <div
+            data-testid="changes-summary-bar"
+            class="zavod-delta flex flex-wrap items-center gap-1.5 text-[var(--chalk-3)]"
+          >
+            <span class="tabular-nums text-[var(--chalk)]">
+              {formatRussianFileCount(summaryCounts.uniquePaths)}
+            </span>
+            {#if aggregateLineStats.canShowLineTotals}
+              {#if aggregateLineStats.additions > 0}
+                <span class="zavod-delta-add">
+                  +{aggregateLineStats.additions}
+                </span>
+              {/if}
+              {#if aggregateLineStats.deletions > 0}
+                <span class="zavod-delta-del">
+                  −{aggregateLineStats.deletions}
+                </span>
+              {/if}
+            {/if}
+            {#if summaryCounts.stagedEntries > 0}
+              <Badge tone="accent">{summaryCounts.stagedEntries} в индексе</Badge>
+            {/if}
+            {#if summaryCounts.unstagedEntries > 0 && summaryCounts.stagedEntries > 0}
+              <Badge tone="warning">{summaryCounts.unstagedEntries} не в индексе</Badge>
+            {/if}
+            {#if summaryCounts.untrackedEntries > 0}
+              <Badge tone="neutral">{summaryCounts.untrackedEntries} новых</Badge>
+            {/if}
+            {#if diffView.incomplete}
+              <span
+                data-testid="changes-incomplete-badge"
+                title="Показаны не все файлы из-за пагинации или лимита размера"
+              >
+                <Badge tone="warning">часть файлов</Badge>
+              </span>
+            {/if}
+          </div>
+
+          <span aria-hidden="true" class="h-4 w-px bg-[var(--seam)]"></span>
+
+          <div class="flex items-center gap-0.5">
+            <Tooltip
+              text={wrapLines ? "Отключить перенос строк" : "Перенос строк"}
+              placement="left"
+            >
+              <button
+                type="button"
+                data-testid="changes-wrap-toggle-btn"
+                aria-pressed={wrapLines}
+                aria-label="Перенос строк"
+                onclick={() => (wrapLines = !wrapLines)}
+                class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center {wrapLines
+                  ? 'is-active'
+                  : ''}"
+              >
+                <WrapText class="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </Tooltip>
+
+            <Tooltip
+              text={hasExpandedVisible ? "Свернуть все" : "Развернуть все"}
+              placement="left"
+            >
+              <button
+                type="button"
+                data-testid={hasExpandedVisible
+                  ? "changes-collapse-all-btn"
+                  : "changes-expand-all-btn"}
+                onclick={() => (hasExpandedVisible ? collapseAll() : expandAllVisible())}
+                aria-label={hasExpandedVisible ? "Свернуть все правки" : "Развернуть все правки"}
+                class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center"
+              >
+                {#if hasExpandedVisible}
+                  <ChevronsDownUp class="h-4 w-4" strokeWidth={1.8} />
+                {:else}
+                  <ChevronsUpDown class="h-4 w-4" strokeWidth={1.8} />
+                {/if}
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -1547,13 +1686,13 @@
   {#if diffView.notice || statusBanner}
     <div
       data-testid="changes-status-region"
-      class="shrink-0 max-h-[min(10rem,40%)] overflow-y-auto overscroll-contain border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 space-y-2"
+      class="shrink-0 max-h-[min(10rem,40%)] overflow-y-auto overscroll-contain border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-2 space-y-2"
     >
       {#if diffView.notice}
         <div
           role="status"
           data-testid="changes-focus-loss-notice"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[rgba(255,255,255,0.095)] bg-[#1c1c1a] px-3 py-2 text-xs text-[#ecece7]"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[var(--seam)] bg-[var(--plate)] px-3 py-2 text-xs text-[var(--chalk)]"
         >
           <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{diffView.notice}</span>
           <Button
@@ -1561,7 +1700,7 @@
             size="xs"
             onclick={() => inspector.changes.setNotice(null)}
           >
-            Dismiss
+            Скрыть
           </Button>
         </div>
       {/if}
@@ -1614,59 +1753,86 @@
         id={treeRegionId}
         data-testid="changes-file-tree"
         data-overlay={isNarrow ? "true" : "false"}
-        aria-label="Changed files navigation"
+        aria-label="Навигация по изменённым файлам"
         class="zavod-changes-tree flex min-h-0 flex-col {isNarrow
           ? 'is-overlay'
-          : 'bg-[#10100f]'}"
+          : 'bg-[var(--bench)]'}"
       >
         <div class="mb-2 flex items-center gap-1.5">
           <input
+            bind:this={pathFilterInputEl}
             type="text"
             data-testid="changes-path-filter"
-            aria-label="Filter changed paths"
+            aria-label="Фильтр изменённых путей"
             value={pathFilter}
             oninput={handlePathFilterInput}
             placeholder="Имя или путь"
-            class="min-w-0 flex-1 rounded-[0.375rem] border border-[rgba(255,255,255,0.095)] bg-[#171716] px-2.5 py-1 text-[0.75rem] text-[#ecece7] placeholder:text-[#73716a] focus:border-[#4fd69c] focus:outline-none"
+            class="min-w-0 flex-1 rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2.5 py-1 text-[0.75rem] text-[var(--chalk)] placeholder:text-[var(--chalk-4)] focus:border-[var(--lamp-run)] focus:outline-none"
           />
           <div
             role="group"
             aria-label="Режим списка файлов"
-            class="inline-flex shrink-0 items-center rounded-[0.375rem] border border-[rgba(240,236,224,0.08)] bg-[#141413] p-[1px]"
+            class="inline-flex shrink-0 items-center rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] p-[1px]"
           >
-            <button
-              type="button"
-              data-testid="changes-view-mode-btn"
-              onclick={() => setNavMode("tree")}
-              aria-pressed={navViewMode === "tree"}
-              aria-label="Дерево файлов"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
-              'tree'
-                ? 'bg-[#1c1d1b] text-[#ecebe6]'
-                : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
-            >
-              <ListTree class="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              data-testid="changes-view-mode-list-btn"
-              onclick={() => setNavMode("list")}
-              aria-pressed={navViewMode === "list"}
-              aria-label="Плоский список"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
-              'list'
-                ? 'bg-[#1c1d1b] text-[#ecebe6]'
-                : 'bg-transparent text-[#8e8e88] hover:text-[#ecebe6]'}"
-            >
-              <List class="h-3.5 w-3.5" />
-            </button>
+            <Tooltip text="Дерево файлов" placement="bottom">
+              <button
+                type="button"
+                data-testid="changes-view-mode-btn"
+                onclick={() => setNavMode("tree")}
+                aria-pressed={navViewMode === "tree"}
+                aria-label="Дерево файлов"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
+                'tree'
+                  ? 'bg-[var(--plate)] text-[var(--chalk)]'
+                  : 'bg-transparent text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+              >
+                <ListTree class="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </Tooltip>
+            <Tooltip text="Плоский список" placement="bottom">
+              <button
+                type="button"
+                data-testid="changes-view-mode-list-btn"
+                onclick={() => setNavMode("list")}
+                aria-pressed={navViewMode === "list"}
+                aria-label="Плоский список"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
+                'list'
+                  ? 'bg-[var(--plate)] text-[var(--chalk)]'
+                  : 'bg-transparent text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+              >
+                <List class="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </Tooltip>
+            <Tooltip text="Скрыть панель файлов" placement="bottom">
+              <button
+                bind:this={treeCollapseBtnEl}
+                type="button"
+                data-testid={isNarrow ? "changes-tree-close-btn" : "changes-tree-toggle-btn"}
+                aria-label="Скрыть панель файлов"
+                aria-expanded="true"
+                aria-controls={treeRegionId}
+                onclick={toggleTree}
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
+              >
+                <PanelLeftClose class="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </Tooltip>
           </div>
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[0.8125rem] zavod-changes-scroll">
           {#if visibleFiles.length === 0}
-            <div class="px-2 py-4 text-center text-[0.75rem] text-[#aaa9a2]">
-              Нет совпадений
+            <div class="px-2 py-6 text-center text-[0.75rem] text-[var(--chalk-3)] space-y-2.5">
+              <div>Нет совпадений</div>
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="changes-tree-clear-filter-btn"
+                onclick={clearPathFilter}
+              >
+                Сбросить фильтр
+              </Button>
             </div>
           {:else if navViewMode === "tree"}
             {#each navTreeRows as row (row.kind === "dir" ? `d:${row.key}` : `f:${row.key}`)}
@@ -1676,14 +1842,23 @@
                   type="button"
                   onclick={() => toggleDir(row.key)}
                   style="padding-left: {row.depth * 12 + 8}px;"
-                  class="zavod-tree-folder flex w-full items-center gap-1.5 py-1.5 pr-2 text-left"
+                  class="zavod-tree-folder relative flex w-full items-center gap-1.5 py-1.5 pr-2 text-left"
                 >
-                  {#if isCollapsed}
-                    <ChevronRight class="h-3 w-3 shrink-0 text-[#bbb]" />
-                  {:else}
-                    <ChevronDown class="h-3 w-3 shrink-0 text-[#bbb]" />
+                  {#if row.depth > 0}
+                    {#each Array(row.depth) as _, gIdx (gIdx)}
+                      <span
+                        aria-hidden="true"
+                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--seam)]"
+                        style="left: {gIdx * 12 + 12}px;"
+                      ></span>
+                    {/each}
                   {/if}
-                  <Folder class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
+                  {#if isCollapsed}
+                    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
+                  {:else}
+                    <ChevronDown class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
+                  {/if}
+                  <Folder class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.7} />
                   <span class="truncate">{row.label}</span>
                 </button>
               {:else if row.file}
@@ -1694,12 +1869,21 @@
                   aria-current={selected ? "true" : undefined}
                   onclick={() => selectNavFile(file)}
                   style="padding-left: {row.depth * 12 + 12}px;"
-                  class="zavod-tree-file flex w-full items-center gap-1.5 pr-2.5 text-left"
+                  class="zavod-tree-file relative flex w-full items-center gap-1.5 pr-2 text-left"
                 >
+                  {#if row.depth > 0}
+                    {#each Array(row.depth) as _, gIdx (gIdx)}
+                      <span
+                        aria-hidden="true"
+                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--seam)]"
+                        style="left: {gIdx * 12 + 12}px;"
+                      ></span>
+                    {/each}
+                  {/if}
                   {@render fileGlyph(file.path, file.status === "deleted")}
                   <span
                     class="min-w-0 flex-1 truncate {file.status === 'deleted'
-                      ? 'line-through text-[#ff766e]'
+                      ? 'line-through text-[var(--lamp-fault)]'
                       : ''}"
                   >
                     {row.label}
@@ -1731,13 +1915,13 @@
                 <div class="min-w-0 flex-1">
                   <div
                     class="truncate {file.status === 'deleted'
-                      ? 'line-through text-[#ff766e]'
+                      ? 'line-through text-[var(--lamp-fault)]'
                       : ''}"
                   >
                     {parts.name}
                   </div>
                   {#if parts.dir}
-                    <div class="truncate text-[0.6875rem] text-[#8e8e88]">{parts.dir}</div>
+                    <div class="truncate text-[0.6875rem] text-[var(--chalk-3)]">{parts.dir}</div>
                   {/if}
                 </div>
                 <span class="zavod-delta flex shrink-0 items-center gap-1">
@@ -1756,104 +1940,130 @@
       </aside>
     {/if}
 
-    <!-- Right continuous diff cards pane -->
+    <!-- Right continuous diff cards pane (unified outer scroll + sticky file headers) -->
     <div
       bind:this={listScrollEl}
       data-testid="changes-scroll-list"
       onscroll={handleListScroll}
-      class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden space-y-3 bg-[#10100f] zavod-changes-scroll"
+      class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bench)] zavod-changes-scroll"
     >
-      {#if currentDiff && files.length === 0 && !diffView.loading && !diffView.error && !diffView.stale}
-        {#if currentDiff.truncated || currentDiff.nextCursor}
+      <div class="zavod-changes-reader-inner space-y-3">
+        {#if diffView.loading && files.length === 0}
           <div
-            data-testid="changes-empty-incomplete"
-            class="rounded-[0.6875rem] border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
+            data-testid="changes-loading-state"
+            role="status"
+            class="flex items-center justify-center gap-2 rounded-[0.5rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-10 text-xs text-[var(--chalk-2)]"
           >
-            Diff response was truncated before listing files. Refresh to inspect changes.
+            <LoaderCircle class="h-4 w-4 animate-spin text-[var(--chalk-3)]" strokeWidth={1.8} />
+            <span>{loadingLabel}</span>
           </div>
-        {:else if filteredProjects.length > 0 && !hasGitProject}
-          <div
-            data-testid="changes-git-unavailable"
-            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
-          >
-            Git diff unavailable — attached directory is not a Git repository.
-          </div>
-        {:else}
-          <div
-            data-testid="changes-empty-clean"
-            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2] space-y-3"
-          >
-            <div>
-              {#if diffMode === "commits"}
-                В ветке нет коммитов{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
-              {:else if diffMode === "branch"}
-                В ветке нет изменений{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
-              {:else if diffMode === "commit"}
-                Выбранный коммит не содержит изменений файлов
-              {:else}
-                Нет локальных изменений
+        {:else if currentDiff && files.length === 0 && !diffView.loading && !diffView.error && !diffView.stale}
+          {#if currentDiff.truncated || currentDiff.nextCursor}
+            <div
+              data-testid="changes-empty-incomplete"
+              class="rounded-[0.6875rem] border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
+            >
+              Ответ diff был обрезан до перечисления файлов. Обновите список, чтобы проверить изменения.
+            </div>
+          {:else if filteredProjects.length > 0 && !hasGitProject}
+            <div
+              data-testid="changes-git-unavailable"
+              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-8 text-center text-xs text-[var(--chalk-3)]"
+            >
+              Git diff недоступен — подключённая папка не является Git-репозиторием.
+            </div>
+          {:else}
+            <div
+              data-testid="changes-empty-clean"
+              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-8 text-center text-xs text-[var(--chalk-3)] space-y-3"
+            >
+              <div>
+                {#if diffMode === "commits"}
+                  В ветке нет коммитов{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
+                {:else if diffMode === "branch"}
+                  В ветке нет изменений{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
+                {:else if diffMode === "commit"}
+                  Выбранный коммит не содержит изменений файлов
+                {:else}
+                  Нет локальных изменений
+                {/if}
+              </div>
+              {#if diffMode === "working" && branchAheadCount > 0}
+                <button
+                  type="button"
+                  data-testid="changes-empty-switch-commits-btn"
+                  onclick={() => selectDiffMode("commits")}
+                  class="inline-flex items-center gap-1.5 rounded-[0.375rem] border border-[var(--seam-strong)] bg-[var(--zavod-bg-elevated)] px-3 py-1.5 text-[0.75rem] text-[var(--chalk)] transition-colors hover:bg-[var(--zavod-bg-hover)] cursor-pointer"
+                >
+                  Показать коммиты ветки ({branchAheadCount})
+                </button>
               {/if}
             </div>
-            {#if diffMode === "working" && branchAheadCount > 0}
-              <button
-                type="button"
-                data-testid="changes-empty-switch-commits-btn"
-                onclick={() => selectDiffMode("commits")}
-                class="inline-flex items-center gap-1.5 rounded-[0.375rem] border border-white/[0.1] bg-[#242422] px-3 py-1.5 text-[0.75rem] text-[#ecebe6] transition-colors hover:bg-[#30302d] cursor-pointer"
-              >
-                Показать коммиты ветки ({branchAheadCount})
-              </button>
-            {/if}
+          {/if}
+        {:else if files.length > 0 && visibleFiles.length === 0}
+          <div
+            data-testid="changes-empty-filtered"
+            class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-6 text-center text-xs text-[var(--chalk-3)] space-y-3"
+          >
+            <div>По фильтру «{pathFilter.trim()}» ничего не найдено.</div>
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="changes-clear-filter-btn"
+              onclick={clearPathFilter}
+            >
+              Сбросить фильтр
+            </Button>
           </div>
-        {/if}
-      {:else if files.length > 0 && visibleFiles.length === 0}
-        <div class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-6 text-center text-xs text-[#aaa9a2]">
-          No changed paths match "{pathFilter.trim()}".
-        </div>
-      {:else}
-        {#each visibleFiles as file (fileKeyFor(file))}
-          {@render diffCard(file)}
-        {/each}
+        {:else}
+          {#each visibleFiles as file (fileKeyFor(file))}
+            {@render diffCard(file)}
+          {/each}
 
-        {#if currentDiff?.nextCursor || currentDiff?.truncated || diffView.hasTruncatedPatches || diffView.pages > 1}
-          <div class="pt-1 text-center space-y-1.5">
-            {#if currentDiff?.nextCursor}
-              <Button
-                variant="secondary"
-                size="xs"
-                data-testid="changes-load-more-btn"
-                onclick={loadMoreDiff}
-                disabled={diffView.loading || diffView.loadingMore || diffView.stale || diffView.cursorShifted}
-              >
-                {diffView.loadingMore ? "Loading more..." : "Load more changes"}
-              </Button>
-            {/if}
-            {#if currentDiff?.truncated}
-              <span
-                data-testid="changes-truncated-notice"
-                class="block text-[0.6875rem] text-status-warning"
-              >
-                Diff output truncated to size limit on one or more pages.
-              </span>
-            {:else if diffView.hasTruncatedPatches}
-              <span
-                data-testid="changes-truncated-patches-notice"
-                class="block text-[0.6875rem] text-[#aaa9a2]"
-              >
-                One or more file patches were truncated to size limit.
-              </span>
-            {/if}
-            {#if (currentDiff?.nextCursor || diffView.pages > 1) && !diffView.cursorShifted}
-              <p
-                data-testid="changes-pagination-note"
-                class="text-[0.6875rem] text-[#aaa9a2]"
-              >
-                Files can be missed if the list changes between pages. Use Refresh changes above to reload from the start.
-              </p>
-            {/if}
-          </div>
+          {#if currentDiff?.nextCursor || currentDiff?.truncated || diffView.hasTruncatedPatches || diffView.pages > 1}
+            <div class="pt-1 text-center space-y-1.5">
+              {#if currentDiff?.nextCursor}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  data-testid="changes-load-more-btn"
+                  aria-busy={diffView.loadingMore ? "true" : undefined}
+                  onclick={loadMoreDiff}
+                  disabled={diffView.loading || diffView.loadingMore || diffView.stale || diffView.cursorShifted}
+                >
+                  {#if diffView.loadingMore}
+                    <LoaderCircle class="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  {/if}
+                  <span>Загрузить ещё изменения</span>
+                </Button>
+              {/if}
+              {#if currentDiff?.truncated}
+                <span
+                  data-testid="changes-truncated-notice"
+                  class="block text-[0.6875rem] text-status-warning"
+                >
+                  Вывод diff обрезан по лимиту размера на одной или нескольких страницах.
+                </span>
+              {:else if diffView.hasTruncatedPatches}
+                <span
+                  data-testid="changes-truncated-patches-notice"
+                  class="block text-[0.6875rem] text-[var(--chalk-3)]"
+                >
+                  Патчи одного или нескольких файлов обрезаны по лимиту размера.
+                </span>
+              {/if}
+              {#if (diffMode === "working" || diffMode === "branch") && (currentDiff?.nextCursor || diffView.pages > 1) && !diffView.cursorShifted}
+                <p
+                  data-testid="changes-pagination-note"
+                  class="text-[0.6875rem] text-[var(--chalk-3)]"
+                >
+                  Файлы могут быть пропущены, если список изменился между страницами. Нажмите «Обновить» выше, чтобы загрузить сначала.
+                </p>
+              {/if}
+            </div>
+          {/if}
         {/if}
-      {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -1869,22 +2079,27 @@
 
   .zavod-wide-changes button:focus-visible,
   .zavod-wide-changes select:focus-visible {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
-  .zavod-review-btn {
+  .zavod-ghost-icon-btn {
     border: 0;
     border-radius: 0.375rem;
-    padding: 0.3125rem 0.625rem;
-    background: #20201e;
-    color: #ecece7;
+    background: transparent;
+    color: var(--chalk-3);
     cursor: pointer;
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .zavod-review-btn:hover {
-    background: #30302d;
+  .zavod-ghost-icon-btn:hover {
+    background: var(--zavod-bg-hover);
+    color: var(--chalk);
+  }
+
+  .zavod-ghost-icon-btn.is-active {
+    background: var(--zavod-bg-active);
+    color: var(--chalk);
   }
 
   .zavod-delta {
@@ -1896,11 +2111,11 @@
   }
 
   .zavod-delta-add {
-    color: #4fd69c;
+    color: var(--lamp-run);
   }
 
   .zavod-delta-del {
-    color: #ff766e;
+    color: var(--lamp-fault);
   }
 
   .zavod-changes-pair {
@@ -1914,13 +2129,13 @@
 
   .zavod-changes-pair.has-tree {
     display: grid;
-    grid-template-columns: minmax(275px, 36%) minmax(0, 1fr);
+    grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
   }
 
   .zavod-changes-backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--zavod-bg-scrim);
     z-index: 2;
   }
 
@@ -1929,7 +2144,7 @@
     width: 100%;
     flex-shrink: 0;
     padding: 0.625rem;
-    border-right: 1px solid rgba(255, 255, 255, 0.095);
+    border-right: 1px solid var(--seam);
     box-sizing: border-box;
     overflow-anchor: none;
   }
@@ -1937,27 +2152,35 @@
   .zavod-changes-tree.is-overlay {
     position: absolute;
     inset: 0 auto 0 0;
-    width: min(21.875rem, 100%);
+    width: min(20rem, 100%);
     height: 100%;
     max-height: none;
-    background: #151514;
+    background: var(--plate);
     box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45);
     z-index: 3;
-    border-right: 1px solid rgba(255, 255, 255, 0.095);
+    border-right: 1px solid var(--seam-strong);
     border-bottom: 0;
   }
 
   .zavod-changes-reader {
-    padding: 0.875rem 1rem 2.25rem;
+    padding: 0 1rem 2.25rem;
     min-width: 0;
     box-sizing: border-box;
     overscroll-behavior: contain;
     overflow-anchor: none;
   }
 
+  .zavod-changes-reader-inner {
+    padding-top: 0.875rem;
+  }
+
   @container (min-width: 700px) {
     .zavod-changes-reader {
-      padding: 1.125rem;
+      padding: 0 1.125rem 2.25rem;
+    }
+
+    .zavod-changes-reader-inner {
+      padding-top: 1rem;
     }
   }
 
@@ -1965,7 +2188,7 @@
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
-    color: #aaa9a2;
+    color: var(--chalk-3);
     font-size: 0.75rem;
     cursor: pointer;
     overflow-wrap: anywhere;
@@ -1973,54 +2196,59 @@
   }
 
   .zavod-tree-folder:hover {
-    background: #20201e;
-    color: #ecece7;
+    background: var(--zavod-bg-hover);
+    color: var(--chalk);
   }
 
   .zavod-tree-file {
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
-    padding-block: 0.4375rem;
-    color: #ecece7;
+    padding-block: 0.375rem;
+    color: var(--chalk-2);
     cursor: pointer;
     overflow-wrap: anywhere;
-    transition: background-color 120ms ease;
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
   .zavod-tree-file:hover {
-    background: #20201e;
+    background: var(--zavod-bg-hover);
+    color: var(--chalk);
   }
 
   .zavod-tree-file[aria-current="true"] {
-    background: #20201e;
-    color: #ecebe6;
+    background: var(--zavod-bg-elevated);
+    color: var(--chalk);
+    box-shadow: inset 2px 0 0 var(--lamp-run);
   }
 
   .zavod-diff-card {
-    overflow: hidden;
+    overflow: clip;
     border-radius: 0.5rem;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: #10100f;
+    border: 1px solid var(--seam);
+    background: var(--floor);
+    scroll-margin-top: 0.75rem;
     transition: border-color 120ms ease;
   }
 
   .zavod-diff-card.is-selected {
-    border-color: rgba(240, 236, 224, 0.16);
+    border-color: var(--seam-strong);
   }
 
   .zavod-diff-card-head {
-    background: #171716;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--plate);
     padding: 0.5rem 0.625rem;
   }
 
-  .zavod-diff-card > :global(div:nth-child(2)) {
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    background: #10100f;
+  .zavod-diff-card-head.is-open {
+    border-bottom: 1px solid var(--seam);
   }
 
   .zavod-changes-scroll {
     scrollbar-width: thin;
-    scrollbar-color: rgba(240, 236, 224, 0.14) transparent;
+    scrollbar-color: var(--seam-strong) transparent;
   }
 </style>

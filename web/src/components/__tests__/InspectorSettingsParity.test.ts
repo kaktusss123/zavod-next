@@ -725,19 +725,22 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
         );
       };
 
-      // Wide (>= 700px): inline tree open by default.
+      // Wide (>= 700px): inline tree open by default, collapse button lives inside the tree header.
       emitWidth(800);
       await flushMicrotasks();
-      expect(host.querySelector('[data-testid="changes-file-tree"]')?.getAttribute("data-overlay")).toBe("false");
+      const wideTree = host.querySelector('[data-testid="changes-file-tree"]')!;
+      expect(wideTree.getAttribute("data-overlay")).toBe("false");
       expect(host.querySelector('[data-testid="changes-tree-backdrop"]')).toBeNull();
-      const toggleBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-tree-toggle-btn"]')!;
-      expect(toggleBtn.getAttribute("aria-label")).toBe("Скрыть панель файлов");
-      expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+      const wideToggleBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-tree-toggle-btn"]')!;
+      expect(wideTree.contains(wideToggleBtn)).toBe(true);
+      expect(wideToggleBtn.getAttribute("aria-label")).toBe("Скрыть панель файлов");
+      expect(wideToggleBtn.getAttribute("aria-expanded")).toBe("true");
 
-      // Narrow (< 700px): closed by default.
+      // Narrow (< 700px): closed by default, re-open button lives in the sub-toolbar.
       emitWidth(520);
       await flushMicrotasks();
       expect(host.querySelector('[data-testid="changes-file-tree"]')).toBeNull();
+      const toggleBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-tree-toggle-btn"]')!;
       expect(toggleBtn.getAttribute("aria-label")).toBe("Показать панель файлов");
       expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
 

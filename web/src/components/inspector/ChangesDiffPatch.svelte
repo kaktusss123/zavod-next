@@ -1,25 +1,44 @@
 <script lang="ts">
+  import {
+    elementScroll,
+    observeElementOffset,
+    observeElementRect,
+    Virtualizer,
+    type Rect,
+    type VirtualItem,
+  } from "@tanstack/virtual-core";
   import ChevronsDown from "lucide-svelte/icons/chevrons-down";
   import ChevronsUp from "lucide-svelte/icons/chevrons-up";
   import ChevronsUpDown from "lucide-svelte/icons/chevrons-up-down";
   import { tick, untrack } from "svelte";
   import {
+    computeHunkInlineDiffs,
     diffSideLabel,
+    extractMeaningfulGitMeta,
     parseDiffHunkSections,
     parseUnifiedDiffPatch,
     type DiffFile,
     type FileLineTarget,
+    type InlineDiffRange,
     type UnifiedDiffLine,
   } from "../../lib/diffFiles.js";
   import {
     detectSyntaxLanguage,
+    splitTokensWithMatches,
     syntaxTokenColorClass,
     tokenizeCodeLine,
+    type HighlightedSegment,
+    type SyntaxToken,
   } from "../../lib/syntaxHighlight.js";
   import type { ChangesDiffStore } from "../../stores/changesDiff.svelte.js";
   import Badge from "../ui/Badge.svelte";
 
   const CONTEXT_EXPAND_STEP = 20;
+  const VIRTUALIZE_THRESHOLD = 250;
+  const ESTIMATED_LINE_HEIGHT_PX = 22;
+  const ESTIMATED_DIVIDER_HEIGHT_PX = 28;
+  const FALLBACK_VIEWPORT_WIDTH_PX = 800;
+  const FALLBACK_VIEWPORT_HEIGHT_PX = 600;
 
   interface GapExpansion {
     readonly top: number;
@@ -37,6 +56,42 @@
     readonly truncated: boolean;
   }
 
+  interface DividerGapControls {
+    readonly gapId: number;
+    readonly barKind: "top" | "middle" | "tail";
+    readonly startLine: number;
+    readonly endLine: number | null;
+    readonly remaining: number | null;
+    readonly totalSize: number | null;
+  }
+
+  type PatchRow =
+    | {
+        readonly kind: "expanded";
+        readonly key: string;
+        readonly row: ExpandedContextRow;
+      }
+    | {
+        readonly kind: "hunk_divider";
+        readonly key: string;
+        readonly hunkHeader: string | null;
+        readonly gap: DividerGapControls | null;
+      }
+    | {
+        readonly kind: "diff_line";
+        readonly key: string;
+        readonly hunkIndex: number;
+        readonly lineIdxInHunk: number;
+        readonly line: UnifiedDiffLine;
+        readonly inlineRanges: readonly InlineDiffRange[];
+      }
+    | {
+        readonly kind: "meta";
+        readonly key: string;
+        readonly text: string;
+        readonly italic: boolean;
+      };
+
   interface Props {
     file: DiffFile;
     fileKey: string;
@@ -44,6 +99,8 @@
     sessionId: string | null;
     changes: ChangesDiffStore;
     active: boolean;
+    scrollContainerEl?: HTMLElement | null;
+    wrapLines?: boolean;
     disableStagedExpand?: boolean;
     onLoadFileLines?: (
       file: DiffFile,
@@ -64,12 +121,15 @@
     sessionId,
     changes,
     active,
+    scrollContainerEl = null,
+    wrapLines = false,
     disableStagedExpand = false,
     onLoadFileLines,
     onOpenLine,
   }: Props = $props();
 
   let preEl = $state<HTMLElement | null>(null);
+  let patchBodyEl = $state<HTMLDivElement | null>(null);
   let restoring = false;
   let loadedLines = $state<readonly string[] | null>(null);
   let loadedTruncated = $state(false);
@@ -78,10 +138,16 @@
   let gapExpanded = $state<Record<number, GapExpansion>>({});
   let loadSeq = 0;
 
+  let virtualizer = $state.raw<Virtualizer<HTMLElement, HTMLElement> | null>(null);
+  let virtualItems = $state.raw<VirtualItem[]>([]);
+  let virtualTotalSize = $state(0);
+  let scrollMargin = $state(0);
+
   const parsedLines = $derived(
     file.patch ? parseUnifiedDiffPatch(file.patch) : [],
   );
   const sections = $derived(parseDiffHunkSections(parsedLines));
+  const gitMetaBadges = $derived(extractMeaningfulGitMeta(sections.leadingMeta));
   const syntaxLang = $derived(detectSyntaxLanguage(file.path));
   const sideLabel = $derived(diffSideLabel(file));
   const isDeleted = $derived(file.status === "deleted");
@@ -153,7 +219,8 @@
     Boolean(
       file.staged ||
         file.truncated ||
-        (file.oldPath && file.oldPath !== file.path),
+        (file.oldPath && file.oldPath !== file.path) ||
+        gitMetaBadges.length > 0,
     ),
   );
 
@@ -258,7 +325,6 @@
       return;
     }
 
-    // Determine whether the lines requested for this expansion exist in the loaded prefix.
     let neededMaxLine = startLine;
     if (direction === "all" && endLine !== null) {
       neededMaxLine = endLine;
@@ -443,7 +509,362 @@
     };
   }
 
-  // Restore both scroll axes once per mount/activation/target without overwriting saved offsets on teardown.
+  const patchRows = $derived.by<readonly PatchRow[]>(() => {
+    const rows: PatchRow[] = [];
+    for (const hunk of sections.hunks) {
+      const gap = gapInfoForIndex(hunk.hunkIndex);
+      const mergedWithPrev =
+        hunk.hunkIndex > 0 &&
+        gap.totalSize !== null &&
+        gap.totalSize > 0 &&
+        gap.remaining === 0 &&
+        gap.topRows.length + gap.bottomRows.length === gap.totalSize;
+
+      for (const row of gap.topRows) {
+        rows.push({
+          kind: "expanded",
+          key: `gt:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`,
+          row,
+        });
+      }
+
+      const gapControls: DividerGapControls | null = gap.showControls
+        ? {
+            gapId: hunk.hunkIndex,
+            barKind: hunk.hunkIndex === 0 ? "top" : "middle",
+            startLine: gap.startLine,
+            endLine: gap.endLine,
+            remaining: gap.remaining,
+            totalSize: gap.totalSize,
+          }
+        : null;
+      const hunkLabel = formatHunkHeader(hunk.headerLine.text);
+
+      if (gap.bottomRows.length === 0) {
+        if (gapControls || !mergedWithPrev) {
+          rows.push({
+            kind: "hunk_divider",
+            key: `hd:${hunk.hunkIndex}`,
+            hunkHeader: mergedWithPrev ? null : hunkLabel,
+            gap: gapControls,
+          });
+        }
+      } else {
+        if (gapControls) {
+          rows.push({
+            kind: "hunk_divider",
+            key: `hg:${hunk.hunkIndex}`,
+            hunkHeader: null,
+            gap: gapControls,
+          });
+        }
+        for (const row of gap.bottomRows) {
+          rows.push({
+            kind: "expanded",
+            key: `gb:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`,
+            row,
+          });
+        }
+        if (!mergedWithPrev) {
+          rows.push({
+            kind: "hunk_divider",
+            key: `hh:${hunk.hunkIndex}`,
+            hunkHeader: hunkLabel,
+            gap: null,
+          });
+        }
+      }
+
+      const inlineDiffs = computeHunkInlineDiffs(hunk.lines);
+      for (let idx = 0; idx < hunk.lines.length; idx++) {
+        const line = hunk.lines[idx]!;
+        if (line.kind === "meta") {
+          rows.push({
+            kind: "meta",
+            key: `m:${line.index}`,
+            text: line.text,
+            italic: false,
+          });
+        } else if (line.kind === "no_newline") {
+          rows.push({
+            kind: "meta",
+            key: `nn:${line.index}`,
+            text: line.text.includes("No newline")
+              ? "Нет перевода строки в конце файла"
+              : line.text,
+            italic: true,
+          });
+        } else {
+          rows.push({
+            kind: "diff_line",
+            key: `l:${line.index}`,
+            hunkIndex: hunk.hunkIndex,
+            lineIdxInHunk: idx,
+            line,
+            inlineRanges: inlineDiffs.get(line.index) ?? [],
+          });
+        }
+      }
+    }
+
+    if (sections.hunks.length > 0) {
+      const tailGap = gapInfoForIndex(sections.hunks.length);
+      for (const row of tailGap.topRows) {
+        rows.push({
+          kind: "expanded",
+          key: `tail:${row.oldLine}:${row.newLine}`,
+          row,
+        });
+      }
+      if (tailGap.showControls) {
+        rows.push({
+          kind: "hunk_divider",
+          key: `ht:${sections.hunks.length}`,
+          hunkHeader: null,
+          gap: {
+            gapId: sections.hunks.length,
+            barKind: "tail",
+            startLine: tailGap.startLine,
+            endLine: tailGap.endLine,
+            remaining: tailGap.remaining,
+            totalSize: tailGap.totalSize,
+          },
+        });
+      }
+    }
+
+    return rows;
+  });
+
+  const isVirtualized = $derived(
+    patchRows.length > VIRTUALIZE_THRESHOLD && Boolean(scrollContainerEl),
+  );
+
+  function estimateRowSize(index: number): number {
+    const item = patchRows[index];
+    if (!item) return ESTIMATED_LINE_HEIGHT_PX;
+    return item.kind === "hunk_divider"
+      ? ESTIMATED_DIVIDER_HEIGHT_PX
+      : ESTIMATED_LINE_HEIGHT_PX;
+  }
+
+  function computeScrollMargin(
+    container: HTMLElement | null,
+    body: HTMLElement | null,
+  ): number {
+    if (!container || !body) return 0;
+    const containerRect = container.getBoundingClientRect();
+    const bodyRect = body.getBoundingClientRect();
+    if (containerRect.height === 0 && bodyRect.top === 0 && containerRect.top === 0) {
+      return 0;
+    }
+    return Math.max(0, Math.round(bodyRect.top - containerRect.top + container.scrollTop));
+  }
+
+  function syncVirtualSnapshot(inst: Virtualizer<HTMLElement, HTMLElement>): void {
+    virtualItems = inst.getVirtualItems();
+    virtualTotalSize = inst.getTotalSize();
+  }
+
+  function observePatchScrollRect(
+    instance: Virtualizer<HTMLElement, HTMLElement>,
+    cb: (rect: Rect) => void,
+  ): void | (() => void) {
+    return observeElementRect(instance, (rect) => {
+      cb({
+        width: rect.width > 0 ? rect.width : FALLBACK_VIEWPORT_WIDTH_PX,
+        height: rect.height > 0 ? rect.height : FALLBACK_VIEWPORT_HEIGHT_PX,
+      });
+    });
+  }
+
+  function measureRowElement(
+    element: HTMLElement,
+    entry: ResizeObserverEntry | undefined,
+  ): number {
+    if (entry?.borderBoxSize?.[0]) {
+      const size = Math.round(entry.borderBoxSize[0].blockSize);
+      if (size > 0) return size;
+    }
+    const rectHeight = Math.round(element.getBoundingClientRect().height);
+    if (rectHeight > 0) return rectHeight;
+    return element.offsetHeight || ESTIMATED_LINE_HEIGHT_PX;
+  }
+
+  $effect(() => {
+    const shouldVirt = isVirtualized;
+    const container = scrollContainerEl;
+    const body = patchBodyEl;
+    if (!shouldVirt || !container || !body) {
+      virtualizer = null;
+      virtualItems = [];
+      virtualTotalSize = 0;
+      scrollMargin = 0;
+      return;
+    }
+
+    return untrack(() => {
+      let currentMargin = computeScrollMargin(container, body);
+      scrollMargin = currentMargin;
+
+      const instance = new Virtualizer<HTMLElement, HTMLElement>({
+        count: patchRows.length,
+        getScrollElement: () => container,
+        estimateSize: (index) => estimateRowSize(index),
+        getItemKey: (index) => patchRows[index]?.key ?? index,
+        overscan: 16,
+        scrollMargin: currentMargin,
+        scrollToFn: elementScroll,
+        observeElementRect: observePatchScrollRect,
+        observeElementOffset,
+        measureElement: measureRowElement,
+        onChange: (inst) => {
+          syncVirtualSnapshot(inst);
+        },
+      });
+
+      const refreshMargin = (): void => {
+        const nextMargin = computeScrollMargin(container, body);
+        if (nextMargin !== currentMargin) {
+          currentMargin = nextMargin;
+          scrollMargin = nextMargin;
+          instance.setOptions({
+            ...instance.options,
+            scrollMargin: nextMargin,
+          });
+          instance._willUpdate();
+          syncVirtualSnapshot(instance);
+        }
+      };
+
+      virtualizer = instance;
+      const cleanup = instance._didMount();
+      instance._willUpdate();
+      syncVirtualSnapshot(instance);
+
+      container.addEventListener("scroll", refreshMargin, { passive: true });
+      let ro: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(() => {
+          refreshMargin();
+        });
+        ro.observe(container);
+        if (container.firstElementChild) {
+          ro.observe(container.firstElementChild);
+        }
+      }
+
+      return () => {
+        container.removeEventListener("scroll", refreshMargin);
+        ro?.disconnect();
+        cleanup();
+        if (virtualizer === instance) {
+          virtualizer = null;
+        }
+      };
+    });
+  });
+
+  $effect(() => {
+    const rows = patchRows;
+    const wrapped = wrapLines;
+    const inst = virtualizer;
+    if (!inst) return;
+
+    untrack(() => {
+      const nextMargin = computeScrollMargin(scrollContainerEl, patchBodyEl);
+      scrollMargin = nextMargin;
+      inst.setOptions({
+        ...inst.options,
+        count: rows.length,
+        scrollMargin: nextMargin,
+        estimateSize: (index) => {
+          const item = rows[index];
+          if (!item) return ESTIMATED_LINE_HEIGHT_PX;
+          return item.kind === "hunk_divider"
+            ? ESTIMATED_DIVIDER_HEIGHT_PX
+            : ESTIMATED_LINE_HEIGHT_PX;
+        },
+        getItemKey: (index) => rows[index]?.key ?? index,
+      });
+      if (wrapped) {
+        inst.measure();
+      }
+      inst._willUpdate();
+      syncVirtualSnapshot(inst);
+    });
+  });
+
+  const virtualPaddingTop = $derived(
+    virtualItems.length > 0 ? Math.max(0, virtualItems[0]!.start - scrollMargin) : 0,
+  );
+  const virtualPaddingBottom = $derived(
+    virtualItems.length > 0
+      ? Math.max(
+          0,
+          virtualTotalSize - (virtualItems[virtualItems.length - 1]!.end - scrollMargin),
+        )
+      : virtualTotalSize,
+  );
+
+  interface MeasureVirtualRowParams {
+    readonly index: number;
+    readonly enabled: boolean;
+    readonly instance: Virtualizer<HTMLElement, HTMLElement> | null;
+  }
+
+  function measureVirtualRow(node: HTMLElement, params: MeasureVirtualRowParams) {
+    let current = params;
+    const sync = () => {
+      node.dataset.index = String(current.index);
+      if (current.enabled) {
+        current.instance?.measureElement(node);
+      }
+    };
+    sync();
+
+    return {
+      update(next: MeasureVirtualRowParams) {
+        const changed =
+          next.index !== current.index ||
+          next.enabled !== current.enabled ||
+          next.instance !== current.instance;
+        current = next;
+        if (changed) {
+          sync();
+        }
+      },
+      destroy() {
+        if (current.enabled) {
+          current.instance?.measureElement(null);
+        }
+      },
+    };
+  }
+
+  function renderCodeSegments(
+    content: string,
+    inlineRanges: readonly InlineDiffRange[],
+  ): readonly HighlightedSegment[] {
+    const tokens: readonly SyntaxToken[] = tokenizeCodeLine(content, syntaxLang);
+    if (inlineRanges.length === 0) {
+      return tokens.map((tok) => ({
+        text: tok.text,
+        kind: tok.kind,
+        matchIdx: null,
+      }));
+    }
+    return splitTokensWithMatches(
+      tokens,
+      inlineRanges.map((range, idx) => ({
+        start: range.start,
+        end: range.end,
+        matchIdx: idx,
+      })),
+    );
+  }
+
+  // Restore saved patch scroll offsets once per mount/activation/target without overwriting on teardown.
   $effect(() => {
     const el = preEl;
     const targetNodeId = nodeId;
@@ -506,328 +927,359 @@
   )}
   <div
     data-testid="diff-expanded-context-line"
-    class="flex items-start bg-[#131312] px-2 text-[#b8b7b0]"
+    class="flex items-start border-l-2 border-l-transparent bg-[var(--zavod-diff-expanded-bg)] leading-[1.375rem] text-[var(--chalk-2)]"
   >
-    {#if canOpenOld}
-      <button
-        type="button"
-        data-old-line={row.oldLine ?? ""}
-        aria-label="Open {file.oldPath || file.path} at line {row.oldLine}"
-        onclick={(event) => {
-          if (row.oldLine !== null) {
-            onOpenLine?.(
-              file,
-              { line: row.oldLine, expectedText: row.content, sourceSide: "git_ref" },
-              event.currentTarget,
-              { useOldVersion: true },
-            );
-          }
-        }}
-        class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums text-[#8e8e88] hover:text-[#4fd69c] hover:underline cursor-pointer"
-      >
-        {row.oldLine}
-      </button>
-    {:else}
-      <span
-        class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums text-[#7a7a74]"
-        data-old-line={row.oldLine ?? ""}
-      >
-        {row.oldLine ?? ""}
-      </span>
-    {/if}
-    {#if canOpenNew}
-      <button
-        type="button"
-        data-new-line={row.newLine ?? ""}
-        aria-label="Open {file.path} at line {row.newLine}"
-        onclick={(event) => {
-          if (row.newLine !== null) {
-            onOpenLine?.(
-              file,
-              {
-                line: row.newLine,
-                expectedText: row.content,
-                sourceSide: effectiveRightRef
-                  ? "git_ref"
-                  : file.staged
-                    ? "staged_index"
-                    : "working_tree",
-              },
-              event.currentTarget,
-              { useOldVersion: false },
-            );
-          }
-        }}
-        class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums text-[#7a7a74] hover:text-[#4fd69c] hover:underline cursor-pointer"
-      >
-        {row.newLine}
-      </button>
-    {:else}
-      <span
-        class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums text-[#7a7a74]"
-        data-new-line={row.newLine ?? ""}
-      >
-        {row.newLine ?? ""}
-      </span>
-    {/if}
-    <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3"><span class="inline-block w-4 select-none"> </span>{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
+    <div class="mr-2 flex shrink-0 select-none border-r border-[var(--zavod-diff-gutter-border)] pl-1.5 pr-1">
+      {#if canOpenOld}
+        <button
+          type="button"
+          data-old-line={row.oldLine ?? ""}
+          aria-label="Open {file.oldPath || file.path} at line {row.oldLine}"
+          onclick={(event) => {
+            if (row.oldLine !== null) {
+              onOpenLine?.(
+                file,
+                { line: row.oldLine, expectedText: row.content, sourceSide: "git_ref" },
+                event.currentTarget,
+                { useOldVersion: true },
+              );
+            }
+          }}
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
+        >
+          {row.oldLine}
+        </button>
+      {:else}
+        <span
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)]"
+          data-old-line={row.oldLine ?? ""}
+        >
+          {row.oldLine ?? ""}
+        </span>
+      {/if}
+      {#if canOpenNew}
+        <button
+          type="button"
+          data-new-line={row.newLine ?? ""}
+          aria-label="Open {file.path} at line {row.newLine}"
+          onclick={(event) => {
+            if (row.newLine !== null) {
+              onOpenLine?.(
+                file,
+                {
+                  line: row.newLine,
+                  expectedText: row.content,
+                  sourceSide: effectiveRightRef
+                    ? "git_ref"
+                    : file.staged
+                      ? "staged_index"
+                      : "working_tree",
+                },
+                event.currentTarget,
+                { useOldVersion: false },
+              );
+            }
+          }}
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
+        >
+          {row.newLine}
+        </button>
+      {:else}
+        <span
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-4)]"
+          data-new-line={row.newLine ?? ""}
+        >
+          {row.newLine ?? ""}
+        </span>
+      {/if}
+    </div>
+    <span class="min-w-0 flex-1 pr-3 {wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'}"><span class="inline-block w-4 select-none"> </span>{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
   </div>
 {/snippet}
 
-{#snippet expandBar(gapId: number, kind: "top" | "middle" | "tail", startLine: number, endLine: number | null, remaining: number | null, totalSize: number | null)}
+{#snippet hunkDividerRow(hunkHeader: string | null, gap: DividerGapControls | null)}
   <div
-    data-testid="diff-expand-bar"
-    data-gap-id={gapId}
-    class="flex flex-wrap items-center gap-2 border-y border-white/[0.04] bg-[#151514] px-3 py-1 font-sans text-[0.71875rem] text-[#8e8e88]"
+    data-testid={gap ? "diff-expand-bar" : "diff-hunk-divider"}
+    data-gap-id={gap ? gap.gapId : undefined}
+    class="flex flex-wrap items-center justify-between gap-2 border-y border-[var(--seam)] bg-[var(--zavod-diff-hunk-bg)] px-2.5 py-1 font-sans text-[0.71875rem] leading-[1.125rem] text-[var(--zavod-diff-hunk-text)]"
   >
-    {#if remaining !== null && remaining <= CONTEXT_EXPAND_STEP}
-      <button
-        type="button"
-        data-testid="diff-expand-all-gap-btn"
-        disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "all", startLine, endLine, totalSize)}
-        class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
-      >
-        <ChevronsUpDown class="h-3 w-3" />
-        Показать {formatRussianLineCount(remaining)}
-      </button>
-    {:else if kind === "top"}
-      <button
-        type="button"
-        data-testid="diff-expand-up-btn"
-        disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "up", startLine, endLine, totalSize)}
-        class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
-      >
-        <ChevronsUp class="h-3 w-3" />
-        +{CONTEXT_EXPAND_STEP} строк выше
-      </button>
-      {#if remaining !== null}
-        <span class="text-[#6e6e68]">скрыто {formatRussianLineCount(remaining)}</span>
-      {/if}
-    {:else if kind === "tail"}
-      <button
-        type="button"
-        data-testid="diff-expand-down-btn"
-        disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "down", startLine, endLine, totalSize)}
-        class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
-      >
-        <ChevronsDown class="h-3 w-3" />
-        +{CONTEXT_EXPAND_STEP} строк ниже
-      </button>
-      {#if remaining !== null}
-        <span class="text-[#6e6e68]">осталось {formatRussianLineCount(remaining)}</span>
-      {/if}
-    {:else}
-      <button
-        type="button"
-        data-testid="diff-expand-down-btn"
-        disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "down", startLine, endLine, totalSize)}
-        class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
-      >
-        <ChevronsDown class="h-3 w-3" />
-        +{CONTEXT_EXPAND_STEP} ниже
-      </button>
-      <button
-        type="button"
-        data-testid="diff-expand-up-btn"
-        disabled={loadingContext}
-        onclick={() => void expandGap(gapId, "up", startLine, endLine, totalSize)}
-        class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[#a9a8a0] transition-colors hover:bg-[#222220] hover:text-[#ecebe6] disabled:opacity-50 cursor-pointer"
-      >
-        <ChevronsUp class="h-3 w-3" />
-        +{CONTEXT_EXPAND_STEP} выше
-      </button>
-      {#if remaining !== null}
-        <span class="text-[#6e6e68]">скрыто {formatRussianLineCount(remaining)}</span>
-      {/if}
+    {#if gap}
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#if gap.remaining !== null && gap.remaining <= CONTEXT_EXPAND_STEP}
+          <button
+            type="button"
+            data-testid="diff-expand-all-gap-btn"
+            disabled={loadingContext}
+            onclick={() =>
+              void expandGap(gap.gapId, "all", gap.startLine, gap.endLine, gap.totalSize)}
+            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+          >
+            <ChevronsUpDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+            Показать {formatRussianLineCount(gap.remaining)}
+          </button>
+        {:else if gap.barKind === "top"}
+          <button
+            type="button"
+            data-testid="diff-expand-up-btn"
+            disabled={loadingContext}
+            onclick={() =>
+              void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
+            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+          >
+            <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
+            +{CONTEXT_EXPAND_STEP} строк выше
+          </button>
+          {#if gap.remaining !== null}
+            <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+          {/if}
+        {:else if gap.barKind === "tail"}
+          <button
+            type="button"
+            data-testid="diff-expand-down-btn"
+            disabled={loadingContext}
+            onclick={() =>
+              void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
+            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+          >
+            <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+            +{CONTEXT_EXPAND_STEP} строк ниже
+          </button>
+          {#if gap.remaining !== null}
+            <span class="text-[var(--chalk-4)]">осталось {formatRussianLineCount(gap.remaining)}</span>
+          {/if}
+        {:else}
+          <button
+            type="button"
+            data-testid="diff-expand-down-btn"
+            disabled={loadingContext}
+            onclick={() =>
+              void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
+            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+          >
+            <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+            +{CONTEXT_EXPAND_STEP} ниже
+          </button>
+          <button
+            type="button"
+            data-testid="diff-expand-up-btn"
+            disabled={loadingContext}
+            onclick={() =>
+              void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
+            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+          >
+            <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
+            +{CONTEXT_EXPAND_STEP} выше
+          </button>
+          {#if gap.remaining !== null}
+            <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+
+    {#if hunkHeader}
+      <span class="min-w-0 truncate font-mono text-[0.71875rem] text-[var(--chalk-3)]">
+        {hunkHeader}
+      </span>
     {/if}
   </div>
 {/snippet}
 
-<div class="border-t border-white/[0.07] bg-[#0e0e0d]">
+{#snippet diffLineRow(hunkIndex: number, lineIdxInHunk: number, line: UnifiedDiffLine, inlineRanges: readonly InlineDiffRange[])}
+  {@const hunkLines = sections.hunks[hunkIndex]?.lines ?? []}
+  {@const canOpenNewLine = Boolean(onOpenLine && line.newLine !== null && !isDeleted)}
+  {@const canOpenDeletedLine = Boolean(
+    onOpenLine && isDeleted && line.oldLine !== null && effectiveLeftRef,
+  )}
+  {@const rowClass =
+    line.kind === "add"
+      ? "border-l-[var(--lamp-run)] bg-[var(--zavod-diff-add-bg)] text-[var(--chalk)]"
+      : line.kind === "del"
+        ? "border-l-[var(--lamp-fault)] bg-[var(--zavod-diff-del-bg)] text-[var(--chalk)]"
+        : "border-l-transparent text-[var(--chalk-2)]"}
+  {@const oldNumClass =
+    line.kind === "del"
+      ? "text-[var(--zavod-diff-del-text)] opacity-80"
+      : "text-[var(--chalk-3)] opacity-70"}
+  {@const newNumClass =
+    line.kind === "add"
+      ? "text-[var(--zavod-diff-add-text)] opacity-80"
+      : "text-[var(--chalk-3)] opacity-70"}
+  {@const inlineBgClass =
+    line.kind === "add"
+      ? "bg-[var(--zavod-diff-add-inline)]"
+      : "bg-[var(--zavod-diff-del-inline)]"}
+  {@const segments = renderCodeSegments(line.content, inlineRanges)}
+  <div
+    data-testid="diff-code-line"
+    data-line-kind={line.kind}
+    class="flex items-start border-l-2 leading-[1.375rem] {rowClass}"
+  >
+    <div class="mr-2 flex shrink-0 select-none border-r border-[var(--zavod-diff-gutter-border)] pl-1.5 pr-1">
+      {#if canOpenDeletedLine}
+        <button
+          type="button"
+          data-old-line={line.oldLine ?? ""}
+          aria-label="Open {file.oldPath || file.path} at line {line.oldLine}"
+          onclick={(event) => {
+            const built = buildLineTarget(hunkLines, lineIdxInHunk, line);
+            if (built) {
+              onOpenLine?.(file, built.target, event.currentTarget, {
+                useOldVersion: built.useOldVersion,
+              });
+            }
+          }}
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums hover:text-[var(--lamp-run)] hover:underline cursor-pointer {oldNumClass}"
+        >
+          {line.oldLine}
+        </button>
+      {:else}
+        <span
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums {oldNumClass}"
+          data-old-line={line.oldLine ?? ""}
+        >
+          {line.oldLine ?? ""}
+        </span>
+      {/if}
+      {#if canOpenNewLine}
+        <button
+          type="button"
+          data-new-line={line.newLine ?? ""}
+          aria-label="Open {file.path} at line {line.newLine}"
+          onclick={(event) => {
+            const built = buildLineTarget(hunkLines, lineIdxInHunk, line);
+            if (built) {
+              onOpenLine?.(file, built.target, event.currentTarget, {
+                useOldVersion: built.useOldVersion,
+              });
+            }
+          }}
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums hover:text-[var(--lamp-run)] hover:underline cursor-pointer {newNumClass}"
+        >
+          {line.newLine}
+        </button>
+      {:else}
+        <span
+          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums {newNumClass}"
+          data-new-line={line.newLine ?? ""}
+        >
+          {line.newLine ?? ""}
+        </span>
+      {/if}
+    </div>
+    <span class="min-w-0 flex-1 pr-3 {wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'}">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[var(--zavod-diff-add-text)]">+</span>{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[var(--zavod-diff-del-text)]">-</span>{:else}<span class="inline-block w-4 select-none"> </span>{/if}{#each segments as seg, sIdx (sIdx)}{#if seg.matchIdx !== null}<span data-inline-diff="true" class="rounded-[2px] {inlineBgClass} {syntaxTokenColorClass(seg.kind)}">{seg.text}</span>{:else if seg.kind === "plain"}{seg.text}{:else}<span class={syntaxTokenColorClass(seg.kind)}>{seg.text}</span>{/if}{/each}</span>
+  </div>
+{/snippet}
+
+{#snippet renderPatchRow(item: PatchRow)}
+  {#if item.kind === "expanded"}
+    {@render expandedRow(item.row)}
+  {:else if item.kind === "hunk_divider"}
+    {@render hunkDividerRow(item.hunkHeader, item.gap)}
+  {:else if item.kind === "diff_line"}
+    {@render diffLineRow(item.hunkIndex, item.lineIdxInHunk, item.line, item.inlineRanges)}
+  {:else}
+    <div
+      class="px-3.5 py-0.5 text-[0.6875rem] leading-[1.375rem] text-[var(--chalk-4)] {item.italic
+        ? 'italic'
+        : ''}"
+    >
+      {item.text}
+    </div>
+  {/if}
+{/snippet}
+
+<div class="border-t border-[var(--seam)] bg-[var(--well)]">
   {#if showMetaBar}
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] bg-[#141413] px-3.5 py-1.5 text-[0.6875rem] text-[#999992]">
+    <div
+      data-testid="changes-patch-meta-bar"
+      class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--seam)] bg-[var(--bench)] px-3 py-1.5 text-[0.6875rem] text-[var(--chalk-3)]"
+    >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         {#if file.staged}
-          <Badge tone="accent">{sideLabel}</Badge>
+          <Badge tone="accent" title={sideLabel}>Индекс (HEAD → Index)</Badge>
         {/if}
         {#if file.oldPath && file.oldPath !== file.path}
-          <span class="truncate font-mono text-[#999992]" data-testid="changes-old-path">
+          <span class="truncate font-mono text-[var(--chalk-3)]" data-testid="changes-old-path">
             {file.oldPath} → {file.path}
           </span>
         {/if}
+        {#each gitMetaBadges as badge (badge.label)}
+          <Badge tone={badge.tone} mono>{badge.label}</Badge>
+        {/each}
       </div>
       {#if file.truncated}
-        <Badge tone="warning">patch truncated</Badge>
+        <Badge tone="warning">патч обрезан</Badge>
       {/if}
     </div>
   {/if}
 
   {#if contextError}
-    <div class="border-b border-white/[0.05] bg-[#2a1b1b] px-3.5 py-1.5 text-[0.71875rem] text-[#f3b5b0]">
+    <div class="border-b border-[var(--seam)] bg-[var(--zavod-status-danger-soft)] px-3.5 py-1.5 text-[0.71875rem] text-[var(--zavod-status-danger)]">
       {contextError}
     </div>
   {/if}
 
   {#if file.binary}
-    <div class="px-4 py-3 text-[0.75rem] text-[#767670]">Binary file changed.</div>
-  {:else if file.patch}
+    <div class="px-4 py-3 text-[0.75rem] text-[var(--chalk-3)]">Бинарный файл изменён.</div>
+  {:else if file.patch && patchRows.length > 0}
     <div
       bind:this={preEl}
       data-horizontal-scroll
       data-testid="changes-patch-pre"
+      data-wrap-lines={wrapLines ? "true" : "false"}
       onscroll={handleScroll}
-      class="max-h-[42rem] overflow-auto bg-[#10100f] pb-2 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-diff-scroll"
+      class="zavod-diff-code zavod-diff-scroll overflow-x-auto overflow-y-visible bg-[var(--floor)] pb-1.5 font-mono text-[0.8125rem] leading-[1.375rem]"
     >
-      {#each sections.leadingMeta as metaLine (metaLine.index)}
-        <div class="px-3.5 py-0.5 text-[0.6875rem] text-[#666660]">
-          {metaLine.text}
-        </div>
-      {/each}
-
-      {#each sections.hunks as hunk (hunk.hunkIndex)}
-        {@const gap = gapInfoForIndex(hunk.hunkIndex)}
-        {@const mergedWithPrev =
-          hunk.hunkIndex > 0 &&
-          gap.totalSize !== null &&
-          gap.totalSize > 0 &&
-          gap.remaining === 0 &&
-          gap.topRows.length + gap.bottomRows.length === gap.totalSize}
-        {#each gap.topRows as row (`gt:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`)}
-          {@render expandedRow(row)}
-        {/each}
-        {#if gap.showControls}
-          {@render expandBar(
-            hunk.hunkIndex,
-            hunk.hunkIndex === 0 ? "top" : "middle",
-            gap.startLine,
-            gap.endLine,
-            gap.remaining,
-            gap.totalSize,
-          )}
-        {/if}
-        {#each gap.bottomRows as row (`gb:${hunk.hunkIndex}:${row.oldLine}:${row.newLine}`)}
-          {@render expandedRow(row)}
-        {/each}
-
-        {#if !mergedWithPrev}
-          <div class="mt-1.5 rounded-t-[0.3125rem] bg-[#181817] px-[0.625rem] py-[0.3125rem] font-sans text-[0.75rem] leading-[1.125rem] text-[#8e8e88]">
-            {formatHunkHeader(hunk.headerLine.text)}
-          </div>
-        {/if}
-
-        {#each hunk.lines as line, idx (line.index)}
-          {#if line.kind === "meta"}
-            <div class="px-3.5 py-0.5 text-[0.6875rem] text-[#666660]">
-              {line.text}
-            </div>
-          {:else if line.kind === "no_newline"}
-            <div class="px-3.5 py-0.5 text-[0.6875rem] italic text-[#666660]">
-              {line.text}
-            </div>
-          {:else}
-            {@const canOpenNewLine = Boolean(
-              onOpenLine && line.newLine !== null && !isDeleted,
-            )}
-            {@const canOpenDeletedLine = Boolean(
-              onOpenLine && isDeleted && line.oldLine !== null && effectiveLeftRef,
-            )}
-            {@const rowClass =
-              line.kind === "add"
-                ? "bg-[#173329] text-[#e6f2eb] py-[1px]"
-                : line.kind === "del"
-                  ? "bg-[#372120] text-[#f3e1df] py-[1px]"
-                  : "text-[#d6d5cf]"}
-            {@const oldNumClass =
-              line.kind === "del" ? "text-[#efaaa4] opacity-72" : "text-[#999992] opacity-72"}
-            {@const newNumClass =
-              line.kind === "add" ? "text-[#a2e5bd] opacity-72" : "text-[#999992] opacity-72"}
-            {@const tokens = tokenizeCodeLine(line.content, syntaxLang)}
-            <div class="flex items-start px-2 {rowClass}">
-              {#if canOpenDeletedLine}
-                <button
-                  type="button"
-                  data-old-line={line.oldLine ?? ""}
-                  aria-label="Open {file.oldPath || file.path} at line {line.oldLine}"
-                  onclick={(event) => {
-                    const built = buildLineTarget(hunk.lines, idx, line);
-                    if (built) {
-                      onOpenLine?.(file, built.target, event.currentTarget, {
-                        useOldVersion: built.useOldVersion,
-                      });
-                    }
-                  }}
-                  class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {oldNumClass}"
-                >
-                  {line.oldLine}
-                </button>
-              {:else}
-                <span
-                  class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums {oldNumClass}"
-                  data-old-line={line.oldLine ?? ""}
-                >
-                  {line.oldLine ?? ""}
-                </span>
-              {/if}
-              {#if canOpenNewLine}
-                <button
-                  type="button"
-                  data-new-line={line.newLine ?? ""}
-                  aria-label="Open {file.path} at line {line.newLine}"
-                  onclick={(event) => {
-                    const built = buildLineTarget(hunk.lines, idx, line);
-                    if (built) {
-                      onOpenLine?.(file, built.target, event.currentTarget, {
-                        useOldVersion: built.useOldVersion,
-                      });
-                    }
-                  }}
-                  class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums hover:text-[#4fd69c] hover:underline cursor-pointer {newNumClass}"
-                >
-                  {line.newLine}
-                </button>
-              {:else}
-                <span
-                  class="w-9 shrink-0 select-none pr-2 text-right text-[0.75rem] leading-[1.3125rem] tabular-nums {newNumClass}"
-                  data-new-line={line.newLine ?? ""}
-                >
-                  {line.newLine ?? ""}
-                </span>
-              {/if}
-              <span class="min-w-0 flex-1 whitespace-pre-wrap break-words pr-3">{#if line.kind === "add"}<span class="inline-block w-4 select-none text-[#a2e5bd]">+</span>{:else if line.kind === "del"}<span class="inline-block w-4 select-none text-[#efaaa4]">-</span>{:else}<span class="inline-block w-4 select-none"> </span>{/if}{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
-            </div>
+      <div
+        bind:this={patchBodyEl}
+        data-virtualized={isVirtualized ? "true" : "false"}
+        data-row-count={patchRows.length}
+        class={wrapLines ? "w-full" : "min-w-full w-max"}
+      >
+        {#if isVirtualized}
+          {#if virtualPaddingTop > 0}
+            <div aria-hidden="true" style="height: {virtualPaddingTop}px;"></div>
           {/if}
-        {/each}
-      {/each}
-
-      {#if sections.hunks.length > 0}
-        {@const tailGap = gapInfoForIndex(sections.hunks.length)}
-        {#each tailGap.topRows as row (`tail:${row.oldLine}:${row.newLine}`)}
-          {@render expandedRow(row)}
-        {/each}
-        {#if tailGap.showControls}
-          {@render expandBar(
-            sections.hunks.length,
-            "tail",
-            tailGap.startLine,
-            tailGap.endLine,
-            tailGap.remaining,
-            tailGap.totalSize,
-          )}
+          {#each virtualItems as vItem (vItem.key)}
+            {@const item = patchRows[vItem.index]}
+            {#if item}
+              <div
+                data-index={vItem.index}
+                use:measureVirtualRow={{
+                  index: vItem.index,
+                  enabled: wrapLines,
+                  instance: virtualizer,
+                }}
+              >
+                {@render renderPatchRow(item)}
+              </div>
+            {/if}
+          {/each}
+          {#if virtualPaddingBottom > 0}
+            <div aria-hidden="true" style="height: {virtualPaddingBottom}px;"></div>
+          {/if}
+        {:else}
+          {#each patchRows as item (item.key)}
+            {@render renderPatchRow(item)}
+          {/each}
         {/if}
-      {/if}
+      </div>
     </div>
+  {:else if file.patch && (gitMetaBadges.length > 0 || (file.oldPath && file.oldPath !== file.path))}
+    <div class="px-4 py-2.5 text-[0.75rem] text-[var(--chalk-3)]">Содержимое файла не изменилось.</div>
   {:else}
-    <div class="px-4 py-3 text-[0.75rem] text-[#767670]">No patch body available.</div>
+    <div class="px-4 py-3 text-[0.75rem] text-[var(--chalk-3)]">Тело патча недоступно.</div>
   {/if}
 </div>
 
 <style>
+  .zavod-diff-code {
+    tab-size: 4;
+  }
+
   .zavod-diff-scroll {
     scrollbar-width: thin;
-    scrollbar-color: rgba(240, 236, 224, 0.14) transparent;
+    scrollbar-color: var(--seam-strong) transparent;
   }
 </style>
