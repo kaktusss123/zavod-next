@@ -106,10 +106,22 @@ func (c *Client) QueryByBranch(
 			return nil, qErr
 		}
 		ttl := ttlForChangeRequests(items)
+		expiresAt := c.now().Add(ttl)
 		c.setQueryCache(cacheKey, queryCacheEntry{
 			crqs:      append([]domain.ChangeRequest(nil), items...),
-			expiresAt: c.now().Add(ttl),
+			expiresAt: expiresAt,
 		})
+		for _, item := range items {
+			if item.Number <= 0 || !item.Authoritative {
+				continue
+			}
+			cp := item
+			numKey := fmt.Sprintf("num|%s|%s|%s|%d", provider, normHost, strings.ToLower(repoPath), item.Number)
+			c.setQueryCache(numKey, queryCacheEntry{
+				single:    &cp,
+				expiresAt: expiresAt,
+			})
+		}
 		return items, nil
 	})
 	if err != nil {
@@ -186,6 +198,10 @@ func (c *Client) QueryByNumber(
 			single:    cachedCopy,
 			expiresAt: c.now().Add(ttl),
 		})
+		if cachedCopy != nil && cachedCopy.Branch != "" {
+			branchKey := fmt.Sprintf("branch|%s|%s|%s|%s", provider, normHost, strings.ToLower(repoPath), cachedCopy.Branch)
+			c.deleteQueryCache(branchKey)
+		}
 		return cachedCopy, nil
 	})
 	if err != nil {
@@ -316,12 +332,18 @@ func (c *Client) queryGitLabByBranch(
 		// GitLab's list endpoint omits head_pipeline; fetch the detailed MR for the most recent item
 		// (or open/draft MRs) so CI status and exact pipeline web_url stay accurate.
 		detailed := mr
+		hasDetail := mr.HeadPipeline != nil
 		if mr.IID > 0 && (len(out) == 0 || strings.EqualFold(mr.State, "opened")) {
 			if full, detailErr := c.fetchGitLabMRDetail(ctx, resolved, host, repoPath, mr.IID); detailErr == nil && full != nil {
 				detailed = *full
+				hasDetail = true
 			}
 		}
-		out = append(out, gitlabMRToDomain(host, repoPath, detailed, domain.ChangeRequestSourceBranch, now))
+		crq := gitlabMRToDomain(host, repoPath, detailed, domain.ChangeRequestSourceBranch, now)
+		if !hasDetail {
+			crq.Authoritative = false
+		}
+		out = append(out, crq)
 	}
 	return out, nil
 }
@@ -675,4 +697,10 @@ func (c *Client) setQueryCache(key string, entry queryCacheEntry) {
 		}
 	}
 	c.queryCache[key] = entry
+}
+
+func (c *Client) deleteQueryCache(key string) {
+	c.queryMu.Lock()
+	delete(c.queryCache, key)
+	c.queryMu.Unlock()
 }

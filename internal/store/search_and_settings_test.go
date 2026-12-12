@@ -372,3 +372,64 @@ func TestSearchSessionsFTS5AndNodeSettingsCAS(t *testing.T) {
 		t.Fatalf("unexpected reread settings: %+v (%v)", reread, err)
 	}
 }
+
+func TestSearchFTS5EmptyFinalMessageDoesNotBlockStreamingDeltas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	created, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "cmd-fts-empty-final",
+		Title:     "Interrupted Pi stream",
+		Harness:   "pi",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.Session.ID
+
+	_, err = st.AppendEvents(ctx, sid, []domain.NewStreamEvent{
+		{
+			StreamID: "root",
+			TurnID:   "turn-int-1",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind:  domain.StreamEventKindMessage,
+				Role:  "assistant",
+				Text:  "UniqueInterruptedTokenXYZ partial reply",
+				Delta: true,
+			}),
+		},
+		{
+			StreamID: "root",
+			TurnID:   "turn-int-1",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind:  domain.StreamEventKindMessage,
+				Role:  "assistant",
+				Text:  "   ",
+				Delta: false,
+			}),
+		},
+		{
+			StreamID: "root",
+			TurnID:   "turn-int-1",
+			Kind:     domain.StreamEventKindTurn,
+			PayloadJSON: mustMarshalPayload(t, domain.TurnEventPayload{
+				Kind:   domain.StreamEventKindTurn,
+				Status: domain.TurnStatusInterrupted,
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("AppendEvents: %v", err)
+	}
+
+	hits, err := st.SearchSessions(ctx, "local", "UniqueInterruptedTokenXYZ", 20, false)
+	if err != nil {
+		t.Fatalf("SearchSessions: %v", err)
+	}
+	if len(hits.Hits) != 1 || hits.Hits[0].SessionID != sid {
+		t.Fatalf("expected interrupted delta reply to be indexed despite empty final message, got %+v", hits.Hits)
+	}
+}

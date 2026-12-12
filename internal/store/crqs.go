@@ -279,6 +279,26 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	if !exists {
 		return incoming
 	}
+	// Never let a strictly older cached observation clobber fresher persisted status/CI fields.
+	if !prev.UpdatedAt.IsZero() && !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.Before(prev.UpdatedAt) {
+		merged := prev
+		if merged.ProjectName == "" {
+			merged.ProjectName = incoming.ProjectName
+		}
+		if merged.Branch == "" {
+			merged.Branch = incoming.Branch
+		}
+		if merged.Title == "" {
+			merged.Title = incoming.Title
+		}
+		if merged.URL == "" {
+			merged.URL = incoming.URL
+		}
+		if incoming.Source == domain.ChangeRequestSourceBranch {
+			merged.Source = domain.ChangeRequestSourceBranch
+		}
+		return merged
+	}
 	merged := incoming
 	// Preserve already-known metadata if an unpolled event stub lacks details.
 	if merged.ProjectName == "" {
@@ -293,16 +313,14 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	if merged.URL == "" {
 		merged.URL = prev.URL
 	}
-	// An authoritative API poll is allowed to transition CIState back to unknown (e.g. checks cleared
-	// or no head_pipeline). Only unpolled event-only stubs preserve prior state/CI fields.
-	isUnpolledStub := !incoming.Authoritative &&
-		incoming.State == domain.ChangeRequestStateUnknown &&
-		incoming.CIState == domain.ChangeRequestCIStateUnknown
-	if isUnpolledStub {
-		if prev.State != domain.ChangeRequestStateUnknown {
+	// An authoritative API poll is allowed to transition State/CIState back to unknown (e.g. checks
+	// cleared or no head_pipeline). Unpolled event stubs and partial list items (Authoritative=false)
+	// preserve previously known state/CI fields instead of erasing them.
+	if !incoming.Authoritative {
+		if incoming.State == domain.ChangeRequestStateUnknown && prev.State != domain.ChangeRequestStateUnknown {
 			merged.State = prev.State
 		}
-		if prev.CIState != domain.ChangeRequestCIStateUnknown {
+		if incoming.CIState == domain.ChangeRequestCIStateUnknown && prev.CIState != domain.ChangeRequestCIStateUnknown {
 			merged.CIState = prev.CIState
 			merged.CIURL = prev.CIURL
 			merged.CIRunID = prev.CIRunID

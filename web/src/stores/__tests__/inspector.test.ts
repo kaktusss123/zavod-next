@@ -1300,4 +1300,63 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
 
     inspector.destroy();
   });
+
+  it("flags cursorShifted when paginated diff pages come from different git revisions (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [makeDiffFile("a.ts", { projectName: "repo-a" })],
+            truncated: false,
+            nextCursor: "1",
+            headSha: "sha-rev-A",
+            mergeBaseSha: "sha-base-1",
+          };
+        }
+        return {
+          files: [makeDiffFile("b.ts", { projectName: "repo-a" })],
+          truncated: false,
+          headSha: "sha-rev-B",
+          mergeBaseSha: "sha-base-1",
+        };
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a.ts"]);
+    inspector.destroy();
+  });
+
+  it("resets commit mode on project switch (F10) and retains autoSwitchedRevision in store (F11)", () => {
+    const api = createMockApi();
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-a");
+    inspector.changes.setDiffMode("node-A", "sess-A", "commit", { commit: "deadbeef" });
+    expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("commit");
+    expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("deadbeef");
+
+    // Switching project filter must drop repo-a's commit SHA and return to working mode.
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-b");
+    expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("working");
+    expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("");
+
+    // autoSwitchedRevision lives in store across panel unmount/remount and clears on explicit user choice.
+    inspector.changes.setAutoSwitchedRevision("node-A", "sess-A", 7);
+    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBe(7);
+    inspector.changes.setDiffMode("node-A", "sess-A", "branch", { userInitiated: true });
+    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBeNull();
+    inspector.destroy();
+  });
 });

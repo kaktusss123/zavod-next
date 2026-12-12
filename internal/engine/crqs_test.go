@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -140,4 +142,120 @@ type stubRemoteWorkspace struct {
 
 func (s stubRemoteWorkspace) ListGitRemotes(_ context.Context, _ domain.ProjectRef) ([]domain.GitRemoteRef, error) {
 	return s.remotes, nil
+}
+
+type stubSinkCRQStore struct {
+	domain.Store
+	mu       sync.Mutex
+	seq      int64
+	upserted []domain.ChangeRequest
+}
+
+func (s *stubSinkCRQStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
+	return domain.NodeMeta{NodeID: "node-1", NodeEpoch: "ep-1"}, nil
+}
+
+func (s *stubSinkCRQStore) GetSession(_ context.Context, id string) (domain.Session, error) {
+	return domain.Session{ID: id, Harness: "codex", Status: domain.SessionStatusRunning}, nil
+}
+
+func (s *stubSinkCRQStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) {
+	return nil, nil
+}
+
+func (s *stubSinkCRQStore) AppendEvents(_ context.Context, sessionID string, events []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.StreamEvent, 0, len(events))
+	for _, ev := range events {
+		s.seq++
+		out = append(out, domain.StreamEvent{
+			Seq:         s.seq,
+			SessionID:   sessionID,
+			StreamID:    ev.StreamID,
+			TurnID:      ev.TurnID,
+			Kind:        ev.Kind,
+			PayloadJSON: ev.PayloadJSON,
+		})
+	}
+	return out, nil
+}
+
+func (s *stubSinkCRQStore) UpsertSessionChangeRequests(_ context.Context, _ string, items []domain.ChangeRequest) (int64, bool, error) {
+	s.mu.Lock()
+	s.seq++
+	s.upserted = append(s.upserted, items...)
+	seq := s.seq
+	s.mu.Unlock()
+	return seq, true, nil
+}
+
+func (s *stubSinkCRQStore) ListSessionChangeRequests(_ context.Context, _ string) ([]domain.ChangeRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]domain.ChangeRequest(nil), s.upserted...), nil
+}
+
+func TestDriverSinkOnEventAutoDetectsCRQLinks(t *testing.T) {
+	ctx := context.Background()
+	st := &stubSinkCRQStore{}
+	fc := &stubForgeClient{
+		knownGH: map[string]struct{}{"github.com": {}},
+		byNumber: map[int]*domain.ChangeRequest{
+			40: {
+				Provider:      domain.ForgeProviderGitHub,
+				Host:          "github.com",
+				RepoPath:      "kaktusss123/zavod-next",
+				Number:        40,
+				Title:         "Daily driver backlog",
+				URL:           "https://github.com/kaktusss123/zavod-next/pull/40",
+				State:         domain.ChangeRequestStateOpen,
+				CIState:       domain.ChangeRequestCIStatePassed,
+				Source:        domain.ChangeRequestSourceEvent,
+				Authoritative: true,
+			},
+		},
+	}
+	eng, err := New(Config{
+		DataDir:   t.TempDir(),
+		Store:     st,
+		Workspace: stubRemoteWorkspace{},
+		Forge:     fc,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	sid := "sess-sink-crq"
+	rt := eng.getOrCreateRuntime(sid)
+	rt.mu.Lock()
+	rt.activeLaunchID = 1
+	rt.mu.Unlock()
+	sink := newDriverSink(eng, rt, 1)
+
+	payload, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage,
+		Role: "assistant",
+		Text: "Opened PR https://github.com/kaktusss123/zavod-next/pull/40 for review.",
+	})
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:    "root",
+		TurnID:      "turn-1",
+		Kind:        domain.StreamEventKindMessage,
+		PayloadJSON: payload,
+	}); err != nil {
+		t.Fatalf("driverSink.OnEvent: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := st.ListSessionChangeRequests(ctx, sid)
+		if len(got) > 0 && got[0].Number == 40 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got, _ := st.ListSessionChangeRequests(ctx, sid)
+	t.Fatalf("expected driverSink.OnEvent to auto-detect PR #40, got %+v", got)
 }

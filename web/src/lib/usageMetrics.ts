@@ -282,7 +282,8 @@ function aggregateStreamUsage(
     }
   }
   const costPartial =
-    (costKnownCount > 0 && costKnownCount < count) || sessionMixedEstimatedModels;
+    (costKnownCount > 0 && (costKnownCount < count || missingTurnUsage)) ||
+    sessionMixedEstimatedModels;
 
   let scope: StreamUsageTotals["scope"];
   if (latest.usage.usageScope === "session" && !mixedScopes) {

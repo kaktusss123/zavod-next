@@ -741,4 +741,57 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(raw ? JSON.parse(raw) : {}).toEqual({});
     store.destroy();
   });
+
+  it("migrates existing localStorage snoozes to server on first snapshot and preserves backup on failure", async () => {
+    const now = Date.now();
+    const untilMs = now + 3_600_000;
+    localStorage.clear();
+    localStorage.setItem(
+      "zavod:snoozed:v1",
+      JSON.stringify({
+        "local\u0000sess-timed": { kind: "timed", untilMs },
+        "local\u0000sess-forever": { kind: "forever" },
+      }),
+    );
+
+    const persisted: Array<{ sessionId: string; mode: string }> = [];
+    const store = new SnoozeStore({
+      supportsServerSnooze: () => true,
+      persistSnooze: async (_nodeId, sessionId, patch) => {
+        persisted.push({ sessionId, mode: patch.mode });
+        if (sessionId === "sess-forever") {
+          throw new Error("transient network error");
+        }
+        return { seq: 11, nodeEpoch: "ep-1" };
+      },
+    });
+
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      10,
+      [
+        { id: "sess-timed", nodeId: "local", status: "idle" },
+        { id: "sess-forever", nodeId: "local", status: "idle" },
+      ],
+      now,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(persisted).toEqual(
+      expect.arrayContaining([
+        { sessionId: "sess-timed", mode: "timed" },
+        { sessionId: "sess-forever", mode: "forever" },
+      ]),
+    );
+    // Confirmed timed snooze stays active and is removed from localStorage;
+    // failed forever snooze remains backed up in localStorage for reload retry.
+    expect(store.get("local", "sess-timed", now)).toEqual({ kind: "timed", untilMs });
+    const storedAfter = JSON.parse(localStorage.getItem("zavod:snoozed:v1") ?? "{}");
+    expect(storedAfter["local\u0000sess-timed"]).toBeUndefined();
+    expect(storedAfter["local\u0000sess-forever"]).toEqual({ kind: "forever" });
+    store.destroy();
+  });
 });

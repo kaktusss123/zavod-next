@@ -25,6 +25,7 @@ const (
 type branchDiffMeta struct {
 	baseRef      string
 	mergeBaseSHA string
+	mergeBaseErr error
 	headSHA      string
 	aheadCount   int
 	commits      []domain.DiffCommit
@@ -138,6 +139,7 @@ func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, 
 		if errors.Is(mbErr, domain.ErrForbidden) || ctx.Err() != nil {
 			return branchDiffMeta{}, mbErr
 		}
+		meta.mergeBaseErr = fmt.Errorf("%w: cannot find common ancestor between %q and HEAD", domain.ErrBadRequest, meta.baseRef)
 		return meta, nil
 	}
 	meta.mergeBaseSHA = strings.TrimSpace(string(mbRes.stdout))

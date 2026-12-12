@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -132,5 +133,76 @@ func TestStoreSessionChangeRequestsLifecycle(t *testing.T) {
 	}
 	if list[0].CIState != domain.ChangeRequestCIStateUnknown || list[0].CIURL != "" || list[0].CIRunID != "" {
 		t.Fatalf("expected cleared CI fields after authoritative poll, got %+v", list[0])
+	}
+
+	// F2: Stale cached observation (older UpdatedAt) must never overwrite fresher failed status.
+	tOld := time.Now().UTC().Add(time.Minute)
+	tNew := tOld.Add(30 * time.Second)
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        26,
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStateFailed,
+			CIURL:         "https://github.com/kaktusss123/zavod-next/actions/runs/999",
+			CIRunID:       "999",
+			Source:        domain.ChangeRequestSourceEvent,
+			UpdatedAt:     tNew,
+			Authoritative: true,
+		},
+	}); err != nil {
+		t.Fatalf("upsert fresh failed CRQ: %v", err)
+	}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        26,
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStatePassed,
+			CIURL:         "https://github.com/kaktusss123/zavod-next/actions/runs/888",
+			CIRunID:       "888",
+			Source:        domain.ChangeRequestSourceBranch,
+			UpdatedAt:     tOld,
+			Authoritative: true,
+		},
+	}); err != nil {
+		t.Fatalf("upsert stale passed CRQ: %v", err)
+	}
+	list, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil {
+		t.Fatalf("ListSessionChangeRequests after stale upsert: %v", err)
+	}
+	if len(list) != 1 || list[0].CIState != domain.ChangeRequestCIStateFailed || list[0].CIRunID != "999" {
+		t.Fatalf("stale observation clobbered fresher failed CI: %+v", list)
+	}
+
+	// F7: Non-authoritative partial update (e.g. GitLab list item without head_pipeline)
+	// must preserve previously known CI status and URL.
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        26,
+			Title:         "Updated partial title",
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStateUnknown,
+			Source:        domain.ChangeRequestSourceBranch,
+			UpdatedAt:     tNew.Add(10 * time.Second),
+			Authoritative: false,
+		},
+	}); err != nil {
+		t.Fatalf("upsert non-authoritative partial CRQ: %v", err)
+	}
+	list, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil {
+		t.Fatalf("ListSessionChangeRequests after partial upsert: %v", err)
+	}
+	if len(list) != 1 || list[0].CIState != domain.ChangeRequestCIStateFailed || list[0].CIRunID != "999" || list[0].Title != "Updated partial title" {
+		t.Fatalf("non-authoritative partial update erased CI fields: %+v", list)
 	}
 }

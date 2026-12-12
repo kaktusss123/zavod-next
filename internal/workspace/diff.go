@@ -460,6 +460,9 @@ func (i *Inspector) collectProjectDiffStreaming(
 
 	switch mode {
 	case domain.DiffModeCommits:
+		if meta.mergeBaseErr != nil {
+			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
+		}
 		if meta.headSHA == "" || meta.mergeBaseSHA == "" || meta.mergeBaseSHA == meta.headSHA {
 			return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
 		}
@@ -469,6 +472,9 @@ func (i *Inspector) collectProjectDiffStreaming(
 		return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
 
 	case domain.DiffModeBranch:
+		if meta.mergeBaseErr != nil {
+			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
+		}
 		if meta.headSHA == "" {
 			if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, "", pag); err != nil {
 				return branchDiffMeta{}, "", "", false, err

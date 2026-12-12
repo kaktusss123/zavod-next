@@ -74,6 +74,7 @@ WHERE s.deleted_at IS NULL
         AND nd.kind = 'message'
         AND COALESCE(json_extract(nd.payload_json, '$.role'), 'assistant') = 'assistant'
         AND COALESCE(json_extract(nd.payload_json, '$.delta'), 0) = 0
+        AND length(trim(COALESCE(json_extract(nd.payload_json, '$.text'), ''))) > 0
   )
   AND length(trim(COALESCE((
       SELECT group_concat(txt, '')
@@ -167,6 +168,7 @@ WHEN NEW.kind = 'turn'
         AND nd.kind = 'message'
         AND COALESCE(json_extract(nd.payload_json, '$.role'), 'assistant') = 'assistant'
         AND COALESCE(json_extract(nd.payload_json, '$.delta'), 0) = 0
+        AND length(trim(COALESCE(json_extract(nd.payload_json, '$.text'), ''))) > 0
   )
 BEGIN
     INSERT INTO session_search_fts (session_id, stream_id, seq, turn_id, role, content)

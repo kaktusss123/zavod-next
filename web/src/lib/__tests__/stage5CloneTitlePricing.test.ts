@@ -456,4 +456,34 @@ describe("Stage 5: modelPricing and honest estimated usage projection", () => {
     expect(catalog.get("local").roots).toEqual([{ path: "/Users/me/repos", label: "~/repos" }]);
     catalog.destroy();
   });
+
+  it("marks costPartial when some completed turns have no usage data (F13)", () => {
+    const stream = makeStream({ id: "root", harness: "codex" });
+    const events: StreamEvent[] = [
+      makeTurnEvent(1, { kind: "turn", status: "started" }, { streamId: "root", turnId: "t1" }),
+      makeTurnEvent(
+        2,
+        {
+          kind: "turn",
+          status: "completed",
+          usage: {
+            inputTokens: 100_000,
+            outputTokens: 10_000,
+            usageScope: "turn",
+          },
+        },
+        { streamId: "root", turnId: "t1" },
+      ),
+      makeTurnEvent(3, { kind: "turn", status: "started" }, { streamId: "root", turnId: "t2" }),
+      makeTurnEvent(4, { kind: "turn", status: "completed" }, { streamId: "root", turnId: "t2" }),
+    ];
+    const proj = projectSessionUsage(events, [stream], stream.id, {
+      sessionId: "sess-1",
+      fallbackModelId: "gpt-5.4",
+      fallbackHarness: "codex",
+    });
+    expect(proj.root).not.toBeNull();
+    expect(proj.root!.isPartial).toBe(true);
+    expect(proj.root!.costPartial).toBe(true);
+  });
 });

@@ -362,4 +362,43 @@ func TestBranchDiffModesAndReadFileAtRef(t *testing.T) {
 		t.Fatalf("expected clean-git+plain-dir to preserve branch metadata, got ahead=%d commits=%d base=%q head=%q mergeBase=%q",
 			gitPlusDirDiff.AheadCount, len(gitPlusDirDiff.Commits), gitPlusDirDiff.BaseRef, gitPlusDirDiff.HeadSHA, gitPlusDirDiff.MergeBaseSHA)
 	}
+
+	// 9. F4: Orphan/unrelated branch where git merge-base fails must return ErrBadRequest
+	// in commits/branch modes rather than pretending 0 commits, while working mode still works.
+	orphanDir := filepath.Join(tmp, "orphan-repo")
+	if err := os.MkdirAll(orphanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, orphanDir, "init", "-b", "main")
+	runGitTest(t, orphanDir, "config", "user.email", "test@example.com")
+	runGitTest(t, orphanDir, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(orphanDir, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, orphanDir, "add", "base.txt")
+	runGitTest(t, orphanDir, "commit", "-m", "init main")
+	runGitTest(t, orphanDir, "checkout", "--orphan", "feat/unrelated")
+	runGitTest(t, orphanDir, "rm", "-rf", ".")
+	if err := os.WriteFile(filepath.Join(orphanDir, "orphan.txt"), []byte("orphan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, orphanDir, "add", "orphan.txt")
+	runGitTest(t, orphanDir, "commit", "-m", "orphan commit")
+	if err := os.WriteFile(filepath.Join(orphanDir, "orphan.txt"), []byte("orphan dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orphanProj, err := ins.CanonicalizeProject(orphanDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(orphan): %v", err)
+	}
+	workingOrphan, err := ins.LocalDiff(ctx, []domain.ProjectRef{orphanProj}, domain.DiffOpts{Mode: domain.DiffModeWorking})
+	if err != nil || len(workingOrphan.Files) != 1 {
+		t.Fatalf("LocalDiff(orphan working) = (%d files, %v), want 1 dirty file", len(workingOrphan.Files), err)
+	}
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{orphanProj}, domain.DiffOpts{Mode: domain.DiffModeCommits}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("LocalDiff(orphan commits) err = %v, want ErrBadRequest", err)
+	}
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{orphanProj}, domain.DiffOpts{Mode: domain.DiffModeBranch}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("LocalDiff(orphan branch) err = %v, want ErrBadRequest", err)
+	}
 }

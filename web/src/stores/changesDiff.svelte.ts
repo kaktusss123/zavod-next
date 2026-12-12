@@ -151,6 +151,7 @@ export class ChangesDiffStore {
   private diffModeBySession = $state<Record<string, DiffMode>>({});
   private commitBySession = $state<Record<string, string>>({});
   private userChoseModeBySession = $state<Record<string, boolean>>({});
+  private autoSwitchedRevisionBySession = $state<Record<string, number>>({});
   private activeDiff = $state.raw<ActiveDiffEntry | null>(null);
   private requestSeq = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -223,6 +224,25 @@ export class ChangesDiffStore {
     return Boolean(this.userChoseModeBySession[makeSessionKey(nodeId, sessionId)]);
   }
 
+  getAutoSwitchedRevision(nodeId: string | null, sessionId: string | null): number | null {
+    if (!nodeId || !sessionId) return null;
+    const rev = this.autoSwitchedRevisionBySession[makeSessionKey(nodeId, sessionId)];
+    return typeof rev === "number" ? rev : null;
+  }
+
+  setAutoSwitchedRevision(nodeId: string, sessionId: string, revision: number | null): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    if (revision === null) {
+      if (!Object.prototype.hasOwnProperty.call(this.autoSwitchedRevisionBySession, key)) return;
+      const next = { ...this.autoSwitchedRevisionBySession };
+      delete next[key];
+      this.autoSwitchedRevisionBySession = next;
+      return;
+    }
+    if (this.autoSwitchedRevisionBySession[key] === revision) return;
+    this.autoSwitchedRevisionBySession = { ...this.autoSwitchedRevisionBySession, [key]: revision };
+  }
+
   setDiffMode(
     nodeId: string,
     sessionId: string,
@@ -233,6 +253,7 @@ export class ChangesDiffStore {
     const nextCommit = mode === "commit" ? (options?.commit ?? "").trim() : "";
     if (options?.userInitiated !== false) {
       this.userChoseModeBySession = { ...this.userChoseModeBySession, [key]: true };
+      this.setAutoSwitchedRevision(nodeId, sessionId, null);
     }
     if ((this.diffModeBySession[key] ?? "working") !== mode) {
       this.diffModeBySession = { ...this.diffModeBySession, [key]: mode };
@@ -317,6 +338,17 @@ export class ChangesDiffStore {
       scrollTop: 0,
       scrollScopeKey: null,
     };
+    // A selected commit SHA belongs to a specific repository; reset commit mode
+    // when switching project filters so another repo is never queried for a foreign SHA.
+    if (this.diffModeBySession[key] === "commit") {
+      this.diffModeBySession = { ...this.diffModeBySession, [key]: "working" };
+      if (Object.prototype.hasOwnProperty.call(this.commitBySession, key)) {
+        const nextCommits = { ...this.commitBySession };
+        delete nextCommits[key];
+        this.commitBySession = nextCommits;
+      }
+      this.setAutoSwitchedRevision(nodeId, sessionId, null);
+    }
     if (
       this.activeDiff &&
       this.activeDiff.nodeId === nodeId &&
@@ -681,6 +713,16 @@ export class ChangesDiffStore {
         });
         if (!res || !this.isCurrentRequest(requestId, scope)) return;
 
+        const baseline = lastRes ?? (append ? existing?.data ?? null : null);
+        if (
+          baseline &&
+          ((baseline.headSha ?? "") !== (res.headSha ?? "") ||
+            (baseline.mergeBaseSha ?? "") !== (res.mergeBaseSha ?? ""))
+        ) {
+          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          return;
+        }
+
         if (!appendUniqueDiffFiles(files, seen, res.files, resolveRootKey)) {
           this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
           return;
@@ -769,6 +811,14 @@ export class ChangesDiffStore {
     );
     if (nextUserChose) {
       this.userChoseModeBySession = nextUserChose;
+    }
+    const nextAutoSwitched = omitSessionEntries(
+      this.autoSwitchedRevisionBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextAutoSwitched) {
+      this.autoSwitchedRevisionBySession = nextAutoSwitched;
     }
     if (
       this.activeDiff &&

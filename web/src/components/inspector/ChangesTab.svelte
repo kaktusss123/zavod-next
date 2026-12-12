@@ -126,7 +126,12 @@
     ),
   );
   let autoSwitchedKey = $state<string | null>(null);
-  let autoSwitchedRevision = $state<number | null>(null);
+  const autoSwitchedRevision = $derived(
+    inspector.changes.getAutoSwitchedRevision(
+      session.activeNodeId,
+      session.activeSessionId,
+    ),
+  );
   let navViewMode = $derived<"tree" | "list">(
     storeViewMode === "tree"
       ? "tree"
@@ -640,8 +645,8 @@
       autoSwitchedRevision !== null &&
       revision !== autoSwitchedRevision
     ) {
-      autoSwitchedRevision = null;
       untrack(() => {
+        inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, null);
         inspector.changes.setDiffMode(nodeId, sessionId, "working", {
           userInitiated: false,
         });
@@ -661,8 +666,8 @@
     const key = `${nodeId}\u0000${sessionId}\u0000${projectFilter}\u0000${session.openGeneration}`;
     if (autoSwitchedKey === key) return;
     autoSwitchedKey = key;
-    autoSwitchedRevision = revision;
     untrack(() => {
+      inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, revision);
       inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
         userInitiated: false,
       });
