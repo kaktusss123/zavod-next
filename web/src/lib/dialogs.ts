@@ -359,7 +359,7 @@ export function validateUserInputAnswers(
     return SECRET_INPUT_BLOCKED_MESSAGE;
   }
   if (questions.length === 0) {
-    return "No questions found in dialog payload. Switch to JSON mode to respond.";
+    return "No questions found in dialog payload.";
   }
   for (const q of questions) {
     const value = resolveUserInputQuestionValue(q, getOwnRecordValue(values, q.id));

@@ -41,7 +41,9 @@
     hasActiveDialogPopup,
     hasActivePermissionSurface,
     hasVisibleDialogSurface,
+    isDialogReadyForDecision,
   } from "./lib/dialogReconciliation.js";
+  import { isAddressedQuestionDialog } from "./lib/dialogAnswers.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import type { FirstSendHandoff } from "./lib/firstSendState.js";
   import {
@@ -1130,6 +1132,35 @@
         app.dialogs.isNoticeDismissed(nodeId, sessionId, requestId),
     });
   });
+  const readyQuestions = $derived.by(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.session?.id;
+    if (!isSessionRoute || !nodeId || !sessionId || !hasDialogSurface) return [];
+    return app.session.dialogs.filter((d) =>
+      isAddressedQuestionDialog(d) &&
+      isDialogReadyForDecision(d, app.dialogs.getOperation(nodeId, sessionId, d.requestId)),
+    );
+  });
+  const questionOpen = $derived(
+    readyQuestions.length > 0 && !!app.session.activeNodeId && !!app.session.session &&
+    !app.dialogs.isDeferred(app.session.activeNodeId, app.session.session.id),
+  );
+
+  // Only the start of a series can defer itself. Reopening a question must always win.
+  const hasReadyQuestions = $derived(readyQuestions.length > 0);
+  $effect.pre(() => {
+    if (!hasReadyQuestions) return;
+    untrack(() => {
+      const nodeId = app.session.activeNodeId;
+      const sessionId = app.session.session?.id;
+      if (nodeId && sessionId && questionOpen && (
+        composerRegionEl?.contains(document.activeElement) || composerRef?.hasOpenOverlay()
+      )) {
+        app.dialogs.setDeferred(nodeId, sessionId, true);
+      }
+    });
+  });
+
   const hasVisiblePermission = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.session?.id;
@@ -2123,6 +2154,12 @@
       {/if}
     {/if}
 
+    {#if hasDialogSurface && !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
+      <FeedPlanStrip
+        plan={rootPlan}
+        isOffline={activeNodeOffline || app.ws.status !== "connected"}
+      />
+    {/if}
     {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
       <div
         data-testid="dialogs-region"
@@ -2138,6 +2175,8 @@
           sessionId={app.session.session.id}
           dialogs={app.session.openDialogs}
           allDialogs={app.session.dialogs}
+          {readyQuestions}
+          messageInput={composerTextareaEl}
           composer={app.composer}
           dialogStore={app.dialogs}
           nodeOnline={sessionWritable && !activeFirstSendLocked}
@@ -2148,12 +2187,6 @@
           onPermissionCloseFocus={restorePermissionFocus}
         />
       </div>
-      {#if !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
-        <FeedPlanStrip
-          plan={rootPlan}
-          isOffline={activeNodeOffline || app.ws.status !== "connected"}
-        />
-      {/if}
     {/if}
 
     {#if showFirstSendTransitionFeed}
@@ -2236,6 +2269,7 @@
 
         <Composer
           bind:this={composerRef}
+          {questionOpen}
           mode={isSessionRoute ? "session" : "draft"}
           nodeId={app.session.activeNodeId}
           session={app.session.session}
@@ -2574,6 +2608,20 @@
 />
 
 <style>
+  /* Join adjacent surfaces only when no notices or alerts separate them. */
+  .dialogs-region:has(> :global(.question-folded:only-child)):not(:has(+ .composer-region :global(.zavod-composer-alerts-scroll > *))) {
+    & + .composer-region {
+      --question-gap: 0px;
+      --message-top-radius: 0px;
+    }
+
+    & :global(.question-restore) {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+      border-bottom-color: var(--zavod-border-default);
+    }
+  }
+
   .permission-pane {
     container-name: zavod-permission-pane;
     container-type: size;

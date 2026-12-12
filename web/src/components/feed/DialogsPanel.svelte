@@ -34,6 +34,8 @@
     sessionId: string;
     dialogs: readonly Dialog[];
     allDialogs?: readonly Dialog[];
+    readyQuestions: readonly Dialog[];
+    messageInput: HTMLTextAreaElement | null;
     composer: ComposerStore;
     dialogStore: DialogStore;
     nodeOnline: boolean;
@@ -49,6 +51,8 @@
     sessionId,
     dialogs,
     allDialogs,
+    readyQuestions,
+    messageInput,
     composer,
     dialogStore,
     nodeOnline,
@@ -82,15 +86,6 @@
       const op = dialogStore.getOperation(nodeId, sessionId, d.requestId);
       return op?.kind !== "accepted";
     }),
-  );
-
-  const readyQuestions = $derived(
-    userInputDialogs.filter((d) =>
-      isDialogReadyForDecision(
-        d,
-        dialogStore.getOperation(nodeId, sessionId, d.requestId),
-      ),
-    ),
   );
 
   const readyPermissions = $derived(
@@ -190,6 +185,7 @@
   {nodeId}
   {sessionId}
   {readyQuestions}
+  {messageInput}
   {dialogStore}
   canWrite={nodeOnline}
   {writeDisabledReason}

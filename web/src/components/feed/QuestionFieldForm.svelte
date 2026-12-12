@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import type {
     UserInputDraftValue,
@@ -40,11 +41,29 @@
 
   let isComposing = $state(false);
 
-  const inlineTextareaClass = $derived(
-    `min-w-0 flex-1 resize-none border-0 bg-transparent py-1 text-[0.875rem] leading-[1.375rem] text-[#ecebe6] placeholder:text-[#7e7f79] focus:outline-none disabled:opacity-50 ${
-      isPhone ? "min-h-[44px] py-2.5" : "min-h-[1.875rem]"
-    }`,
-  );
+  let editor = $state<HTMLTextAreaElement>();
+  const hasOptions = $derived(question.options.length > 0);
+  const quick = $derived(hasOptions && !question.multiSelect);
+  const showInput = $derived(!hasOptions || question.isOther);
+  const fieldId = $derived(`q-${hasOptions ? "other" : "field"}-${dialog.requestId}-${question.id}`);
+
+  function setText(otherText: string): void {
+    onUpdateDraft(quick ? { otherText, useOther: otherText.length > 0 } : { otherText });
+  }
+
+  async function editOption(label: string): Promise<void> {
+    if (!canWrite || draft.otherText) return;
+    setText(label);
+    await tick();
+    editor?.focus();
+    editor?.setSelectionRange(label.length, label.length);
+  }
+
+  function submit(event?: MouseEvent): void {
+    if (quick) onSubmitCustomOther(event);
+    else onAdvanceOrSubmit(event);
+  }
+
   const secondaryPillClass = $derived(
     `rounded-full border border-[#3a3b36] bg-[#21221f] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#2b2c28] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
   );
@@ -97,133 +116,65 @@
   }
 </script>
 
-{#if !question.multiSelect && question.options.length > 0}
-  <div class="space-y-2.5">
-    <div class="space-y-0.5">
-      {#if question.header && question.header !== question.question}
-        <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">{question.header}</p>
-      {/if}
-      <p class="text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]">
-        {question.question}
-      </p>
-    </div>
-
+<div class="[overflow-wrap:anywhere]">
+  {#if quick}
     <div class="space-y-1" role="group" aria-label={question.question}>
       {#each question.options as opt, idx (`${opt.value ?? opt.label}-${idx}`)}
         {@const selected = !draft.useOther && draft.selected === opt.label}
-        <button
-          type="button"
-          data-question-option={opt.label}
-          aria-pressed={selected}
-          aria-keyshortcuts={idx < 9 ? String(idx + 1) : undefined}
-          disabled={!canWrite}
-          onkeydown={handleOptionKeydown}
-          onclick={(e) => onChooseSingleOption(opt.label, e)}
-          class="flex w-full items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
-            ? 'bg-[#25241f] text-white'
-            : 'bg-transparent hover:bg-[#242521] hover:text-white'} {isPhone
-            ? 'min-h-[44px]'
-            : ''}"
-        >
-          <span
-            aria-hidden="true"
-            data-question-keycap={idx + 1}
-            class="mt-[1px] inline-flex h-[1.375rem] w-[1.375rem] shrink-0 items-center justify-center rounded-[0.375rem] border text-[0.75rem] font-medium tabular-nums {selected
-              ? 'border-[#e4bf82]/45 bg-[#2a271f] text-[#e4bf82]'
-              : 'border-[#3a3b36] bg-[#21221f] text-[#9e9e97]'}"
+        <div class="flex items-stretch gap-1">
+          <button
+            type="button"
+            data-question-option={opt.label}
+            aria-pressed={selected}
+            aria-keyshortcuts={idx < 9 ? String(idx + 1) : undefined}
+            disabled={!canWrite}
+            onkeydown={handleOptionKeydown}
+            onclick={(e) => onChooseSingleOption(opt.label, e)}
+            class="flex min-w-0 flex-1 items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
+              ? 'bg-[#25241f] text-white'
+              : 'bg-transparent hover:bg-[#242521] hover:text-white'} {isPhone
+              ? 'min-h-[44px]'
+              : ''}"
           >
-            {idx + 1}
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
-              {opt.label}
+            <span
+              aria-hidden="true"
+              data-question-keycap={idx + 1}
+              class="mt-[1px] inline-flex h-[1.375rem] w-[1.375rem] shrink-0 items-center justify-center rounded-[0.375rem] border text-[0.75rem] font-medium tabular-nums {selected
+                ? 'border-[#e4bf82]/45 bg-[#2a271f] text-[#e4bf82]'
+                : 'border-[#3a3b36] bg-[#21221f] text-[#9e9e97]'}"
+            >
+              {idx + 1}
             </span>
-            {#if opt.description}
-              <span class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]">
-                {opt.description}
+            <span class="min-w-0 flex-1">
+              <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
+                {opt.label}
               </span>
-            {/if}
-          </span>
-        </button>
-      {/each}
-    </div>
-
-    {#if question.isOther || skipKind}
-      <div class="flex flex-wrap items-center gap-2 pt-1">
-        {#if question.isOther}
-          <div class="flex min-w-0 flex-1 items-center gap-2.5 px-1.5">
-            <Icon name="pencil" size={14} class="shrink-0 text-[#8a8a84]" />
-            <label
-              for={`q-other-${dialog.requestId}-${question.id}`}
-              class="sr-only"
-            >
-              Свой ответ
-            </label>
-            <textarea
-              autocomplete="off"
-              id={`q-other-${dialog.requestId}-${question.id}`}
-              rows="1"
-              aria-label={otherFieldAriaLabel(question)}
-              placeholder="Или напишите свой ответ"
-              value={draft.otherText ?? ""}
-              disabled={!canWrite}
-              oncompositionstart={() => {
-                isComposing = true;
-              }}
-              oncompositionend={() => {
-                isComposing = false;
-              }}
-              oninput={(e) =>
-                onUpdateDraft({
-                  useOther: e.currentTarget.value.length > 0,
-                  otherText: e.currentTarget.value,
-                })}
-              onkeydown={(e) => handleTextareaKeydown(e, () => onSubmitCustomOther())}
-              class={inlineTextareaClass}
-            ></textarea>
-          </div>
-        {/if}
-
-        <div class="ml-auto flex shrink-0 items-center gap-2">
-          {#if skipKind}
-            <button
-              type="button"
-              data-testid={skipKind === "cancel"
-                ? "question-cancel-btn"
-                : "question-skip-step-btn"}
-              disabled={skipKind === "cancel" && !canWrite}
-              onclick={(e) => onSkip?.(e)}
-              class={secondaryPillClass}
-            >
-              Пропустить
-            </button>
-          {/if}
+              {#if opt.description}
+                <span class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]">
+                  {opt.description}
+                </span>
+              {/if}
+            </span>
+          </button>
           {#if question.isOther}
             <button
               type="button"
-              data-testid="question-submit-btn"
-              disabled={!canWrite || !(draft.otherText ?? "").trim()}
-              onclick={(e) => onSubmitCustomOther(e)}
-              class={primaryPillClass}
+              data-testid="question-edit-option"
+              aria-label={`Подставить для правки: ${opt.label}`}
+              class:invisible={!!draft.otherText}
+              disabled={!canWrite || !!draft.otherText}
+              onclick={() => editOption(opt.label)}
+              class="inline-flex min-h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-muted hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:opacity-50 {isPhone
+                ? 'min-h-[44px] min-w-[44px]'
+                : '[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
             >
-              {submitLabel}
+              <Icon name="pencil" size={15} />
             </button>
           {/if}
         </div>
-      </div>
-    {/if}
-  </div>
-{:else if question.multiSelect && question.options.length > 0}
-  <div class="space-y-2.5">
-    <div class="space-y-0.5">
-      {#if question.header && question.header !== question.question}
-        <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">{question.header}</p>
-      {/if}
-      <p class="text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]">
-        {question.question}
-      </p>
+      {/each}
     </div>
-
+  {:else if hasOptions}
     <div class="space-y-1" role="group" aria-label={question.question}>
       {#each question.options as opt, idx (`${opt.value ?? opt.label}-${idx}`)}
         {@const checked = selectedValues.includes(opt.label)}
@@ -265,112 +216,37 @@
         </label>
       {/each}
     </div>
+  {/if}
 
-    <div class="flex flex-wrap items-center gap-2 pt-1">
-      {#if question.isOther}
-        <div class="flex min-w-0 flex-1 items-center gap-2.5 px-1.5">
-          <Icon name="pencil" size={14} class="shrink-0 text-[#8a8a84]" />
-          <label
-            for={`q-other-${dialog.requestId}-${question.id}`}
-            class="sr-only"
-          >
-            Свой ответ
-          </label>
-          <textarea
-            autocomplete="off"
-            id={`q-other-${dialog.requestId}-${question.id}`}
-            rows="1"
-            aria-label={otherFieldAriaLabel(question)}
-            placeholder="Или напишите свой ответ"
-            value={draft.otherText ?? ""}
-            disabled={!canWrite}
-            oncompositionstart={() => {
-              isComposing = true;
-            }}
-            oncompositionend={() => {
-              isComposing = false;
-            }}
-            oninput={(e) =>
-              onUpdateDraft({
-                otherText: e.currentTarget.value,
-              })}
-            onkeydown={(e) => handleTextareaKeydown(e, () => onAdvanceOrSubmit())}
-            class={inlineTextareaClass}
-          ></textarea>
-        </div>
-      {/if}
-
-      <div class="ml-auto flex shrink-0 items-center gap-2">
-        {#if skipKind}
-          <button
-            type="button"
-            data-testid={skipKind === "cancel"
-              ? "question-cancel-btn"
-              : "question-skip-step-btn"}
-            disabled={skipKind === "cancel" && !canWrite}
-            onclick={(e) => onSkip?.(e)}
-            class={secondaryPillClass}
-          >
-            Пропустить
-          </button>
-        {/if}
-        <button
-          type="button"
-          data-testid="question-submit-btn"
-          disabled={!canWrite}
-          onclick={(e) => onAdvanceOrSubmit(e)}
-          class={primaryPillClass}
-        >
-          {submitLabel}
-        </button>
-      </div>
-    </div>
-  </div>
-{:else}
-  <div class="space-y-2">
-    {#if question.header && question.header !== question.question}
-      <p class="text-[0.75rem] font-medium text-[#e4bf82]/85">
-        {question.header}
-      </p>
-    {/if}
-    <label
-      for={`q-field-${dialog.requestId}-${question.id}`}
-      class="block text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec]"
+  {#if showInput || !quick || skipKind}
+    <div
+      class="mt-2 flex flex-wrap items-end gap-2 border-t border-[#e4bf82]/15 px-1 pt-2"
     >
-      {question.question}
-    </label>
-    <div class="flex flex-wrap items-center gap-2 pt-0.5">
-      <div class="flex min-w-0 flex-1 items-center gap-2.5 px-1.5">
-        <Icon name="pencil" size={14} class="shrink-0 text-[#8a8a84]" />
+      {#if showInput}
+        <label for={fieldId} class="sr-only">{hasOptions ? "Свой ответ" : question.question}</label>
         <textarea
+          bind:this={editor}
           autocomplete="off"
-          id={`q-field-${dialog.requestId}-${question.id}`}
+          id={fieldId}
           rows="1"
-          placeholder="Или напишите свой ответ"
-          value={draft.otherText ?? draft.selected ?? ""}
+          aria-label={hasOptions ? otherFieldAriaLabel(question) : undefined}
+          placeholder={hasOptions ? "Или напишите свой ответ…" : "Ваш ответ…"}
+          value={draft.otherText ?? (hasOptions ? "" : draft.selected ?? "")}
           disabled={!canWrite}
-          oncompositionstart={() => {
-            isComposing = true;
-          }}
-          oncompositionend={() => {
-            isComposing = false;
-          }}
-          oninput={(e) =>
-            onUpdateDraft({
-              otherText: e.currentTarget.value,
-            })}
-          onkeydown={(e) => handleTextareaKeydown(e, () => onAdvanceOrSubmit())}
-          class={inlineTextareaClass}
+          oncompositionstart={() => { isComposing = true; }}
+          oncompositionend={() => { isComposing = false; }}
+          oninput={(e) => setText(e.currentTarget.value)}
+          onkeydown={(e) => handleTextareaKeydown(e, submit)}
+          class="min-h-9 max-h-[28dvh] min-w-0 flex-1 basis-36 resize-none overflow-y-auto rounded-lg border-0 bg-transparent px-1.5 py-1.5 text-base leading-6 text-text-primary [field-sizing:content] placeholder:text-text-muted focus:outline-none disabled:opacity-50 {isPhone
+            ? 'min-h-[44px] py-2.5'
+            : ''}"
         ></textarea>
-      </div>
-
+      {/if}
       <div class="ml-auto flex shrink-0 items-center gap-2">
         {#if skipKind}
           <button
             type="button"
-            data-testid={skipKind === "cancel"
-              ? "question-cancel-btn"
-              : "question-skip-step-btn"}
+            data-testid={skipKind === "cancel" ? "question-cancel-btn" : "question-skip-step-btn"}
             disabled={skipKind === "cancel" && !canWrite}
             onclick={(e) => onSkip?.(e)}
             class={secondaryPillClass}
@@ -378,16 +254,19 @@
             Пропустить
           </button>
         {/if}
-        <button
-          type="button"
-          data-testid="question-submit-btn"
-          disabled={!canWrite}
-          onclick={(e) => onAdvanceOrSubmit(e)}
-          class={primaryPillClass}
-        >
-          {submitLabel}
-        </button>
+        {#if showInput || !quick}
+          <button
+            type="button"
+            data-testid="question-submit-btn"
+            disabled={!canWrite || (quick && !draft.otherText?.trim())}
+            onclick={submit}
+            class="inline-flex items-center justify-center gap-2 {primaryPillClass}"
+          >
+            <span class={isPhone && showInput ? "sr-only" : ""}>{submitLabel}</span>
+            <Icon name={submitLabel === "Далее" ? "chevron-right" : "corner-down-left"} size={15} />
+          </button>
+        {/if}
       </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</div>

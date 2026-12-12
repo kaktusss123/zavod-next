@@ -112,21 +112,19 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
-      // Main composer textarea can keep focus — arriving question must NOT steal it
+      // Keep the physical editor mounted but unavailable while answering.
       const composerTextarea = host.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Message to agent"]',
       )!;
-      composerTextarea.focus();
-      expect(document.activeElement).toBe(composerTextarea);
+      expect(composerTextarea.closest("[hidden]")).not.toBeNull();
 
       // Single question: NO series counter, description visible without hover
       const dock = host.querySelector<HTMLElement>('[data-testid="question-dock"]')!;
       expect(dock).not.toBeNull();
       expect(host.querySelector('[data-testid="question-series-counter"]')).toBeNull();
       expect(dock.textContent).toContain("Предрелизный стенд");
-      expect(document.activeElement).toBe(composerTextarea);
 
-      // Defer («Позже») and return without losing composer draft
+      // Collapse and return without losing the message draft.
       host.querySelector<HTMLButtonElement>('[data-testid="question-defer-btn"]')!.click();
       await flushAll();
       expect(host.querySelector('[data-testid="question-dock"]')).toBeNull();
@@ -292,7 +290,7 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
 
       const field2 = findTextareaByLabel(host, "Где проверить?");
       const submitBtn = host.querySelector<HTMLButtonElement>('[data-testid="question-submit-btn"]')!;
-      expect(submitBtn.textContent?.trim()).toBe("Отправить");
+      expect(submitBtn.textContent?.trim()).toBe("Ответить");
       submitBtn.click();
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
@@ -616,6 +614,10 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       // Secret question blocks plaintext input
       stores.session.dialogs = [qSecret];
       await flushAll();
+      const restore = host.querySelector<HTMLButtonElement>('[data-testid="question-restore-btn"]');
+      expect(restore?.textContent).toContain("защищённый ввод");
+      restore!.click();
+      await flushAll();
       expect(host.querySelector('[data-secret-blocked="true"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="question-submit-btn"]')).toBeNull();
     } finally {
@@ -913,7 +915,7 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     }
   });
 
-  it("isolates manual and raw JSON inputs across nodes with colliding requestId and blocks secret bypass via raw form", async () => {
+  it("isolates answers across nodes with colliding requestId and shows no raw fallback for malformed or secret requests", async () => {
     const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
     const stores = createTestStores({ respondDialog });
     stores.shell.nodes["node-remote"] = {
@@ -922,13 +924,13 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       name: "remote",
     };
 
-    const rawFallbackA = makeQuestionDialog({
+    const questionA = makeQuestionDialog({
       requestId: "shared-req",
-      payloadJson: { prompt: "Raw A", questions: [] },
+      payloadJson: { questions: [{ id: "note", question: "Примечание" }] },
     });
-    const rawFallbackB = makeQuestionDialog({
+    const questionB = makeQuestionDialog({
       requestId: "shared-req",
-      payloadJson: { prompt: "Raw B", questions: [] },
+      payloadJson: { questions: [{ id: "note", question: "Примечание" }] },
     });
     const secretEmptyQuestions = makeQuestionDialog({
       requestId: "secret-raw",
@@ -948,7 +950,7 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
         streams: [makeRootStream({ sessionId: "sess-1" })],
         events: [],
         queue: [],
-        dialogs: [rawFallbackA],
+        dialogs: [questionA],
         projects: [],
         sandboxRestartRequired: false,
       },
@@ -963,12 +965,9 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
-      const rawInputA = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="JSON-ответ"]',
-      )!;
-      expect(rawInputA).not.toBeNull();
-      rawInputA.value = '{"node":"A"}';
-      rawInputA.dispatchEvent(new Event("input", { bubbles: true }));
+      const inputA = findTextareaByLabel(host, "Примечание");
+      inputA.value = "Node A";
+      inputA.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
       // Switch to node-remote with identical sessionId and requestId
@@ -985,19 +984,20 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
           streams: [makeRootStream({ sessionId: "sess-1" })],
           events: [],
           queue: [],
-          dialogs: [rawFallbackB],
+          dialogs: [questionB],
           projects: [],
           sandboxRestartRequired: false,
         },
       });
       await flushAll();
 
-      const rawInputB = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="JSON-ответ"]',
-      )!;
-      expect(rawInputB.value).not.toContain('"node":"A"');
+      expect(findTextareaByLabel(host, "Примечание").value).toBe("");
+      stores.session.dialogs = [makeQuestionDialog({ payloadJson: { questions: [] } })];
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-dock"]')?.textContent).toContain("не передал поля");
+      expect(host.querySelector('textarea[aria-label="JSON-ответ"]')).toBeNull();
+      expect(host.querySelector('[data-testid="question-submit-btn"]')).toBeNull();
 
-      // Secret question even with empty questions array cannot bypass blocking via raw JSON form
       stores.session.dialogs = [secretEmptyQuestions];
       await flushAll();
       expect(host.querySelector('[data-secret-blocked="true"]')).not.toBeNull();
@@ -1569,12 +1569,12 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     try {
       await flushAll();
 
-      // Active question popup hides FeedPlanStrip (no double strip, clean floating card above composer)
+      // The expanded question replaces the plan strip
       expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
       expect(host.querySelectorAll("[data-question-keycap]").length).toBe(3);
 
-      // Deferring via × restores FeedPlanStrip cleanly
+      // Folding restores FeedPlanStrip
       host.querySelector<HTMLButtonElement>('[data-testid="question-defer-btn"]')!.click();
       await flushAll();
       expect(host.querySelector('[data-testid="question-dock"]')).toBeNull();
@@ -1586,17 +1586,14 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
 
-      // Typing "2" while focus is in the composer textarea must NOT trigger option 2
-      const composerTextarea = host.querySelector<HTMLTextAreaElement>(
-        'textarea[aria-label="Message to agent"]',
-      )!;
-      composerTextarea.focus();
-      composerTextarea.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true }));
+      // Typing a number in the active answer must not trigger a shortcut.
+      const answer = host.querySelector<HTMLTextAreaElement>('[data-testid="question-dock"] textarea')!;
+      answer.focus();
+      answer.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true }));
       await flushAll();
       expect(respondDialog).not.toHaveBeenCalled();
 
-      // Blurring editable element and pressing "2" selects option 2 and submits immediately
-      composerTextarea.blur();
+      answer.blur();
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true }));
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(1);
