@@ -1,4 +1,4 @@
-import type { NodeInfo, ProjectRef, SessionSummary } from "../gen/client.js";
+import type { NodeInfo, ProjectRef, Schemas, SessionSummary } from "../gen/client.js";
 import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
@@ -79,6 +79,8 @@ export interface SearchPaletteInput {
   readonly recentSessionKeys: readonly string[];
   readonly activeSession?: PaletteActiveSessionContext | null;
   readonly getSnooze?: (nodeId: string, sessionId: string) => SnoozeEntry | null;
+  readonly serverHits?: readonly Schemas["SessionSearchHit"][];
+  readonly serverSearchLoading?: boolean;
 }
 
 export interface PalettePhraseJump {
@@ -87,6 +89,8 @@ export interface PalettePhraseJump {
   readonly includeTools: boolean;
   readonly snippet: string;
   readonly area: SessionSearchArea;
+  readonly targetTurnId?: string | null;
+  readonly targetSeq?: number | null;
 }
 
 export type PaletteItem =
@@ -140,6 +144,7 @@ export interface SearchPaletteResult {
   readonly awaitingSyncNodes: readonly NodeInfo[];
   readonly activeNodeFilterName: string | null;
   readonly wsDisconnected?: boolean;
+  readonly serverSearchLoading?: boolean;
   readonly scopeNotice: string;
   readonly isEmptyQuery: boolean;
 }
@@ -178,6 +183,26 @@ function countDuplicateNodeNames(nodes: readonly NodeInfo[]): Set<string> {
  * messages/tool outputs of the active session, known diff paths for currently
  * attached projects, and real supported settings from SETTINGS_CATALOG.
  */
+function resolveLocalJumpQuery(rawQuery: string, snippet: string): string {
+  const trimmed = rawQuery.trim();
+  if (!trimmed || !snippet) return trimmed;
+  const snippetLower = snippet.toLowerCase();
+  if (snippetLower.includes(trimmed.toLowerCase())) {
+    return trimmed;
+  }
+  const tokens = trimmed
+    .split(/\s+/)
+    .map((tok) => tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((tok) => tok.length >= 2)
+    .sort((a, b) => b.length - a.length);
+  for (const tok of tokens) {
+    if (snippetLower.includes(tok.toLowerCase())) {
+      return tok;
+    }
+  }
+  return tokens[0] ?? trimmed;
+}
+
 export function buildSearchPaletteResults(
   input: SearchPaletteInput,
 ): SearchPaletteResult {
@@ -277,6 +302,17 @@ export function buildSearchPaletteResults(
   }
 
   const rankedSessions: RankedSession[] = [];
+  const serverHitByAddr = new Map<string, Schemas["SessionSearchHit"]>();
+  if (!isEmptyQuery && input.serverHits) {
+    for (const hit of input.serverHits) {
+      if (input.nodeFilter !== "all" && hit.nodeId !== input.nodeFilter) continue;
+      const addr = sessionAddressKey(hit.nodeId, hit.sessionId);
+      if (!serverHitByAddr.has(addr)) {
+        serverHitByAddr.set(addr, hit);
+      }
+    }
+  }
+  const seenSessionAddrs = new Set<string>();
 
   for (const summary of allSessions) {
     const addr = sessionAddressKey(summary.nodeId, summary.id);
@@ -370,6 +406,27 @@ export function buildSearchPaletteResults(
           : `Сообщение: ${activeMessageMatch.snippet}`;
       }
     }
+    const serverHit = serverHitByAddr.get(addr);
+    if (serverHit) {
+      if (!phraseJump && serverHit.role !== "title" && serverHit.snippet) {
+        phraseJump = {
+          query: resolveLocalJumpQuery(trimmed, serverHit.snippet),
+          matchKey: "",
+          includeTools: false,
+          snippet: serverHit.snippet,
+          area: serverHit.role === "user" ? "user" : "assistant",
+          targetTurnId: serverHit.turnId || null,
+          targetSeq: serverHit.seq || null,
+        };
+      }
+      if (tier < 0) {
+        tier = serverHit.role === "title" ? 0 : 1;
+        matchReason =
+          serverHit.role === "title"
+            ? "Название"
+            : `Сообщение: ${serverHit.snippet}`;
+      }
+    }
     if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
       tier = 2;
       matchReason = `Проект: ${projectName ?? summary.firstProjectName}`;
@@ -405,6 +462,7 @@ export function buildSearchPaletteResults(
     }
 
     if (tier >= 0) {
+      seenSessionAddrs.add(addr);
       rankedSessions.push({
         tier,
         recentOrder,
@@ -426,6 +484,58 @@ export function buildSearchPaletteResults(
           snooze: snoozeInfo,
           disambiguator,
           activityBars,
+          phraseJump,
+        },
+      });
+    }
+  }
+
+  // Include server FTS5 hits for sessions not yet present in loaded shell summaries.
+  if (!isEmptyQuery && serverHitByAddr.size > 0) {
+    for (const [addr, hit] of serverHitByAddr) {
+      if (seenSessionAddrs.has(addr)) continue;
+      const node = nodeById.get(hit.nodeId);
+      const rawNodeName = node?.name ?? hit.nodeId;
+      const nodeLabel = duplicateNodeNames.has(rawNodeName.trim().toLowerCase())
+        ? `${rawNodeName} · ${shortId(hit.nodeId)}`
+        : rawNodeName;
+      const isLocalNode = node?.role === "local";
+      const title = hit.title?.trim() || hit.sessionId;
+      const updatedAtMs = Date.parse(hit.updatedAt) || 0;
+      const phraseJump: PalettePhraseJump | null =
+        hit.role !== "title" && hit.snippet
+          ? {
+              query: resolveLocalJumpQuery(trimmed, hit.snippet),
+              matchKey: "",
+              includeTools: false,
+              snippet: hit.snippet,
+              area: hit.role === "user" ? "user" : "assistant",
+              targetTurnId: hit.turnId || null,
+              targetSeq: hit.seq || null,
+            }
+          : null;
+      rankedSessions.push({
+        tier: hit.role === "title" ? 0 : 1,
+        recentOrder: recentRank.get(addr) ?? Number.MAX_SAFE_INTEGER,
+        updatedAtMs,
+        item: {
+          id: `session:${addr}`,
+          kind: "session",
+          nodeId: hit.nodeId,
+          sessionId: hit.sessionId,
+          title,
+          harness: hit.harness,
+          tone: "calm",
+          isLocalNode,
+          nodeLabel,
+          projectLabel: null,
+          matchReason:
+            hit.role === "title" ? "Название" : `Сообщение: ${hit.snippet}`,
+          archived: hit.archived,
+          offline: !input.wsConnected || node?.state === "offline",
+          snooze: null,
+          disambiguator: null,
+          activityBars: { kind: "none" },
           phraseJump,
         },
       });
@@ -533,8 +643,18 @@ export function buildSearchPaletteResults(
     }
   }
 
+  const hasServerSearchNode = input.nodes.some(
+    (n) =>
+      n.state === "online" &&
+      n.supportsServerSearch === true &&
+      (input.nodeFilter === "all" || n.nodeId === input.nodeFilter),
+  );
   const scopeParts: string[] = [
-    "Охват: загруженные сводки (включая архив), открытая история, известные пути изменений и настройки.",
+    hasServerSearchNode
+      ? input.serverSearchLoading
+        ? "Поиск по сообщениям всех сессий (FTS5)…"
+        : "Охват: полнотекстовый поиск (FTS5) по сообщениям и заголовкам (включая архив), файлы и настройки."
+      : "Охват: загруженные сводки (включая архив), открытая история, известные пути изменений и настройки.",
   ];
   if (!input.wsConnected) {
     scopeParts.push("Нет связи с сервером — показаны локально известные данные.");
@@ -550,6 +670,7 @@ export function buildSearchPaletteResults(
     awaitingSyncNodes,
     activeNodeFilterName,
     wsDisconnected: !input.wsConnected,
+    serverSearchLoading: Boolean(input.serverSearchLoading),
     scopeNotice: scopeParts.join(" "),
     isEmptyQuery,
   };

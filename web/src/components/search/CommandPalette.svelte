@@ -367,7 +367,7 @@
         </div>
       </header>
 
-      {#if showOfflineNotice}
+      {#if showOfflineNotice || result.serverSearchLoading}
         <div data-testid="command-palette-filters" class="palNoticesL">
           {#if result.wsDisconnected}
             <div data-testid="command-palette-offline-indicator" class="noticeL">
@@ -378,6 +378,12 @@
             <div data-testid="command-palette-offline-indicator" class="noticeL">
               <WifiOff size={14} />
               <span>Недоступно узлов: {result.offlineNodes.length}</span>
+            </div>
+          {/if}
+          {#if result.serverSearchLoading}
+            <div data-testid="command-palette-server-loading" class="noticeL palSearchLoadingL">
+              <Icon name="loader-circle" size={13} class="animate-spin" />
+              <span>Поиск по сообщениям…</span>
             </div>
           {/if}
         </div>
@@ -397,7 +403,9 @@
       >
         {#if result.items.length === 0}
           <div data-testid="command-palette-empty" class="emptyL">
-            Ничего не найдено
+            {result.serverSearchLoading
+              ? "Идёт поиск по сообщениям…"
+              : "Ничего не найдено"}
           </div>
         {:else}
           {#if groupedItems.sessions.length > 0}
@@ -912,6 +920,12 @@
     width: 0.875rem;
     height: 0.875rem;
     flex: none;
+  }
+
+  .palSearchLoadingL {
+    color: var(--pal-text-3);
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px var(--pal-hair);
   }
 
   .resultsL {

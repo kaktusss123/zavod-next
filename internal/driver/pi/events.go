@@ -194,6 +194,36 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	switch kind {
 	case "extension_ui_request", "extension_ui_dismiss":
 		return s.handleDialogEvent(kind, raw)
+	case "auto_compaction_end":
+		var ce struct {
+			Aborted bool `json:"aborted"`
+			Result  *struct {
+				TokensBefore *int64 `json:"tokensBefore"`
+				TokensAfter  *int64 `json:"tokensAfter"`
+				Summary      string `json:"summary"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &ce); err != nil || ce.Aborted {
+			return nil
+		}
+		s.mu.Lock()
+		turnID := ""
+		if s.turn != nil {
+			turnID = s.turn.id
+		}
+		s.mu.Unlock()
+		payload := domain.CompactionEventPayload{
+			Kind: domain.StreamEventKindCompaction,
+		}
+		if ce.Result != nil {
+			payload.TokensBefore = ce.Result.TokensBefore
+			payload.TokensAfter = ce.Result.TokensAfter
+			if !domain.HasSecretMarkerJSON(raw) {
+				payload.Summary = strings.TrimSpace(ce.Result.Summary)
+			}
+		}
+		s.emit(turnID, domain.StreamEventKindCompaction, payload)
+		return nil
 	case "agent_start", "message_start", "message_update", "message_end",
 		"tool_execution_start", "tool_execution_update", "tool_execution_end", "agent_end", "agent_settled":
 	default:

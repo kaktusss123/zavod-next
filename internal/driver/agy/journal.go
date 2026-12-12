@@ -139,12 +139,22 @@ func openChildJournal(appDir, childID string) (*os.File, error) {
 	return f, nil
 }
 
+func (s *Session) currentKillAllGen() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.killAllGen
+}
+
 // prepareChild reserves the child stream ID before the parent tool_call is
 // emitted and returns a starter so OnStreamUpsert cannot race ahead of the
 // parent tool_call row that proves the (stream, turn, toolCallId) -> childStreamId link.
 // If the parent tool_call failed to persist (linked == false), the child stream
 // still starts with a neutral title so unlinked summary text is never exposed.
 func (s *Session) prepareChild(id, parentToolID, title string) (string, func(linked bool)) {
+	return s.prepareChildWithGen(id, parentToolID, title, s.currentKillAllGen())
+}
+
+func (s *Session) prepareChildWithGen(id, parentToolID, title string, spawnGen uint64) (string, func(linked bool)) {
 	if !validChildID(id) || s.sink == nil || s.journalDir == "" || (s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
 		return "", nil
 	}
@@ -158,6 +168,12 @@ func (s *Session) prepareChild(id, parentToolID, title string) (string, func(lin
 	}
 	if len(s.journals) >= maxObservedChildren {
 		return "", nil
+	}
+	if s.killAllGen > spawnGen {
+		if s.killedChildren == nil {
+			s.killedChildren = make(map[string]bool)
+		}
+		s.killedChildren[id] = true
 	}
 	streamID := "agy-" + id
 	s.journals[id] = streamID
@@ -175,11 +191,32 @@ func (s *Session) prepareChild(id, parentToolID, title string) (string, func(lin
 			s.mu.Unlock()
 			return
 		}
+		if s.childCancels == nil {
+			s.childCancels = make(map[string]context.CancelFunc)
+		}
+		childCtx, childCancel := context.WithCancel(s.journalCtx)
+		s.childCancels[id] = childCancel
+		alreadyKilled := s.killedChildren[id] || s.killAllGen > spawnGen
+		if alreadyKilled {
+			if s.killedChildren == nil {
+				s.killedChildren = make(map[string]bool)
+			}
+			s.killedChildren[id] = true
+		}
 		s.journalWG.Add(1)
 		s.mu.Unlock()
+		if alreadyKilled {
+			childCancel()
+		}
 		go func() {
-			defer s.journalWG.Done()
-			s.readChild(s.journalCtx, id, stream)
+			defer func() {
+				childCancel()
+				s.mu.Lock()
+				delete(s.childCancels, id)
+				s.mu.Unlock()
+				s.journalWG.Done()
+			}()
+			s.readChild(childCtx, id, stream)
 		}()
 	}
 }
@@ -296,6 +333,10 @@ func (s *Session) toolCallLinked(turn *activeTurn, toolCallID string) bool {
 }
 
 func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCallID string, child discoveredChild) bool {
+	return s.linkAndStartDiscoveredChildWithGen(turn, completedToolCallID, child, s.currentKillAllGen())
+}
+
+func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completedToolCallID string, child discoveredChild, discoverySpawnGen uint64) bool {
 	if s.hasTrackedChild(child.id) {
 		return false
 	}
@@ -315,7 +356,7 @@ func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCal
 	}
 	if matchedID != "" {
 		title := firstText(subagentTitle(matchedTool.payload), child.role, "Subagent")
-		streamID, startChild := s.prepareChild(child.id, matchedID, title)
+		streamID, startChild := s.prepareChildWithGen(child.id, matchedID, title, matchedTool.spawnGen)
 		if startChild == nil {
 			return false
 		}
@@ -328,8 +369,15 @@ func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCal
 		return true
 	}
 
+	if completedToolCallID != "" && child.callID != "" && child.callID != completedToolCallID {
+		return false
+	}
 	title := firstText(child.role, "Subagent")
-	if _, startChild := s.prepareChild(child.id, "", title); startChild != nil {
+	unlinkedGen := s.currentKillAllGen()
+	if child.callID != "" && child.callID == completedToolCallID {
+		unlinkedGen = discoverySpawnGen
+	}
+	if _, startChild := s.prepareChildWithGen(child.id, "", title, unlinkedGen); startChild != nil {
 		startChild(true)
 		return true
 	}
@@ -347,6 +395,7 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 		if t, ok := tools[child.callID]; ok && isCandidate(t) {
 			return child.callID, t
 		}
+		return "", toolSnapshot{}
 	}
 
 	var candidates []string
@@ -398,6 +447,7 @@ func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *act
 		s.mu.Unlock()
 		return
 	}
+	spawnGen := s.killAllGen
 	s.journalWG.Add(1)
 	s.mu.Unlock()
 	go func() {
@@ -405,7 +455,7 @@ func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *act
 		for attempt := 0; attempt < parentDiscoveryMaxAttempts; attempt++ {
 			children := discoverParentJournalChildSpecs(s.journalDir, parentNativeID)
 			for _, child := range children {
-				s.linkAndStartDiscoveredChild(turn, completedToolCallID, child)
+				s.linkAndStartDiscoveredChildWithGen(turn, completedToolCallID, child, spawnGen)
 			}
 			if s.toolCallLinked(turn, completedToolCallID) {
 				return
@@ -662,16 +712,75 @@ func extractCreatedSubagentID(raw json.RawMessage) string {
 	return id
 }
 
+func (s *Session) killObservedChildren(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	var cancels []context.CancelFunc
+	s.mu.Lock()
+	if s.killedChildren == nil {
+		s.killedChildren = make(map[string]bool)
+	}
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if !validChildID(id) {
+			continue
+		}
+		s.killedChildren[id] = true
+		if cancel, ok := s.childCancels[id]; ok {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Session) killAllObservedChildren() {
+	var cancels []context.CancelFunc
+	s.mu.Lock()
+	s.killAllGen++
+	if s.killedChildren == nil {
+		s.killedChildren = make(map[string]bool)
+	}
+	for id := range s.journals {
+		s.killedChildren[id] = true
+		if cancel, ok := s.childCancels[id]; ok {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Session) isChildKilled(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.killedChildren[id]
+}
+
 func (s *Session) readChild(ctx context.Context, id string, stream domain.Stream) {
-	if err := s.sink.OnStreamUpsert(ctx, stream); err != nil {
+	// Use s.journalCtx (not the per-child killable ctx) for stream creation and
+	// turn start so an early kill still persists and settles the child stream
+	// referenced by the parent tool call.
+	if err := s.sink.OnStreamUpsert(s.journalCtx, stream); err != nil {
 		return
 	}
 	child := childJournal{session: s, streamID: stream.ID}
-	child.beginTurn(ctx)
-	err := followChildJournal(ctx, s.journalDir, id, child.apply)
+	child.beginTurn(s.journalCtx)
+	err := followChildJournal(ctx, s.journalCtx, s.journalDir, id, child.apply)
+	if s.isChildKilled(id) && s.journalCtx.Err() == nil {
+		settleCtx, cancel := context.WithTimeout(s.journalCtx, 2*time.Second)
+		defer cancel()
+		child.endTurn(settleCtx, domain.TurnStatusInterrupted, "subagent_killed")
+		return
+	}
 	if err != nil && ctx.Err() == nil {
 		slog.Debug("agy child journal observation ended", "conversationId", id, "err", err)
-		child.endTurn(ctx, domain.TurnStatusInterrupted, "agy_journal_unavailable")
+		child.endTurn(s.journalCtx, domain.TurnStatusInterrupted, "agy_journal_unavailable")
 	}
 }
 
@@ -685,13 +794,16 @@ func awaitChildJournal(ctx context.Context, appDir, id string, tick <-chan time.
 		}
 		select {
 		case <-waitCtx.Done():
+			if f, openErr := openChildJournal(appDir, id); openErr == nil {
+				return f, nil
+			}
 			return nil, err
 		case <-tick:
 		}
 	}
 }
 
-func followChildJournal(ctx context.Context, appDir, id string, consume func(context.Context, []byte) error) error {
+func followChildJournal(ctx, emitCtx context.Context, appDir, id string, consume func(context.Context, []byte) error) error {
 	ticker := time.NewTicker(journalPollInterval)
 	defer ticker.Stop()
 	f, err := awaitChildJournal(ctx, appDir, id, ticker.C)
@@ -703,7 +815,7 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 	var total int64
 	var partial []byte
 	var partialSince time.Time
-	for ctx.Err() == nil {
+	for emitCtx.Err() == nil {
 		line, readErr := reader.ReadSlice('\n')
 		total += int64(len(line))
 		if len(partial)+len(line) > maxJournalRecord {
@@ -712,7 +824,7 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 		partial = append(partial, line...)
 		switch {
 		case readErr == nil:
-			if err := consume(ctx, bytes.TrimSpace(partial)); err != nil {
+			if err := consume(emitCtx, bytes.TrimSpace(partial)); err != nil {
 				return err
 			}
 			partial = partial[:0]
@@ -720,6 +832,9 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 		case errors.Is(readErr, bufio.ErrBufferFull):
 			continue
 		case errors.Is(readErr, io.EOF):
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if len(partial) > 0 {
 				if partialSince.IsZero() {
 					partialSince = time.Now()
@@ -729,7 +844,9 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 			}
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				// Loop once more to drain any complete trailing lines written
+				// during the poll interval before settling as killed.
+				continue
 			case <-ticker.C:
 			}
 		default:
@@ -746,7 +863,7 @@ func followChildJournal(ctx context.Context, appDir, id string, consume func(con
 			return fmt.Errorf("journal was truncated")
 		}
 	}
-	return ctx.Err()
+	return emitCtx.Err()
 }
 
 type childJournal struct {

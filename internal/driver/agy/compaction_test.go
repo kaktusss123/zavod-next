@@ -1,0 +1,502 @@
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type agyCompactionSink struct {
+	mu      sync.Mutex
+	events  []domain.NewStreamEvent
+	streams []domain.Stream
+}
+
+func (s *agyCompactionSink) OnEvent(ctx context.Context, ev domain.NewStreamEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.events = append(s.events, ev)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *agyCompactionSink) snapshot() []domain.NewStreamEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.NewStreamEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+func (s *agyCompactionSink) streamIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.streams))
+	for _, st := range s.streams {
+		out = append(out, st.ID)
+	}
+	return out
+}
+
+func (s *agyCompactionSink) OnStreamUpsert(ctx context.Context, st domain.Stream) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.streams = append(s.streams, st)
+	s.mu.Unlock()
+	return nil
+}
+func (s *agyCompactionSink) OnDialogOpen(context.Context, domain.Dialog) error { return nil }
+func (s *agyCompactionSink) OnDialogCancel(context.Context, string) error      { return nil }
+func (s *agyCompactionSink) OnProcessExit(context.Context, int64, error)       {}
+
+func TestAgyManageSubagentsKillSettlesChildStream(t *testing.T) {
+	journalDir := t.TempDir()
+	childID := "9debbc92-acca-449f-9f13-80e69d4828e3"
+	logDir := filepath.Join(journalDir, "brain", childID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir logDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(""), 0o644); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	sink := &agyCompactionSink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-agy-kill", Harness: HarnessName}, sink, journalDir)
+	defer sess.journalCancel()
+	sess.nativeID = "native-parent"
+	sess.turn = &activeTurn{
+		id:    "turn-parent-1",
+		tools: make(map[string]toolSnapshot),
+	}
+
+	streamID, startChild := sess.prepareChild(childID, "tc-invoke-1", "Stage 6 R3 Visual Approver")
+	if streamID == "" || startChild == nil {
+		t.Fatalf("prepareChild failed: streamID=%q", streamID)
+	}
+	startChild(true)
+
+	// Wait until child turn started event is observed.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		foundStarted := false
+		for _, ev := range sink.snapshot() {
+			if ev.StreamID == streamID && ev.Kind == domain.StreamEventKindTurn {
+				foundStarted = true
+				break
+			}
+		}
+		if foundStarted {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Parent invokes manage_subagents(kill) for the child -> must settle child stream as interrupted.
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-parent",
+		"update": {
+			"sessionUpdate": "tool_call_update",
+			"toolCallId": "tc-kill-1",
+			"name": "manage_subagents",
+			"status": "completed",
+			"rawInput": {"Action": "kill", "ConversationIds": ["9debbc92-acca-449f-9f13-80e69d4828e3"]}
+		}
+	}`))
+
+	sess.journalWG.Wait()
+
+	foundInterrupted := false
+	for _, ev := range sink.snapshot() {
+		if ev.StreamID != streamID || ev.Kind != domain.StreamEventKindTurn {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Status == domain.TurnStatusInterrupted && p.ErrorCode == "subagent_killed" {
+			foundInterrupted = true
+			break
+		}
+	}
+	if !foundInterrupted {
+		t.Fatalf("expected child stream %q to settle as interrupted(subagent_killed), got events: %+v", streamID, sink.snapshot())
+	}
+}
+
+func TestAgyKillEdgeCasesEarlyKillDelayedKillAllAndTrailingDrain(t *testing.T) {
+	t.Run("early kill before OnStreamUpsert still persists and settles stream", func(t *testing.T) {
+		journalDir := t.TempDir()
+		childID := "11111111-2222-3333-4444-555555555555"
+		sink := &agyCompactionSink{}
+		sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-early-kill", Harness: HarnessName}, sink, journalDir)
+		defer sess.journalCancel()
+		sess.nativeID = "native-parent"
+
+		// Kill arrives before prepareChild starts the watcher.
+		sess.killObservedChildren([]string{childID})
+		streamID, startChild := sess.prepareChild(childID, "tc-early-1", "Early Killed")
+		if streamID == "" || startChild == nil {
+			t.Fatalf("prepareChild failed: streamID=%q", streamID)
+		}
+		startChild(true)
+		sess.journalWG.Wait()
+
+		foundStream := false
+		for _, sid := range sink.streamIDs() {
+			if sid == streamID {
+				foundStream = true
+				break
+			}
+		}
+		if !foundStream {
+			t.Fatalf("expected OnStreamUpsert for early-killed stream %q, got %v", streamID, sink.streamIDs())
+		}
+		foundInterrupted := false
+		for _, ev := range sink.snapshot() {
+			if ev.StreamID != streamID || ev.Kind != domain.StreamEventKindTurn {
+				continue
+			}
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Status == domain.TurnStatusInterrupted && p.ErrorCode == "subagent_killed" {
+				foundInterrupted = true
+				break
+			}
+		}
+		if !foundInterrupted {
+			t.Fatalf("expected early-killed stream %q to settle as subagent_killed, got %+v", streamID, sink.snapshot())
+		}
+	})
+
+	t.Run("kill_all settles delayed pre-kill child without killing post-kill child", func(t *testing.T) {
+		journalDir := t.TempDir()
+		beforeID := "22222222-2222-3333-4444-555555555555"
+		afterID := "33333333-2222-3333-4444-555555555555"
+		for _, cid := range []string{beforeID, afterID} {
+			dir := filepath.Join(journalDir, "brain", cid, ".system_generated", "logs")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(""), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sink := &agyCompactionSink{}
+		sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-kill-all-gen", Harness: HarnessName}, sink, journalDir)
+		defer sess.journalCancel()
+		sess.nativeID = "native-parent"
+		sess.turn = &activeTurn{
+			id:    "turn-1",
+			tools: make(map[string]toolSnapshot),
+		}
+
+		// Record tool call tc-before BEFORE kill_all (without inline conversationId yet).
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "tc-before",
+				"name": "invoke_subagent",
+				"status": "in_progress",
+				"rawInput": {"Role": "Delayed Pre-Kill", "Prompt": "check"}
+			}
+		}`))
+
+		// Parent runs manage_subagents(kill_all) before tc-before's child ID is discovered.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call_update",
+				"toolCallId": "tc-kill-all",
+				"name": "manage_subagents",
+				"status": "completed",
+				"rawInput": {"Action": "kill_all"}
+			}
+		}`))
+
+		// Record tool call tc-after AFTER kill_all.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "tc-after",
+				"name": "invoke_subagent",
+				"status": "in_progress",
+				"rawInput": {"Role": "Post-Kill Child", "Prompt": "next"}
+			}
+		}`))
+
+		// Now delayed parent discovery links both children.
+		sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-before", discoveredChild{id: beforeID, role: "Delayed Pre-Kill", callID: "tc-before"}, 0)
+		sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-after", discoveredChild{id: afterID, role: "Post-Kill Child", callID: "tc-after"}, 0)
+
+		// Wait briefly for tc-before to settle as subagent_killed, while tc-after stays live.
+		beforeStream := "agy-" + beforeID
+		afterStream := "agy-" + afterID
+		deadline := time.Now().Add(2 * time.Second)
+		settledBefore := false
+		for time.Now().Before(deadline) {
+			for _, ev := range sink.snapshot() {
+				if ev.StreamID == beforeStream && ev.Kind == domain.StreamEventKindTurn {
+					var p domain.TurnEventPayload
+					if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Status == domain.TurnStatusInterrupted && p.ErrorCode == "subagent_killed" {
+						settledBefore = true
+						break
+					}
+				}
+			}
+			if settledBefore {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !settledBefore {
+			t.Fatalf("expected delayed pre-kill child %q to settle as subagent_killed", beforeStream)
+		}
+		// Post-kill child must NOT have been marked subagent_killed.
+		for _, ev := range sink.snapshot() {
+			if ev.StreamID == afterStream && ev.Kind == domain.StreamEventKindTurn {
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.ErrorCode == "subagent_killed" {
+					t.Fatalf("post-kill child %q must not be killed by earlier kill_all", afterStream)
+				}
+			}
+		}
+		sess.journalCancel()
+		sess.journalWG.Wait()
+	})
+
+	t.Run("kill drains already-written final response instead of overwriting completed turn", func(t *testing.T) {
+		journalDir := t.TempDir()
+		childID := "44444444-2222-3333-4444-555555555555"
+		logDir := filepath.Join(journalDir, "brain", childID, ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(logDir, "transcript.jsonl")
+		if err := os.WriteFile(journalPath, []byte(`{"type":"PLANNER_RESPONSE","response":"All done"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sink := &agyCompactionSink{}
+		sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-drain-kill", Harness: HarnessName}, sink, journalDir)
+		defer sess.journalCancel()
+		sess.nativeID = "native-parent"
+
+		// Mark killed immediately before start so followChildJournal must still drain the complete record.
+		sess.killObservedChildren([]string{childID})
+		streamID, startChild := sess.prepareChild(childID, "tc-drain-1", "Finished Before Kill")
+		if streamID == "" || startChild == nil {
+			t.Fatalf("prepareChild failed")
+		}
+		startChild(true)
+		sess.journalWG.Wait()
+
+		completed := false
+		killed := false
+		for _, ev := range sink.snapshot() {
+			if ev.StreamID != streamID || ev.Kind != domain.StreamEventKindTurn {
+				continue
+			}
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+				if p.Status == domain.TurnStatusCompleted {
+					completed = true
+				}
+				if p.ErrorCode == "subagent_killed" {
+					killed = true
+				}
+			}
+		}
+		if !completed || killed {
+			t.Fatalf("expected drained completed turn without subagent_killed, got completed=%v killed=%v events=%+v", completed, killed, sink.snapshot())
+		}
+	})
+
+	t.Run("inline conversationId arriving after kill_all inherits pre-kill spawnGen and unlinked post-kill discovery is not killed", func(t *testing.T) {
+		journalDir := t.TempDir()
+		inlineBeforeID := "55555555-2222-3333-4444-555555555555"
+		unlinkedAfterID := "66666666-2222-3333-4444-555555555555"
+		for _, cid := range []string{inlineBeforeID, unlinkedAfterID} {
+			dir := filepath.Join(journalDir, "brain", cid, ".system_generated", "logs")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(""), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sink := &agyCompactionSink{}
+		sess := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-kill-all-inline", Harness: HarnessName}, sink, journalDir)
+		defer sess.journalCancel()
+		sess.nativeID = "native-parent"
+		sess.turn = &activeTurn{
+			id:    "turn-1",
+			tools: make(map[string]toolSnapshot),
+		}
+
+		// Tool call starts BEFORE kill_all without conversationId.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "tc-inline-before",
+				"name": "invoke_subagent",
+				"status": "in_progress",
+				"rawInput": {"Role": "Inline Pre-Kill", "Prompt": "work"}
+			}
+		}`))
+
+		// kill_all runs while tc-inline-before is in flight.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call_update",
+				"toolCallId": "tc-kill-all-2",
+				"name": "manage_subagents",
+				"status": "completed",
+				"rawInput": {"Action": "kill_all"}
+			}
+		}`))
+
+		// Late tool_call_update delivers inline conversationId for tc-inline-before -> must settle as subagent_killed.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call_update",
+				"toolCallId": "tc-inline-before",
+				"name": "invoke_subagent",
+				"status": "completed",
+				"rawOutput": {"conversationId": "55555555-2222-3333-4444-555555555555"}
+			}
+		}`))
+
+		// Stale discovery loop (spawnGen=0) for tc-other-prekill must NOT claim another call's child,
+		// even when an unlinked pre-kill tool call in turn.tools shares the same role.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "tc-other-prekill",
+				"name": "invoke_subagent",
+				"status": "in_progress",
+				"rawInput": {"Role": "Unlinked Post-Kill", "Prompt": "old"}
+			}
+		}`))
+		sess.turn.tools["tc-other-prekill"] = func(t toolSnapshot) toolSnapshot {
+			t.spawnGen = 0
+			return t
+		}(sess.turn.tools["tc-other-prekill"])
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-other-prekill", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 0); claimed {
+			t.Fatalf("stale discovery loop must not claim another tool call's child %q", unlinkedAfterID)
+		}
+		// When tc-brand-new's own discovery runs at the post-kill generation (1), it starts cleanly and stays live.
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-brand-new", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 1); !claimed {
+			t.Fatalf("expected tc-brand-new discovery to claim %q", unlinkedAfterID)
+		}
+		if sess.isChildKilled(unlinkedAfterID) {
+			t.Fatalf("post-kill child %q must not be marked killed", unlinkedAfterID)
+		}
+
+		// Two pre-kill children discovered AFTER parent turn ends must BOTH settle as subagent_killed.
+		preA := "77777777-2222-3333-4444-555555555555"
+		preB := "88888888-2222-3333-4444-555555555555"
+		for _, cid := range []string{preA, preB} {
+			dir := filepath.Join(journalDir, "brain", cid, ".system_generated", "logs")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(""), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sess.turn = nil
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-a", discoveredChild{id: preB, role: "Pre B", callID: "tc-pre-b"}, 0); claimed {
+			t.Fatalf("tc-pre-a discovery must not claim tc-pre-b after turn end")
+		}
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-a", discoveredChild{id: preA, role: "Pre A", callID: "tc-pre-a"}, 0); !claimed {
+			t.Fatalf("expected tc-pre-a discovery to claim %q", preA)
+		}
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-b", discoveredChild{id: preB, role: "Pre B", callID: "tc-pre-b"}, 0); !claimed {
+			t.Fatalf("expected tc-pre-b discovery to claim %q", preB)
+		}
+		if !sess.isChildKilled(preA) || !sess.isChildKilled(preB) {
+			t.Fatalf("expected both pre-kill children to be marked killed after turn end, got preA=%v preB=%v", sess.isChildKilled(preA), sess.isChildKilled(preB))
+		}
+
+		inlineStream := "agy-" + inlineBeforeID
+		unlinkedStream := "agy-" + unlinkedAfterID
+		deadline := time.Now().Add(2 * time.Second)
+		settledInline := false
+		for time.Now().Before(deadline) {
+			for _, ev := range sink.snapshot() {
+				if ev.StreamID == inlineStream && ev.Kind == domain.StreamEventKindTurn {
+					var p domain.TurnEventPayload
+					if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Status == domain.TurnStatusInterrupted && p.ErrorCode == "subagent_killed" {
+						settledInline = true
+						break
+					}
+				}
+			}
+			if settledInline {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !settledInline {
+			t.Fatalf("expected inline pre-kill child %q to settle as subagent_killed", inlineStream)
+		}
+		for _, ev := range sink.snapshot() {
+			if ev.StreamID == unlinkedStream && ev.Kind == domain.StreamEventKindTurn {
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.ErrorCode == "subagent_killed" {
+					t.Fatalf("unlinked post-kill child %q must not be killed by stale discovery loop", unlinkedStream)
+				}
+			}
+		}
+		sess.journalCancel()
+		sess.journalWG.Wait()
+	})
+}
+
+func TestAgyCompactionSessionUpdate(t *testing.T) {
+	sink := &agyCompactionSink{}
+	sess := &Session{
+		spec:     domain.LaunchSpec{SessionID: "sess-agy", Harness: HarnessName},
+		sink:     sink,
+		nativeID: "native-1",
+		turn: &activeTurn{
+			id:    "turn-agy-1",
+			tools: make(map[string]toolSnapshot),
+		},
+	}
+
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-1",
+		"update": {
+			"sessionUpdate": "context_compacted",
+			"tokensBefore": 180000,
+			"tokensAfter": 42000
+		}
+	}`))
+
+	if len(sink.events) != 1 || sink.events[0].Kind != domain.StreamEventKindCompaction {
+		t.Fatalf("expected 1 compaction event, got %+v", sink.events)
+	}
+	if sink.events[0].TurnID != "turn-agy-1" {
+		t.Fatalf("turnID = %q, want turn-agy-1", sink.events[0].TurnID)
+	}
+	var p domain.CompactionEventPayload
+	if err := json.Unmarshal(sink.events[0].PayloadJSON, &p); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if p.TokensBefore == nil || *p.TokensBefore != 180000 || p.TokensAfter == nil || *p.TokensAfter != 42000 {
+		t.Fatalf("unexpected payload: %+v", p)
+	}
+}

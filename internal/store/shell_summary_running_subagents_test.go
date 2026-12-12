@@ -53,6 +53,9 @@ func TestShellSummaryRunningSubagentCount(t *testing.T) {
 	if summary.RunningSubagentCount == nil || *summary.RunningSubagentCount != 2 {
 		t.Fatalf("RunningSubagentCount = %v, want 2", summary.RunningSubagentCount)
 	}
+	if summary.Archive == nil || summary.Archive.BlockedBy != domain.ArchiveBlockReasonRunning {
+		t.Fatalf("Archive policy with running subagents = %+v, want blockedBy=running", summary.Archive)
+	}
 
 	snap, err := st.ListShellSnapshot(ctx)
 	if err != nil {
@@ -100,6 +103,31 @@ func TestShellSummaryRunningSubagentCount(t *testing.T) {
 	}
 	if summary.RunningSubagentCount == nil || *summary.RunningSubagentCount != 0 {
 		t.Fatalf("RunningSubagentCount after finalize = %v, want 0", summary.RunningSubagentCount)
+	}
+	if summary.Archive == nil || summary.Archive.BlockedBy != "" {
+		t.Fatalf("Archive policy after subagent finalize = %+v, want unblocked", summary.Archive)
+	}
+
+	// InterruptSessionRunningSubagents clears any remaining running subagents and unblocks archive.
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID:             "child-orphan",
+		SessionID:      sessionID,
+		ParentStreamID: "root",
+		Role:           domain.StreamRoleSubagent,
+		Title:          "child-orphan",
+		Harness:        "codex",
+		Status:         domain.StreamStatusRunning,
+		StartedAt:      now,
+	}); err != nil {
+		t.Fatalf("UpsertStream(child-orphan): %v", err)
+	}
+	intEvs, err := st.InterruptSessionRunningSubagents(ctx, sessionID)
+	if err != nil || len(intEvs) == 0 {
+		t.Fatalf("InterruptSessionRunningSubagents = (%d evs, %v), want >= 1 event", len(intEvs), err)
+	}
+	summary, err = st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil || summary.RunningSubagentCount == nil || *summary.RunningSubagentCount != 0 || summary.Archive == nil || summary.Archive.BlockedBy != "" {
+		t.Fatalf("summary after InterruptSessionRunningSubagents = %+v (err=%v), want 0 running and unblocked", summary, err)
 	}
 
 	// Verify SQLite uses the covering index idx_streams_session_role_status for the subagent count.

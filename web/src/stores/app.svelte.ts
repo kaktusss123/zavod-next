@@ -87,10 +87,22 @@ export function createAppStores(options?: {
       dialogs.recordClarificationResult(submission, result);
     },
   });
-  const shell: ShellStore = new ShellStore(ws, api, (nodeId, removedIds) => {
-    clearRemovedSessions(nodeId, removedIds, false);
-  });
-  const projectCatalog = new KnownProjectsCatalog(api, (nodeId) => shell.getNode(nodeId));
+  const shell: ShellStore = new ShellStore(
+    ws,
+    api,
+    (nodeId, removedIds) => {
+      clearRemovedSessions(nodeId, removedIds, false);
+    },
+    () => {
+      reconcileServerSnoozesFromShell();
+      projectCatalog.reconcileNodeCapabilities(Object.keys(shell.nodes));
+    },
+  );
+  const projectCatalog = new KnownProjectsCatalog(
+    api,
+    (nodeId) => shell.getNode(nodeId),
+    (nodeId) => shell.isNodeAwaitingCatalog(nodeId),
+  );
   const inspector = new InspectorStore(session, api, {
     onProjectAttached: (nodeId, canonicalPath, kind) => {
       projectCatalog.promoteRecent(nodeId, [canonicalPath], { [canonicalPath]: kind });
@@ -106,6 +118,35 @@ export function createAppStores(options?: {
       : {}),
     knownProjects: projectCatalog,
   });
+  const snooze = new SnoozeStore({
+    supportsServerSnooze: (nodeId) => {
+      const node = shell.nodes[nodeId];
+      if (node?.supportsServerSnooze === true) return true;
+      if (shell.isNodeAwaitingCatalog(nodeId)) return undefined;
+      return Boolean(node?.supportsServerSnooze);
+    },
+    persistSnooze: async (nodeId, sessionId, patch) => {
+      const res = await api.patchSession(nodeId, sessionId, { snooze: patch });
+      return { seq: res.seq, nodeEpoch: res.nodeEpoch };
+    },
+  });
+  function reconcileServerSnoozesFromShell(): void {
+    for (const [nodeId, node] of Object.entries(shell.nodes)) {
+      if (node.supportsServerSnooze === true) {
+        const cursor = shell.shellCursor[nodeId];
+        if (cursor) {
+          snooze.syncNodeSnapshot(
+            nodeId,
+            cursor.nodeEpoch,
+            cursor.seq,
+            shell.sessionsByNode[nodeId] ?? [],
+          );
+        }
+      } else if (!shell.isNodeAwaitingCatalog(nodeId)) {
+        snooze.dropDeferredMutationsForLegacyNode(nodeId);
+      }
+    }
+  }
   function clearRemovedSessions(
     nodeId: string,
     removedIds: readonly string[],
@@ -120,16 +161,27 @@ export function createAppStores(options?: {
       dialogs.clearSessions(nodeId, removedIds);
       queue.clearSessions(nodeId, removedIds);
       firstSend.clearSessions(nodeId, removedIds);
+      snooze.clearForNodeSessions(nodeId, removedIds);
     } else {
       composer.sessionParams.clearSessions(nodeId, removedIds);
       firstSend.clearCompletedSessions(nodeId, removedIds);
     }
   }
   const archive = new ArchiveStore(api, shell, ws);
-  const snooze = new SnoozeStore();
 
   const offFrame = ws.onFrame((frame) => {
     shell.handleFrame(frame);
+    if (frame.type === "shell.snapshot") {
+      snooze.syncNodeSnapshot(frame.nodeId, frame.nodeEpoch, frame.seq, frame.items);
+    } else if (frame.type === "shell.delta") {
+      snooze.syncNodeDelta(
+        frame.nodeId,
+        frame.nodeEpoch,
+        frame.seq,
+        frame.upserts,
+        frame.removedIds,
+      );
+    }
     session.handleFrame(frame);
   });
 

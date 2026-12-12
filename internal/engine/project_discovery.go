@@ -10,6 +10,7 @@ import (
 const defaultRecentProjectCatalogLimit = 50
 
 var _ domain.ProjectDiscoveryService = (*Engine)(nil)
+var _ domain.ProjectCloneService = (*Engine)(nil)
 
 func (e *Engine) supportsProjectDiscovery() bool {
 	_, ok := e.workspace.(domain.ProjectDiscoverer)
@@ -55,4 +56,13 @@ func (e *Engine) ListDirectories(ctx context.Context, rawPath string, includeHid
 		return domain.DirectoryListing{}, fmt.Errorf("%w: project discovery is not configured", domain.ErrUnsupportedCapability)
 	}
 	return discoverer.ListDirectories(ctx, rawPath, includeHidden)
+}
+
+// CloneProject clones a remote git repository into a directory on the local node.
+func (e *Engine) CloneProject(ctx context.Context, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error) {
+	cloner, ok := e.workspace.(domain.ProjectCloner)
+	if !ok {
+		return domain.ProjectCatalogEntry{}, fmt.Errorf("%w: project cloning is not configured", domain.ErrUnsupportedCapability)
+	}
+	return cloner.CloneProject(ctx, req)
 }

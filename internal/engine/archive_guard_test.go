@@ -565,3 +565,54 @@ func TestArchiveConflictDoesNotPublishStaleShellDelta(t *testing.T) {
 		}
 	}
 }
+
+func TestStopSessionWithoutLiveProcessClearsOrphanedRunningSubagentForArchive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	st := newMockStore("node-1", "epoch-1")
+	eng, err := engine.New(engine.Config{DataDir: t.TempDir(), Store: st})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createUniqueTestSession(t, eng, "codex", "create-orphan-sub", "Reviewer session")
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID:             "orphan-child",
+		SessionID:      sess.ID,
+		ParentStreamID: "root",
+		Role:           domain.StreamRoleSubagent,
+		Title:          "Orphaned Reviewer Subagent",
+		Harness:        "codex",
+		Status:         domain.StreamStatusRunning,
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertStream(orphan): %v", err)
+	}
+
+	// Shell summary must report blockedBy=running while the orphaned subagent is running.
+	before, err := st.GetShellSession(ctx, "node-1", sess.ID)
+	if err != nil || before.Archive == nil || before.Archive.BlockedBy != domain.ArchiveBlockReasonRunning {
+		t.Fatalf("expected archive blockedBy=running with orphaned subagent, got %+v err=%v", before.Archive, err)
+	}
+
+	// StopSession clears orphaned running subagents even when no driver process is attached.
+	if err := eng.StopSession(ctx, sess.ID); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+
+	after, err := st.GetShellSession(ctx, "node-1", sess.ID)
+	if err != nil || after.Archive == nil || after.Archive.BlockedBy != "" {
+		t.Fatalf("expected archive unblocked after StopSession, got %+v err=%v", after.Archive, err)
+	}
+	archived, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sess.ID,
+		GuardedArchive: &domain.GuardedArchiveCmd{
+			Action: domain.GuardedArchiveActionHide, ExpectedRevision: after.Archive.Revision,
+		},
+	})
+	if err != nil || archived.ArchivedAt == nil {
+		t.Fatalf("archive after clearing orphaned subagent failed: sess=%+v err=%v", archived, err)
+	}
+}

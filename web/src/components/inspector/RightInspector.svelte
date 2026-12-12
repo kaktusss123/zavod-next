@@ -11,6 +11,7 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
+  import type { Schemas } from "../../gen/client.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
@@ -35,9 +36,11 @@
     asSheet?: boolean;
     rightOpen?: boolean;
     hasActiveSession: boolean;
+    sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
+    onOpenForgeSettings?: (nodeId: string) => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
 
@@ -53,9 +56,11 @@
     asSheet = false,
     rightOpen = true,
     hasActiveSession,
+    sessionChangeRequests,
     onTabChange,
     onClose,
     onJumpToPlanEntry,
+    onOpenForgeSettings,
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
@@ -94,6 +99,8 @@
           {
             ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
             isStale,
+            fallbackModelId: session.session?.modelId,
+            fallbackHarness: session.session?.harness,
           },
         )
       : null,
@@ -227,12 +234,14 @@
           {isPhone}
           {writeDisabledReason}
           active={activeTab === "workspace"}
+          {sessionChangeRequests}
           onInspectSubagent={(id) => {
             session.selectSubagent(id);
             onTabChange("subagent");
           }}
           onOpenChanges={handleOpenChanges}
           {onJumpToPlanEntry}
+          {onOpenForgeSettings}
         />
       </Tabs.Content>
 
@@ -280,9 +289,10 @@
             {#if footerCostLabel}
               <span
                 data-testid="work-footer-cost"
+                data-cost-estimated={usageSummary?.root?.costEstimated ? "true" : "false"}
                 class="shrink-0 font-mono text-[0.75rem] leading-[1.125rem] font-semibold tabular-nums text-[#ecebe6]"
               >
-                {footerCostLabel}
+                {usageSummary?.root?.costEstimated ? "~" : ""}{footerCostLabel}
               </span>
             {/if}
 

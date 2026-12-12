@@ -133,6 +133,8 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		// Force active and activating subscribers to reload the redacted projection
 		// instead of keeping pre-mark fields in their cached history or technical JSON.
 		s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
+	} else if len(committed) > 0 {
+		s.engine.scheduleEventChangeRequestScan(committed)
 	}
 
 	publishedShell := false
@@ -318,6 +320,7 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	if shouldWait {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusWaitingInput)
 	}
+	s.engine.maybeAutoRespondPermissionDialog(s.sessionID, dialog)
 	return nil
 }
 

@@ -27,7 +27,7 @@
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import StreamFeed from "../feed/StreamFeed.svelte";
-  import Badge from "../ui/Badge.svelte";
+  import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
@@ -334,6 +334,34 @@
     if (verdict) return verdict;
     return label;
   }
+
+  function compactTurnOutcomeLabel(
+    state: ChildOutcomeState,
+    label: string,
+    verdict: ChildVerdict | null,
+  ): string {
+    if (verdict) return verdict;
+    switch (state) {
+      case "running":
+        return "в работе";
+      case "completed":
+        return "готов";
+      case "observed":
+        return "итог";
+      case "failed":
+        return "ошибка";
+      case "interrupted":
+        return "прерван";
+      case "partial":
+        return "частично";
+      case "uncertain":
+        return "неясно";
+      case "unavailable":
+        return "недоступен";
+      default:
+        return label;
+    }
+  }
 </script>
 
 <div class="zavod-agents-root flex h-full flex-col overflow-hidden" data-testid="agents-tab">
@@ -403,7 +431,7 @@
           type="button"
           data-testid="subagent-back-btn"
           onclick={() => void returnToList()}
-          class="zavod-plain-k inline-flex shrink-0 items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.75rem] text-[#aaa9a2]"
+          class="zavod-plain-k -ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.75rem] text-[#aaa9a2]"
         >
           <ArrowLeft class="h-3 w-3" />
           Все запуски
@@ -435,26 +463,29 @@
         </div>
       </div>
 
-      <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <Tooltip text={selectedRun.stream.id} placement="bottom">
-            <span class="flex min-w-0 items-center gap-1.5 text-[0.8125rem] font-medium text-[#ecebe6]">
-              <span class="truncate">{selectedRun.stream.title || selectedRun.shortId}</span>
-              <span class="shrink-0 rounded-[0.25rem] bg-[#222320] px-1.5 py-[1px] font-mono text-[0.6875rem] font-normal text-[#b4b2aa]">
-                {selectedRun.shortId}
-              </span>
+      <div class="min-w-0 space-y-1">
+        <div class="truncate text-[0.875rem] leading-[1.25rem] font-medium text-[#ecebe6]" title={selectedRun.stream.title || selectedRun.shortId}>
+          {selectedRun.stream.title || selectedRun.shortId}
+        </div>
+        <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]">
+          <Tooltip text={selectedRun.stream.harness} placement="bottom">
+            <span
+              aria-label={selectedRun.stream.harness}
+              class="inline-flex items-center text-[#aaa9a2]"
+            >
+              <ExecutorIcon harness={selectedRun.stream.harness} size={13} />
             </span>
           </Tooltip>
-          {#if selectedRun.parentLabel && selectedRun.parentLabel !== "основной поток"}
-            <div class="mt-0.5 truncate text-[0.6875rem] text-[#8e8e88]">
-              родитель: {selectedRun.parentLabel}
-            </div>
-          {/if}
-        </div>
-        <div class="flex shrink-0 items-center gap-1">
-          <Badge tone="neutral" mono>{selectedRun.stream.harness}</Badge>
+          <Tooltip text={selectedRun.stream.id} placement="bottom">
+            <span class="font-mono text-[#8e8e88]">{selectedRun.shortId}</span>
+          </Tooltip>
           {#if selectedRun.stream.modelId}
-            <Badge tone="neutral" mono>{selectedRun.stream.modelId}</Badge>
+            <span aria-hidden="true" class="text-[#555550]">·</span>
+            <span class="truncate font-mono text-[#8e8e88]">{selectedRun.stream.modelId}</span>
+          {/if}
+          {#if selectedRun.parentLabel && selectedRun.parentLabel !== "основной поток"}
+            <span aria-hidden="true" class="text-[#555550]">·</span>
+            <span class="truncate">от {selectedRun.parentLabel}</span>
           {/if}
         </div>
       </div>
@@ -468,18 +499,21 @@
       {#if selectedRun.turnOutcomes.length > 1}
         <div
           data-testid="subagent-multiturn-outcomes"
-          class="flex flex-wrap items-center gap-1 pt-0.5"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]"
         >
           {#each selectedRun.turnOutcomes as turnOut (turnOut.turnId)}
             <span
               data-testid="subagent-turn-outcome-{turnOut.turnIndex}"
-              class="zavod-outcome-k"
+              title="Ход {turnOut.turnIndex + 1}: {outcomeBadgeText(turnOut.label, turnOut.verdict)}"
+              class="zavod-turn-pill"
               data-tone={outcomeTone(turnOut.state, turnOut.verdict)}
             >
-              Ход {turnOut.turnIndex + 1}: {outcomeBadgeText(
+              <span class="zavod-turn-dot" aria-hidden="true"></span>
+              <span>Ход {turnOut.turnIndex + 1}: {compactTurnOutcomeLabel(
+                turnOut.state,
                 turnOut.label,
                 turnOut.verdict,
-              )}
+              )}</span>
             </span>
           {/each}
         </div>
@@ -580,6 +614,7 @@
         searchQuery={searchOpen ? searchQuery : ""}
         activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
         {searchJumpSeq}
+        compact={true}
         onInspectSubagent={(id) => openRun(id)}
       />
     </div>
@@ -681,16 +716,18 @@
                   <strong class="min-w-0 flex-1 truncate font-semibold text-[#ecece7]">
                     {run.stream.title || run.shortId}
                   </strong>
-                  <Tooltip text={outcome.label} placement="left">
-                    <span
-                      data-testid="agent-row-outcome"
-                      data-outcome-label={outcome.label}
-                      class="zavod-outcome-k shrink-0"
-                      data-tone={tone}
-                    >
-                      {outcomeBadgeText(outcome.shortLabel, outcome.verdict)}
-                    </span>
-                  </Tooltip>
+                  {#if outcome.state !== "observed" || outcome.verdict !== null}
+                    <Tooltip text={outcome.label} placement="left">
+                      <span
+                        data-testid="agent-row-outcome"
+                        data-outcome-label={outcome.label}
+                        class="zavod-outcome-k shrink-0"
+                        data-tone={tone}
+                      >
+                        {outcomeBadgeText(outcome.shortLabel, outcome.verdict)}
+                      </span>
+                    </Tooltip>
+                  {/if}
                 </div>
                 <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]">
                   <Tooltip text={run.stream.id} placement="top">
@@ -859,6 +896,39 @@
   .zavod-outcome-k[data-tone="neutral"] {
     background: rgba(240, 236, 224, 0.08);
     color: #bdbeb8;
+  }
+
+  .zavod-turn-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    color: #9e9d96;
+    white-space: nowrap;
+  }
+
+  .zavod-turn-dot {
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: #6c6c66;
+    flex: none;
+  }
+
+  .zavod-turn-pill[data-tone="running"] .zavod-turn-dot,
+  .zavod-turn-pill[data-tone="online"] .zavod-turn-dot {
+    background: #4fd69c;
+  }
+
+  .zavod-turn-pill[data-tone="danger"] .zavod-turn-dot {
+    background: #ff766e;
+  }
+
+  .zavod-turn-pill[data-tone="warning"] .zavod-turn-dot {
+    background: #ffc658;
+  }
+
+  .zavod-turn-pill[data-tone="uncertain"] .zavod-turn-dot {
+    background: #b5a084;
   }
 
   .find-open {

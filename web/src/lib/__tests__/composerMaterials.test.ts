@@ -198,6 +198,27 @@ describe("composerTriggers", () => {
     expect(idleSend.menuItems.map((i) => i.kind)).toEqual(["queue"]);
     expect(idleSend.canOpenMenu).toBe(true);
 
+    const idleWithRunningSubagentEmpty = resolveComposerActions({
+      ...baseSession,
+      isBusySession: false,
+      hasRunningSubagents: true,
+      hasInput: false,
+      canSubmitSession: false,
+    });
+    expect(idleWithRunningSubagentEmpty.primary).toMatchObject({
+      kind: "stop",
+      disabled: false,
+    });
+
+    const idleWithRunningSubagentInput = resolveComposerActions({
+      ...baseSession,
+      isBusySession: false,
+      hasRunningSubagents: true,
+      hasInput: true,
+    });
+    expect(idleWithRunningSubagentInput.primary.kind).toBe("send");
+    expect(idleWithRunningSubagentInput.menuItems.map((i) => i.kind)).toEqual(["queue", "stop"]);
+
     const continueAfterStop = resolveComposerActions({
       ...baseSession,
       isBusySession: false,

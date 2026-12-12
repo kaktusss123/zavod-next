@@ -13,6 +13,11 @@
     isLegacyPinnedInMain,
   } from "../../lib/archivePolicy.js";
   import {
+    orderChangeRequestsForSummary,
+    summarizeChangeRequests,
+    type ChangeRequest,
+  } from "../../lib/crq.js";
+  import {
     classifySessionTone,
     computeActivityBars,
     describeSessionState,
@@ -31,7 +36,9 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
+  import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
+  import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ArchiveErrorAlert from "./ArchiveErrorAlert.svelte";
@@ -83,10 +90,17 @@
   }: Props = $props();
 
   let snoozeMenuOpen = $state(false);
-  let summaryTooltipOpen = $state(false);
+  let crqPopoverOpen = $state(false);
+  let cardTooltipOpen = $state(false);
   let snoozeMenuNowMs = $state(Date.now());
+
+  $effect(() => {
+    if (isPhone || crqPopoverOpen || snoozeMenuOpen) {
+      cardTooltipOpen = false;
+    }
+  });
   let customSnoozeOpen = $state(false);
-  let customSnoozeDraft = $state("2ч");
+  let customSnoozeDraft = $state("");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   const tone = $derived(classifySessionTone(item));
@@ -241,6 +255,36 @@
   const activityBars = $derived(
     computeActivityBars(item, openSessionStreams, stale),
   );
+  const changeRequests = $derived<readonly ChangeRequest[]>(
+    item.changeRequests ?? [],
+  );
+  const crqSummary = $derived(summarizeChangeRequests(changeRequests, stale));
+  const orderedSummaryCRQs = $derived(
+    orderChangeRequestsForSummary(changeRequests),
+  );
+  const linkedSummaryCRQs = $derived(
+    orderedSummaryCRQs.filter((c) => Boolean(c.projectName?.trim())),
+  );
+  const unlinkedSummaryCRQs = $derived(
+    orderedSummaryCRQs.filter((c) => !c.projectName?.trim()),
+  );
+  const extraProjectsWithoutCRQ = $derived.by(() => {
+    if (linkedSummaryCRQs.length === 0) return [];
+    const linkedNames: Record<string, true> = Object.create(null);
+    for (const c of linkedSummaryCRQs) {
+      if (c.projectName) linkedNames[c.projectName] = true;
+    }
+    const rawNames =
+      openSessionProjects && openSessionProjects.length > 0
+        ? openSessionProjects.map((p) => p.name)
+        : item.firstProjectName
+          ? [item.firstProjectName]
+          : [];
+    return rawNames.filter((name) => name && !linkedNames[name]);
+  });
+  const crqBottomPaddingPx = $derived(
+    crqSummary ? (crqSummary.count > 9 ? 52 : crqSummary.count > 1 ? 44 : 32) : 0,
+  );
 
   const sanitizedPreview = $derived(
     item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
@@ -305,6 +349,136 @@
   }
 </script>
 
+{#snippet summaryCardBody(pinned: boolean)}
+  <div class="flex items-start justify-between gap-2">
+    <div class="zavod-card-tooltip-title">
+      {item.title || item.id}
+    </div>
+    {#if pinned}
+      <button
+        type="button"
+        aria-label="Закрыть сводку запросов"
+        onclick={(e) => {
+          e.stopPropagation();
+          crqPopoverOpen = false;
+        }}
+        class="inline-flex h-7 w-7 shrink-0 -mr-1.5 -mt-1 items-center justify-center rounded-[0.375rem] text-[#ccc] hover:bg-[#ffffff0d] hover:text-white cursor-pointer"
+      >
+        <Icon name="x" size={15} />
+      </button>
+    {/if}
+  </div>
+  <div class="zavod-card-tooltip-node">
+    <span class="inline-flex min-w-0 items-center gap-1.5">
+      <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
+      <span class="truncate">{node?.name ?? item.nodeId}</span>
+    </span>
+    {#if lastSyncAge}
+      <span
+        data-testid={pinned ? undefined : "session-card-sync-age"}
+        class="zavod-card-tooltip-sync {freshness === 'offline' ? 'zavod-card-offline' : ''}"
+      >
+        {freshness === "offline"
+          ? `Нет связи · ${lastSyncAge}`
+          : `Ожидание сверки · ${lastSyncAge}`}
+      </span>
+    {:else if pinned && stale}
+      <span class="zavod-card-tooltip-sync zavod-card-offline">Данные устарели</span>
+    {/if}
+    {#if activityBars.kind === "active"}
+      <span class="zavod-card-tooltip-agents">
+        <span class="zavod-card-tooltip-bars" aria-hidden="true">
+          {#each barIndices as barIndex (barIndex)}
+            <span></span>
+          {/each}
+        </span>
+        <span>{activityBars.label}</span>
+      </span>
+    {:else if activityBars.kind === "error"}
+      <span class="zavod-card-tooltip-agents zavod-card-offline">
+        {activityBars.label}
+      </span>
+    {/if}
+  </div>
+  {#if snoozeWokenLabel}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-woken"}
+      class="zavod-card-tooltip-woken"
+    >
+      <Icon name="alarm-clock" size={13} class="shrink-0" />
+      <span>{snoozeWokenLabel}</span>
+    </div>
+  {/if}
+  {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-projects"}
+      class="zavod-card-tooltip-projects"
+    >
+      <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
+      <span class="min-w-0 break-words">{tooltipProjects.text}</span>
+    </div>
+  {/if}
+  {#if linkedSummaryCRQs.length > 0 || extraProjectsWithoutCRQ.length > 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-crqs"}
+      class="zavod-card-tooltip-crq-list"
+    >
+      {#each linkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+            <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+            <span class="truncate text-[#e4e6e2]">{crq.projectName}</span>
+          </span>
+          <ChangeRequestBadgeRow {crq} />
+        </div>
+      {/each}
+      {#each extraProjectsWithoutCRQ as projectName (projectName)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="inline-flex min-w-0 flex-1 items-center gap-1.5">
+            <Icon name="folder" size={14} class="shrink-0 text-[#a1a69f]" />
+            <span class="truncate text-[#e4e6e2]">{projectName}</span>
+          </span>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if unlinkedSummaryCRQs.length > 0}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-unlinked-crqs"}
+      class="zavod-card-tooltip-crq-unknown"
+    >
+      {#each unlinkedSummaryCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+        <div class="zavod-card-tooltip-crq-row">
+          <span class="min-w-0 flex-1 truncate text-[#b7bab5]">
+            {crq.repoPath}
+          </span>
+          <ChangeRequestBadgeRow {crq} />
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if sanitizedTooltipPreview}
+    <p class="zavod-card-tooltip-answer">
+      {sanitizedTooltipPreview}
+    </p>
+  {/if}
+  {#if !pinned}
+    {#if legacyPinnedByQueue}
+      <div class="zavod-card-tooltip-legacy">
+        Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
+      </div>
+    {:else if legacyPinned}
+      <div class="zavod-card-tooltip-legacy">
+        Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
+      </div>
+    {:else if legacyNode}
+      <div class="zavod-card-tooltip-legacy">
+        Узел старой версии без проверки политики архива.
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
 <div
   data-testid="session-card-{item.nodeId}-{item.id}"
   data-session-card-key={addressKey}
@@ -321,7 +495,7 @@
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
-    <BitsTooltip.Root bind:open={summaryTooltipOpen} disabled={isPhone}>
+    <BitsTooltip.Root bind:open={cardTooltipOpen} disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}>
       <BitsTooltip.Trigger>
         {#snippet child({ props })}
           <button
@@ -342,11 +516,12 @@
               class="zavod-card-meta-row"
               data-action-count={actionCount}
             >
-              <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <div
+                class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+              >
                 <span class="zavod-card-icon-wrap">
                   <ExecutorIcon harness={item.harness} size={14} variant="status" />
                 </span>
-
                 <span
                   class="inline-flex shrink-0 {freshness === 'offline'
                     ? 'zavod-card-offline'
@@ -445,7 +620,12 @@
             </div>
 
             <!-- Line 2: full-width title (1 line with preview, up to 2 lines without preview; never clipped by top-right actions) -->
-            <div class="zavod-card-title-row">
+            <div
+              class="zavod-card-title-row"
+              style={crqBottomPaddingPx > 0 && !previewVisible && !snoozeUntilLabel
+                ? `padding-right: ${crqBottomPaddingPx}px;`
+                : undefined}
+            >
               <span
                 class="zavod-card-title"
                 data-multiline={previewVisible ? "false" : "true"}
@@ -459,7 +639,12 @@
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
-              <p class="zavod-card-preview">
+              <p
+                class="zavod-card-preview"
+                style={crqBottomPaddingPx > 0 && !snoozeUntilLabel
+                  ? `padding-right: ${crqBottomPaddingPx}px;`
+                  : undefined}
+              >
                 {sanitizedPreview}
               </p>
             {/if}
@@ -468,6 +653,7 @@
             {#if snoozeUntilLabel}
               <div
                 data-testid="card-snooze-until"
+                style={crqBottomPaddingPx > 0 ? `padding-right: ${crqBottomPaddingPx}px;` : undefined}
                 class="mt-1.5 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
               >
                 {snoozeUntilLabel}
@@ -484,7 +670,7 @@
           sideOffset={6}
           collisionPadding={10}
           avoidCollisions={true}
-          role="tooltip"
+          role={changeRequests.length > 0 ? "group" : "tooltip"}
           style="z-index: var(--zavod-z-tooltip);"
         >
           {#snippet child({ wrapperProps, props })}
@@ -494,77 +680,7 @@
                 data-testid="session-card-summary-tooltip"
                 class="zavod-card-tooltip"
               >
-                <div class="zavod-card-tooltip-title">
-                  {item.title || item.id}
-                </div>
-                <div class="zavod-card-tooltip-node">
-                  <span class="inline-flex min-w-0 items-center gap-1.5">
-                    <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
-                    <span class="truncate">{node?.name ?? item.nodeId}</span>
-                  </span>
-                  {#if lastSyncAge}
-                    <span
-                      data-testid="session-card-sync-age"
-                      class="zavod-card-tooltip-sync {freshness === 'offline'
-                        ? 'zavod-card-offline'
-                        : ''}"
-                    >
-                      {freshness === "offline"
-                        ? `Нет связи · ${lastSyncAge}`
-                        : `Ожидание сверки · ${lastSyncAge}`}
-                    </span>
-                  {/if}
-                  {#if activityBars.kind === "active"}
-                    <span class="zavod-card-tooltip-agents">
-                      <span class="zavod-card-tooltip-bars" aria-hidden="true">
-                        {#each barIndices as barIndex (barIndex)}
-                          <span></span>
-                        {/each}
-                      </span>
-                      <span>{activityBars.label}</span>
-                    </span>
-                  {:else if activityBars.kind === "error"}
-                    <span class="zavod-card-tooltip-agents zavod-card-offline">
-                      {activityBars.label}
-                    </span>
-                  {/if}
-                </div>
-                {#if snoozeWokenLabel}
-                  <div
-                    data-testid="session-card-tooltip-woken"
-                    class="zavod-card-tooltip-woken"
-                  >
-                    <Icon name="alarm-clock" size={13} class="shrink-0" />
-                    <span>{snoozeWokenLabel}</span>
-                  </div>
-                {/if}
-                {#if tooltipProjects.text}
-                  <div
-                    data-testid="session-card-tooltip-projects"
-                    class="zavod-card-tooltip-projects"
-                  >
-                    <Icon name="folder" size={14} class="mt-0.5 shrink-0 text-[#a1a69f]" />
-                    <span class="min-w-0 break-words">{tooltipProjects.text}</span>
-                  </div>
-                {/if}
-                {#if sanitizedTooltipPreview}
-                  <p class="zavod-card-tooltip-answer">
-                    {sanitizedTooltipPreview}
-                  </p>
-                {/if}
-                {#if legacyPinnedByQueue}
-                  <div class="zavod-card-tooltip-legacy">
-                    Задача в архиве на узле старой версии. В очереди есть сообщения. Неизвестно, готовы ли они к отправке.
-                  </div>
-                {:else if legacyPinned}
-                  <div class="zavod-card-tooltip-legacy">
-                    Задача в архиве на узле старой версии и остаётся в списке, пока требуется внимание.
-                  </div>
-                {:else if legacyNode}
-                  <div class="zavod-card-tooltip-legacy">
-                    Узел старой версии без проверки политики архива.
-                  </div>
-                {/if}
+                {@render summaryCardBody(false)}
               </div>
             </div>
           {/snippet}
@@ -572,6 +688,66 @@
       </BitsTooltip.Portal>
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
+
+  <!-- Compact CRQ (PR/MR + CI) badge button & pinned summary popover (matching 4Zh / 6.html) -->
+  {#if crqSummary}
+    <div class="zavod-card-forge-slot">
+      <Popover.Root bind:open={crqPopoverOpen}>
+        <Popover.Trigger>
+          {#snippet child({ props })}
+            <button
+              {...props}
+              type="button"
+              data-testid="session-crq-btn-{item.nodeId}-{item.id}"
+              data-crq-state={crqSummary.state}
+              data-crq-ci={crqSummary.ciState ?? "none"}
+              aria-label={crqSummary.ariaLabel}
+              onclick={(e) => {
+                e.stopPropagation();
+                crqPopoverOpen = !crqPopoverOpen;
+              }}
+              class="zavod-card-forge-btn {stale ? 'is-stale' : ''}"
+            >
+              <ForgeMark
+                providers={crqSummary.providers}
+                state={crqSummary.state}
+                ciState={crqSummary.ciState}
+                size={15}
+                showCIBadge={true}
+              />
+              {#if crqSummary.count > 1}
+                <span class="tabular-nums text-[0.75rem] leading-none text-[#c0c4c7]">
+                  {crqSummary.count}
+                </span>
+              {/if}
+            </button>
+          {/snippet}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            side={isPhone ? "bottom" : "right"}
+            align="start"
+            sideOffset={6}
+            collisionPadding={10}
+            avoidCollisions={true}
+            style="z-index: var(--zavod-z-tooltip);"
+          >
+            {#snippet child({ wrapperProps, props })}
+              <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+                <div
+                  {...props}
+                  data-testid="session-crq-popover-{item.nodeId}-{item.id}"
+                  class="zavod-card-tooltip focus:outline-none"
+                >
+                  {@render summaryCardBody(true)}
+                </div>
+              </div>
+            {/snippet}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  {/if}
 
   <!-- Hover/focus/touch Snooze + Archive/Restore actions -->
   {#if actionCount > 0}
@@ -603,8 +779,13 @@
             bind:open={snoozeMenuOpen}
             onOpenChange={(next) => {
               if (next) {
+                cardTooltipOpen = false;
                 snoozeMenuNowMs = Date.now();
                 customSnoozeOpen = false;
+                customSnoozeDraft = "";
+              } else {
+                customSnoozeOpen = false;
+                customSnoozeDraft = "";
               }
             }}
           >
@@ -614,7 +795,7 @@
                   text={snoozeWokenLabel ?? ""}
                   placement="top"
                   tone="amber"
-                  disabled={snoozeMenuOpen || summaryTooltipOpen || !snoozeWokenLabel}
+                  disabled={snoozeMenuOpen || cardTooltipOpen || !snoozeWokenLabel}
                 >
                 <button
                   {...props}
@@ -624,10 +805,15 @@
                   aria-label="Отложить: {item.title || item.id}"
                   onclick={(e) => {
                     e.stopPropagation();
+                    cardTooltipOpen = false;
                     const nextOpen = !snoozeMenuOpen;
                     if (nextOpen) {
                       snoozeMenuNowMs = Date.now();
                       customSnoozeOpen = false;
+                      customSnoozeDraft = "";
+                    } else {
+                      customSnoozeOpen = false;
+                      customSnoozeDraft = "";
                     }
                     snoozeMenuOpen = nextOpen;
                   }}
@@ -645,10 +831,11 @@
               side={isPhone ? "bottom" : "right"}
               align={isPhone ? "end" : "start"}
               sideOffset={6}
-              collisionPadding={8}
+              avoidCollisions={true}
+              collisionPadding={12}
               data-testid="session-snooze-menu"
-              style="z-index: var(--zavod-z-menu);"
-              class="z-[var(--zavod-z-menu)] w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              style="z-index: var(--zavod-z-popover-top);"
+              class="w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form
@@ -661,6 +848,7 @@
                     if (until !== null) {
                       snooze.snoozeTimed(item.nodeId, item.id, until);
                       customSnoozeOpen = false;
+                      customSnoozeDraft = "";
                       snoozeMenuOpen = false;
                     }
                   }}
@@ -684,12 +872,13 @@
                           e.preventDefault();
                           e.stopPropagation();
                           customSnoozeOpen = false;
+                          customSnoozeDraft = "";
                           void tick().then(() => focusSnoozeMenuButton(0));
                         }
                       }}
                       class="mt-1 w-full rounded-[0.375rem] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
                         ? 'border-status-danger'
-                        : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[0.8125rem] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                        : 'border-[#4a4b47]'} bg-[#171816] px-2 {isPhone ? 'min-h-[44px] py-2' : 'py-1'} text-[0.8125rem] text-[#eeeeee] focus:border-[#6e6d68] focus:outline-none"
                     />
                   </label>
                   {#if customSnoozePreview}
@@ -713,9 +902,10 @@
                       onclick={(e) => {
                         e.stopPropagation();
                         customSnoozeOpen = false;
+                        customSnoozeDraft = "";
                         void tick().then(() => focusSnoozeMenuButton(0));
                       }}
-                      class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                      class="rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px]' : 'py-1'} text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
                     >
                       Назад
                     </button>
@@ -723,7 +913,7 @@
                       type="submit"
                       data-testid="session-card-snooze-custom-submit"
                       disabled={parsedCustomSnooze === null}
-                      class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                      class="rounded-[0.375rem] bg-[#e6e5da] px-3 {isPhone ? 'min-h-[44px]' : 'py-1'} text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
                     >
                       Отложить
                     </button>
@@ -745,7 +935,7 @@
                         snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
                         snoozeMenuOpen = false;
                       }}
-                      class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                      class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                     >
                       <span>{preset.label}</span>
                       <span class="text-[0.8125rem] tabular-nums text-[#a2a5a1]">{preset.hint}</span>
@@ -760,7 +950,7 @@
                       snooze.snoozeForever(item.nodeId, item.id);
                       snoozeMenuOpen = false;
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Без срока</span>
                   </button>
@@ -771,7 +961,7 @@
                       e.stopPropagation();
                       void openCustomSnooze();
                     }}
-                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-[0.875rem] text-[#eeeeee] hover:bg-[#383936] cursor-pointer"
                   >
                     <span>Другой срок…</span>
                   </button>
@@ -1076,6 +1266,61 @@
 
   .zavod-card-pip-error {
     background: #ff766e;
+  }
+
+  .zavod-card-forge-slot {
+    position: absolute;
+    right: 0.5625rem;
+    bottom: 0.375rem;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .zavod-card-forge-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 1.625rem;
+    min-height: 1.5625rem;
+    padding: 0 0.25rem;
+    border: 0;
+    border-radius: 0.3125rem;
+    background: transparent;
+    color: #c0c4c7;
+    cursor: pointer;
+    --zavod-forge-badge-ring: #171817;
+  }
+
+  .zavod-card-forge-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .zavod-card-forge-btn.is-stale {
+    filter: grayscale(1);
+    opacity: 0.72;
+  }
+
+  .zavod-card-tooltip-crq-list {
+    border-top: 1px solid #383a37;
+    margin-top: 0.6875rem;
+    padding-top: 0.375rem;
+  }
+
+  .zavod-card-tooltip-crq-unknown {
+    border-top: 1px solid #383a37;
+    margin-top: 0.375rem;
+    padding-top: 0.4375rem;
+    font-size: 0.75rem;
+  }
+
+  .zavod-card-tooltip-crq-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 1.6875rem;
   }
 
   .zavod-card-action {

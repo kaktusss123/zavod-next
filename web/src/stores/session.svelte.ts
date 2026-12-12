@@ -878,10 +878,22 @@ export class SessionStore {
     );
   }
 
+  refreshChangeRequests(): Promise<Schemas["RefreshSessionChangeRequestsResponse"] | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) => {
+      if (!api.refreshSessionChangeRequests) {
+        return Promise.resolve({ changeRequests: [] });
+      }
+      return api.refreshSessionChangeRequests(nodeId, sessionId);
+    });
+  }
+
   getLocalDiff(opts?: {
     project?: string;
     cursor?: string;
     limit?: number;
+    mode?: Schemas["DiffMode"];
+    base?: string;
+    commit?: string;
   }): Promise<WorkspaceDiff | null> {
     return this.runActiveRequest((api, nodeId, sessionId, signal) =>
       api.getLocalDiffWithSignal
@@ -902,6 +914,14 @@ export class SessionStore {
       this.activeRequestAbort.abort();
       this.activeRequestAbort = null;
     }
+  }
+
+  readSessionFile(path: string, ref?: string): Promise<Schemas["FileContent"] | null> {
+    return this.runActiveRequest((api, nodeId, sessionId) =>
+      ref
+        ? api.readSessionFile(nodeId, sessionId, path, ref)
+        : api.readSessionFile(nodeId, sessionId, path),
+    );
   }
 
   private async runActiveRequest<T>(

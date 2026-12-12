@@ -151,7 +151,7 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		}); err != nil {
 			return err
 		}
-		sess, err := getSessionTx(ctx, q, id)
+		sess, err := getSessionAtTx(ctx, q, id, now)
 		if err != nil {
 			return err
 		}

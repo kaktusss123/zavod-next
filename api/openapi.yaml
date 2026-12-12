@@ -203,6 +203,238 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/search:
+    get:
+      operationId: searchNodeSessions
+      summary: Full-text search across session titles and finalized messages on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: q
+          in: query
+          required: true
+          description: Search query string.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of unique session hits to return (1-50, default 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+        - name: includeArchived
+          in: query
+          required: false
+          description: Include archived sessions when true (default true).
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Full-text search results from the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/settings:
+    get:
+      operationId: getNodeSettings
+      summary: Read versioned server-side settings and harness permission rules for the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Current versioned settings for the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    put:
+      operationId: updateNodeSettings
+      summary: Update versioned server-side settings and harness permission rules for the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateNodeSettingsRequest'
+      responses:
+        '200':
+          description: Updated versioned settings for the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/projects/clone:
+    post:
+      operationId: cloneProject
+      summary: Clone a git repository into a directory on the owning node
+      description: |
+        Validates a remote https/http/ssh git URL and target directory, runs a bounded
+        non-interactive `git clone` on the owning node, and returns the resulting project entry.
+        Returns `409 Conflict` when the destination directory already exists.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloneProjectRequest'
+      responses:
+        '200':
+          description: Repository cloned successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloneProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/projects/files:
+    get:
+      operationId: searchProjectFiles
+      summary: Search files inside selected project directories on the owning node (for draft @ mentions)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: path
+          in: query
+          required: false
+          description: Selected project directory paths on the owning node
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: q
+          in: query
+          required: false
+          description: Optional substring/fuzzy filename or path query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of matching files to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Matching files across selected project directories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectFileSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/commands:
+    get:
+      operationId: listHarnessCommands
+      summary: List live slash commands, skills, and prompt templates for a harness on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: harness
+          in: query
+          required: true
+          description: Target harness identifier (agy, codex, pi)
+          schema:
+            type: string
+            minLength: 1
+        - name: sessionId
+          in: query
+          required: false
+          description: Optional session ID to include project-local skills from attached projects
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          description: Optional selected project paths for draft-mode project-local skills
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Harness slash command and skill catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessCommandCatalogResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/harness-launch-config:
     get:
       operationId: getHarnessLaunchConfig
@@ -246,6 +478,150 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NodeHarnessLaunchConfigResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/status:
+    get:
+      operationId: getForgeStatus
+      summary: Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Current GitHub and GitLab CLI status on the node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/config:
+    put:
+      operationId: updateForgeConfig
+      summary: Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateForgeConfigRequest'
+      responses:
+        '200':
+          description: Updated forge CLI configuration and live probed status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/auth/login:
+    post:
+      operationId: loginForgeHost
+      summary: Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgeAuthLoginRequest'
+      responses:
+        '200':
+          description: Updated live forge status after authentication
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/forge/auth/logout:
+    post:
+      operationId: logoutForgeHost
+      summary: Log out of a configured GitHub or GitLab host on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgeAuthLogoutRequest'
+      responses:
+        '200':
+          description: Updated live forge status after logout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeForgeStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/crqs/refresh:
+    post:
+      operationId: refreshSessionChangeRequests
+      summary: Force refresh GitHub PR / GitLab MR and CI status for a session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Updated list of change requests linked to the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshSessionChangeRequestsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -892,6 +1268,24 @@ paths:
             format: int32
             minimum: 1
             maximum: 200
+        - name: mode
+          in: query
+          required: false
+          description: Diff scope mode (working tree, branch commits, full branch net diff, or single commit)
+          schema:
+            $ref: '#/components/schemas/DiffMode'
+        - name: base
+          in: query
+          required: false
+          description: Optional explicit base Git ref for branch/commits modes
+          schema:
+            type: string
+        - name: commit
+          in: query
+          required: false
+          description: Commit SHA or ref when mode=commit
+          schema:
+            type: string
       responses:
         '200':
           description: Local git diff
@@ -899,6 +1293,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceDiff'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/files:
+    get:
+      operationId: searchSessionFiles
+      summary: Search files inside projects and linked worktrees attached to a session (for @ mentions)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: q
+          in: query
+          required: false
+          description: Optional substring/fuzzy filename or path query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of matching files to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Matching files inside attached session projects and worktrees
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectFileSearchResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -921,6 +1355,13 @@ paths:
           in: query
           required: true
           description: Relative or canonical path authorized by session_projects or sessionDir
+          schema:
+            type: string
+            minLength: 1
+        - name: ref
+          in: query
+          required: false
+          description: Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
           schema:
             type: string
             minLength: 1
@@ -1455,6 +1896,15 @@ components:
         supportsProjectDiscovery:
           type: boolean
           description: Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
+        supportsServerSnooze:
+          type: boolean
+          description: Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
+        supportsServerSearch:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`.
+        supportsNodeSettings:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
         capabilities:
           type: array
           items:
@@ -1524,6 +1974,131 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DirectoryRoot'
+
+    CloneProjectRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: Remote git repository URL (https://, http://, ssh://, or git@host:org/repo).
+        targetDir:
+          type: string
+          description: Optional parent directory path on the owning node (supports leading ~; defaults to standard repos directory).
+        folderName:
+          type: string
+          description: Optional destination directory name (defaults to repository name derived from URL).
+
+    CloneProjectResponse:
+      type: object
+      required: [project]
+      properties:
+        project:
+          $ref: '#/components/schemas/ProjectCatalogEntry'
+
+    SessionSearchHit:
+      type: object
+      required: [nodeId, sessionId, title, harness, status, archived, seq, role, snippet, updatedAt]
+      properties:
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        title:
+          type: string
+        harness:
+          type: string
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        archived:
+          type: boolean
+        seq:
+          type: integer
+          format: int64
+        turnId:
+          type: string
+        role:
+          type: string
+        snippet:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+
+    SessionSearchResponse:
+      type: object
+      required: [query, hits]
+      properties:
+        query:
+          type: string
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSearchHit'
+
+    HarnessPermissionRules:
+      type: object
+      required: [allow, deny]
+      properties:
+        allow:
+          type: array
+          items:
+            type: string
+        deny:
+          type: array
+          items:
+            type: string
+
+    NodeSettings:
+      type: object
+      properties:
+        feedColumnWidth:
+          type: string
+          enum: [narrow, normal, wide, full]
+        readingFont:
+          type: string
+          enum: [system, sans, mono]
+        busySubmitMode:
+          type: string
+          enum: [steer, queue]
+        actionGroupDefault:
+          type: string
+          enum: [collapsed, expanded]
+        harnessDefaultModes:
+          type: object
+          additionalProperties:
+            type: string
+        notificationsEnabled:
+          type: boolean
+        notificationsSound:
+          type: boolean
+        permissionRules:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/HarnessPermissionRules'
+
+    NodeSettingsResponse:
+      type: object
+      required: [version, settings]
+      properties:
+        version:
+          type: integer
+          format: int64
+        settings:
+          $ref: '#/components/schemas/NodeSettings'
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateNodeSettingsRequest:
+      type: object
+      required: [expectedVersion, settings]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+        settings:
+          $ref: '#/components/schemas/NodeSettings'
 
     DirectoryEntry:
       type: object
@@ -1601,6 +2176,13 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozedUntil:
+          type: string
+          format: date-time
+          description: UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
+        snoozeIndefinite:
+          type: boolean
+          description: True when the session is snoozed indefinitely without an expiration timer.
         archiveRevision:
           type: integer
           format: int64
@@ -1702,6 +2284,13 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozedUntil:
+          type: string
+          format: date-time
+          description: UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
+        snoozeIndefinite:
+          type: boolean
+          description: True when the session is snoozed indefinitely without an expiration timer.
         archive:
           $ref: '#/components/schemas/ArchivePolicy'
         projectCount:
@@ -1719,6 +2308,11 @@ components:
           format: int32
           minimum: 0
           description: Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'
+          description: Known GitHub pull requests and GitLab merge requests linked to this session.
         createdAt:
           type: string
           format: date-time
@@ -2627,11 +3221,26 @@ components:
           type: boolean
           description: Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`.
 
+    SessionSnoozeMode:
+      type: string
+      enum: [none, timed, forever]
+
+    SessionSnoozePatch:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          $ref: '#/components/schemas/SessionSnoozeMode'
+        until:
+          type: string
+          format: date-time
+          description: Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+
     PatchSessionRequest:
       type: object
       description: |
-        Metadata and archive patch payload.
-        `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+        Metadata, snooze, and archive patch payload.
+        `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
         Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
         Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
         Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -2645,6 +3254,8 @@ components:
           type: string
         permissionMode:
           type: string
+        snooze:
+          $ref: '#/components/schemas/SessionSnoozePatch'
         archived:
           type: boolean
           description: |
@@ -2924,6 +3535,14 @@ components:
             $ref: '#/components/schemas/WorkspaceProjectStatus'
         sandboxRestartRequired:
           type: boolean
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'
+        forgeIssues:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceForgeIssue'
 
     DiffFileStatus:
       type: string
@@ -2955,6 +3574,30 @@ components:
           type: string
         truncated:
           type: boolean
+        leftRef:
+          type: string
+        rightRef:
+          type: string
+
+    DiffMode:
+      type: string
+      enum: [working, commits, branch, commit]
+
+    DiffCommit:
+      type: object
+      required: [sha, shortSha, subject, authorName, authoredAt]
+      properties:
+        sha:
+          type: string
+        shortSha:
+          type: string
+        subject:
+          type: string
+        authorName:
+          type: string
+        authoredAt:
+          type: string
+          format: date-time
 
     WorkspaceDiff:
       type: object
@@ -2968,12 +3611,33 @@ components:
           type: boolean
         nextCursor:
           type: string
+        mode:
+          $ref: '#/components/schemas/DiffMode'
+        baseRef:
+          type: string
+        mergeBaseSha:
+          type: string
+        headSha:
+          type: string
+        leftRef:
+          type: string
+        rightRef:
+          type: string
+        aheadCount:
+          type: integer
+          format: int32
+        commits:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiffCommit'
 
     FileContent:
       type: object
       required: [path, sizeBytes, binary, truncated]
       properties:
         path:
+          type: string
+        ref:
           type: string
         sizeBytes:
           type: integer
@@ -2984,6 +3648,62 @@ components:
           type: boolean
         content:
           type: string
+
+    ProjectFileMatch:
+      type: object
+      required: [projectName, path, fullPath]
+      properties:
+        projectName:
+          type: string
+        path:
+          type: string
+        fullPath:
+          type: string
+
+    ProjectFileSearchResponse:
+      type: object
+      required: [files, truncated]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectFileMatch'
+        truncated:
+          type: boolean
+
+    HarnessCommandKind:
+      type: string
+      enum: [command, skill, prompt]
+
+    HarnessCommandItem:
+      type: object
+      required: [name, command, kind, source, ownerLabel, actionHint]
+      properties:
+        name:
+          type: string
+        command:
+          type: string
+        kind:
+          $ref: '#/components/schemas/HarnessCommandKind'
+        source:
+          type: string
+        ownerLabel:
+          type: string
+        actionHint:
+          type: string
+        description:
+          type: string
+
+    HarnessCommandCatalogResponse:
+      type: object
+      required: [harness, commands]
+      properties:
+        harness:
+          type: string
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/HarnessCommandItem'
 
     # -------------------------------------------------------------------------
     # StreamEvent & 8-variant discriminated union (Inline X-Ray + session log)
@@ -3109,6 +3829,7 @@ components:
         - $ref: '#/components/schemas/QueueEventPayload'
         - $ref: '#/components/schemas/SessionEventPayload'
         - $ref: '#/components/schemas/PlanEventPayload'
+        - $ref: '#/components/schemas/CompactionEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -3121,6 +3842,7 @@ components:
           queue: '#/components/schemas/QueueEventPayload'
           session: '#/components/schemas/SessionEventPayload'
           plan: '#/components/schemas/PlanEventPayload'
+          compaction: '#/components/schemas/CompactionEventPayload'
 
     MessagePhase:
       type: string
@@ -3401,6 +4123,25 @@ components:
         explanation:
           type: string
         toolCallId:
+          type: string
+
+    CompactionEventPayload:
+      type: object
+      description: Marker emitted when a harness compacts conversation context.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [compaction]
+        tokensBefore:
+          type: integer
+          format: int64
+          minimum: 0
+        tokensAfter:
+          type: integer
+          format: int64
+          minimum: 0
+        summary:
           type: string
 
     # -------------------------------------------------------------------------
@@ -3790,3 +4531,180 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/HarnessLaunchEntry'
+
+    ForgeProvider:
+      type: string
+      enum: [github, gitlab]
+
+    ChangeRequestState:
+      type: string
+      enum: [open, draft, merged, closed, unknown]
+
+    ChangeRequestCIState:
+      type: string
+      enum: [passed, failed, running, pending, cancelled, skipped, unknown]
+
+    ChangeRequestSource:
+      type: string
+      enum: [branch, event]
+
+    ChangeRequest:
+      type: object
+      required: [provider, host, repoPath, number, url, state, ciState, source, updatedAt]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        repoPath:
+          type: string
+        number:
+          type: integer
+          format: int32
+        projectName:
+          type: string
+        branch:
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+        state:
+          $ref: '#/components/schemas/ChangeRequestState'
+        ciState:
+          $ref: '#/components/schemas/ChangeRequestCIState'
+        ciUrl:
+          type: string
+        ciRunId:
+          type: string
+        source:
+          $ref: '#/components/schemas/ChangeRequestSource'
+        updatedAt:
+          type: string
+          format: date-time
+
+    ForgeHostStatusKind:
+      type: string
+      enum: [authenticated, unauthenticated, token_invalid, network_error, not_installed]
+
+    ForgeHostStatus:
+      type: object
+      required: [host, status]
+      properties:
+        host:
+          type: string
+        status:
+          $ref: '#/components/schemas/ForgeHostStatusKind'
+        username:
+          type: string
+        protocol:
+          type: string
+        detectedFromRepos:
+          type: boolean
+        message:
+          type: string
+        tokenUrl:
+          type: string
+
+    ForgeProviderStatus:
+      type: object
+      required: [provider, binary, installed, hosts]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        binary:
+          type: string
+        installed:
+          type: boolean
+        resolvedPath:
+          type: string
+        version:
+          type: string
+        installHint:
+          type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        hosts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ForgeHostStatus'
+
+    NodeForgeStatusResponse:
+      type: object
+      required: [providers, checkedAt]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ForgeProviderStatus'
+        checkedAt:
+          type: string
+          format: date-time
+
+    WorkspaceForgeIssue:
+      type: object
+      required: [provider, host, status, message]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        projectName:
+          type: string
+        status:
+          $ref: '#/components/schemas/ForgeHostStatusKind'
+        message:
+          type: string
+
+    ForgeProviderConfig:
+      type: object
+      properties:
+        binary:
+          type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    UpdateForgeConfigRequest:
+      type: object
+      required: [providers]
+      properties:
+        providers:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ForgeProviderConfig'
+
+    ForgeAuthLoginRequest:
+      type: object
+      required: [provider, host, token]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+        token:
+          type: string
+        gitProtocol:
+          type: string
+          enum: [ssh, https]
+
+    ForgeAuthLogoutRequest:
+      type: object
+      required: [provider, host]
+      properties:
+        provider:
+          $ref: '#/components/schemas/ForgeProvider'
+        host:
+          type: string
+
+    RefreshSessionChangeRequestsResponse:
+      type: object
+      required: [changeRequests]
+      properties:
+        changeRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeRequest'

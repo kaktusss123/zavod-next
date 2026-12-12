@@ -24,6 +24,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/forge"
 	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/transport"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
@@ -269,6 +270,10 @@ func serve(
 	}()
 
 	wsInspector := workspace.New(opts.dataDir)
+	forgeClient, err := forge.NewClient(opts.dataDir)
+	if err != nil {
+		return fmt.Errorf("init forge client: %w", err)
+	}
 	reg := driver.NewDefaultRegistry(codex.Config{
 		BinaryPath: opts.codexBin,
 	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
@@ -285,6 +290,7 @@ func serve(
 		NodeRole:      opts.role,
 		Store:         st,
 		Workspace:     wsInspector,
+		Forge:         forgeClient,
 		Drivers:       drivers,
 		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.InspectProcessIdentity},
 		Logger:        logger,

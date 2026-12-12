@@ -96,6 +96,13 @@ type NodeMetum struct {
 	CreatedAt string
 }
 
+type NodeSetting struct {
+	ID           int64
+	Version      int64
+	SettingsJson string
+	UpdatedAt    string
+}
+
 type Peer struct {
 	PeerID         string
 	Name           string
@@ -171,6 +178,24 @@ type Session struct {
 	IntakeFence            int64
 }
 
+type SessionCrq struct {
+	SessionID   string
+	Provider    string
+	Host        string
+	RepoPath    string
+	Number      int64
+	ProjectName string
+	Branch      string
+	Title       string
+	Url         string
+	State       string
+	CiState     string
+	CiUrl       string
+	CiRunID     string
+	Source      string
+	UpdatedAt   string
+}
+
 type SessionProject struct {
 	SessionID       string
 	Name            string
@@ -195,6 +220,22 @@ type SessionResultProjection struct {
 	ResultText         string
 }
 
+type SessionSearchFt struct {
+	SessionID string
+	StreamID  string
+	Seq       string
+	TurnID    string
+	Role      string
+	Content   string
+}
+
+type SessionSnooze struct {
+	SessionID        string
+	SnoozedUntil     sql.NullString
+	SnoozeIndefinite int64
+	UpdatedAt        string
+}
+
 type ShellSessionSummary struct {
 	ID                  string
 	Title               string
@@ -202,6 +243,8 @@ type ShellSessionSummary struct {
 	Status              string
 	QueuePaused         int64
 	ArchivedAt          sql.NullString
+	SnoozedUntil        sql.NullString
+	SnoozeIndefinite    int64
 	CreatedAt           string
 	UpdatedAt           string
 	HasUncertain        int64

@@ -14,6 +14,10 @@ type projectDiscoveryPeerRouter interface {
 	ListDirectories(ctx context.Context, nodeID, rawPath string, includeHidden bool) (domain.DirectoryListing, error)
 }
 
+type projectClonePeerRouter interface {
+	CloneProject(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error)
+}
+
 func (s *Server) GetProjectCatalog(
 	ctx context.Context,
 	req api.GetProjectCatalogRequestObject,
@@ -73,6 +77,49 @@ func (s *Server) ListNodeDirectories(
 		return nil, err
 	}
 	return api.ListNodeDirectories200JSONResponse(convert.DirectoryListingToAPI(listing)), nil
+}
+
+func (s *Server) CloneProject(
+	ctx context.Context,
+	req api.CloneProjectRequestObject,
+) (api.CloneProjectResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	cloneReq := domain.CloneProjectRequest{
+		URL:        req.Body.Url,
+		TargetDir:  derefStr(req.Body.TargetDir),
+		FolderName: derefStr(req.Body.FolderName),
+	}
+
+	var entry domain.ProjectCatalogEntry
+	if isLocal {
+		svc, ok := s.engine.(domain.ProjectCloneService)
+		if !ok {
+			return nil, fmt.Errorf("%w: project cloning is not supported", domain.ErrUnsupportedCapability)
+		}
+		entry, err = svc.CloneProject(ctx, cloneReq)
+	} else {
+		if s.peers == nil {
+			return nil, domain.ErrNodeOffline
+		}
+		peers, ok := s.peers.(projectClonePeerRouter)
+		if !ok {
+			return nil, fmt.Errorf("%w: peer router does not support project cloning", domain.ErrUnsupportedCapability)
+		}
+		entry, err = peers.CloneProject(ctx, req.NodeId, cloneReq)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.CloneProject200JSONResponse{
+		Project: convert.ProjectCatalogEntryToAPI(entry),
+	}, nil
 }
 
 func (s *Server) requireProjectDiscoveryPeers() (projectDiscoveryPeerRouter, error) {

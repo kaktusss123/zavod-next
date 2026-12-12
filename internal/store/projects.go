@@ -89,7 +89,7 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 			}
 		}
 
-		sess, err := getSessionTx(ctx, q, sessionID)
+		sess, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 			}
 		}
 
-		sess, err := getSessionTx(ctx, q, sessionID)
+		sess, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}

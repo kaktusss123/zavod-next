@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import type { AttachmentRef, SessionSummary } from "./gen/client.js";
+  import type { AttachmentRef, Schemas, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
@@ -33,6 +33,10 @@
     buildSentAttachmentPreviewTarget,
     type AttachmentPreviewTarget,
   } from "./lib/attachmentPreview.js";
+  import {
+    BackgroundNotificationTracker,
+    dispatchBrowserNotification,
+  } from "./lib/backgroundNotifications.js";
   import {
     hasActiveDialogPopup,
     hasActivePermissionSurface,
@@ -129,6 +133,12 @@
   let paletteSelectedIndex = $state(0);
   let paletteScrollTop = $state(0);
   let paletteSelectQueryOnOpen = $state(false);
+  let paletteServerHits = $state<readonly Schemas["SessionSearchHit"][]>([]);
+  let paletteServerSearchLoading = $state(false);
+  let syncedSettingsNodeId = $state<string | null>(null);
+  let settingsLoadInFlightNodeId: string | null = null;
+  let pendingPhraseJumpTurnId = $state<string | null>(null);
+  const backgroundNotificationTracker = new BackgroundNotificationTracker();
   let recentSessionKeys = $state<string[]>([]);
 
   let localSearchOpen = $state(false);
@@ -149,9 +159,10 @@
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
-  let streamFeedRef = $state<{ jumpToPlanEntry(entryId: string, stepTitle: string): void } | null>(
-    null,
-  );
+  let streamFeedRef = $state<{
+    jumpToPlanEntry(entryId: string, stepTitle: string): void;
+    jumpToTurn(turnId: string): boolean;
+  } | null>(null);
 
   const navigation = new SessionNavigationController(
     app.session,
@@ -317,6 +328,7 @@
     localSearchQuery = "";
     localSearchActiveMatchKey = null;
     localSearchActiveMatchIndex = 0;
+    pendingPhraseJumpTurnId = null;
     void tick().then(() => {
       if (isUsableFocusTarget(document.activeElement)) return;
       const target = isFocusableElement(returnTarget)
@@ -524,6 +536,7 @@
       file.filePath,
       {
         root: file.root,
+        ...(file.requestedRef ? { ref: file.requestedRef } : {}),
         targetLine: file.targetLine,
         inFileQuery: file.inFileQuery,
         inFileMatchIndex: file.inFileMatchIndex,
@@ -572,6 +585,9 @@
               root: app.inspector.viewer.root,
               fileKey: app.inspector.viewer.fileKey ?? app.inspector.viewer.requestedPath,
               requestedPath: app.inspector.viewer.requestedPath,
+              ...(app.inspector.viewer.requestedRef
+                ? { requestedRef: app.inspector.viewer.requestedRef }
+                : {}),
               filePath: app.inspector.viewer.filePath,
               targetLine: app.inspector.viewer.targetLine,
               scrollTop: app.inspector.viewer.scrollTop,
@@ -1378,13 +1394,51 @@
   );
 
   $effect(() => {
+    const targetTurnId = pendingPhraseJumpTurnId;
+    if (
+      localSearchOpen &&
+      targetTurnId &&
+      localSearchMatches.length > 0 &&
+      (localSearchActiveMatchKey === null || localSearchActiveMatchKey === "")
+    ) {
+      const turnMatchIdx = localSearchMatches.findIndex(
+        (m) => m.turnId === targetTurnId || m.turnId === `turn:${targetTurnId}`,
+      );
+      if (turnMatchIdx >= 0) {
+        const chosen = localSearchMatches[turnMatchIdx]!;
+        localSearchActiveMatchIndex = turnMatchIdx;
+        localSearchActiveMatchKey = chosen.key;
+        localSearchJumpSeq += 1;
+        pendingPhraseJumpTurnId = null;
+        return;
+      }
+    }
+    if (
+      localSearchOpen &&
+      targetTurnId &&
+      localSearchMatches.length === 0 &&
+      rootTurns.length > 0 &&
+      !app.session.loading
+    ) {
+      if (streamFeedRef?.jumpToTurn(targetTurnId)) {
+        pendingPhraseJumpTurnId = null;
+      }
+    }
     const nextIdx = reconciledLocalMatch.index;
     const nextKey = reconciledLocalMatch.match?.key ?? null;
     if (nextIdx !== localSearchActiveMatchIndex) {
       localSearchActiveMatchIndex = nextIdx;
     }
     if (nextKey !== localSearchActiveMatchKey) {
+      const wasDeferredJump =
+        localSearchOpen &&
+        (localSearchActiveMatchKey === null || localSearchActiveMatchKey === "") &&
+        nextKey !== null;
       localSearchActiveMatchKey = nextKey;
+      if (wasDeferredJump) {
+        localSearchJumpSeq += 1;
+        pendingPhraseJumpTurnId = null;
+      }
     }
   });
 
@@ -1411,6 +1465,133 @@
     applyNodeAliasesToList(app.shell.nodeList, app.preferences.nodeAliases),
   );
 
+  // Keep LayoutStore reading column width strictly synced with preferences.
+  $effect(() => {
+    layout.setFeedColumnWidth(app.preferences.feedColumnWidth);
+  });
+
+  // Sync versioned node settings from the local node once it confirms capability.
+  $effect(() => {
+    const localId = app.shell.localNodeId;
+    if (
+      !localId ||
+      syncedSettingsNodeId === localId ||
+      settingsLoadInFlightNodeId === localId
+    ) {
+      return;
+    }
+    const localNode = app.shell.nodeList.find((n) => n.nodeId === localId);
+    if (
+      !localNode ||
+      localNode.state !== "online" ||
+      localNode.supportsNodeSettings !== true ||
+      !app.api.getNodeSettings
+    ) {
+      return;
+    }
+    untrack(() => {
+      settingsLoadInFlightNodeId = localId;
+      void app.preferences.loadNodeSettings(localId, app.api).then((ok) => {
+        if (settingsLoadInFlightNodeId === localId) {
+          settingsLoadInFlightNodeId = null;
+        }
+        if (ok) {
+          syncedSettingsNodeId = localId;
+        }
+      });
+    });
+  });
+
+  // Dispatch background browser notifications and subtle sound when a session
+  // enters attention/error while the tab is hidden. Play at most one chime per batch.
+  $effect(() => {
+    const byNode = app.shell.sessionsByNode;
+    const enabled = app.preferences.notificationsEnabled;
+    const sound = app.preferences.notificationsSound;
+    const allSessions: SessionSummary[] = [];
+    for (const sessions of Object.values(byNode)) {
+      for (const s of sessions) {
+        allSessions.push(s);
+      }
+    }
+    untrack(() => {
+      const events = backgroundNotificationTracker.evaluate(allSessions, {
+        isDocumentHidden: typeof document !== "undefined" ? document.hidden : false,
+        enabled,
+        isSnoozed: (nodeId, sessionId) =>
+          app.snooze.get(nodeId, sessionId) !== null,
+      });
+      if (events.length === 0) return;
+      const soundIndex = sound
+        ? (() => {
+            const errIdx = events.findIndex((ev) => ev.kind === "error");
+            return errIdx >= 0 ? errIdx : 0;
+          })()
+        : -1;
+      events.forEach((event, idx) => {
+        dispatchBrowserNotification(event, {
+          sound: idx === soundIndex,
+          onActivate: (nodeId, sessionId) => handleSelectSession(nodeId, sessionId),
+        });
+      });
+    });
+  });
+
+  // Debounced server-side FTS5 full-text search across online capable nodes.
+  $effect(() => {
+    const open = paletteOpen;
+    const trimmed = paletteQuery.trim();
+    const filter = paletteNodeFilter;
+    const searchFn = app.api.searchNodeSessions;
+    const targetNodes = app.shell.nodeList.filter(
+      (n) =>
+        n.state === "online" &&
+        n.supportsServerSearch === true &&
+        (filter === "all" || n.nodeId === filter),
+    );
+    if (!open || trimmed.length < 2 || !searchFn || targetNodes.length === 0) {
+      paletteServerHits = [];
+      paletteServerSearchLoading = false;
+      return;
+    }
+
+    const controller = new AbortController();
+    paletteServerHits = [];
+    paletteServerSearchLoading = true;
+    const timer = setTimeout(() => {
+      void Promise.allSettled(
+        targetNodes.map((node) =>
+          searchFn(node.nodeId, {
+            q: trimmed,
+            limit: 15,
+            includeArchived: true,
+            signal: controller.signal,
+          }),
+        ),
+      ).then((results) => {
+        if (controller.signal.aborted) return;
+        const merged: Schemas["SessionSearchHit"][] = [];
+        const seen: Record<string, true> = Object.create(null);
+        for (const res of results) {
+          if (res.status !== "fulfilled") continue;
+          for (const hit of res.value.hits ?? []) {
+            const key = `${hit.nodeId}:${hit.sessionId}`;
+            if (seen[key]) continue;
+            seen[key] = true;
+            merged.push(hit);
+          }
+        }
+        paletteServerHits = merged;
+        paletteServerSearchLoading = false;
+      });
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
   const paletteResult = $derived.by<SearchPaletteResult>(() => {
     if (!paletteOpen) return EMPTY_PALETTE_RESULT;
     return buildSearchPaletteResults({
@@ -1422,6 +1603,8 @@
       nodeSummarySynced: app.shell.nodeSummarySynced,
       recentSessionKeys,
       getSnooze: (nodeId, sessionId) => app.snooze.get(nodeId, sessionId),
+      serverHits: paletteServerHits,
+      serverSearchLoading: paletteServerSearchLoading,
       activeSession:
         hasActiveSession && app.session.activeNodeId && app.session.activeSessionId
           ? {
@@ -1449,6 +1632,7 @@
         root: request.root,
         fileKey: request.fileKey,
         requestedPath: request.requestedPath,
+        ...(request.ref ? { requestedRef: request.ref } : {}),
         filePath: request.filePath,
         targetLine: request.targetLine,
         scrollTop: 0,
@@ -1465,6 +1649,7 @@
       request.filePath,
       {
         root: request.root,
+        ...(request.ref ? { ref: request.ref } : {}),
         targetLine: request.targetLine,
       },
     );
@@ -1605,6 +1790,7 @@
     localSearchQuery = item.phraseJump.query;
     localSearchIncludeTools = item.phraseJump.includeTools;
     localSearchActiveMatchKey = item.phraseJump.matchKey;
+    pendingPhraseJumpTurnId = item.phraseJump.targetTurnId ?? null;
     localSearchJumpSeq += 1;
     navigation.pushViewStep({
       kind: "session",
@@ -1765,6 +1951,7 @@
           localSearchQuery = next;
           localSearchActiveMatchIndex = 0;
           localSearchActiveMatchKey = null;
+          pendingPhraseJumpTurnId = null;
           localSearchJumpSeq += 1;
           navigation.updateCurrentStep({
             localSearch: {
@@ -2128,6 +2315,7 @@
         asSheet={layout.detailsAsSheet}
         rightOpen={layout.rightOpen}
         {hasActiveSession}
+        sessionChangeRequests={activeSessionSummary?.changeRequests}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}
         onJumpToPlanEntry={(entryId, stepTitle) => {
@@ -2136,6 +2324,7 @@
           }
           streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
         }}
+        onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
         bind:closeButtonEl={rightCloseBtn}
       />
     {/key}
@@ -2222,6 +2411,7 @@
   initialFieldId={settingsInitialField}
   session={app.session.session}
   {activeNode}
+  localNodeId={app.shell.localNodeId}
   nodes={app.shell.nodeList}
   canReturnToSearch={navReturn.canReturnToSearch}
   onReturnToSearch={() => {
@@ -2235,6 +2425,24 @@
     : undefined}
   onSaveHarnessLaunchConfig={app.api.updateHarnessLaunchConfig
     ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
+    : undefined}
+  onLoadForgeStatus={app.api.getForgeStatus
+    ? (nodeId, force) => app.api.getForgeStatus!(nodeId, force)
+    : undefined}
+  onSaveForgeConfig={app.api.updateForgeConfig
+    ? (nodeId, body) => app.api.updateForgeConfig!(nodeId, body)
+    : undefined}
+  onLoginForgeHost={app.api.loginForgeHost
+    ? (nodeId, body) => app.api.loginForgeHost!(nodeId, body)
+    : undefined}
+  onLogoutForgeHost={app.api.logoutForgeHost
+    ? (nodeId, body) => app.api.logoutForgeHost!(nodeId, body)
+    : undefined}
+  onLoadNodeSettings={app.api.getNodeSettings
+    ? (nodeId) => app.api.getNodeSettings!(nodeId)
+    : undefined}
+  onSaveNodeSettings={app.api.updateNodeSettings
+    ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
@@ -2265,6 +2473,7 @@
   error={app.inspector.viewer.error}
   file={app.inspector.viewer.file}
   requestedPath={app.inspector.viewer.requestedPath}
+  requestedRef={app.inspector.viewer.requestedRef}
   root={app.inspector.viewer.root}
   stale={app.inspector.viewer.stale}
   lineResolution={app.inspector.viewer.lineResolution}

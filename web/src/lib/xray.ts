@@ -153,6 +153,16 @@ export interface XRayActionGroup {
   hasFailedAction: boolean;
 }
 
+export interface XRayCompactionSegment {
+  kind: "compaction";
+  id: string;
+  seq: number;
+  createdAt: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+  summary?: string;
+}
+
 export type XRayTurnSegment =
   | {
       kind: "user_message";
@@ -161,6 +171,7 @@ export type XRayTurnSegment =
     }
   | XRayActionGroup
   | XRayDialogSeries
+  | XRayCompactionSegment
   | {
       kind: "assistant_message";
       id: string;
@@ -504,7 +515,8 @@ export function projectStreamTurns(
     currentTurn !== null &&
     (currentTurn.userMessages.length > 0 ||
       currentTurn.actions.length > 0 ||
-      currentTurn.assistantMessages.length > 0);
+      currentTurn.assistantMessages.length > 0 ||
+      currentTurn.segments.length > 0);
 
   const resolveTurnForAttempt = (
     attempt: ProjectedUserAttempt,
@@ -1069,6 +1081,42 @@ export function projectStreamTurns(
         break;
       }
 
+      case "compaction": {
+        const turn = resolveTurn(ev);
+        closeOpenAssistant(turn);
+        const lastSeg = turn.segments[turn.segments.length - 1];
+        const nextTokensBefore =
+          typeof payload.tokensBefore === "number" ? payload.tokensBefore : undefined;
+        const nextTokensAfter =
+          typeof payload.tokensAfter === "number" ? payload.tokensAfter : undefined;
+        const nextSummary = payload.summary || undefined;
+        if (
+          lastSeg &&
+          lastSeg.kind === "compaction" &&
+          lastSeg.tokensBefore === undefined &&
+          lastSeg.tokensAfter === undefined &&
+          !lastSeg.summary &&
+          (nextTokensBefore !== undefined ||
+            nextTokensAfter !== undefined ||
+            nextSummary !== undefined)
+        ) {
+          if (nextTokensBefore !== undefined) lastSeg.tokensBefore = nextTokensBefore;
+          if (nextTokensAfter !== undefined) lastSeg.tokensAfter = nextTokensAfter;
+          if (nextSummary !== undefined) lastSeg.summary = nextSummary;
+          break;
+        }
+        turn.segments.push({
+          kind: "compaction",
+          id: `cmp-${ev.seq}`,
+          seq: ev.seq,
+          createdAt: ev.createdAt,
+          ...(nextTokensBefore !== undefined ? { tokensBefore: nextTokensBefore } : {}),
+          ...(nextTokensAfter !== undefined ? { tokensAfter: nextTokensAfter } : {}),
+          ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+        });
+        break;
+      }
+
       case "plan":
       case "stream":
       case "queue":
@@ -1100,7 +1148,9 @@ export function projectStreamTurns(
                 ? existing.message.seq
                 : existing.kind === "action_group"
                   ? existing.actions[0]?.seq
-                  : existing.entries[0]?.seq;
+                  : existing.kind === "compaction"
+                    ? existing.seq
+                    : existing.entries[0]?.seq;
             return existingSeq !== undefined && existingSeq > msg.seq;
           });
           if (insertIdx >= 0) {

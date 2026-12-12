@@ -5,9 +5,15 @@ package workspace
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func configureSubprocessGroup(cmd *exec.Cmd) {
+	cmd.WaitDelay = 2 * time.Second
+}
 
 func openPinnedDir(dirPath string, expectedInfo os.FileInfo) (*os.File, error) {
 	if expectedInfo == nil {

@@ -38,6 +38,7 @@
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
+  import CompactionDivider from "./CompactionDivider.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
@@ -148,6 +149,11 @@
             recordEnd(entry.resolvedAt);
           }
         }
+      } else if (seg.kind === "compaction") {
+        recordStart(seg.createdAt);
+        if (isWorkOrAfter) {
+          recordEnd(seg.createdAt);
+        }
       }
     }
 
@@ -239,6 +245,7 @@
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
+    compact?: boolean;
     forceUnfold?: boolean;
     onFoldToggle?: (expanded: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
@@ -259,6 +266,7 @@
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
+    compact = false,
     forceUnfold = false,
     onFoldToggle,
     onInspectSubagent,
@@ -671,9 +679,10 @@
     readonly ticks: readonly StripTick[];
     readonly moreCount: number;
   } {
+    const maxTicks = compact ? 10 : MAX_STRIP_TICKS;
     const all: StripTick[] = [];
     for (const act of seg.actions) {
-      if (all.length === MAX_STRIP_TICKS) break;
+      if (all.length === maxTicks) break;
       if (act.kind === "thinking") {
         all.push({
           id: act.id,
@@ -698,7 +707,7 @@
     }
     return {
       ticks: all,
-      moreCount: seg.actions.length - all.length,
+      moreCount: Math.max(0, seg.actions.length - all.length),
     };
   }
 
@@ -806,7 +815,9 @@
 
 <article
   bind:this={articleEl}
-  class="space-y-[0.75rem] {isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]'}"
+  class="{compact
+    ? 'zavod-turn-compact space-y-2 ' + (isFirstTurn ? 'pb-2' : 'pt-3 pb-2')
+    : 'space-y-[0.75rem] ' + (isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]')}"
   data-turn-id={turn.id}
 >
   {#if primaryUserMessageId === null && turn.runtimeSettings}
@@ -835,7 +846,7 @@
       !isFoldExpanded &&
       segIndex >= foldPartition.workStartIndex &&
       segIndex < foldPartition.finalAssistantIndex}
-    {#if !isHiddenByFold}
+    {#if !isHiddenByFold || segment.kind === "compaction"}
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
@@ -935,7 +946,8 @@
             >+{stripTickData.moreCount}</span>
           {/if}
 
-          <span class="zavod-strip-label min-w-0">{formatGroupActionSummary(segment)}</span>
+          <span class="zavod-strip-label min-w-0 {compact ? 'truncate' : ''}">{formatGroupActionSummary(segment)}</span>
+          <span class="zavod-strip-chevron" aria-hidden="true"></span>
         </button>
 
         {#if isSeriesActive && segment.actions.length > 0 && displayedSeriesTool}
@@ -1181,6 +1193,8 @@
       </div>
     {:else if segment.kind === "dialog_series"}
       <DialogHistoryCard series={segment} />
+    {:else if segment.kind === "compaction"}
+      <CompactionDivider compaction={segment} />
     {:else}
       {@const msg = segment.message}
       {@const isEarlierAssistant = turn.segments
@@ -1349,13 +1363,12 @@
 
   .zavod-strip-label {
     flex: 0 1 auto;
-    overflow-wrap: anywhere;
+    min-width: 0;
     color: #bdbeb8;
     transition: color 120ms ease;
   }
 
-  .zavod-strip-label::after {
-    content: "";
+  .zavod-strip-chevron {
     display: inline-block;
     box-sizing: border-box;
     width: 0.4375rem;
@@ -1365,14 +1378,39 @@
     transform: rotate(45deg);
     opacity: 0.85;
     flex: none;
-    margin-left: 0.5625rem;
+    margin-left: 0.125rem;
     margin-right: 0.25rem;
-    vertical-align: 2px;
     transition: transform 140ms ease;
   }
 
-  .zavod-strip-head[aria-expanded="true"] .zavod-strip-label::after {
+  .zavod-strip-head[aria-expanded="true"] .zavod-strip-chevron {
     transform: rotate(135deg) translate(-1px, 1px);
+  }
+
+  .zavod-turn-compact :global(.zavod-md) {
+    font-size: 0.8125rem;
+    line-height: 1.48;
+  }
+
+  .zavod-turn-compact .zavod-strip-head {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    gap: 0.375rem;
+    width: 100%;
+    display: flex;
+  }
+
+  .zavod-turn-compact .zavod-active-series {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    height: 1.25rem;
+    gap: 0.375rem;
+  }
+
+  .zavod-turn-compact .fold-btn {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    padding: 0.25rem 0;
   }
 
   .zavod-active-series {

@@ -132,6 +132,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Full-text search across session titles and finalized messages on the owning node */
+        get: operations["searchNodeSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read versioned server-side settings and harness permission rules for the owning node */
+        get: operations["getNodeSettings"];
+        /** Update versioned server-side settings and harness permission rules for the owning node */
+        put: operations["updateNodeSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/projects/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clone a git repository into a directory on the owning node
+         * @description Validates a remote https/http/ssh git URL and target directory, runs a bounded
+         *     non-interactive `git clone` on the owning node, and returns the resulting project entry.
+         *     Returns `409 Conflict` when the destination directory already exists.
+         */
+        post: operations["cloneProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/projects/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search files inside selected project directories on the owning node (for draft @ mentions) */
+        get: operations["searchProjectFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List live slash commands, skills, and prompt templates for a harness on the owning node */
+        get: operations["listHarnessCommands"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/harness-launch-config": {
         parameters: {
             query?: never;
@@ -147,6 +238,91 @@ export interface paths {
          */
         put: operations["updateHarnessLaunchConfig"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Probe GitHub (gh) and GitLab (glab) CLI availability, hosts, and auth status on a node */
+        get: operations["getForgeStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update GitHub (gh) and GitLab (glab) binary path and proxy env overrides on a node */
+        put: operations["updateForgeConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authenticate a GitHub or GitLab host on a node using a personal access token passed via stdin */
+        post: operations["loginForgeHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/forge/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Log out of a configured GitHub or GitLab host on a node */
+        post: operations["logoutForgeHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/crqs/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Force refresh GitHub PR / GitLab MR and CI status for a session */
+        post: operations["refreshSessionChangeRequests"];
         delete?: never;
         options?: never;
         head?: never;
@@ -467,6 +643,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search files inside projects and linked worktrees attached to a session (for @ mentions) */
+        get: operations["searchSessionFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/file": {
         parameters: {
             query?: never;
@@ -652,6 +845,12 @@ export interface components {
             supportsGuardedResume?: boolean;
             /** @description Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry. */
             supportsProjectDiscovery?: boolean;
+            /** @description Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze. */
+            supportsServerSnooze?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`. */
+            supportsServerSearch?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`. */
+            supportsNodeSettings?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -679,6 +878,70 @@ export interface components {
             recent: components["schemas"]["ProjectCatalogEntry"][];
             discovered: components["schemas"]["ProjectCatalogEntry"][];
             roots: components["schemas"]["DirectoryRoot"][];
+        };
+        CloneProjectRequest: {
+            /** @description Remote git repository URL (https://, http://, ssh://, or git@host:org/repo). */
+            url: string;
+            /** @description Optional parent directory path on the owning node (supports leading ~; defaults to standard repos directory). */
+            targetDir?: string;
+            /** @description Optional destination directory name (defaults to repository name derived from URL). */
+            folderName?: string;
+        };
+        CloneProjectResponse: {
+            project: components["schemas"]["ProjectCatalogEntry"];
+        };
+        SessionSearchHit: {
+            nodeId: string;
+            sessionId: string;
+            title: string;
+            harness: string;
+            status: components["schemas"]["SessionStatus"];
+            archived: boolean;
+            /** Format: int64 */
+            seq: number;
+            turnId?: string;
+            role: string;
+            snippet: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        SessionSearchResponse: {
+            query: string;
+            hits: components["schemas"]["SessionSearchHit"][];
+        };
+        HarnessPermissionRules: {
+            allow: string[];
+            deny: string[];
+        };
+        NodeSettings: {
+            /** @enum {string} */
+            feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
+            /** @enum {string} */
+            readingFont?: "system" | "sans" | "mono";
+            /** @enum {string} */
+            busySubmitMode?: "steer" | "queue";
+            /** @enum {string} */
+            actionGroupDefault?: "collapsed" | "expanded";
+            harnessDefaultModes?: {
+                [key: string]: string;
+            };
+            notificationsEnabled?: boolean;
+            notificationsSound?: boolean;
+            permissionRules?: {
+                [key: string]: components["schemas"]["HarnessPermissionRules"];
+            };
+        };
+        NodeSettingsResponse: {
+            /** Format: int64 */
+            version: number;
+            settings: components["schemas"]["NodeSettings"];
+            /** Format: date-time */
+            updatedAt?: string;
+        };
+        UpdateNodeSettingsRequest: {
+            /** Format: int64 */
+            expectedVersion: number;
+            settings: components["schemas"]["NodeSettings"];
         };
         DirectoryEntry: {
             path: string;
@@ -709,6 +972,13 @@ export interface components {
             sandboxRestartRequired: boolean;
             /** Format: date-time */
             archivedAt?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
+             */
+            snoozedUntil?: string;
+            /** @description True when the session is snoozed indefinitely without an expiration timer. */
+            snoozeIndefinite?: boolean;
             /**
              * Format: int64
              * @description Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
@@ -768,6 +1038,13 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
+             */
+            snoozedUntil?: string;
+            /** @description True when the session is snoozed indefinitely without an expiration timer. */
+            snoozeIndefinite?: boolean;
             archive?: components["schemas"]["ArchivePolicy"];
             /**
              * Format: int32
@@ -782,6 +1059,8 @@ export interface components {
              * @description Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
              */
             runningSubagentCount?: number;
+            /** @description Known GitHub pull requests and GitLab merge requests linked to this session. */
+            changeRequests?: components["schemas"]["ChangeRequest"][];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1243,9 +1522,19 @@ export interface components {
             /** @description Optional explicit confirmation to hide a session carrying a confirmation-requiring warning (such as a paused/non-runnable queue or uncertain state). `true` is valid only when `action` is `hide`. */
             confirm?: boolean;
         };
+        /** @enum {string} */
+        SessionSnoozeMode: "none" | "timed" | "forever";
+        SessionSnoozePatch: {
+            mode: components["schemas"]["SessionSnoozeMode"];
+            /**
+             * Format: date-time
+             * @description Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+             */
+            until?: string;
+        };
         /**
-         * @description Metadata and archive patch payload.
-         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+         * @description Metadata, snooze, and archive patch payload.
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
          *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
          *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -1256,6 +1545,7 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
             permissionMode?: string;
+            snooze?: components["schemas"]["SessionSnoozePatch"];
             /** @description Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
             guardedArchive?: components["schemas"]["GuardedArchive"];
@@ -1391,6 +1681,8 @@ export interface components {
             sessionDir: string;
             projects: components["schemas"]["WorkspaceProjectStatus"][];
             sandboxRestartRequired: boolean;
+            changeRequests?: components["schemas"]["ChangeRequest"][];
+            forgeIssues?: components["schemas"]["WorkspaceForgeIssue"][];
         };
         /** @enum {string} */
         DiffFileStatus: "added" | "modified" | "deleted" | "renamed" | "untracked";
@@ -1407,19 +1699,65 @@ export interface components {
             deletions: number;
             patch?: string;
             truncated: boolean;
+            leftRef?: string;
+            rightRef?: string;
+        };
+        /** @enum {string} */
+        DiffMode: "working" | "commits" | "branch" | "commit";
+        DiffCommit: {
+            sha: string;
+            shortSha: string;
+            subject: string;
+            authorName: string;
+            /** Format: date-time */
+            authoredAt: string;
         };
         WorkspaceDiff: {
             files: components["schemas"]["DiffFile"][];
             truncated: boolean;
             nextCursor?: string;
+            mode?: components["schemas"]["DiffMode"];
+            baseRef?: string;
+            mergeBaseSha?: string;
+            headSha?: string;
+            leftRef?: string;
+            rightRef?: string;
+            /** Format: int32 */
+            aheadCount?: number;
+            commits?: components["schemas"]["DiffCommit"][];
         };
         FileContent: {
             path: string;
+            ref?: string;
             /** Format: int64 */
             sizeBytes: number;
             binary: boolean;
             truncated: boolean;
             content?: string;
+        };
+        ProjectFileMatch: {
+            projectName: string;
+            path: string;
+            fullPath: string;
+        };
+        ProjectFileSearchResponse: {
+            files: components["schemas"]["ProjectFileMatch"][];
+            truncated: boolean;
+        };
+        /** @enum {string} */
+        HarnessCommandKind: "command" | "skill" | "prompt";
+        HarnessCommandItem: {
+            name: string;
+            command: string;
+            kind: components["schemas"]["HarnessCommandKind"];
+            source: string;
+            ownerLabel: string;
+            actionHint: string;
+            description?: string;
+        };
+        HarnessCommandCatalogResponse: {
+            harness: string;
+            commands: components["schemas"]["HarnessCommandItem"][];
         };
         /** @description Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime). */
         ExecutionSettings: {
@@ -1482,7 +1820,7 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"];
         /**
          * @description Optional structured phase of an assistant message when reported by the harness.
          * @enum {string}
@@ -1661,6 +1999,19 @@ export interface components {
             entries: components["schemas"]["PlanEntry"][];
             explanation?: string;
             toolCallId?: string;
+        };
+        /** @description Marker emitted when a harness compacts conversation context. */
+        CompactionEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "compaction";
+            /** Format: int64 */
+            tokensBefore?: number;
+            /** Format: int64 */
+            tokensAfter?: number;
+            summary?: string;
         };
         NodeCursor: {
             nodeEpoch: string;
@@ -1869,6 +2220,92 @@ export interface components {
         };
         NodeHarnessLaunchConfigResponse: {
             harnesses: components["schemas"]["HarnessLaunchEntry"][];
+        };
+        /** @enum {string} */
+        ForgeProvider: "github" | "gitlab";
+        /** @enum {string} */
+        ChangeRequestState: "open" | "draft" | "merged" | "closed" | "unknown";
+        /** @enum {string} */
+        ChangeRequestCIState: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped" | "unknown";
+        /** @enum {string} */
+        ChangeRequestSource: "branch" | "event";
+        ChangeRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            repoPath: string;
+            /** Format: int32 */
+            number: number;
+            projectName?: string;
+            branch?: string;
+            title?: string;
+            url: string;
+            state: components["schemas"]["ChangeRequestState"];
+            ciState: components["schemas"]["ChangeRequestCIState"];
+            ciUrl?: string;
+            ciRunId?: string;
+            source: components["schemas"]["ChangeRequestSource"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @enum {string} */
+        ForgeHostStatusKind: "authenticated" | "unauthenticated" | "token_invalid" | "network_error" | "not_installed";
+        ForgeHostStatus: {
+            host: string;
+            status: components["schemas"]["ForgeHostStatusKind"];
+            username?: string;
+            protocol?: string;
+            detectedFromRepos?: boolean;
+            message?: string;
+            tokenUrl?: string;
+        };
+        ForgeProviderStatus: {
+            provider: components["schemas"]["ForgeProvider"];
+            binary: string;
+            installed: boolean;
+            resolvedPath?: string;
+            version?: string;
+            installHint?: string;
+            env?: {
+                [key: string]: string;
+            };
+            hosts: components["schemas"]["ForgeHostStatus"][];
+        };
+        NodeForgeStatusResponse: {
+            providers: components["schemas"]["ForgeProviderStatus"][];
+            /** Format: date-time */
+            checkedAt: string;
+        };
+        WorkspaceForgeIssue: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            projectName?: string;
+            status: components["schemas"]["ForgeHostStatusKind"];
+            message: string;
+        };
+        ForgeProviderConfig: {
+            binary?: string;
+            env?: {
+                [key: string]: string;
+            };
+        };
+        UpdateForgeConfigRequest: {
+            providers: {
+                [key: string]: components["schemas"]["ForgeProviderConfig"];
+            };
+        };
+        ForgeAuthLoginRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+            token: string;
+            /** @enum {string} */
+            gitProtocol?: "ssh" | "https";
+        };
+        ForgeAuthLogoutRequest: {
+            provider: components["schemas"]["ForgeProvider"];
+            host: string;
+        };
+        RefreshSessionChangeRequestsResponse: {
+            changeRequests: components["schemas"]["ChangeRequest"][];
         };
     };
     responses: {
@@ -2177,6 +2614,206 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    searchNodeSessions: {
+        parameters: {
+            query: {
+                /** @description Search query string. */
+                q: string;
+                /** @description Maximum number of unique session hits to return (1-50, default 20). */
+                limit?: number;
+                /** @description Include archived sessions when true (default true). */
+                includeArchived?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full-text search results from the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getNodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current versioned settings for the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateNodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateNodeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated versioned settings for the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    cloneProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Repository cloned successfully */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloneProjectResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    searchProjectFiles: {
+        parameters: {
+            query?: {
+                /** @description Selected project directory paths on the owning node */
+                path?: string[];
+                /** @description Optional substring/fuzzy filename or path query */
+                q?: string;
+                /** @description Maximum number of matching files to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching files across selected project directories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    listHarnessCommands: {
+        parameters: {
+            query: {
+                /** @description Target harness identifier (agy, codex, pi) */
+                harness: string;
+                /** @description Optional session ID to include project-local skills from attached projects */
+                sessionId?: string;
+                /** @description Optional selected project paths for draft-mode project-local skills */
+                path?: string[];
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Harness slash command and skill catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessCommandCatalogResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     getHarnessLaunchConfig: {
         parameters: {
             query?: never;
@@ -2228,6 +2865,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeHarnessLaunchConfigResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getForgeStatus: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current GitHub and GitLab CLI status on the node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateForgeConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateForgeConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated forge CLI configuration and live probed status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    loginForgeHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgeAuthLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated live forge status after authentication */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    logoutForgeHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgeAuthLogoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated live forge status after logout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    refreshSessionChangeRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated list of change requests linked to the session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshSessionChangeRequestsResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -2903,6 +3696,12 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of diff files to return */
                 limit?: number;
+                /** @description Diff scope mode (working tree, branch commits, full branch net diff, or single commit) */
+                mode?: components["schemas"]["DiffMode"];
+                /** @description Optional explicit base Git ref for branch/commits modes */
+                base?: string;
+                /** @description Commit SHA or ref when mode=commit */
+                commit?: string;
             };
             header?: never;
             path: {
@@ -2931,11 +3730,48 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    searchSessionFiles: {
+        parameters: {
+            query?: {
+                /** @description Optional substring/fuzzy filename or path query */
+                q?: string;
+                /** @description Maximum number of matching files to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching files inside attached session projects and worktrees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     readSessionFile: {
         parameters: {
             query: {
                 /** @description Relative or canonical path authorized by session_projects or sessionDir */
                 path: string;
+                /** @description Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project */
+                ref?: string;
             };
             header?: never;
             path: {

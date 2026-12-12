@@ -16,7 +16,31 @@ const (
 )
 
 func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
+	if intakePatchContainsSnooze(submission.Request) {
+		conn, ok := h.getPeer(submission.Address.NodeID)
+		if !ok {
+			return domain.IntakeReceipt{}, domain.ErrNodeOffline
+		}
+		if !conn.nodeInfoSnapshot().SupportsServerSnooze {
+			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+	}
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
+}
+
+func intakePatchContainsSnooze(raw json.RawMessage) bool {
+	var env struct {
+		Operation string `json:"operation"`
+		Body      struct {
+			Snooze json.RawMessage `json:"snooze"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false
+	}
+	return domain.IntakeOperation(env.Operation) == domain.IntakePatch &&
+		len(bytes.TrimSpace(env.Body.Snooze)) > 0 &&
+		string(bytes.TrimSpace(env.Body.Snooze)) != "null"
 }
 
 func (h *Hub) GetCommandReceipt(ctx context.Context, address domain.IntakeAddress) (domain.IntakeReceipt, error) {

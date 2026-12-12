@@ -84,6 +84,10 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 		s.emitCollabAgentToolCall(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "subAgentActivity":
 		s.emitSubAgentActivity(ctx, streamID, item)
+	case "contextCompaction":
+		if completed {
+			s.emitCompactionOnce(ctx, streamID, n.TurnID, false, nil, nil, "")
+		}
 	}
 }
 
@@ -522,7 +526,8 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 	for _, receiverID := range orderedIDs {
 		state, hasState := item.AgentsStates[receiverID]
 		status := mapSubagentStatus(state.Status)
-		if item.Tool == "spawnAgent" && slices.Contains(item.ReceiverThreadIDs, receiverID) {
+		switch {
+		case item.Tool == "spawnAgent" && slices.Contains(item.ReceiverThreadIDs, receiverID):
 			// Failed spawn calls may name a target they did not create.
 			if status == "" && toolStatus == domain.ToolCallStatusFailed {
 				continue
@@ -534,8 +539,10 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 				regStatus = ""
 			}
 			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), regStatus)
-		} else if status != "" {
+		case status != "":
 			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)
+		case (item.Tool == "closeAgent" || item.Tool == "close_agent") && completed && toolStatus == domain.ToolCallStatusCompleted:
+			s.interruptRunningSubagent(ctx, receiverID)
 		}
 
 		msg := ""
@@ -577,12 +584,18 @@ func (s *Session) emitSubAgentActivity(ctx context.Context, parentStreamID strin
 	if item.AgentThreadID == "" {
 		return
 	}
-	status := domain.StreamStatusRunning
+	var status domain.StreamStatus
 	switch item.Kind {
-	case "completed":
+	case "completed", "idle", "waiting":
 		status = domain.StreamStatusCompleted
-	case "interrupted":
+	case "interrupted", "shutdown", "closed", "canceled", "cancelled":
 		status = domain.StreamStatusInterrupted
+	case "failed", "errored", "notFound":
+		status = domain.StreamStatusFailed
+	case "", "started", "running", "pendingInit":
+		status = domain.StreamStatusRunning
+	default:
+		status = ""
 	}
 	title := item.AgentPath
 	if title == "" {
@@ -688,9 +701,9 @@ func mapSubagentStatus(status string) domain.StreamStatus {
 	switch status {
 	case "pendingInit", "running":
 		return domain.StreamStatusRunning
-	case "completed":
+	case "completed", "idle":
 		return domain.StreamStatusCompleted
-	case "interrupted", "shutdown":
+	case "interrupted", "shutdown", "closed", "canceled", "cancelled":
 		return domain.StreamStatusInterrupted
 	case "errored", "failed", "notFound":
 		return domain.StreamStatusFailed

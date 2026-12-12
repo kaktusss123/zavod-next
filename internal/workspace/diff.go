@@ -3,7 +3,10 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -106,14 +109,19 @@ func (p *diffPaginator) addLoaded(f domain.DiffFile) bool {
 	return p.done()
 }
 
-func (p *diffPaginator) result() domain.WorkspaceDiff {
+func (p *diffPaginator) result(fingerprint string) domain.WorkspaceDiff {
 	files := p.page
 	if files == nil {
 		files = []domain.DiffFile{}
 	}
 	nextCursor := ""
 	if p.hasMore {
-		nextCursor = strconv.Itoa(p.offset + len(files))
+		nextOffset := strconv.Itoa(p.offset + len(files))
+		if fingerprint != "" {
+			nextCursor = nextOffset + "." + fingerprint
+		} else {
+			nextCursor = nextOffset
+		}
 	}
 	return domain.WorkspaceDiff{
 		Files:      files,
@@ -122,8 +130,9 @@ func (p *diffPaginator) result() domain.WorkspaceDiff {
 	}
 }
 
-// LocalDiff reads local git diffs (staged, unstaged, and untracked files) across
-// attached projects or a single filtered project, with streaming pagination and size limits.
+// LocalDiff reads local git diffs across attached projects or a single filtered project,
+// supporting working tree, branch commits, full branch net diff, and single-commit modes
+// with streaming pagination and size limits.
 // It never performs git mutations and never reads workspace.json.
 func (i *Inspector) LocalDiff(
 	ctx context.Context,
@@ -134,7 +143,27 @@ func (i *Inspector) LocalDiff(
 		return domain.WorkspaceDiff{}, err
 	}
 
-	offset, err := parseDiffCursor(opts.Cursor)
+	mode, err := normalizeDiffMode(opts.Mode)
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	baseRef := strings.TrimSpace(opts.Base)
+	if baseRef != "" {
+		if err := ValidateGitRef(baseRef); err != nil {
+			return domain.WorkspaceDiff{}, err
+		}
+	}
+	commitRef := strings.TrimSpace(opts.Commit)
+	if mode == domain.DiffModeCommit {
+		if commitRef == "" {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit is required for mode=commit", domain.ErrBadRequest)
+		}
+		if err := ValidateGitRef(commitRef); err != nil {
+			return domain.WorkspaceDiff{}, err
+		}
+	}
+
+	offset, expectedFP, err := parseDiffCursor(opts.Cursor)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
@@ -152,33 +181,149 @@ func (i *Inspector) LocalDiff(
 		return domain.WorkspaceDiff{}, err
 	}
 
-	// When inspecting multiple repos/worktrees, quickly check in parallel which ones
-	// have any dirty entries so clean worktrees skip the 3 sequential git commands.
+	gitTargets := 0
+	for _, p := range targets {
+		if p.Kind != domain.ProjectKindDir {
+			gitTargets++
+		}
+	}
+
+	// When inspecting multiple repos/worktrees in working-tree mode, quickly
+	// check in parallel which ones have dirty entries so clean worktrees skip
+	// sequential working-tree git diff commands while still resolving branch meta.
 	var skipClean []bool
-	if len(targets) > 1 {
+	if mode == domain.DiffModeWorking && len(targets) > 1 {
 		skipClean = i.probeCleanDiffTargets(ctx, targets)
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
 		}
 	}
 
+	var (
+		hasMeta       bool
+		topMeta       branchDiffMeta
+		topLeftRef    string
+		topRightRef   string
+		aheadTargets  int
+		aheadMeta     branchDiffMeta
+		commitMatched bool
+	)
+
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
-	for idx, p := range targets {
-		if err := ctx.Err(); err != nil {
-			return domain.WorkspaceDiff{}, err
+	currentFP := ""
+	if mode == domain.DiffModeCommit {
+		matchedTarget, leftTree, rightTree, leftRef, rightRef, meta, found, findErr := i.findCommitTarget(ctx, targets, baseRef, commitRef)
+		if findErr != nil {
+			return domain.WorkspaceDiff{}, findErr
 		}
-		if pag.done() {
-			break
+		if !found {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
 		}
-		if skipClean != nil && skipClean[idx] {
-			continue
+		currentFP = commitDiffFingerprint(commitRef, matchedTarget.Name, leftTree, rightTree)
+		if expectedFP != "" && currentFP != expectedFP {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: diff cursor shifted", domain.ErrConflict)
 		}
-		if err := i.collectProjectDiffStreaming(ctx, p, &pag); err != nil {
-			return domain.WorkspaceDiff{}, err
+		vp, vpErr := verifyProjectDir(matchedTarget)
+		if vpErr != nil {
+			return domain.WorkspaceDiff{}, vpErr
+		}
+		diffErr := i.collectRangeDiffStreaming(ctx, vp, matchedTarget.Name, leftTree, rightTree, leftRef, rightRef, &pag)
+		vp.close()
+		if diffErr != nil {
+			return domain.WorkspaceDiff{}, diffErr
+		}
+		commitMatched = true
+		hasMeta = true
+		topMeta = meta
+		topLeftRef = leftRef
+		topRightRef = rightRef
+	} else {
+		if expectedFP != "" {
+			var fpErr error
+			currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+			if fpErr != nil {
+				return domain.WorkspaceDiff{}, fpErr
+			}
+			if currentFP != expectedFP {
+				return domain.WorkspaceDiff{}, fmt.Errorf("%w: diff cursor shifted", domain.ErrConflict)
+			}
+		}
+		for idx, p := range targets {
+			if err := ctx.Err(); err != nil {
+				return domain.WorkspaceDiff{}, err
+			}
+			skipWorkingDiff := skipClean != nil && skipClean[idx]
+			if pag.done() {
+				if gitTargets > 1 && aheadTargets <= 1 && p.Kind != domain.ProjectKindDir {
+					if vp, vpErr := verifyProjectDir(p); vpErr == nil {
+						if vp.kind != domain.ProjectKindDir {
+							if meta, metaErr := i.resolveBranchMeta(ctx, vp, baseRef); metaErr == nil && meta.aheadCount > 0 {
+								aheadTargets++
+								if aheadTargets == 1 {
+									aheadMeta = meta
+								}
+							}
+						}
+						vp.close()
+					}
+					continue
+				}
+				break
+			}
+			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, skipWorkingDiff, &pag)
+			if err != nil {
+				return domain.WorkspaceDiff{}, err
+			}
+			if !matched {
+				continue
+			}
+			if gitTargets == 1 && !hasMeta {
+				hasMeta = true
+				topMeta = meta
+				topLeftRef = leftRef
+				topRightRef = rightRef
+			} else if gitTargets > 1 && meta.aheadCount > 0 {
+				aheadTargets++
+				if aheadTargets == 1 {
+					aheadMeta = meta
+				}
+			}
 		}
 	}
 
-	return pag.result(), nil
+	if mode == domain.DiffModeCommit && !commitMatched {
+		return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
+	}
+
+	if pag.hasMore && currentFP == "" {
+		var fpErr error
+		currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+		if fpErr != nil {
+			return domain.WorkspaceDiff{}, fpErr
+		}
+	}
+
+	res := pag.result(currentFP)
+	res.Mode = mode
+	if hasMeta {
+		res.BaseRef = topMeta.baseRef
+		res.MergeBaseSHA = topMeta.mergeBaseSHA
+		res.HeadSHA = topMeta.headSHA
+		res.LeftRef = topLeftRef
+		res.RightRef = topRightRef
+		res.AheadCount = topMeta.aheadCount
+		res.Commits = topMeta.commits
+	} else if gitTargets > 1 && aheadTargets == 1 {
+		// In multi-target views (e.g. clean primary repo + 1 active linked worktree),
+		// surface branch commits and ahead count from the sole branch ahead of base.
+		// Leave top-level LeftRef/RightRef empty because each DiffFile carries its own refs.
+		res.BaseRef = aheadMeta.baseRef
+		res.MergeBaseSHA = aheadMeta.mergeBaseSHA
+		res.HeadSHA = aheadMeta.headSHA
+		res.AheadCount = aheadMeta.aheadCount
+		res.Commits = aheadMeta.commits
+	}
+	return res, nil
 }
 
 func (i *Inspector) probeCleanDiffTargets(ctx context.Context, targets []domain.ProjectRef) []bool {
@@ -222,16 +367,140 @@ func (i *Inspector) isDefinitelyCleanRepo(ctx context.Context, p domain.ProjectR
 	return counts.staged == 0 && counts.unstaged == 0 && len(counts.untracked) == 0
 }
 
-func parseDiffCursor(cursor string) (int, error) {
+const diffCursorFingerprintHexLen = 16
+
+func parseDiffCursor(cursor string) (int, string, error) {
 	trimmed := strings.TrimSpace(cursor)
 	if trimmed == "" {
-		return 0, nil
+		return 0, "", nil
 	}
-	n, err := strconv.Atoi(trimmed)
+	offsetStr, fp, hasFP := strings.Cut(trimmed, ".")
+	n, err := strconv.Atoi(offsetStr)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
 	}
-	return n, nil
+	if !hasFP {
+		return n, "", nil
+	}
+	if len(fp) != diffCursorFingerprintHexLen {
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+	}
+	if _, err := hex.DecodeString(fp); err != nil {
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+	}
+	return n, strings.ToLower(fp), nil
+}
+
+func commitDiffFingerprint(commitRef, projectName, leftTree, rightTree string) string {
+	h := sha256.New()
+	for _, part := range []string{string(domain.DiffModeCommit), commitRef, projectName, leftTree, rightTree} {
+		_, _ = io.WriteString(h, part)
+		_, _ = h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (i *Inspector) runWorkingStatusForFingerprint(ctx context.Context, vp *verifiedProject) (gitRunResult, error) {
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
+	)
+	res, err := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
+	if err != nil {
+		return gitRunResult{}, wrapGitError("git status", res, err)
+	}
+	return res, nil
+}
+
+// computeDiffFingerprint hashes the ordered target set and each repository's
+// relevant revisions (plus working-tree status for working/branch modes) so
+// paginated continuation fails with ErrConflict if any repo shifts between pages.
+func (i *Inspector) computeDiffFingerprint(
+	ctx context.Context,
+	targets []domain.ProjectRef,
+	mode domain.DiffMode,
+	explicitBase string,
+) (string, error) {
+	h := sha256.New()
+	writePart := func(s string) {
+		_, _ = io.WriteString(h, s)
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(string(mode))
+	writePart(explicitBase)
+	writePart(strconv.Itoa(len(targets)))
+
+	for _, p := range targets {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		vp, err := verifyProjectDir(p)
+		if err != nil {
+			return "", err
+		}
+		writePart(p.Name)
+		writePart(string(vp.kind))
+		writePart(vp.canonicalPath)
+		if vp.kind == domain.ProjectKindDir {
+			vp.close()
+			continue
+		}
+		switch mode {
+		case domain.DiffModeCommits:
+			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			vp.close()
+			if metaErr != nil {
+				return "", metaErr
+			}
+			if meta.mergeBaseErr != nil {
+				return "", meta.mergeBaseErr
+			}
+			writePart(meta.headSHA)
+			writePart(meta.mergeBaseSHA)
+		case domain.DiffModeBranch:
+			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			if metaErr != nil {
+				vp.close()
+				return "", metaErr
+			}
+			if meta.mergeBaseErr != nil {
+				vp.close()
+				return "", meta.mergeBaseErr
+			}
+			statusRes, statusErr := i.runWorkingStatusForFingerprint(ctx, vp)
+			vp.close()
+			if statusErr != nil {
+				return "", statusErr
+			}
+			writePart(meta.headSHA)
+			writePart(meta.mergeBaseSHA)
+			if statusRes.truncated {
+				writePart("truncated")
+			}
+			_, _ = h.Write(statusRes.stdout)
+			_, _ = h.Write([]byte{0})
+		default:
+			headSHA, _, headErr := i.resolveCommitSHA(ctx, vp, "HEAD")
+			if headErr != nil {
+				vp.close()
+				return "", headErr
+			}
+			statusRes, statusErr := i.runWorkingStatusForFingerprint(ctx, vp)
+			vp.close()
+			if statusErr != nil {
+				return "", statusErr
+			}
+			writePart(headSHA)
+			if statusRes.truncated {
+				writePart("truncated")
+			}
+			_, _ = h.Write(statusRes.stdout)
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8]), nil
 }
 
 func selectDiffProjects(projects []domain.ProjectRef, filter string) ([]domain.ProjectRef, error) {
@@ -251,23 +520,158 @@ func selectDiffProjects(projects []domain.ProjectRef, filter string) ([]domain.P
 	return matched, nil
 }
 
+func (i *Inspector) findCommitTarget(
+	ctx context.Context,
+	targets []domain.ProjectRef,
+	explicitBase string,
+	commitRef string,
+) (domain.ProjectRef, string, string, string, string, branchDiffMeta, bool, error) {
+	type candidate struct {
+		project   domain.ProjectRef
+		leftTree  string
+		rightTree string
+		leftRef   string
+		rightRef  string
+		meta      branchDiffMeta
+	}
+	var fallback *candidate
+	for _, p := range targets {
+		if err := ctx.Err(); err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		vp, err := verifyProjectDir(p)
+		if err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		if vp.kind == domain.ProjectKindDir {
+			vp.close()
+			continue
+		}
+		leftTree, rightTree, leftRef, rightRef, found, err := i.resolveCommitEndpoints(ctx, vp, commitRef)
+		if err != nil {
+			vp.close()
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		if !found {
+			vp.close()
+			continue
+		}
+		meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+		vp.close()
+		if err != nil {
+			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
+		}
+		onBranch := meta.headSHA == rightTree
+		if !onBranch {
+			for _, c := range meta.commits {
+				if c.SHA == rightTree {
+					onBranch = true
+					break
+				}
+			}
+		}
+		if onBranch {
+			return p, leftTree, rightTree, leftRef, rightRef, meta, true, nil
+		}
+		if fallback == nil {
+			fallback = &candidate{
+				project:   p,
+				leftTree:  leftTree,
+				rightTree: rightTree,
+				leftRef:   leftRef,
+				rightRef:  rightRef,
+				meta:      meta,
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback.project, fallback.leftTree, fallback.rightTree, fallback.leftRef, fallback.rightRef, fallback.meta, true, nil
+	}
+	return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, nil
+}
+
 func (i *Inspector) collectProjectDiffStreaming(
 	ctx context.Context,
 	p domain.ProjectRef,
+	mode domain.DiffMode,
+	explicitBase string,
+	skipWorkingDiff bool,
 	pag *diffPaginator,
-) error {
+) (branchDiffMeta, string, string, bool, error) {
 	vp, err := verifyProjectDir(p)
 	if err != nil {
-		return err
+		return branchDiffMeta{}, "", "", false, err
 	}
 	defer vp.close()
 
 	if vp.kind == domain.ProjectKindDir {
-		return nil
+		return branchDiffMeta{}, "", "", false, nil
 	}
 
+	meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+	if err != nil {
+		return branchDiffMeta{}, "", "", false, err
+	}
+
+	switch mode {
+	case domain.DiffModeCommits:
+		if meta.mergeBaseErr != nil {
+			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
+		}
+		if meta.headSHA == "" || meta.mergeBaseSHA == "" || meta.mergeBaseSHA == meta.headSHA {
+			return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
+		}
+		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, meta.mergeBaseSHA, meta.headSHA, meta.mergeBaseSHA, meta.headSHA, pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
+
+	case domain.DiffModeBranch:
+		if meta.mergeBaseErr != nil {
+			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
+		}
+		if meta.headSHA == "" {
+			if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, "", pag); err != nil {
+				return branchDiffMeta{}, "", "", false, err
+			}
+			return meta, "", "", true, nil
+		}
+		baseTree := meta.mergeBaseSHA
+		if baseTree == "" {
+			baseTree = meta.headSHA
+		}
+		if err := i.collectRangeDiffStreaming(ctx, vp, p.Name, baseTree, "", baseTree, "", pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		if !pag.done() {
+			if err := i.collectUntrackedDiffStreaming(ctx, vp, p.Name, pag); err != nil {
+				return branchDiffMeta{}, "", "", false, err
+			}
+		}
+		return meta, baseTree, "", true, nil
+
+	default:
+		if skipWorkingDiff {
+			return meta, meta.headSHA, "", true, nil
+		}
+		if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, meta.headSHA, pag); err != nil {
+			return branchDiffMeta{}, "", "", false, err
+		}
+		return meta, meta.headSHA, "", true, nil
+	}
+}
+
+func (i *Inspector) collectWorkingDiffStreaming(
+	ctx context.Context,
+	vp *verifiedProject,
+	projectName string,
+	headSHA string,
+	pag *diffPaginator,
+) error {
 	// 1. Staged changes: lightweight --name-status -z first, fetching patches only inside the active page window.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, p.Name, true, pag); err != nil {
+	// Record staged paths so unstaged diffs for paths already modified in the index do not mislabel HEAD as their left side.
+	stagedPaths := make(map[string]struct{})
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, stagedPaths, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -275,7 +679,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	}
 
 	// 2. Unstaged changes.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, p.Name, false, pag); err != nil {
+	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, stagedPaths, pag); err != nil {
 		return err
 	}
 	if pag.done() {
@@ -283,7 +687,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	}
 
 	// 3. Untracked files discovered via porcelain v1 -z and read strictly via os.OpenRoot only inside the page window.
-	return i.collectUntrackedDiffStreaming(ctx, vp, p.Name, pag)
+	return i.collectUntrackedDiffStreaming(ctx, vp, projectName, pag)
 }
 
 func (i *Inspector) collectTrackedDiffStreaming(
@@ -291,6 +695,8 @@ func (i *Inspector) collectTrackedDiffStreaming(
 	vp *verifiedProject,
 	projectName string,
 	staged bool,
+	headSHA string,
+	stagedPaths map[string]struct{},
 	pag *diffPaginator,
 ) error {
 	listArgs := []string{"diff"}
@@ -311,6 +717,14 @@ func (i *Inspector) collectTrackedDiffStreaming(
 	}
 
 	entries := parseNameStatusZ(listRes.stdout, listRes.truncated)
+	if staged && stagedPaths != nil {
+		for _, entry := range entries {
+			stagedPaths[entry.path] = struct{}{}
+			if entry.oldPath != "" {
+				stagedPaths[entry.oldPath] = struct{}{}
+			}
+		}
+	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -327,7 +741,17 @@ func (i *Inspector) collectTrackedDiffStreaming(
 			return nil
 		}
 
-		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entry, i.singleFileGitOutLimit(pag))
+		entryHeadSHA := headSHA
+		if !staged && stagedPaths != nil {
+			if _, isStaged := stagedPaths[entry.path]; isStaged {
+				entryHeadSHA = ""
+			} else if entry.oldPath != "" {
+				if _, isOldStaged := stagedPaths[entry.oldPath]; isOldStaged {
+					entryHeadSHA = ""
+				}
+			}
+		}
+		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entryHeadSHA, entry, i.singleFileGitOutLimit(pag))
 		if err != nil {
 			return err
 		}
@@ -432,6 +856,7 @@ func (i *Inspector) fetchSingleFileDiff(
 	vp *verifiedProject,
 	projectName string,
 	staged bool,
+	headSHA string,
 	entry diffNameStatusEntry,
 	gitOutLimit int,
 ) (domain.DiffFile, bool, error) {
@@ -462,6 +887,9 @@ func (i *Inspector) fetchSingleFileDiff(
 	}
 
 	file, ok := parseTrackedPatch(projectName, staged, entry, string(res.stdout), res.truncated, i.maxFilePatchBytes)
+	if ok && headSHA != "" && file.Status != domain.DiffFileStatusAdded {
+		file.LeftRef = headSHA
+	}
 	return file, ok, nil
 }
 

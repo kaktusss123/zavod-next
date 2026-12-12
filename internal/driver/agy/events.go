@@ -116,6 +116,9 @@ type sessionUpdate struct {
 	CurrentModeID string            `json:"currentModeId"`
 	Used          *int64            `json:"used"`
 	Size          *int64            `json:"size"`
+	TokensBefore  *int64            `json:"tokensBefore"`
+	TokensAfter   *int64            `json:"tokensAfter"`
+	Summary       string            `json:"summary"`
 	Usage         usageWire         `json:"usage"`
 	usageWire
 	toolUpdate
@@ -146,6 +149,7 @@ type toolSnapshot struct {
 	planSteps      []domain.PlanEntry
 	hasPlanSteps   bool
 	planEmitted    bool
+	spawnGen       uint64
 }
 
 func (s *Session) handleNotification(method string, raw json.RawMessage) {
@@ -214,7 +218,10 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
-		tool := turn.tools[update.ID]
+		tool, existed := turn.tools[update.ID]
+		if !existed {
+			tool.spawnGen = s.currentKillAllGen()
+		}
 		if tool.secret {
 			if !tool.capturedSecret {
 				if data, ok := extractMarkedSecretOutput(update.RawOutput, update.Content); ok {
@@ -261,7 +268,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, firstText(subagentTitle(tool.payload), "Subagent"))
+				tool.payload.ChildStreamID, startChild = s.prepareChildWithGen(id, update.ID, firstText(subagentTitle(tool.payload), "Subagent"), tool.spawnGen)
 			}
 		}
 		emitPlan := tool.payload.Name == "update_steps" &&
@@ -285,6 +292,10 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				Entries:    tool.planSteps,
 				ToolCallID: tool.payload.ToolCallID,
 			})
+		}
+		if strings.EqualFold(strings.TrimSpace(tool.payload.Name), "manage_subagents") &&
+			tool.payload.Status == domain.ToolCallStatusCompleted {
+			s.handleManageSubagentsKill(update.RawInput, tool.payload.RawArguments)
 		}
 	case "plan":
 		if !domain.HasSecretMarkerJSON(raw) {
@@ -310,6 +321,58 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		update.apply(&turn.snapshotUsage)
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
+	case "compaction", "context_compacted", "history_compacted":
+		s.endThinking(ctx, turn)
+		summary := ""
+		if !domain.HasSecretMarkerJSON(raw) {
+			summary = strings.TrimSpace(update.Summary)
+		}
+		_ = s.emit(ctx, "root", turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+			Kind:         domain.StreamEventKindCompaction,
+			TokensBefore: firstNonNegInt64(update.TokensBefore),
+			TokensAfter:  firstNonNegInt64(update.TokensAfter),
+			Summary:      summary,
+		})
+	}
+}
+
+func (s *Session) handleManageSubagentsKill(rawInput json.RawMessage, rawArgs string) {
+	candidates := [][]byte{bytes.TrimSpace(rawInput)}
+	if trimmed := strings.TrimSpace(rawArgs); trimmed != "" {
+		candidates = append(candidates, []byte(trimmed))
+	}
+	for _, raw := range candidates {
+		if len(raw) == 0 {
+			continue
+		}
+		if raw[0] == '"' {
+			var unwrapped string
+			if json.Unmarshal(raw, &unwrapped) == nil {
+				raw = bytes.TrimSpace([]byte(unwrapped))
+			}
+		}
+		var args struct {
+			Action             string   `json:"Action"`
+			ActionLower        string   `json:"action"`
+			ConversationIDs    []string `json:"ConversationIds"`
+			ConversationIDsLow []string `json:"conversationIds"`
+		}
+		if json.Unmarshal(raw, &args) != nil {
+			continue
+		}
+		action := strings.ToLower(strings.TrimSpace(firstText(args.Action, args.ActionLower)))
+		switch action {
+		case "kill":
+			ids := args.ConversationIDs
+			if len(ids) == 0 {
+				ids = args.ConversationIDsLow
+			}
+			s.killObservedChildren(ids)
+			return
+		case "kill_all":
+			s.killAllObservedChildren()
+			return
+		}
 	}
 }
 

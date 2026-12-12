@@ -31,6 +31,8 @@ export function describeStreamEvent(payload: StreamEventPayload): string {
       return payload.action;
     case "plan":
       return `${payload.entries.length}`;
+    case "compaction":
+      return `${payload.tokensBefore ?? 0}:${payload.tokensAfter ?? 0}`;
     default:
       return assertNever(payload);
   }

@@ -122,6 +122,11 @@ func (s *Server) GetLocalDiff(ctx context.Context, req api.GetLocalDiffRequestOb
 	opts := domain.DiffOpts{
 		Project: derefStr(req.Params.Project),
 		Cursor:  derefStr(req.Params.Cursor),
+		Base:    derefStr(req.Params.Base),
+		Commit:  derefStr(req.Params.Commit),
+	}
+	if req.Params.Mode != nil {
+		opts.Mode = domain.DiffMode(*req.Params.Mode)
 	}
 	if req.Params.Limit != nil {
 		opts.Limit = int(*req.Params.Limit)
@@ -148,10 +153,15 @@ func (s *Server) GetLocalDiff(ctx context.Context, req api.GetLocalDiffRequestOb
 	return api.GetLocalDiff200JSONResponse(convert.WorkspaceDiffToAPI(diff)), nil
 }
 
+type peerGitRefFileRouter interface {
+	ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref string) (domain.FileContent, error)
+}
+
 func (s *Server) ReadSessionFile(ctx context.Context, req api.ReadSessionFileRequestObject) (api.ReadSessionFileResponseObject, error) {
 	if strings.TrimSpace(req.Params.Path) == "" {
 		return nil, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
 	}
+	ref := strings.TrimSpace(derefStr(req.Params.Ref))
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
 	if err != nil {
 		return nil, err
@@ -159,13 +169,29 @@ func (s *Server) ReadSessionFile(ctx context.Context, req api.ReadSessionFileReq
 
 	var fc domain.FileContent
 	if isLocal {
-		fc, err = s.engine.ReadFile(ctx, req.Id, req.Params.Path)
+		if ref != "" {
+			svc, ok := s.engine.(domain.GitRefFileService)
+			if !ok {
+				return nil, domain.ErrUnsupportedCapability
+			}
+			fc, err = svc.ReadFileAtRef(ctx, req.Id, req.Params.Path, ref)
+		} else {
+			fc, err = s.engine.ReadFile(ctx, req.Id, req.Params.Path)
+		}
 	} else {
 		peers, pErr := s.requirePeers()
 		if pErr != nil {
 			return nil, pErr
 		}
-		fc, err = peers.ReadFile(ctx, req.NodeId, req.Id, req.Params.Path)
+		if ref != "" {
+			refPeers, ok := peers.(peerGitRefFileRouter)
+			if !ok {
+				return nil, domain.ErrUnsupportedCapability
+			}
+			fc, err = refPeers.ReadFileAtRef(ctx, req.NodeId, req.Id, req.Params.Path, ref)
+		} else {
+			fc, err = peers.ReadFile(ctx, req.NodeId, req.Id, req.Params.Path)
+		}
 	}
 	if err != nil {
 		return nil, err

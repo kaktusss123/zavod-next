@@ -75,12 +75,76 @@ func (s *stubTransportServer) ListNodeDirectories(context.Context, api.ListNodeD
 	}, nil
 }
 
+func (s *stubTransportServer) CloneProject(context.Context, api.CloneProjectRequestObject) (api.CloneProjectResponseObject, error) {
+	return api.CloneProject200JSONResponse{
+		Project: api.ProjectCatalogEntry{
+			Path:   "/repos/demo",
+			Name:   "demo",
+			Kind:   api.ProjectKindRepo,
+			Exists: true,
+		},
+	}, nil
+}
+
+func (s *stubTransportServer) SearchNodeSessions(_ context.Context, req api.SearchNodeSessionsRequestObject) (api.SearchNodeSessionsResponseObject, error) {
+	return api.SearchNodeSessions200JSONResponse{
+		Query: req.Params.Q,
+		Hits:  []api.SessionSearchHit{},
+	}, nil
+}
+
+func (s *stubTransportServer) GetNodeSettings(context.Context, api.GetNodeSettingsRequestObject) (api.GetNodeSettingsResponseObject, error) {
+	return api.GetNodeSettings200JSONResponse{
+		Version:  0,
+		Settings: api.NodeSettings{},
+	}, nil
+}
+
+func (s *stubTransportServer) UpdateNodeSettings(_ context.Context, req api.UpdateNodeSettingsRequestObject) (api.UpdateNodeSettingsResponseObject, error) {
+	return api.UpdateNodeSettings200JSONResponse{
+		Version:  req.Body.ExpectedVersion + 1,
+		Settings: req.Body.Settings,
+	}, nil
+}
+
 func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
 	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }
 
 func (s *stubTransportServer) UpdateHarnessLaunchConfig(context.Context, api.UpdateHarnessLaunchConfigRequestObject) (api.UpdateHarnessLaunchConfigResponseObject, error) {
 	return api.UpdateHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
+}
+
+func (s *stubTransportServer) GetForgeStatus(context.Context, api.GetForgeStatusRequestObject) (api.GetForgeStatusResponseObject, error) {
+	return api.GetForgeStatus200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) UpdateForgeConfig(context.Context, api.UpdateForgeConfigRequestObject) (api.UpdateForgeConfigResponseObject, error) {
+	return api.UpdateForgeConfig200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) LoginForgeHost(context.Context, api.LoginForgeHostRequestObject) (api.LoginForgeHostResponseObject, error) {
+	return api.LoginForgeHost200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) LogoutForgeHost(context.Context, api.LogoutForgeHostRequestObject) (api.LogoutForgeHostResponseObject, error) {
+	return api.LogoutForgeHost200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
+}
+
+func (s *stubTransportServer) RefreshSessionChangeRequests(context.Context, api.RefreshSessionChangeRequestsRequestObject) (api.RefreshSessionChangeRequestsResponseObject, error) {
+	return api.RefreshSessionChangeRequests200JSONResponse{ChangeRequests: []api.ChangeRequest{}}, nil
+}
+
+func (s *stubTransportServer) ListHarnessCommands(context.Context, api.ListHarnessCommandsRequestObject) (api.ListHarnessCommandsResponseObject, error) {
+	return api.ListHarnessCommands200JSONResponse{Harness: "pi", Commands: []api.HarnessCommandItem{}}, nil
+}
+
+func (s *stubTransportServer) SearchProjectFiles(context.Context, api.SearchProjectFilesRequestObject) (api.SearchProjectFilesResponseObject, error) {
+	return api.SearchProjectFiles200JSONResponse{Files: []api.ProjectFileMatch{}, Truncated: false}, nil
+}
+
+func (s *stubTransportServer) SearchSessionFiles(context.Context, api.SearchSessionFilesRequestObject) (api.SearchSessionFilesResponseObject, error) {
+	return api.SearchSessionFiles200JSONResponse{Files: []api.ProjectFileMatch{}, Truncated: false}, nil
 }
 
 func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {

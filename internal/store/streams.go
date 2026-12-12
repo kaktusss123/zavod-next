@@ -278,7 +278,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			return fmt.Errorf("get node meta: %w", err)
 		}
 
-		sess, err := getSessionTx(ctx, q, sessionID)
+		sess, err := getSessionAtTx(ctx, q, sessionID, s.now())
 		if err != nil {
 			return err
 		}

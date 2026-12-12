@@ -87,6 +87,41 @@ func (s *Store) RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []
 	return s.RevokeLaunchCommand(ctx, sessionID, dialogIDs, pauseQueue, nil)
 }
 
+func (s *Store) InterruptSessionRunningSubagents(ctx context.Context, sessionID string) ([]domain.StreamEvent, error) {
+	var events []domain.StreamEvent
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		events = events[:0]
+		streams, err := q.ListStreamsBySession(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("list streams for stop %q: %w", sessionID, err)
+		}
+		now := s.now()
+		for _, st := range streams {
+			if st.Role != string(domain.StreamRoleSubagent) || st.Status != string(domain.StreamStatusRunning) {
+				continue
+			}
+			row, err := q.InterruptSubagentStream(ctx, db.InterruptSubagentStreamParams{
+				SessionID:  sessionID,
+				ID:         st.ID,
+				FinishedAt: ptrTimeToNull(&now),
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("interrupt subagent stream %q: %w", st.ID, err)
+			}
+			childEvents, err := s.appendSubagentInterruptionTx(ctx, q, row, "", now)
+			if err != nil {
+				return err
+			}
+			events = append(events, childEvents...)
+		}
+		return nil
+	})
+	return events, err
+}
+
 func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool, intake *domain.IntakeIdentity) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
 	operation, state := domain.IntakeStop, domain.IntakeApplied
@@ -165,17 +200,21 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			events = append(events, ev)
 		}
 		if req.Status != "" {
-			current, err := getSessionTx(ctx, q, req.SessionID)
+			current, err := getSessionAtTx(ctx, q, req.SessionID, now)
 			if err != nil {
 				return err
 			}
+			nowStr := formatTime(now)
 			if _, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
 				Status:          string(req.Status),
 				NativeSessionID: current.NativeSessionID,
-				UpdatedAt:       formatTime(now),
+				UpdatedAt:       nowStr,
 				ID:              req.SessionID,
 			}); err != nil {
 				return mapSQLiteErr(err, "finalize session runtime")
+			}
+			if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, req.Status, nowStr); err != nil {
+				return err
 			}
 			ev, err := s.appendSessionUpdateTx(ctx, q, req.SessionID, now)
 			if err != nil {
@@ -189,7 +228,7 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 }
 
 func (s *Store) appendSessionUpdateTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.StreamEvent, error) {
-	sess, err := getSessionTx(ctx, q, sessionID)
+	sess, err := getSessionAtTx(ctx, q, sessionID, now)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}

@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -148,5 +150,93 @@ func TestHTTPProjectCatalogAndDirectoryListing(t *testing.T) {
 		if errResp.StatusCode != tc.wantStatus {
 			t.Fatalf("GET fs/dirs(%q) status = %d, want %d", tc.rawPath, errResp.StatusCode, tc.wantStatus)
 		}
+	}
+
+	// 4. POST /api/nodes/{id}/projects/clone clones a repo over HTTP and enforces 400/403/409
+	workSrc := filepath.Join(base, "clone-src")
+	if err := os.MkdirAll(workSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit(workSrc, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workSrc, "hello.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(workSrc, "add", "hello.txt")
+	runGit(workSrc, "commit", "-m", "init")
+	httpGitRoot := filepath.Join(base, "git-http")
+	if err := os.MkdirAll(httpGitRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bareRepo := filepath.Join(httpGitRoot, "cloned-app.git")
+	runGit(httpGitRoot, "clone", "--bare", workSrc, bareRepo)
+	runGit(bareRepo, "update-server-info")
+	gitServer := httptest.NewServer(http.FileServer(http.Dir(httpGitRoot)))
+	defer gitServer.Close()
+
+	postClone := func(body any) *http.Response {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.Post(ts.URL+"/api/nodes/"+localID+"/projects/clone", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("POST clone: %v", err)
+		}
+		return res
+	}
+
+	cloneRes := postClone(map[string]string{
+		"url":       gitServer.URL + "/cloned-app.git",
+		"targetDir": "~/repos",
+	})
+	defer func() { _ = cloneRes.Body.Close() }()
+	if cloneRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST clone status = %d, want 200", cloneRes.StatusCode)
+	}
+	var cloned api.CloneProjectResponse
+	if err := json.NewDecoder(cloneRes.Body).Decode(&cloned); err != nil {
+		t.Fatalf("decode clone response: %v", err)
+	}
+	if cloned.Project.Name != "cloned-app" || cloned.Project.Kind != api.ProjectKindRepo || !cloned.Project.Exists {
+		t.Fatalf("unexpected cloned project: %+v", cloned.Project)
+	}
+
+	dupRes := postClone(map[string]string{
+		"url":       gitServer.URL + "/cloned-app.git",
+		"targetDir": "~/repos",
+	})
+	_ = dupRes.Body.Close()
+	if dupRes.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate clone status = %d, want 409", dupRes.StatusCode)
+	}
+
+	badRes := postClone(map[string]string{
+		"url": "file:///etc/passwd",
+	})
+	_ = badRes.Body.Close()
+	if badRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("file:// clone status = %d, want 400", badRes.StatusCode)
+	}
+
+	forbidRes := postClone(map[string]string{
+		"url":       gitServer.URL + "/cloned-app.git",
+		"targetDir": secretDir,
+	})
+	_ = forbidRes.Body.Close()
+	if forbidRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("secretDir clone status = %d, want 403", forbidRes.StatusCode)
 	}
 }

@@ -125,7 +125,19 @@ export class ApiError extends Error {
   }
 }
 
-export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt">;
+export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt"> & {
+  readonly seq?: number;
+  readonly nodeEpoch?: string;
+};
+
+export interface LocalDiffQuery {
+  project?: string;
+  cursor?: string;
+  limit?: number;
+  mode?: Schemas["DiffMode"];
+  base?: string;
+  commit?: string;
+}
 
 export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
@@ -135,6 +147,25 @@ export interface ZavodApi {
     nodeId: string,
     options?: { readonly path?: string; readonly includeHidden?: boolean },
   ): Promise<Schemas["DirectoryListingResponse"]>;
+  cloneProject?(
+    nodeId: string,
+    body: Schemas["CloneProjectRequest"],
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<Schemas["CloneProjectResponse"]>;
+  searchNodeSessions?(
+    nodeId: string,
+    options: {
+      readonly q: string;
+      readonly limit?: number;
+      readonly includeArchived?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<Schemas["SessionSearchResponse"]>;
+  getNodeSettings?(nodeId: string): Promise<Schemas["NodeSettingsResponse"]>;
+  updateNodeSettings?(
+    nodeId: string,
+    body: Schemas["UpdateNodeSettingsRequest"],
+  ): Promise<Schemas["NodeSettingsResponse"]>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -142,6 +173,26 @@ export interface ZavodApi {
     nodeId: string,
     body: Schemas["UpdateHarnessLaunchConfigRequest"],
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+  getForgeStatus?(
+    nodeId: string,
+    force?: boolean,
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  updateForgeConfig?(
+    nodeId: string,
+    body: Schemas["UpdateForgeConfigRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  loginForgeHost?(
+    nodeId: string,
+    body: Schemas["ForgeAuthLoginRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  logoutForgeHost?(
+    nodeId: string,
+    body: Schemas["ForgeAuthLogoutRequest"],
+  ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  refreshSessionChangeRequests?(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Schemas["RefreshSessionChangeRequestsResponse"]>;
   getSessionUpload(
     nodeId: string,
     sessionId: string,
@@ -253,19 +304,33 @@ export interface ZavodApi {
   getLocalDiff(
     nodeId: string,
     sessionId: string,
-    opts?: { project?: string; cursor?: string; limit?: number },
+    opts?: LocalDiffQuery,
   ): Promise<WorkspaceDiff>;
   getLocalDiffWithSignal?(
     nodeId: string,
     sessionId: string,
-    opts?: { project?: string; cursor?: string; limit?: number },
+    opts?: LocalDiffQuery,
     signal?: AbortSignal,
   ): Promise<WorkspaceDiff>;
   readSessionFile(
     nodeId: string,
     sessionId: string,
     path: string,
+    ref?: string,
   ): Promise<FileContent>;
+  searchSessionFiles?(
+    nodeId: string,
+    sessionId: string,
+    opts?: { q?: string; limit?: number },
+  ): Promise<Schemas["ProjectFileSearchResponse"]>;
+  searchProjectFiles?(
+    nodeId: string,
+    opts?: { path?: string[]; q?: string; limit?: number },
+  ): Promise<Schemas["ProjectFileSearchResponse"]>;
+  listHarnessCommands?(
+    nodeId: string,
+    opts: { harness: string; sessionId?: string; path?: string[] },
+  ): Promise<Schemas["HarnessCommandCatalogResponse"]>;
   listPeers(): Promise<PeersListResponse>;
   createPeerInvite(body: {
     name: string;
@@ -518,6 +583,59 @@ export function createZavodApi(
       );
     },
 
+    cloneProject(nodeId, body, options) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/projects/clone", {
+            params: { path: { nodeId } },
+            body,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          }),
+        ),
+      );
+    },
+
+    searchNodeSessions(nodeId, options) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/search", {
+            params: {
+              path: { nodeId },
+              query: {
+                q: options.q,
+                ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                ...(options.includeArchived !== undefined
+                  ? { includeArchived: options.includeArchived }
+                  : {}),
+              },
+            },
+            ...(options.signal ? { signal: options.signal } : {}),
+          }),
+        ),
+      );
+    },
+
+    getNodeSettings(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/settings", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    updateNodeSettings(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/settings", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
     getHarnessLaunchConfig(nodeId) {
       return run(async () =>
         unwrap(
@@ -534,6 +652,62 @@ export function createZavodApi(
           await client.PUT("/api/nodes/{nodeId}/harness-launch-config", {
             params: { path: { nodeId } },
             body,
+          }),
+        ),
+      );
+    },
+
+    getForgeStatus(nodeId, force) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/forge/status", {
+            params: {
+              path: { nodeId },
+              query: force ? { force: true } : {},
+            },
+          }),
+        ),
+      );
+    },
+
+    updateForgeConfig(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/forge/config", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    loginForgeHost(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/forge/auth/login", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    logoutForgeHost(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/forge/auth/logout", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    refreshSessionChangeRequests(nodeId, sessionId) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", {
+            params: { path: { nodeId, id: sessionId } },
           }),
         ),
       );
@@ -563,6 +737,8 @@ export function createZavodApi(
         const current = await applyCommand(nodeId, { operation: "patch_session", sessionId, body });
         return {
           id: sessionId,
+          seq: current.seq,
+          nodeEpoch: current.nodeEpoch,
           ...(body.guardedArchive ? { archiveRevision: current.seq } : {}),
           ...(body.guardedArchive?.action === "hide" ? { archivedAt: current.acceptedAt } : {}),
         };
@@ -729,11 +905,53 @@ export function createZavodApi(
       );
     },
 
-    readSessionFile(nodeId, sessionId, path) {
+    readSessionFile(nodeId, sessionId, path, ref) {
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/file", {
-            params: { path: { nodeId, id: sessionId }, query: { path } },
+            params: {
+              path: { nodeId, id: sessionId },
+              query: ref ? { path, ref } : { path },
+            },
+          }),
+        ),
+      );
+    },
+
+    searchSessionFiles(nodeId, sessionId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/files", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: opts,
+            },
+          }),
+        ),
+      );
+    },
+
+    searchProjectFiles(nodeId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/projects/files", {
+            params: {
+              path: { nodeId },
+              query: opts,
+            },
+          }),
+        ),
+      );
+    },
+
+    listHarnessCommands(nodeId, opts) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/commands", {
+            params: {
+              path: { nodeId },
+              query: opts,
+            },
           }),
         ),
       );

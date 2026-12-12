@@ -89,6 +89,7 @@
     optimisticPending?: PendingSubmission | null;
     startupSteps?: readonly StartupStep[] | null;
     nested?: boolean;
+    compact?: boolean;
     hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
     isPhone?: boolean;
@@ -122,6 +123,7 @@
     optimisticPending = null,
     startupSteps = null,
     nested = false,
+    compact = false,
     hidePlanStrip = false,
     reserveScrollbarGutter = false,
     isPhone = false,
@@ -339,7 +341,7 @@
     }
     const scrollerWidth = scroller.clientWidth || wrapRect.width;
     if (scrollerWidth > 0) {
-      const colWidth = Math.min(740, Math.max(0, scrollerWidth - 48));
+      const colWidth = Math.max(0, scrollerWidth - 48);
       minimapGutterWidth = Math.max(0, (scrollerWidth - colWidth) / 2);
     } else {
       minimapGutterWidth = 0;
@@ -441,6 +443,21 @@
       planJumpToken += 1;
     };
   });
+
+  export function jumpToTurn(turnId: string): boolean {
+    const vl = virtualList;
+    if (nested || !vl || !turnId || feedRows.length === 0) return false;
+    const rowIndex = feedRows.findIndex(
+      (row) => row.kind === "turn" && (row.turn.turnId === turnId || row.turn.id === turnId),
+    );
+    if (rowIndex < 0) return false;
+    const row = feedRows[rowIndex];
+    if (row && row.kind === "turn") {
+      planJumpTurnId = row.turn.id;
+    }
+    vl.scrollToIndex(rowIndex, { align: "center" });
+    return true;
+  }
 
   export function jumpToPlanEntry(entryId: string, stepTitle: string): void {
     const vl = virtualList;
@@ -945,10 +962,12 @@
           planJumpToken += 1;
           controller.onUserScroll();
         }}
-        class="zavod-feed-scroll h-full pt-[1.25rem] pb-[1.125rem] px-[var(--zavod-col-gutter,24px)] {reserveScrollbarGutter
+        class="zavod-feed-scroll h-full {compact
+          ? 'pt-2.5 pb-4 px-[0.9375rem]'
+          : 'pt-[1.25rem] pb-[1.125rem] px-[var(--zavod-col-gutter,24px)]'} {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
-        contentClass="zavod-column-shell pr-[1px]"
+        contentClass={compact ? "w-full min-w-0" : "zavod-column-shell pr-[1px]"}
       >
         {#snippet row(entry)}
           {#if entry.kind === "turn"}
@@ -968,6 +987,7 @@
                 {readingState}
                 {streamAddress}
                 {defaultActionGroupExpanded}
+                {compact}
                 forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
                   planJumpTurnId === entry.turn.id}
                 onFoldToggle={() => {

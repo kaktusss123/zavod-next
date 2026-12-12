@@ -119,6 +119,18 @@ export function getArchiveItemBlockReason(
   }
   const blockedBy = item.archive.blockedBy;
   if (blockedBy) {
+    if (
+      blockedBy === "running" &&
+      item.status !== "running" &&
+      item.status !== "stopping" &&
+      item.status !== "waiting_input" &&
+      (item.runningSubagentCount ?? 0) > 0
+    ) {
+      return {
+        code: blockedBy,
+        message: "Нельзя скрыть в архив, пока выполняются дочерние агенты",
+      };
+    }
     return {
       code: blockedBy,
       message: BLOCKED_BY_MESSAGES[blockedBy],

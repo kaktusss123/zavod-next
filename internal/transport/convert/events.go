@@ -373,6 +373,19 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		})
 		return out, err
 
+	case domain.StreamEventKindCompaction:
+		var p domain.CompactionEventPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return out, err
+		}
+		err := out.FromCompactionEventPayload(api.CompactionEventPayload{
+			Kind:         api.CompactionEventPayloadKindCompaction,
+			TokensBefore: nonNegInt64Ptr(p.TokensBefore),
+			TokensAfter:  nonNegInt64Ptr(p.TokensAfter),
+			Summary:      strPtr(p.Summary),
+		})
+		return out, err
+
 	default:
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &out); err == nil {

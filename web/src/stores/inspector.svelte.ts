@@ -63,6 +63,7 @@ export interface FileRootIdentity {
 
 export interface OpenFileOptions {
   readonly root?: FileRootIdentity;
+  readonly ref?: string;
   readonly targetLine?: FileLineTarget | null;
   readonly inFileQuery?: string;
   readonly inFileMatchIndex?: number;
@@ -77,6 +78,7 @@ export interface FileViewerState {
   readonly root: FileRootIdentity | null;
   readonly fileKey: string | null;
   readonly requestedPath: string;
+  readonly requestedRef: string | null;
   readonly filePath: string;
   readonly loading: boolean;
   readonly error: string | null;
@@ -117,6 +119,7 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   root: null,
   fileKey: null,
   requestedPath: "",
+  requestedRef: null,
   filePath: "",
   loading: false,
   error: null,
@@ -606,6 +609,7 @@ export class InspectorStore {
       ),
       fileKey: null,
       requestedPath,
+      requestedRef: null,
       filePath: requestedPath,
       loading: false,
       error: null,
@@ -650,6 +654,7 @@ export class InspectorStore {
     this.viewerTriggerFilePath = filePath ?? requestedPath;
 
     const targetLine = options?.targetLine ?? null;
+    const requestedRef = options?.ref?.trim() || null;
     const displayPath = filePath ?? requestedPath;
 
     this.viewer = {
@@ -660,6 +665,7 @@ export class InspectorStore {
       root,
       fileKey,
       requestedPath,
+      requestedRef,
       filePath: displayPath,
       loading: true,
       error: null,
@@ -685,7 +691,9 @@ export class InspectorStore {
       isFileRootStillAuthorized(root, this.session);
 
     try {
-      const result = await this.api.readSessionFile(nodeId, sessionId, requestedPath);
+      const result = requestedRef
+        ? await this.api.readSessionFile(nodeId, sessionId, requestedPath, requestedRef)
+        : await this.api.readSessionFile(nodeId, sessionId, requestedPath);
       if (!isCurrent()) return;
       const lines = result.content ? result.content.split("\n") : [];
       const lineResolution =
@@ -727,6 +735,7 @@ export class InspectorStore {
       current.filePath,
       {
         root: current.root,
+        ...(current.requestedRef ? { ref: current.requestedRef } : {}),
         targetLine: current.targetLine,
         inFileQuery: current.inFileQuery,
         inFileMatchIndex: current.inFileMatchIndex,

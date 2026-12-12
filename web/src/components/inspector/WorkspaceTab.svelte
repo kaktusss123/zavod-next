@@ -5,9 +5,10 @@
   import CircleDot from "lucide-svelte/icons/circle-dot";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
   import Minus from "lucide-svelte/icons/minus";
+  import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import X from "lucide-svelte/icons/x";
   import { onDestroy, untrack } from "svelte";
-  import type { WorkspaceView } from "../../gen/client.js";
+  import type { Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
     extractLatestRunningToolRef,
@@ -25,7 +26,7 @@
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
-  import Badge from "../ui/Badge.svelte";
+  import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
@@ -50,9 +51,11 @@
     isPhone?: boolean;
     writeDisabledReason: string | null;
     active?: boolean;
+    sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onInspectSubagent?: (streamId: string) => void;
     onOpenChanges?: (projectName?: string) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
+    onOpenForgeSettings?: (nodeId: string) => void;
   }
 
   let {
@@ -63,9 +66,11 @@
     isPhone = false,
     writeDisabledReason,
     active = true,
+    sessionChangeRequests,
     onInspectSubagent,
     onOpenChanges,
     onJumpToPlanEntry,
+    onOpenForgeSettings,
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
@@ -288,7 +293,108 @@
   let pickerOpenedFromEmpty = $state(false);
   let workspace = $state<WorkspaceView | null>(null);
   let loadError = $state<string | null>(null);
+  let crqRefreshing = $state(false);
   let workspaceReady = $derived(workspace !== null);
+  type ChangeRequest = Schemas["ChangeRequest"];
+
+  function crqKey(c: ChangeRequest): string {
+    return `${c.provider}:${c.host.toLowerCase()}:${c.repoPath.toLowerCase()}:${c.number}`;
+  }
+
+  // Merge live shell SessionSummary.changeRequests with workspace snapshot so background
+  // CRQ/CI updates pushed over WebSocket appear immediately without reopening the panel.
+  let workspaceCRQs = $derived.by<readonly ChangeRequest[]>(() => {
+    const byKey: Record<string, ChangeRequest> = Object.create(null);
+    const order: string[] = [];
+    for (const c of workspace?.changeRequests ?? []) {
+      const k = crqKey(c);
+      if (!byKey[k]) order.push(k);
+      byKey[k] = c;
+    }
+    for (const c of sessionChangeRequests ?? []) {
+      const k = crqKey(c);
+      const prev = byKey[k];
+      if (!prev) {
+        order.push(k);
+        byKey[k] = c;
+      } else {
+        const nextTs = Date.parse(c.updatedAt);
+        const prevTs = Date.parse(prev.updatedAt);
+        if (Number.isNaN(prevTs) || nextTs >= prevTs) {
+          byKey[k] = c;
+        }
+      }
+    }
+    return order.map((k) => byKey[k]!);
+  });
+
+  let workspaceForgeIssues = $derived(workspace?.forgeIssues ?? []);
+  let hasGitProjectsOrCRQs = $derived(
+    Boolean(
+      workspaceCRQs.length > 0 ||
+        workspace?.projects.some((p) => isGitProject(p.project.kind)),
+    ),
+  );
+
+  let crqBuckets = $derived.by(() => {
+    const byProject: Record<string, ChangeRequest[]> = Object.create(null);
+    const byWorktree: Record<string, ChangeRequest[]> = Object.create(null);
+    const matchedKeys: Record<string, true> = Object.create(null);
+
+    for (const item of workspace?.projects ?? []) {
+      for (const wt of item.worktrees ?? []) {
+        const wtList: ChangeRequest[] = [];
+        for (const c of workspaceCRQs) {
+          const k = crqKey(c);
+          if (matchedKeys[k]) continue;
+          const directMatch = c.projectName === wt.name && (!wt.branch || !c.branch || c.branch === wt.branch);
+          const parentBranchMatch =
+            c.projectName === item.project.name && Boolean(wt.branch) && c.branch === wt.branch;
+          if (directMatch || parentBranchMatch) {
+            wtList.push(c);
+            matchedKeys[k] = true;
+          }
+        }
+        if (wtList.length > 0) {
+          byWorktree[wt.path] = wtList;
+        }
+      }
+
+      const projList: ChangeRequest[] = [];
+      for (const c of workspaceCRQs) {
+        const k = crqKey(c);
+        if (matchedKeys[k]) continue;
+        if (c.projectName === item.project.name && (!item.branch || !c.branch || c.branch === item.branch)) {
+          projList.push(c);
+          matchedKeys[k] = true;
+        }
+      }
+      if (projList.length > 0) {
+        byProject[item.project.bindingId ?? item.project.name] = projList;
+      }
+    }
+
+    const unmatched = workspaceCRQs.filter((c) => !matchedKeys[crqKey(c)]);
+    return { byProject, byWorktree, unmatched };
+  });
+
+  let unmatchedWorkspaceCRQs = $derived(crqBuckets.unmatched);
+
+  async function refreshCRQs(): Promise<void> {
+    if (crqRefreshing) return;
+    crqRefreshing = true;
+    try {
+      const res = await session.refreshChangeRequests();
+      if (res && workspace) {
+        workspace = { ...workspace, changeRequests: res.changeRequests };
+      }
+      await refresh();
+    } catch {
+      // Keep last known CRQs visible; workspace refresh handles transport errors.
+    } finally {
+      crqRefreshing = false;
+    }
+  }
   let ignoredScrollTop: number | null = null;
   let workspaceState = $derived(
     inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
@@ -307,7 +413,11 @@
     Boolean(
       (workspace && workspace.projects.length > 0) ||
         session.projects.length > 0 ||
-        Boolean(error),
+        workspaceCRQs.length > 0 ||
+        workspaceForgeIssues.length > 0 ||
+        Boolean(error) ||
+        session.sandboxRestartRequired ||
+        session.restarting,
     ),
   );
   let showWorkspaceCard = $derived(
@@ -595,6 +705,10 @@
       ? (nId, path, includeHidden) =>
           projectCatalog.listDirectories(nId, path, includeHidden)
       : undefined}
+    onCloneProject={projectCatalog
+      ? (nId, req, signal) =>
+          projectCatalog.cloneProject(nId, req, signal ? { signal } : undefined)
+      : undefined}
     onTogglePath={(path, nextSelected) =>
       handleToggleProjectPath(path, nextSelected)}
   >
@@ -657,11 +771,6 @@
               {rootPlan.closedCount}/{rootPlan.totalCount}
             </span>
           </div>
-          {#if rootPlan.isFromPreviousTurn}
-            <span data-testid="work-plan-stale-turn">
-              <Badge tone="warning">прошлый ход</Badge>
-            </span>
-          {/if}
         </div>
 
         <!-- Segmented plan progress bar -->
@@ -743,9 +852,25 @@
       >
       <div class="zavod-rl-sec-head">
         <span class="zavod-rl-sec-title">Проекты</span>
-        {#if !(pickerOpen && pickerOpenedFromEmpty)}
-          {@render workspaceProjectPicker(false)}
-        {/if}
+        <div class="flex items-center gap-1">
+          {#if hasGitProjectsOrCRQs}
+            <Tooltip text="Обновить PR/MR и CI" placement="left">
+              <button
+                type="button"
+                data-testid="workspace-crq-refresh-btn"
+                disabled={crqRefreshing || isStale}
+                aria-label="Обновить PR/MR и CI"
+                onclick={() => void refreshCRQs()}
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+              >
+                <RefreshCw class="h-3.5 w-3.5 {crqRefreshing ? 'animate-spin' : ''}" />
+              </button>
+            </Tooltip>
+          {/if}
+          {#if !(pickerOpen && pickerOpenedFromEmpty)}
+            {@render workspaceProjectPicker(false)}
+          {/if}
+        </div>
       </div>
 
       {#if error}
@@ -870,6 +995,17 @@
                 </div>
               {/if}
 
+              {#if (crqBuckets.byProject[item.project.bindingId ?? item.project.name]?.length ?? 0) > 0}
+                <div
+                  data-testid="workspace-project-crqs-{item.project.name}"
+                  class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                >
+                  {#each crqBuckets.byProject[item.project.bindingId ?? item.project.name] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                    <ChangeRequestBadgeRow {crq} compact={true} />
+                  {/each}
+                </div>
+              {/if}
+
               {#if item.worktrees && item.worktrees.length > 0}
                 {#each item.worktrees as wt (wt.path)}
                   {@const wtStats = diffStatsByProject[wt.name]}
@@ -933,6 +1069,16 @@
                         </div>
                       {/if}
                     </button>
+                    {#if (crqBuckets.byWorktree[wt.path]?.length ?? 0) > 0}
+                      <div
+                        data-testid="workspace-worktree-crqs-{wt.name}"
+                        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                      >
+                        {#each crqBuckets.byWorktree[wt.path] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+                          <ChangeRequestBadgeRow {crq} compact={true} />
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/each}
               {/if}
@@ -990,6 +1136,52 @@
               </div>
             </div>
           {/each}
+        </div>
+      {/if}
+
+      {#if unmatchedWorkspaceCRQs.length > 0}
+        <div
+          data-testid="workspace-unmatched-crqs"
+          class="{(workspace && workspace.projects.length > 0) || session.projects.length > 0
+            ? 'mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2'
+            : ''} space-y-1"
+        >
+          <div class="text-[0.6875rem] text-[#9b9e98]">Связанные PR / MR</div>
+          {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
+            <div class="flex items-center justify-between gap-2 text-[0.75rem]">
+              <span class="truncate text-[#b7bab5]">
+                {crq.projectName || crq.repoPath}
+              </span>
+              <ChangeRequestBadgeRow {crq} compact={true} />
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if workspaceForgeIssues.length > 0}
+        <div
+          data-testid="workspace-forge-issues"
+          class="mt-2.5 rounded-[0.5rem] border border-[rgba(255,198,88,0.22)] bg-[rgba(255,198,88,0.06)] px-2.5 py-2 text-[0.75rem] text-[#d9d5c8]"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1 space-y-1">
+              {#each workspaceForgeIssues as issue (`${issue.provider}:${issue.host}`)}
+                <div class="leading-snug">
+                  <span class="font-mono text-[#f1c076]">{issue.host}</span>: {issue.message}
+                </div>
+              {/each}
+            </div>
+            {#if onOpenForgeSettings && session.activeNodeId}
+              <button
+                type="button"
+                data-testid="workspace-open-forge-settings-btn"
+                onclick={() => onOpenForgeSettings?.(session.activeNodeId!)}
+                class="shrink-0 rounded-[0.375rem] border border-[rgba(255,198,88,0.3)] px-2 py-1 text-[0.71875rem] font-medium text-[#f1c076] hover:bg-[rgba(255,198,88,0.12)] cursor-pointer"
+              >
+                Настроить
+              </button>
+            {/if}
+          </div>
         </div>
       {/if}
     </section>

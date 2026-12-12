@@ -158,6 +158,11 @@ type UploadContentService interface {
 	ReadUploadContent(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, []byte, error)
 }
 
+// GitRefFileService optionally reads an authorized git project file at a validated Git revision.
+type GitRefFileService interface {
+	ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref string) (FileContent, error)
+}
+
 // DeliveryGuard protects CLI stdin writes against races with Stop or Delete.
 type DeliveryGuard struct {
 	LaunchAttemptID   int64

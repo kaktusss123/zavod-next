@@ -29,6 +29,7 @@ export interface NavFileSnapshot {
   readonly root: FileRootIdentity;
   readonly fileKey: string;
   readonly requestedPath: string;
+  readonly requestedRef?: string;
   readonly filePath: string;
   readonly targetLine: FileLineTarget | null;
   readonly scrollTop: number;

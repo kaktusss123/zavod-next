@@ -29,6 +29,19 @@ func (q *Queries) ClearSessionArchivedAt(ctx context.Context, arg ClearSessionAr
 	return result.RowsAffected()
 }
 
+const clearSessionSnooze = `-- name: ClearSessionSnooze :execrows
+DELETE FROM session_snoozes
+WHERE session_id = ?
+`
+
+func (q *Queries) ClearSessionSnooze(ctx context.Context, sessionID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSessionSnooze, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteRuntimeLeaseByLaunch = `-- name: DeleteRuntimeLeaseByLaunch :execrows
 DELETE FROM runtime_leases
 WHERE session_id = ? AND launch_attempt_id = ?
@@ -82,6 +95,24 @@ func (q *Queries) GetDeletedCreateCommandHash(ctx context.Context, commandID str
 	var body_hash string
 	err := row.Scan(&body_hash)
 	return body_hash, err
+}
+
+const getNextSnoozeExpiry = `-- name: GetNextSnoozeExpiry :one
+SELECT sn.snoozed_until
+FROM session_snoozes sn
+JOIN sessions s ON s.id = sn.session_id
+WHERE s.deleted_at IS NULL
+  AND sn.snoozed_until IS NOT NULL
+  AND sn.snooze_indefinite = 0
+ORDER BY sn.snoozed_until ASC
+LIMIT 1
+`
+
+func (q *Queries) GetNextSnoozeExpiry(ctx context.Context) (sql.NullString, error) {
+	row := q.db.QueryRowContext(ctx, getNextSnoozeExpiry)
+	var snoozed_until sql.NullString
+	err := row.Scan(&snoozed_until)
+	return snoozed_until, err
 }
 
 const getRuntimeLeaseLaunchBySession = `-- name: GetRuntimeLeaseLaunchBySession :one
@@ -267,8 +298,26 @@ func (q *Queries) GetSessionResultProjection(ctx context.Context, sessionID stri
 	return i, err
 }
 
+const getSessionSnooze = `-- name: GetSessionSnooze :one
+SELECT snoozed_until, snooze_indefinite
+FROM session_snoozes
+WHERE session_id = ?
+`
+
+type GetSessionSnoozeRow struct {
+	SnoozedUntil     sql.NullString
+	SnoozeIndefinite int64
+}
+
+func (q *Queries) GetSessionSnooze(ctx context.Context, sessionID string) (GetSessionSnoozeRow, error) {
+	row := q.db.QueryRowContext(ctx, getSessionSnooze, sessionID)
+	var i GetSessionSnoozeRow
+	err := row.Scan(&i.SnoozedUntil, &i.SnoozeIndefinite)
+	return i, err
+}
+
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -282,6 +331,8 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.Status,
 		&i.QueuePaused,
 		&i.ArchivedAt,
+		&i.SnoozedUntil,
+		&i.SnoozeIndefinite,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.HasUncertain,
@@ -403,6 +454,40 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const listExpiredSnoozeSessionIDs = `-- name: ListExpiredSnoozeSessionIDs :many
+SELECT sn.session_id
+FROM session_snoozes sn
+JOIN sessions s ON s.id = sn.session_id
+WHERE s.deleted_at IS NULL
+  AND sn.snoozed_until IS NOT NULL
+  AND sn.snooze_indefinite = 0
+  AND sn.snoozed_until <= ?
+ORDER BY sn.snoozed_until ASC, sn.session_id ASC
+`
+
+func (q *Queries) ListExpiredSnoozeSessionIDs(ctx context.Context, snoozedUntil sql.NullString) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredSnoozeSessionIDs, snoozedUntil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRootResultEventsPage = `-- name: ListRootResultEventsPage :many
@@ -548,7 +633,7 @@ func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) (
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, queue_paused, archived_at, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -568,6 +653,8 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.Status,
 			&i.QueuePaused,
 			&i.ArchivedAt,
+			&i.SnoozedUntil,
+			&i.SnoozeIndefinite,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.HasUncertain,
@@ -915,6 +1002,32 @@ func (q *Queries) UpsertSessionResultProjection(ctx context.Context, arg UpsertS
 		arg.ResultTurnID,
 		arg.ResultStatus,
 		arg.ResultText,
+	)
+	return err
+}
+
+const upsertSessionSnooze = `-- name: UpsertSessionSnooze :exec
+INSERT INTO session_snoozes (session_id, snoozed_until, snooze_indefinite, updated_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+    snoozed_until = excluded.snoozed_until,
+    snooze_indefinite = excluded.snooze_indefinite,
+    updated_at = excluded.updated_at
+`
+
+type UpsertSessionSnoozeParams struct {
+	SessionID        string
+	SnoozedUntil     sql.NullString
+	SnoozeIndefinite int64
+	UpdatedAt        string
+}
+
+func (q *Queries) UpsertSessionSnooze(ctx context.Context, arg UpsertSessionSnoozeParams) error {
+	_, err := q.db.ExecContext(ctx, upsertSessionSnooze,
+		arg.SessionID,
+		arg.SnoozedUntil,
+		arg.SnoozeIndefinite,
+		arg.UpdatedAt,
 	)
 	return err
 }

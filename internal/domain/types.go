@@ -234,6 +234,9 @@ type NodeInfo struct {
 	SupportsGuardedDelivery   bool `json:",omitempty"`
 	SupportsGuardedResume     bool `json:",omitempty"`
 	SupportsProjectDiscovery  bool `json:",omitempty"`
+	SupportsServerSnooze      bool `json:",omitempty"`
+	SupportsServerSearch      bool `json:",omitempty"`
+	SupportsNodeSettings      bool `json:",omitempty"`
 	Capabilities              []Capabilities
 }
 
@@ -252,7 +255,9 @@ type Session struct {
 	HasUncertain           bool
 	SandboxRestartRequired bool
 	ArchivedAt             *time.Time
-	ArchiveRevision        *int64 `json:"ArchiveRevision,omitempty"`
+	SnoozedUntil           *time.Time `json:"SnoozedUntil,omitempty"`
+	SnoozeIndefinite       bool       `json:"SnoozeIndefinite,omitempty"`
+	ArchiveRevision        *int64     `json:"ArchiveRevision,omitempty"`
 	DeletedAt              *time.Time
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
@@ -269,11 +274,14 @@ type SessionSummary struct {
 	PendingDialogsCount  int
 	QueuedCount          int
 	ArchivedAt           *time.Time
+	SnoozedUntil         *time.Time            `json:"SnoozedUntil,omitempty"`
+	SnoozeIndefinite     bool                  `json:"SnoozeIndefinite,omitempty"`
 	Archive              *ArchivePolicy        `json:",omitempty"`
 	ProjectCount         *int                  `json:",omitempty"`
 	FirstProjectName     *string               `json:",omitempty"`
 	Result               *SessionResultPreview `json:",omitempty"`
 	RunningSubagentCount *int                  `json:",omitempty"`
+	ChangeRequests       []ChangeRequest       `json:",omitempty"`
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 }
@@ -469,12 +477,34 @@ type WorkspaceView struct {
 	SessionDir             string
 	Projects               []WorkspaceProjectStatus
 	SandboxRestartRequired bool
+	ChangeRequests         []ChangeRequest
+	ForgeIssues            []WorkspaceForgeIssue
 }
+
+type DiffMode string
+
+const (
+	DiffModeWorking DiffMode = "working"
+	DiffModeCommits DiffMode = "commits"
+	DiffModeBranch  DiffMode = "branch"
+	DiffModeCommit  DiffMode = "commit"
+)
 
 type DiffOpts struct {
 	Project string
 	Cursor  string
 	Limit   int
+	Mode    DiffMode `json:"mode,omitempty"`
+	Base    string   `json:"base,omitempty"`
+	Commit  string   `json:"commit,omitempty"`
+}
+
+type DiffCommit struct {
+	SHA        string
+	ShortSHA   string
+	Subject    string
+	AuthorName string
+	AuthoredAt time.Time
 }
 
 type DiffFile struct {
@@ -488,16 +518,27 @@ type DiffFile struct {
 	Deletions   int
 	Patch       string
 	Truncated   bool
+	LeftRef     string `json:",omitempty"`
+	RightRef    string `json:",omitempty"`
 }
 
 type WorkspaceDiff struct {
-	Files      []DiffFile
-	Truncated  bool
-	NextCursor string
+	Files        []DiffFile
+	Truncated    bool
+	NextCursor   string
+	Mode         DiffMode     `json:",omitempty"`
+	BaseRef      string       `json:",omitempty"`
+	MergeBaseSHA string       `json:",omitempty"`
+	HeadSHA      string       `json:",omitempty"`
+	LeftRef      string       `json:",omitempty"`
+	RightRef     string       `json:",omitempty"`
+	AheadCount   int          `json:",omitempty"`
+	Commits      []DiffCommit `json:",omitempty"`
 }
 
 type FileContent struct {
 	Path      string
+	Ref       string `json:",omitempty"`
 	SizeBytes int64
 	Binary    bool
 	Truncated bool

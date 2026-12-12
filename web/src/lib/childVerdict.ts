@@ -1,9 +1,11 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
 import { sanitizeSessionPreview } from "./sessionList.js";
-import { formatActiveThinkingCaption } from "./toolPresentation.js";
 import {
-  formatToolSummary,
+  formatActiveActionCaption,
+  formatActiveThinkingCaption,
+} from "./toolPresentation.js";
+import {
   projectStreamTurns,
   type ChildOutcome,
   type XRayMessage,
@@ -173,7 +175,7 @@ function stateLabel(state: ChildOutcomeState, isStale: boolean): string {
     case "uncertain":
       return "Исход не подтверждён";
     case "observed":
-      return "Наблюдаемый итог (без подтверждения)";
+      return "Итог";
     case "partial":
       return "Выполнено частично";
     case "unavailable":
@@ -519,7 +521,10 @@ export function resolveChildRunSummary(
       const act = lastTurn.actions[i];
       if (act.kind === "tool_call" && act.status === "running") {
         activeActionId = act.id;
-        activeActionLabel = formatToolSummary(act);
+        const caption = formatActiveActionCaption(act);
+        activeActionLabel = caption.detail
+          ? `${caption.verb} ${caption.detail}`
+          : caption.verb;
         break;
       }
     }
@@ -530,7 +535,8 @@ export function resolveChildRunSummary(
         const cap = formatActiveThinkingCaption(lastAct);
         activeActionLabel = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
       } else {
-        activeActionLabel = formatToolSummary(lastAct);
+        const cap = formatActiveActionCaption(lastAct);
+        activeActionLabel = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
       }
     }
   }

@@ -39,6 +39,7 @@ const (
 	MethodListProjectPaths           = "list_project_paths"
 	MethodGetProjectCatalog          = "get_project_catalog"
 	MethodListDirectories            = "list_directories"
+	MethodCloneProject               = "clone_project"
 	MethodShellSnapshot              = "shell_snapshot"
 	MethodCreateSession              = "create_session"
 	MethodLookupCreateReceipt        = "lookup_create_receipt"
@@ -62,6 +63,7 @@ const (
 	MethodInspectWorkspace           = "inspect_workspace"
 	MethodLocalDiff                  = "local_diff"
 	MethodReadFile                   = "read_file"
+	MethodReadFileAtRef              = "read_file_at_ref"
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
 	MethodReadUploadContent          = "read_upload_content"
@@ -69,6 +71,17 @@ const (
 	MethodListSecretFiles            = "list_secret_files"
 	MethodGetHarnessLaunchConfig     = "get_harness_launch_config"
 	MethodSetHarnessLaunchConfig     = "set_harness_launch_config"
+	MethodGetForgeStatus             = "get_forge_status"
+	MethodUpdateForgeConfig          = "update_forge_config"
+	MethodLoginForgeHost             = "login_forge_host"
+	MethodLogoutForgeHost            = "logout_forge_host"
+	MethodRefreshSessionCRQs         = "refresh_session_crqs"
+	MethodSearchSessionFiles         = "search_session_files"
+	MethodSearchProjectFiles         = "search_project_files"
+	MethodListHarnessCommands        = "list_harness_commands"
+	MethodSearchSessions             = "search_sessions"
+	MethodGetNodeSettings            = "get_node_settings"
+	MethodUpdateNodeSettings         = "update_node_settings"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
@@ -154,6 +167,25 @@ type localDiffReq struct {
 type readFileReq struct {
 	SessionID string `json:"sessionId"`
 	ReqPath   string `json:"reqPath"`
+	Ref       string `json:"ref,omitempty"`
+}
+
+type searchSessionFilesReq struct {
+	SessionID string `json:"sessionId"`
+	Query     string `json:"query,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+type searchProjectFilesReq struct {
+	ProjectPaths []string `json:"projectPaths,omitempty"`
+	Query        string   `json:"query,omitempty"`
+	Limit        int      `json:"limit,omitempty"`
+}
+
+type listHarnessCommandsReq struct {
+	Harness      string   `json:"harness"`
+	SessionID    string   `json:"sessionId,omitempty"`
+	ProjectPaths []string `json:"projectPaths,omitempty"`
 }
 
 type saveUploadReq struct {

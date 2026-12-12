@@ -110,14 +110,6 @@
             · Заблокировано {blockedCount}
           </span>
         {/if}
-        {#if plan.isFromPreviousTurn}
-          <span
-            data-testid="feed-plan-stale-turn"
-            class="shrink-0 text-[0.75rem] text-[#d7a461]"
-          >
-            прошлый ход
-          </span>
-        {/if}
       </div>
 
       <div class="flex min-w-0 flex-1 items-baseline gap-1.5">

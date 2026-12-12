@@ -1,5 +1,9 @@
+import type { Schemas } from "../gen/client.js";
 import type { IconName } from "./icons.js";
 import { matchesProjectQuery } from "./projectPaths.js";
+
+export type ProjectFileMatch = Schemas["ProjectFileMatch"];
+export type HarnessCommandItem = Schemas["HarnessCommandItem"];
 
 export type ComposerTriggerChar = "@" | "/";
 
@@ -13,11 +17,13 @@ export interface CursorTriggerMatch {
 export type ComposerPopupItemKind =
   | "project-submenu"
   | "project-path"
+  | "project-file"
   | "local-file"
   | "jira-link"
   | "mr-link"
   | "secret-files"
-  | "command";
+  | "command"
+  | "harness-command";
 
 export type ComposerCommandId = "model" | "access" | "projects" | "files";
 
@@ -42,6 +48,7 @@ export interface ProjectPathSource {
 export interface BuildMaterialItemsOptions {
   readonly mode: "draft" | "session";
   readonly projects: readonly ProjectPathSource[];
+  readonly projectFiles?: readonly ProjectFileMatch[];
   readonly query: string;
   readonly canPickFile: boolean;
   readonly fileDisabledReason?: string;
@@ -56,6 +63,7 @@ export interface BuildMaterialItemsOptions {
 export interface BuildCommandItemsOptions {
   readonly mode: "draft" | "session";
   readonly query: string;
+  readonly harnessCommands?: readonly HarnessCommandItem[];
   readonly canOpenModel: boolean;
   readonly modelDisabledReason?: string;
   readonly canOpenAccess: boolean;
@@ -144,11 +152,12 @@ export function findCursorTrigger(
       if (trigger === "@") {
         const prev = i > 0 ? text[i - 1] : "";
         const validBoundary = i === 0 || AT_BOUNDARY_RE.test(prev);
-        if (!validBoundary) return null;
+        if (!validBoundary) continue;
       } else {
         // Slash commands are recognized only at the leading position of the message.
+        // Keep scanning left so paths inside `@dir/file` still match their leading `@`.
         const before = text.slice(0, i);
-        if (before.length > 0 && !/^\s+$/.test(before)) return null;
+        if (before.length > 0 && !/^\s+$/.test(before)) continue;
       }
 
       let end = clamped;
@@ -262,11 +271,42 @@ export function buildMaterialPopupItems(
       label: "Файл из проекта",
       detail:
         options.projects.length > 0
-          ? "Вставить путь в сообщение"
+          ? "Вставить путь к файлу в сообщение"
           : "Сначала выберите проект",
       disabled: options.projects.length === 0,
     });
   } else {
+    const fileMatches = options.projectFiles ?? [];
+    const distinctProjects = new Set<string>();
+    for (const p of options.projects) {
+      const n = p.name?.trim() || pathBasename(p.path);
+      if (n) distinctProjects.add(n);
+    }
+    for (const file of fileMatches) {
+      if (file.projectName) distinctProjects.add(file.projectName);
+    }
+    const multiProject = options.projects.length > 1 || distinctProjects.size > 1;
+    for (const file of fileMatches) {
+      const insertValue = multiProject
+        ? `${file.projectName}/${file.path}`
+        : file.path;
+      const key = `file:${file.fullPath || `${file.projectName}:${file.path}`}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const slashIdx = file.path.lastIndexOf("/");
+      const fileName = slashIdx >= 0 ? file.path.slice(slashIdx + 1) : file.path;
+      const dirPart = slashIdx >= 0 ? file.path.slice(0, slashIdx) : "";
+      items.push({
+        id: key,
+        kind: "project-file",
+        icon: "file-text",
+        label: fileName,
+        detail: dirPart || file.projectName,
+        badge: multiProject ? file.projectName : undefined,
+        value: insertValue,
+      });
+    }
+
     for (const project of options.projects) {
       if (!project.path || seen.has(project.path)) continue;
       seen.add(project.path);
@@ -282,7 +322,7 @@ export function buildMaterialPopupItems(
         icon: "folder",
         label,
         detail: project.path,
-        badge: "путь",
+        badge: "проект",
         value: project.path,
       });
     }
@@ -373,8 +413,7 @@ export function buildCommandPopupItems(
       commandId: "model",
       icon: "sparkles",
       label: "/model — Модель и рассуждение",
-      detail:
-        "Приложение: уберёт команду из поля и откроет меню выбора модели и глубины рассуждения.",
+      detail: "Приложение: откроет меню модели и глубины рассуждения",
       badge: "приложение",
       disabled: !options.canOpenModel,
       disabledReason: options.modelDisabledReason,
@@ -385,7 +424,7 @@ export function buildCommandPopupItems(
       commandId: "access",
       icon: "shield",
       label: "/access — Режим доступа",
-      detail: "Приложение: уберёт команду из поля и откроет меню режима доступа.",
+      detail: "Приложение: откроет меню режима доступа",
       badge: "приложение",
       disabled: !options.canOpenAccess,
       disabledReason: options.accessDisabledReason,
@@ -401,8 +440,8 @@ export function buildCommandPopupItems(
       label: "/projects — Проекты",
       detail:
         options.mode === "draft"
-          ? "Приложение: уберёт команду из поля и откроет выбор проектов запуска."
-          : "Приложение: уберёт команду из поля и откроет вкладку Workspace в Details.",
+          ? "Приложение: откроет выбор проектов запуска"
+          : "Приложение: откроет вкладку «Проекты» в деталях сессии",
       badge: "приложение",
       disabled: !options.canOpenProjects,
       disabledReason: options.projectsDisabledReason,
@@ -417,19 +456,73 @@ export function buildCommandPopupItems(
     label: "/files — Прикрепить файл",
     detail:
       options.mode === "draft"
-        ? "Приложение: уберёт команду из поля и откроет выбор файла (загрузится при отправке)."
-        : "Приложение: уберёт команду из поля и откроет выбор файла для загрузки в сессию.",
+        ? "Приложение: выбрать файл с устройства (загрузится при отправке)"
+        : "Приложение: выбрать файл с устройства для загрузки в сессию",
     badge: "приложение",
     disabled: !options.canPickFile,
     disabledReason: options.fileDisabledReason,
   });
 
   const specById = new Map(APP_COMMAND_SPECS.map((s) => [s.id, s]));
-  return all.filter((item) => {
+  const appItems = all.filter((item) => {
     const spec = item.commandId ? specById.get(item.commandId) : undefined;
     if (!spec) return false;
     return matchesCommandQuery(spec, item.label, item.detail ?? "", options.query);
   });
+
+  const needle = options.query.trim().toLowerCase();
+  const scoredHarness: Array<{ readonly item: ComposerPopupItem; readonly score: number; readonly order: number }> = [];
+  const rawHarness = options.harnessCommands ?? [];
+  for (let idx = 0; idx < rawHarness.length; idx += 1) {
+    const hc = rawHarness[idx]!;
+    const cmdLower = hc.command.toLowerCase();
+    const cmdBare =
+      cmdLower.startsWith("/") || cmdLower.startsWith("$")
+        ? cmdLower.slice(1)
+        : cmdLower;
+    const nameLower = hc.name.toLowerCase();
+    const descLower = (hc.description ?? "").toLowerCase();
+    const hintLower = hc.actionHint.toLowerCase();
+
+    let score = 0;
+    if (!needle) {
+      score = 100;
+    } else if (cmdBare === needle || nameLower === needle || cmdLower === needle) {
+      score = 1000;
+    } else if (cmdBare.startsWith(needle) || nameLower.startsWith(needle)) {
+      score = 800;
+    } else if (cmdBare.includes(needle) || nameLower.includes(needle)) {
+      score = 500;
+    } else if (descLower.includes(needle) || hintLower.includes(needle)) {
+      score = 200;
+    } else {
+      continue;
+    }
+
+    scoredHarness.push({
+      score,
+      order: idx,
+      item: {
+        id: `harness:${hc.source}:${hc.command}`,
+        kind: "harness-command",
+        icon:
+          hc.kind === "skill"
+            ? "sparkles"
+            : hc.kind === "prompt"
+              ? "file-text"
+              : "terminal",
+        label: hc.command,
+        detail: hc.description || `${hc.ownerLabel}: ${hc.actionHint}`,
+        badge: `${hc.ownerLabel} · ${hc.actionHint}`,
+        value: hc.command,
+      },
+    });
+  }
+  if (needle) {
+    scoredHarness.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
+  }
+
+  return [...appItems, ...scoredHarness.map((entry) => entry.item)];
 }
 
 /**

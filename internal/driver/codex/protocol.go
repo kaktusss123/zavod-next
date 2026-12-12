@@ -147,6 +147,19 @@ type threadStartedNotification struct {
 	Thread threadWire `json:"thread"`
 }
 
+type threadStatusWire struct {
+	Type string `json:"type"`
+}
+
+type threadStatusChangedNotification struct {
+	ThreadID string           `json:"threadId"`
+	Status   threadStatusWire `json:"status"`
+}
+
+type threadClosedNotification struct {
+	ThreadID string `json:"threadId"`
+}
+
 type turnNotification struct {
 	ThreadID string   `json:"threadId"`
 	Turn     turnWire `json:"turn"`

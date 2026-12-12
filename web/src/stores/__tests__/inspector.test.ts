@@ -11,7 +11,7 @@ import type {
   WorkspaceDiff,
   WSClientFrame,
 } from "../../gen/client.js";
-import type { ZavodApi } from "../../lib/api.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
   diffFileKey,
   InspectorStore,
@@ -1298,6 +1298,137 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.viewer.open).toBe(false);
     expect(onRootRevoked).not.toHaveBeenCalled();
 
+    inspector.destroy();
+  });
+
+  it("flags cursorShifted when paginated diff pages come from different git revisions (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [makeDiffFile("a.ts", { projectName: "repo-a" })],
+            truncated: false,
+            nextCursor: "1",
+            headSha: "sha-rev-A",
+            mergeBaseSha: "sha-base-1",
+          };
+        }
+        return {
+          files: [makeDiffFile("b.ts", { projectName: "repo-a" })],
+          truncated: false,
+          headSha: "sha-rev-B",
+          mergeBaseSha: "sha-base-1",
+        };
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a.ts"]);
+    inspector.destroy();
+  });
+
+  it("flags cursorShifted across multi-repo pages when per-project leftRef changes despite empty top-level headSha (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [
+              makeDiffFile("a1.ts", { projectName: "repo-a", leftRef: "aaaa1111" }),
+              makeDiffFile("new.ts", { projectName: "repo-a", status: "added", leftRef: "" }),
+            ],
+            truncated: false,
+            nextCursor: "2",
+          };
+        }
+        return {
+          files: [
+            makeDiffFile("a2.ts", { projectName: "repo-a", leftRef: "bbbb2222" }),
+          ],
+          truncated: false,
+        };
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a1.ts", "new.ts"]);
+    inspector.destroy();
+  });
+
+  it("flags cursorShifted when server rejects a stale multi-repo cursor with 409 Conflict (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [makeDiffFile("a50.ts", { projectName: "repo-a", leftRef: "aaaa1111" })],
+            truncated: false,
+            nextCursor: "50.0123456789abcdef",
+          };
+        }
+        throw new ApiError(409, "conflict", "conflict: diff cursor shifted");
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a50.ts"]);
+    inspector.destroy();
+  });
+
+  it("resets commit mode on project switch (F10) and retains autoSwitchedRevision in store (F11)", () => {
+    const api = createMockApi();
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-a");
+    inspector.changes.setDiffMode("node-A", "sess-A", "commit", { commit: "deadbeef" });
+    expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("commit");
+    expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("deadbeef");
+
+    // Switching project filter must drop repo-a's commit SHA and return to working mode.
+    inspector.changes.setProjectFilter("node-A", "sess-A", "repo-b");
+    expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("working");
+    expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("");
+
+    // autoSwitchedRevision lives in store across panel unmount/remount and clears on explicit user choice.
+    inspector.changes.setAutoSwitchedRevision("node-A", "sess-A", 7);
+    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBe(7);
+    inspector.changes.setDiffMode("node-A", "sess-A", "branch", { userInitiated: true });
+    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBeNull();
     inspector.destroy();
   });
 });

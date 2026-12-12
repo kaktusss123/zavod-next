@@ -8,19 +8,24 @@ import (
 func projectCatalogEntriesToAPI(entries []domain.ProjectCatalogEntry) []api.ProjectCatalogEntry {
 	out := make([]api.ProjectCatalogEntry, 0, len(entries))
 	for _, entry := range entries {
-		kind := api.ProjectKind(entry.Kind)
-		if kind == "" {
-			kind = api.ProjectKindDir
-		}
-		out = append(out, api.ProjectCatalogEntry{
-			Path:       entry.Path,
-			Name:       entry.Name,
-			Kind:       kind,
-			Exists:     entry.Exists,
-			LastUsedAt: entry.LastUsedAt,
-		})
+		out = append(out, ProjectCatalogEntryToAPI(entry))
 	}
 	return out
+}
+
+// ProjectCatalogEntryToAPI converts a single domain.ProjectCatalogEntry to the OpenAPI wire schema.
+func ProjectCatalogEntryToAPI(entry domain.ProjectCatalogEntry) api.ProjectCatalogEntry {
+	kind := api.ProjectKind(entry.Kind)
+	if kind == "" {
+		kind = api.ProjectKindDir
+	}
+	return api.ProjectCatalogEntry{
+		Path:       entry.Path,
+		Name:       entry.Name,
+		Kind:       kind,
+		Exists:     entry.Exists,
+		LastUsedAt: entry.LastUsedAt,
+	}
 }
 
 // ProjectCatalogToAPI converts domain.ProjectCatalog to the OpenAPI wire schema.

@@ -28,6 +28,10 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	switch method {
 	case "thread/started":
 		s.onThreadStarted(ctx, params)
+	case "thread/status/changed":
+		s.onThreadStatusChanged(ctx, params)
+	case "thread/closed":
+		s.onThreadClosed(ctx, params)
 	case "thread/settings/updated":
 		s.onThreadSettingsUpdated(params)
 	case "turn/started":
@@ -48,6 +52,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.onTokenUsageUpdated(params)
 	case "turn/plan/updated":
 		s.onPlanUpdated(ctx, params)
+	case "thread/compacted":
+		s.onThreadCompacted(ctx, params)
 	case "serverRequest/resolved":
 		s.onServerRequestResolved(ctx, params)
 	case "error":
@@ -289,8 +295,71 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 	if !ok {
 		return
 	}
-	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, domain.StreamStatusRunning)
+	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, "")
 	s.seedObservedThreadModel(n.Thread.ID, childModel)
+}
+
+func (s *Session) onThreadStatusChanged(ctx context.Context, params json.RawMessage) {
+	var n threadStatusChangedNotification
+	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID == "" {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok || streamID == "root" {
+		return
+	}
+	var nextStatus domain.StreamStatus
+	switch n.Status.Type {
+	case "active":
+		nextStatus = domain.StreamStatusRunning
+	case "idle", "notLoaded":
+		nextStatus = domain.StreamStatusCompleted
+	case "systemError":
+		nextStatus = domain.StreamStatusFailed
+	default:
+		return
+	}
+	s.eventMu.Lock()
+	stream, exists := s.subagentStreams[streamID]
+	if !exists || stream.Status == nextStatus || (nextStatus == domain.StreamStatusCompleted && stream.Status != domain.StreamStatusRunning) {
+		s.eventMu.Unlock()
+		return
+	}
+	setSubagentStatus(&stream, nextStatus, time.Now().UTC())
+	s.subagentStreams[streamID] = stream
+	s.eventMu.Unlock()
+
+	if s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, stream)
+	}
+}
+
+func (s *Session) onThreadClosed(ctx context.Context, params json.RawMessage) {
+	var n threadClosedNotification
+	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID == "" {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok || streamID == "root" {
+		return
+	}
+	s.interruptRunningSubagent(ctx, streamID)
+}
+
+func (s *Session) interruptRunningSubagent(ctx context.Context, streamID string) {
+	s.eventMu.Lock()
+	stream, exists := s.subagentStreams[streamID]
+	if !exists || stream.Status != domain.StreamStatusRunning {
+		s.eventMu.Unlock()
+		return
+	}
+	setSubagentStatus(&stream, domain.StreamStatusInterrupted, time.Now().UTC())
+	s.subagentStreams[streamID] = stream
+	s.eventMu.Unlock()
+
+	if s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, stream)
+	}
 }
 
 func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
@@ -491,6 +560,71 @@ func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
 		Entries:     entries,
 		Explanation: strings.TrimSpace(derefStr(n.Explanation)),
 	})
+}
+
+func (s *Session) emitCompactionOnce(
+	ctx context.Context,
+	streamID, turnID string,
+	fromNotification bool,
+	tokensBefore, tokensAfter *int64,
+	summary string,
+) {
+	if turnID != "" {
+		hasDetails := tokensBefore != nil || tokensAfter != nil || strings.TrimSpace(summary) != ""
+		s.eventMu.Lock()
+		if fromNotification {
+			if s.lastCompactionItemTurn[streamID] == turnID {
+				delete(s.lastCompactionItemTurn, streamID)
+				if !hasDetails {
+					s.eventMu.Unlock()
+					return
+				}
+				// Allow thread/compacted carrying token stats/summary to upgrade
+				// an earlier bare contextCompaction item (UI merges adjacent markers).
+				s.lastCompactionNotif[streamID] = turnID
+				s.eventMu.Unlock()
+			} else {
+				s.lastCompactionNotif[streamID] = turnID
+				s.eventMu.Unlock()
+			}
+		} else {
+			if s.lastCompactionNotif[streamID] == turnID {
+				delete(s.lastCompactionNotif, streamID)
+				s.eventMu.Unlock()
+				return
+			}
+			s.lastCompactionItemTurn[streamID] = turnID
+			s.eventMu.Unlock()
+		}
+	}
+	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+		Kind:         domain.StreamEventKindCompaction,
+		TokensBefore: tokensBefore,
+		TokensAfter:  tokensAfter,
+		Summary:      strings.TrimSpace(summary),
+	})
+}
+
+func (s *Session) onThreadCompacted(ctx context.Context, params json.RawMessage) {
+	var n struct {
+		ThreadID     string `json:"threadId"`
+		TurnID       string `json:"turnId"`
+		TokensBefore *int64 `json:"tokensBefore"`
+		TokensAfter  *int64 `json:"tokensAfter"`
+		Summary      string `json:"summary"`
+	}
+	if err := json.Unmarshal(params, &n); err != nil {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	summary := n.Summary
+	if domain.HasSecretMarkerJSON(params) {
+		summary = ""
+	}
+	s.emitCompactionOnce(ctx, streamID, n.TurnID, true, n.TokensBefore, n.TokensAfter, summary)
 }
 
 func (s *Session) onTokenUsageUpdated(params json.RawMessage) {

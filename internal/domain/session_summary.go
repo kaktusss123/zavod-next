@@ -26,10 +26,11 @@ type ArchivePolicyInput struct {
 	HasDispatching      bool
 	HasQueuedMessage    bool
 	HasNonRunnableQueue bool
+	HasRunningSubagent  bool
 }
 
 // EvaluateArchivePolicy computes ArchivePolicy with strict blocking precedence:
-// live dialog > active delivery > running session > runnable queued message.
+// live dialog > active delivery > running session or subagent > runnable queued message.
 // Historical uncertainty does not block archiving, but uncertainty or remaining
 // non-runnable queued messages always require explicit confirmation.
 func EvaluateArchivePolicy(in ArchivePolicyInput) ArchivePolicy {
@@ -41,7 +42,8 @@ func EvaluateArchivePolicy(in ArchivePolicyInput) ArchivePolicy {
 		blockedBy = ArchiveBlockReasonDelivery
 	case in.Status == SessionStatusRunning ||
 		in.Status == SessionStatusStopping ||
-		in.Status == SessionStatusWaitingInput:
+		in.Status == SessionStatusWaitingInput ||
+		in.HasRunningSubagent:
 		blockedBy = ArchiveBlockReasonRunning
 	case !in.QueuePaused && in.HasQueuedMessage:
 		blockedBy = ArchiveBlockReasonQueue

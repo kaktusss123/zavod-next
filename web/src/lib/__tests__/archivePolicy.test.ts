@@ -252,6 +252,18 @@ describe("archivePolicy and archiveDecision invariants", () => {
         makeSummary({ archive: { revision: 10, requiresConfirmation: false, blockedBy: "running" } }),
       ),
     ).toMatchObject({ code: "running" });
+    expect(
+      getArchiveItemBlockReason(
+        makeSummary({
+          status: "idle",
+          runningSubagentCount: 1,
+          archive: { revision: 10, requiresConfirmation: false, blockedBy: "running" },
+        }),
+      ),
+    ).toEqual({
+      code: "running",
+      message: "Нельзя скрыть в архив, пока выполняются дочерние агенты",
+    });
     expect(getArchiveItemBlockReason(makeSummary({ archive: undefined }))).toMatchObject({
       code: "legacy",
     });

@@ -282,6 +282,8 @@ export function parseCleanPath(rawPath: string): {
 } {
   const safe = collapseWs(redactSecretsInSummary(rawPath));
   let cleaned = safe.replace(FILE_PREFIX_RE, "").trim();
+  // Strip stray quoting around extracted paths (e.g. `"internal/store/streams.go"`).
+  cleaned = cleaned.replace(/^["'`]+|["'`]+$/g, "").trim();
   // Strip noisy leading relative traversals emitted relative to session subdirs.
   cleaned = cleaned.replace(/^(?:\.\.\/)+/, "");
   cleaned = cleaned

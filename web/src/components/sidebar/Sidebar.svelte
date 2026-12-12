@@ -879,6 +879,24 @@
     </div>
   {/if}
 
+  {#if snooze?.errorNotice}
+    <div
+      role="alert"
+      data-testid="snooze-error-notice"
+      class="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-[0.5rem] border border-red-500/25 bg-[#251a1a] px-2.5 py-1.5 text-[0.75rem] text-[#f2b8b5]"
+    >
+      <span class="min-w-0 truncate">{snooze.errorNotice}</span>
+      <button
+        type="button"
+        aria-label="Скрыть уведомление"
+        onclick={() => snooze.dismissError()}
+        class="shrink-0 rounded px-1 text-[#f2b8b5]/80 hover:bg-white/10 hover:text-white cursor-pointer"
+      >
+        ×
+      </button>
+    </div>
+  {/if}
+
   {#if snooze && snoozeToast}
     <div
       bind:this={snoozeToastEl}

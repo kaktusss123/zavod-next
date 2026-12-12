@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -24,6 +25,7 @@ func archivePolicyFromSummaryRow(r db.ShellSessionSummary) domain.ArchivePolicy 
 		HasDispatching:      r.HasDispatching != 0,
 		HasQueuedMessage:    r.HasQueuedMessage != 0,
 		HasNonRunnableQueue: r.HasNonRunnableQueue != 0,
+		HasRunningSubagent:  r.RunningSubagents > 0,
 	})
 }
 
@@ -37,7 +39,7 @@ func getArchivePolicyTx(ctx context.Context, q *db.Queries, sessionID string) (d
 	return archivePolicyFromSummaryRow(row), nil
 }
 
-func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.SessionSummary, error) {
+func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time) (domain.SessionSummary, error) {
 	createdAt, err := parseTime(r.CreatedAt)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary created_at: %w", err)
@@ -49,6 +51,20 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.Sessio
 	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
+	}
+	snoozedUntil, err := nullTimeToPtr(r.SnoozedUntil)
+	if err != nil {
+		return domain.SessionSummary{}, fmt.Errorf("parse summary snoozed_until: %w", err)
+	}
+	snoozeIndefinite := r.SnoozeIndefinite != 0
+	switch {
+	case archivedAt != nil:
+		snoozedUntil = nil
+		snoozeIndefinite = false
+	case snoozeIndefinite:
+		snoozedUntil = nil
+	case snoozedUntil != nil && !snoozedUntil.After(now.UTC()):
+		snoozedUntil = nil
 	}
 
 	status := domain.SessionStatus(r.Status)
@@ -85,6 +101,8 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary) (domain.Sessio
 		PendingDialogsCount:  int(r.PendingDialogsCount),
 		QueuedCount:          int(r.QueuedCount),
 		ArchivedAt:           archivedAt,
+		SnoozedUntil:         snoozedUntil,
+		SnoozeIndefinite:     snoozeIndefinite,
 		Archive:              &policy,
 		ProjectCount:         &projectCount,
 		FirstProjectName:     firstProjectName,

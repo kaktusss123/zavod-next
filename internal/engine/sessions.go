@@ -203,6 +203,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
 	e.publishSessionAndShell(ev)
+	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
+		e.notifySnoozeSchedule()
+	}
 
 	var (
 		liveRT *sessionRuntime

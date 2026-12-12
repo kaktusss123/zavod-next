@@ -1,9 +1,11 @@
 import type { ProjectRef, WorkspaceDiff } from "../gen/client.js";
+import { ApiError } from "../lib/api.js";
 import {
   appendUniqueDiffFiles,
   createDiffKeySet,
   diffFileKey,
   projectRootKey,
+  type DiffMode,
 } from "../lib/diffFiles.js";
 import type { SessionStore } from "./session.svelte.js";
 
@@ -32,6 +34,9 @@ export interface ChangesScope {
   readonly nodeEpoch?: string | null;
   readonly scopeKey: string;
   readonly project: string;
+  readonly mode?: DiffMode;
+  readonly base?: string;
+  readonly commit?: string;
   readonly revision: number;
 }
 
@@ -144,6 +149,10 @@ export class ChangesDiffStore {
   private bySession = $state<Record<string, ChangesSessionState>>({});
   private pathFilterBySession = $state<Record<string, string>>({});
   private viewModeBySession = $state<Record<string, ChangesViewMode>>({});
+  private diffModeBySession = $state<Record<string, DiffMode>>({});
+  private commitBySession = $state<Record<string, string>>({});
+  private userChoseModeBySession = $state<Record<string, boolean>>({});
+  private autoSwitchedRevisionBySession = $state<Record<string, number>>({});
   private activeDiff = $state.raw<ActiveDiffEntry | null>(null);
   private requestSeq = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -199,6 +208,66 @@ export class ChangesDiffStore {
     const key = makeSessionKey(nodeId, sessionId);
     if ((this.viewModeBySession[key] ?? "list") === mode) return;
     this.viewModeBySession = { ...this.viewModeBySession, [key]: mode };
+  }
+
+  getDiffMode(nodeId: string | null, sessionId: string | null): DiffMode {
+    if (!nodeId || !sessionId) return "working";
+    return this.diffModeBySession[makeSessionKey(nodeId, sessionId)] ?? "working";
+  }
+
+  getSelectedCommit(nodeId: string | null, sessionId: string | null): string {
+    if (!nodeId || !sessionId) return "";
+    return this.commitBySession[makeSessionKey(nodeId, sessionId)] ?? "";
+  }
+
+  hasUserChosenDiffMode(nodeId: string | null, sessionId: string | null): boolean {
+    if (!nodeId || !sessionId) return false;
+    return Boolean(this.userChoseModeBySession[makeSessionKey(nodeId, sessionId)]);
+  }
+
+  getAutoSwitchedRevision(nodeId: string | null, sessionId: string | null): number | null {
+    if (!nodeId || !sessionId) return null;
+    const rev = this.autoSwitchedRevisionBySession[makeSessionKey(nodeId, sessionId)];
+    return typeof rev === "number" ? rev : null;
+  }
+
+  setAutoSwitchedRevision(nodeId: string, sessionId: string, revision: number | null): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    if (revision === null) {
+      if (!Object.prototype.hasOwnProperty.call(this.autoSwitchedRevisionBySession, key)) return;
+      const next = { ...this.autoSwitchedRevisionBySession };
+      delete next[key];
+      this.autoSwitchedRevisionBySession = next;
+      return;
+    }
+    if (this.autoSwitchedRevisionBySession[key] === revision) return;
+    this.autoSwitchedRevisionBySession = { ...this.autoSwitchedRevisionBySession, [key]: revision };
+  }
+
+  setDiffMode(
+    nodeId: string,
+    sessionId: string,
+    mode: DiffMode,
+    options?: { commit?: string; userInitiated?: boolean },
+  ): void {
+    const key = makeSessionKey(nodeId, sessionId);
+    const nextCommit = mode === "commit" ? (options?.commit ?? "").trim() : "";
+    if (options?.userInitiated !== false) {
+      this.userChoseModeBySession = { ...this.userChoseModeBySession, [key]: true };
+      this.setAutoSwitchedRevision(nodeId, sessionId, null);
+    }
+    if ((this.diffModeBySession[key] ?? "working") !== mode) {
+      this.diffModeBySession = { ...this.diffModeBySession, [key]: mode };
+    }
+    if ((this.commitBySession[key] ?? "") !== nextCommit) {
+      if (!nextCommit) {
+        const next = { ...this.commitBySession };
+        delete next[key];
+        this.commitBySession = next;
+      } else {
+        this.commitBySession = { ...this.commitBySession, [key]: nextCommit };
+      }
+    }
   }
 
   getActiveDiffFiles(nodeId: string | null, sessionId: string | null): readonly WorkspaceDiff["files"][number][] {
@@ -270,6 +339,17 @@ export class ChangesDiffStore {
       scrollTop: 0,
       scrollScopeKey: null,
     };
+    // A selected commit SHA belongs to a specific repository; reset commit mode
+    // when switching project filters so another repo is never queried for a foreign SHA.
+    if (this.diffModeBySession[key] === "commit") {
+      this.diffModeBySession = { ...this.diffModeBySession, [key]: "working" };
+      if (Object.prototype.hasOwnProperty.call(this.commitBySession, key)) {
+        const nextCommits = { ...this.commitBySession };
+        delete nextCommits[key];
+        this.commitBySession = nextCommits;
+      }
+      this.setAutoSwitchedRevision(nodeId, sessionId, null);
+    }
     if (
       this.activeDiff &&
       this.activeDiff.nodeId === nodeId &&
@@ -611,11 +691,37 @@ export class ChangesDiffStore {
       inFlight: { id: requestId, revision: scope.revision, append },
     };
 
+    let usedCursor = false;
     try {
       const resolveRootKey = (file: WorkspaceDiff["files"][number]): string =>
         projectRootKey(this.session.projects.find((p) => p.name === file.projectName));
       const files = append && existing?.data ? [...existing.data.files] : [];
       const seen = createDiffKeySet(files, resolveRootKey);
+      const projectLeftRefs: Record<string, string> = Object.create(null);
+      const projectRightRefs: Record<string, string> = Object.create(null);
+      const recordAndCheckProjectRefs = (
+        batch: readonly WorkspaceDiff["files"][number][],
+      ): boolean => {
+        for (const f of batch) {
+          const pKey = resolveRootKey(f) || f.projectName || "";
+          if (f.leftRef) {
+            const prevLeft = projectLeftRefs[pKey];
+            if (prevLeft !== undefined && prevLeft !== f.leftRef) {
+              return false;
+            }
+            projectLeftRefs[pKey] = f.leftRef;
+          }
+          if (f.rightRef) {
+            const prevRight = projectRightRefs[pKey];
+            if (prevRight !== undefined && prevRight !== f.rightRef) {
+              return false;
+            }
+            projectRightRefs[pKey] = f.rightRef;
+          }
+        }
+        return true;
+      };
+      recordAndCheckProjectRefs(files);
       let anyTruncated = append && existing?.data ? existing.data.truncated : false;
       let cursor = append ? existing?.data?.nextCursor : undefined;
       const maxPages = append ? 1 : Math.max(1, existing?.pages ?? 1);
@@ -624,12 +730,30 @@ export class ChangesDiffStore {
       let loadedPages = basePages;
 
       for (let page = 1; page <= maxPages; page++) {
+        usedCursor = Boolean(cursor);
         const res = await this.session.getLocalDiff({
           ...(scope.project ? { project: scope.project } : {}),
+          ...(scope.mode && scope.mode !== "working" ? { mode: scope.mode } : {}),
+          ...(scope.base ? { base: scope.base } : {}),
+          ...(scope.mode === "commit" && scope.commit ? { commit: scope.commit } : {}),
           ...(cursor ? { cursor } : {}),
           limit: DIFF_PAGE_LIMIT,
         });
         if (!res || !this.isCurrentRequest(requestId, scope)) return;
+
+        const baseline = lastRes ?? (append ? existing?.data ?? null : null);
+        if (
+          baseline &&
+          ((baseline.headSha ?? "") !== (res.headSha ?? "") ||
+            (baseline.mergeBaseSha ?? "") !== (res.mergeBaseSha ?? ""))
+        ) {
+          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          return;
+        }
+        if (!recordAndCheckProjectRefs(res.files)) {
+          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          return;
+        }
 
         if (!appendUniqueDiffFiles(files, seen, res.files, resolveRootKey)) {
           this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
@@ -662,10 +786,15 @@ export class ChangesDiffStore {
       }
     } catch (err) {
       if (!this.isCurrentRequest(requestId, scope)) return;
+      const shifted = usedCursor && err instanceof ApiError && err.isConflict;
       this.failActiveDiff(
         append,
-        err instanceof Error ? err.message : "Failed to load git diff",
-        false,
+        shifted
+          ? CURSOR_SHIFT_ERROR
+          : err instanceof Error
+            ? err.message
+            : "Failed to load git diff",
+        shifted,
       );
     } finally {
       if (this.activeDiff?.inFlight?.id === requestId) {
@@ -695,6 +824,38 @@ export class ChangesDiffStore {
     );
     if (nextViewModes) {
       this.viewModeBySession = nextViewModes;
+    }
+    const nextDiffModes = omitSessionEntries(
+      this.diffModeBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextDiffModes) {
+      this.diffModeBySession = nextDiffModes;
+    }
+    const nextCommits = omitSessionEntries(
+      this.commitBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextCommits) {
+      this.commitBySession = nextCommits;
+    }
+    const nextUserChose = omitSessionEntries(
+      this.userChoseModeBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextUserChose) {
+      this.userChoseModeBySession = nextUserChose;
+    }
+    const nextAutoSwitched = omitSessionEntries(
+      this.autoSwitchedRevisionBySession,
+      nodeId,
+      sessionIds,
+    );
+    if (nextAutoSwitched) {
+      this.autoSwitchedRevisionBySession = nextAutoSwitched;
     }
     if (
       this.activeDiff &&

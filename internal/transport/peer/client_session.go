@@ -222,6 +222,52 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.ListDirectories(ctx, req.Path, req.IncludeHidden)
 
+	case MethodCloneProject:
+		svc, ok := eng.(domain.ProjectCloneService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.CloneProjectRequest
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.CloneProject(ctx, req)
+
+	case MethodSearchSessions:
+		svc, ok := eng.(domain.SessionSearchService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchSessionsReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.SearchSessions(ctx, req.Query, req.Limit, req.IncludeArchived)
+
+	case MethodGetNodeSettings:
+		svc, ok := eng.(domain.NodeSettingsService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.GetNodeSettings(ctx)
+
+	case MethodUpdateNodeSettings:
+		svc, ok := eng.(domain.NodeSettingsService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.UpdateNodeSettingsRequest
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.UpdateNodeSettings(ctx, req)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {
@@ -414,10 +460,20 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.LocalDiff(ctx, req.SessionID, req.Opts)
 
-	case MethodReadFile:
+	case MethodReadFile, MethodReadFileAtRef:
 		var req readFileReq
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if method == MethodReadFileAtRef || strings.TrimSpace(req.Ref) != "" {
+			if strings.TrimSpace(req.Ref) == "" {
+				return nil, fmt.Errorf("%w: ref is required", domain.ErrBadRequest)
+			}
+			svc, ok := eng.(domain.GitRefFileService)
+			if !ok {
+				return nil, domain.ErrUnsupportedCapability
+			}
+			return svc.ReadFileAtRef(ctx, req.SessionID, req.ReqPath, req.Ref)
 		}
 		return eng.ReadFile(ctx, req.SessionID, req.ReqPath)
 
@@ -490,6 +546,96 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return svc.SetHarnessLaunchConfig(ctx, cfg)
+
+	case MethodGetForgeStatus:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var req forgeStatusReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.GetForgeStatus(ctx, req.Force)
+
+	case MethodUpdateForgeConfig:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cfg domain.NodeForgeConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.UpdateForgeConfig(ctx, cfg)
+
+	case MethodLoginForgeHost:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cmd domain.ForgeAuthLoginCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.LoginForgeHost(ctx, cmd)
+
+	case MethodLogoutForgeHost:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var cmd domain.ForgeAuthLogoutCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.LogoutForgeHost(ctx, cmd)
+
+	case MethodRefreshSessionCRQs:
+		svc, ok := eng.(domain.ForgeService)
+		if !ok {
+			return nil, fmt.Errorf("%w: forge integration is not supported", domain.ErrBadRequest)
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.RefreshSessionChangeRequests(ctx, req.SessionID)
+
+	case MethodSearchSessionFiles:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchSessionFilesReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SearchSessionFiles(ctx, req.SessionID, req.Query, req.Limit)
+
+	case MethodSearchProjectFiles:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchProjectFilesReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SearchProjectFiles(ctx, req.ProjectPaths, req.Query, req.Limit)
+
+	case MethodListHarnessCommands:
+		svc, ok := eng.(domain.ComposerCatalogService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req listHarnessCommandsReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.ListHarnessCommands(ctx, req.Harness, req.SessionID, req.ProjectPaths)
 
 	default:
 		return nil, fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, method)

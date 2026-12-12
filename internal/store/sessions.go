@@ -32,7 +32,8 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 	var res domain.CreateSessionResult
 
 	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeCreate, func(q *db.Queries) error {
-		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash)
+		now := s.now()
+		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash, now)
 		if err != nil {
 			return err
 		}
@@ -41,7 +42,6 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			return nil
 		}
 
-		now := s.now()
 		nowStr := formatTime(now)
 		sessionID := cmd.SessionID
 		if sessionID == "" {
@@ -107,7 +107,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			}
 		}
 
-		sess, err := getSessionTx(ctx, q, sessionID)
+		sess, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -153,21 +153,38 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 }
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
-	return getSessionTx(ctx, db.New(s.readers), sessionID)
+	return getSessionAtTx(ctx, db.New(s.readers), sessionID, s.now())
 }
 
 func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
-	row, err := db.New(s.readers).GetShellSession(ctx, sessionID)
-	if err != nil {
-		return domain.SessionSummary{}, mapSQLiteErr(err, "get shell session")
-	}
-	return shellSummaryFromRow(nodeID, row)
+	var summary domain.SessionSummary
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		row, err := q.GetShellSession(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "get shell session")
+		}
+		summary, err = shellSummaryFromRow(nodeID, row, s.now())
+		if err != nil {
+			return err
+		}
+		if s.hasCRQs.Load() {
+			crqs, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+			if err != nil {
+				return err
+			}
+			if len(crqs) > 0 {
+				summary.ChangeRequests = crqs
+			}
+		}
+		return nil
+	})
+	return summary, err
 }
 
 func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
 	var snap domain.ShellSnapshot
 
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("get node meta: %w", err)
@@ -183,11 +200,20 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return fmt.Errorf("list shell sessions: %w", err)
 		}
 
+		crqsBySession, err := listAllSessionChangeRequestsQuery(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		now := s.now()
 		items := make([]domain.SessionSummary, 0, len(rows))
 		for _, r := range rows {
-			summary, err := shellSummaryFromRow(meta.NodeID, r)
+			summary, err := shellSummaryFromRow(meta.NodeID, r, now)
 			if err != nil {
 				return err
+			}
+			if crqs := crqsBySession[r.ID]; len(crqs) > 0 {
+				summary.ChangeRequests = crqs
 			}
 			items = append(items, summary)
 		}
@@ -214,12 +240,11 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 	)
 
 	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakePatch, func(q *db.Queries) error {
-		current, err := getSessionTx(ctx, q, cmd.SessionID)
+		now := s.now()
+		current, err := getSessionAtTx(ctx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
-
-		now := s.now()
 		if cmd.Title != nil {
 			current.Title = *cmd.Title
 		}
@@ -235,14 +260,18 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if err := applyArchivePatchTx(ctx, q, cmd, &current, now); err != nil {
 			return err
 		}
+		if err := applySnoozePatch(cmd, &current, now); err != nil {
+			return err
+		}
 
+		nowStr := formatTime(now)
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
 			Title:          current.Title,
 			ModelID:        current.ModelID,
 			ThinkingLevel:  current.ThinkingLevel,
 			PermissionMode: current.PermissionMode,
 			ArchivedAt:     ptrTimeToNull(current.ArchivedAt),
-			UpdatedAt:      formatTime(now),
+			UpdatedAt:      nowStr,
 			ID:             cmd.SessionID,
 		})
 		if err != nil {
@@ -251,8 +280,13 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if affected == 0 {
 			return fmt.Errorf("patch session %q: %w", cmd.SessionID, domain.ErrNotFound)
 		}
+		if cmd.Snooze != nil || current.ArchivedAt != nil {
+			if err := syncSessionSnoozeTx(ctx, q, current, nowStr); err != nil {
+				return err
+			}
+		}
 
-		sess, err = getSessionTx(ctx, q, cmd.SessionID)
+		sess, err = getSessionAtTx(ctx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
@@ -391,7 +425,8 @@ func (s *Store) updateSessionRuntime(
 	)
 
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		current, err := getSessionTx(ctx, q, sessionID)
+		now := s.now()
+		current, err := getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -407,7 +442,6 @@ func (s *Store) updateSessionRuntime(
 			}
 		}
 
-		now := s.now()
 		affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
 			Status:          string(status),
 			NativeSessionID: nativeID,
@@ -421,6 +455,12 @@ func (s *Store) updateSessionRuntime(
 			return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
 		}
 
+		// Auto-wake a snoozed (non-archived) session when it enters a new
+		// attention-requiring status (waiting_input or error).
+		if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, status, formatTime(now)); err != nil {
+			return err
+		}
+
 		if recordOrigin {
 			if err := q.RecordOpenedNativeSession(ctx, db.RecordOpenedNativeSessionParams{
 				SessionID: sessionID, NativeSessionID: nativeID,
@@ -429,7 +469,7 @@ func (s *Store) updateSessionRuntime(
 			}
 		}
 
-		sess, err = getSessionTx(ctx, q, sessionID)
+		sess, err = getSessionAtTx(ctx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -494,7 +534,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
 	var result *domain.CreateSessionResult
 	err := s.withReaderTx(ctx, func(q *db.Queries) error {
-		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash)
+		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash, s.now())
 		result = replay
 		return err
 	})
@@ -515,7 +555,7 @@ func (s *Store) LookupCreateReceipt(ctx context.Context, commandID string) (stri
 	return receipt.SessionID, nil
 }
 
-func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
+func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string, now time.Time) (*domain.CreateSessionResult, error) {
 	if commandID == "" {
 		return nil, nil
 	}
@@ -524,7 +564,7 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 		return nil, err
 	}
 	if receipt != nil {
-		sess, err := getSessionTx(ctx, q, receipt.SessionID)
+		sess, err := getSessionAtTx(ctx, q, receipt.SessionID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -546,12 +586,19 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 	return nil, fmt.Errorf("session for create command %q was deleted: %w", commandID, domain.ErrNotFound)
 }
 
-func getSessionTx(ctx context.Context, q *db.Queries, sessionID string) (domain.Session, error) {
+func getSessionAtTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.Session, error) {
 	row, err := q.GetSessionByID(ctx, sessionID)
 	if err != nil {
 		return domain.Session{}, mapSQLiteErr(err, "get session")
 	}
-	return sessionFromRow(row)
+	sess, err := sessionFromRow(row)
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if err := attachSessionSnoozeTx(ctx, q, &sess, now); err != nil {
+		return domain.Session{}, err
+	}
+	return sess, nil
 }
 
 func getSessionInputSettingsTx(

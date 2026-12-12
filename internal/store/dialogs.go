@@ -100,6 +100,9 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		if err != nil {
 			return err
 		}
+		if _, err := clearSessionSnoozeTx(ctx, q, d.SessionID, nowStr); err != nil {
+			return err
+		}
 
 		var evErr error
 		ev, evErr = s.appendEventWithSecretMetaTx(ctx, q, d.SessionID, d.StreamID, evTurnID, domain.StreamEventKindDialog, domain.DialogEventPayload{

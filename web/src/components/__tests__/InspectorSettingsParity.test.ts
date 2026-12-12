@@ -348,8 +348,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     expect(headerRow?.className).toContain("h-[var(--zavod-header-height)]");
     expect(headerRow?.className).not.toContain("h-[48px]");
 
-    // Cost omits leading ~ even when costEstimated is true.
-    expect(host.querySelector('[data-testid="work-footer-cost"]')?.textContent?.trim()).toBe("$0.42");
+    // Cost displays ~ prefix when costEstimated is true (Stage 5 pricing honesty).
+    expect(host.querySelector('[data-testid="work-footer-cost"]')?.textContent?.trim()).toBe("~$0.42");
 
     // Plan step button fires onJumpToPlanEntry even without toolCallId.
     const stepBtn = host.querySelector<HTMLButtonElement>('[data-testid="work-plan-step-btn"]');
@@ -429,8 +429,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     flushSync();
 
     // First action displays immediately.
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
     // 2s later a second tool starts -> held at first caption until 5s elapses.
     vi.advanceTimersByTime(2000);
@@ -450,8 +450,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
       ),
     ];
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
     // 1s later a third tool starts -> still held at first caption.
     vi.advanceTimersByTime(1000);
@@ -471,13 +471,13 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
       ),
     ];
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
-    // At t=5000ms, swaps directly to latest ("npm test").
+    // At t=5000ms, swaps directly to latest ("Выполняю npm · test").
     vi.advanceTimersByTime(2000);
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("npm test");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("npm test");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
 
     // Sequential tool completion gap: all tools complete and thinking arrives 1s later ->
     // caption MUST stay held on "npm test" for the full 5s window (never vanishing/flickering),
@@ -491,8 +491,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
       makeEvent(8, { kind: "thinking", text: "Verifying test output", finished: true }, { streamId: sub.id, turnId: "ct-1" }),
     ];
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("npm test");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("npm test");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
 
     vi.advanceTimersByTime(4000);
     flushSync();
@@ -560,8 +560,7 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     flushSync();
 
     const badge = host.querySelector('[data-testid="agent-row-outcome"]');
-    expect(badge?.textContent?.trim()).toBe("по журналу");
-    expect(badge?.getAttribute("data-outcome-label")).toBe("Наблюдаемый итог (без подтверждения)");
+    expect(badge).toBeNull();
     expect(host.querySelectorAll("[title]").length).toBe(0);
     const rowText = host.querySelector('[data-testid="agent-row"]')?.textContent ?? "";
     expect(rowText).toContain("Visual Approver Stage 1-2");

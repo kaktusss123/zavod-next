@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -52,6 +53,9 @@ type sessionRuntime struct {
 	sandboxRestartRequired bool
 	openDialogs            map[string]int64
 	runningSubagents       map[string]int64
+
+	crqDeltaBufs       map[crqDeltaKey]*crqDeltaBuffer
+	crqDeltaTotalBytes int
 }
 
 func (rt *sessionRuntime) lockWriteState() {
@@ -93,6 +97,17 @@ type Engine struct {
 	secretFiles        secretFileStore
 	secretFingerprints secretFingerprintStore
 	secretStorage      domain.SecretFileStorage
+	crqs               changeRequestStore
+	snoozeWake         snoozeWakeStore
+	searchStore        domain.SessionSearchStore
+	nodeSettingsStore  domain.NodeSettingsStore
+	snoozeNotifyCh     chan struct{}
+	forge              domain.ForgeClient
+	crqSem             chan struct{}
+	crqRefreshMu       sync.Mutex
+	crqRefreshing      map[string]bool
+	crqLastRefresh     map[string]time.Time
+	crqHistoryScanned  map[string]bool
 	workspace          domain.WorkspaceInspector
 	drivers            map[string]domain.HarnessDriver
 	killer             ProcessKiller
@@ -129,6 +144,11 @@ type Engine struct {
 	harnessConfigMu  sync.Mutex
 	harnessLaunchCfg domain.NodeHarnessLaunchConfig
 
+	nodeSettingsMu      sync.RWMutex
+	nodeSettings        domain.NodeSettings
+	nodeSettingsVersion int64
+	nodeSettingsLoaded  bool
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -159,6 +179,10 @@ func New(cfg Config) (*Engine, error) {
 	secretFiles, _ := cfg.Store.(secretFileStore)
 	secretFingerprints, _ := cfg.Store.(secretFingerprintStore)
 	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
+	crqStore, _ := cfg.Store.(changeRequestStore)
+	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
+	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
+	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
@@ -171,6 +195,17 @@ func New(cfg Config) (*Engine, error) {
 		secretFiles:        secretFiles,
 		secretFingerprints: secretFingerprints,
 		secretStorage:      secretStorage,
+		crqs:               crqStore,
+		snoozeWake:         snoozeWake,
+		searchStore:        searchStore,
+		nodeSettingsStore:  nodeSettingsStore,
+		nodeSettings:       domain.DefaultNodeSettings(),
+		snoozeNotifyCh:     make(chan struct{}, 1),
+		forge:              cfg.Forge,
+		crqSem:             make(chan struct{}, 3),
+		crqRefreshing:      make(map[string]bool),
+		crqLastRefresh:     make(map[string]time.Time),
+		crqHistoryScanned:  make(map[string]bool),
 		workspace:          cfg.Workspace,
 		drivers:            drivers,
 		killer:             cfg.ProcessKiller,
@@ -200,6 +235,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.loadHarnessLaunchConfigOnStart(); err != nil {
 		return err
 	}
+	if err := e.loadNodeSettingsOnStart(ctx); err != nil {
+		return err
+	}
 
 	leases, err := e.store.ListStaleLeases(ctx)
 	if err != nil {
@@ -222,7 +260,15 @@ func (e *Engine) Start(ctx context.Context) error {
 		return err
 	}
 
-	return e.recoverIntakeOnStart(ctx)
+	if err := e.recoverIntakeOnStart(ctx); err != nil {
+		return err
+	}
+	if err := e.wakeExpiredSnoozesOnce(ctx); err != nil {
+		return fmt.Errorf("wake expired snoozes on start: %w", err)
+	}
+	e.startSnoozeWakeLoop()
+	e.startChangeRequestPoller()
+	return nil
 }
 
 // Shutdown gracefully stops all active driver processes, marks running turns interrupted,
@@ -405,6 +451,9 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsGuardedDelivery:   true,
 		SupportsGuardedResume:     true,
 		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
+		SupportsServerSnooze:      e.snoozeWake != nil,
+		SupportsServerSearch:      e.searchStore != nil,
+		SupportsNodeSettings:      e.nodeSettingsStore != nil,
 	}, nil
 }
 
@@ -557,6 +606,7 @@ func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
 	}
 	if last.SessionID != "" {
 		e.publishShellUpsert(last.SessionID, last.Seq)
+		e.scheduleEventChangeRequestScan(events)
 	}
 	return last.Seq
 }

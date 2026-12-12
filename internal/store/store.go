@@ -87,6 +87,7 @@ type Store struct {
 	readers           *sql.DB
 	historyReaders    *sql.DB
 	historySpoolBytes atomic.Int64
+	hasCRQs           atomic.Bool
 	clock             func() time.Time
 	intakeKeyPath     string
 }
@@ -172,6 +173,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	historyReaders.SetMaxOpenConns(2)
 	historyReaders.SetMaxIdleConns(2)
 	s.historyReaders = historyReaders
+	var hasCRQRows int
+	if err := s.readers.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_crqs)").Scan(&hasCRQRows); err == nil && hasCRQRows != 0 {
+		s.hasCRQs.Store(true)
+	}
 	return s, nil
 }
 
@@ -259,6 +264,12 @@ func (s *Store) withWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Q
 }
 
 func (s *Store) withReaderTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.withReaderTxSQL(ctx, func(_ *sql.Tx, q *db.Queries) error {
+		return fn(q)
+	})
+}
+
+func (s *Store) withReaderTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
 	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("begin read tx: %w", err)
@@ -267,7 +278,7 @@ func (s *Store) withReaderTx(ctx context.Context, fn func(q *db.Queries) error) 
 		_ = tx.Rollback()
 	}()
 
-	return fn(db.New(tx))
+	return fn(tx, db.New(tx))
 }
 
 func (s *Store) appendEventTx(

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -144,8 +146,32 @@ func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchS
 		}
 		return res, nil
 	}
+	if cmd.Snooze != nil {
+		pc, ok := h.getPeer(nodeID)
+		if !ok {
+			return domain.Session{}, domain.ErrNodeOffline
+		}
+		if !pc.nodeInfoSnapshot().SupportsServerSnooze {
+			return domain.Session{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)
-	return res, err
+	if err != nil {
+		return domain.Session{}, err
+	}
+	if cmd.Snooze != nil {
+		switch cmd.Snooze.Mode {
+		case domain.SessionSnoozeModeForever:
+			if !res.SnoozeIndefinite {
+				return domain.Session{}, fmt.Errorf("%w: peer did not confirm indefinite snooze", domain.ErrUnsupportedCapability)
+			}
+		case domain.SessionSnoozeModeTimed:
+			if res.SnoozedUntil == nil {
+				return domain.Session{}, fmt.Errorf("%w: peer did not confirm timed snooze", domain.ErrUnsupportedCapability)
+			}
+		}
+	}
+	return res, nil
 }
 
 func (h *Hub) DeleteSession(ctx context.Context, nodeID, sessionID string) error {
@@ -310,7 +336,13 @@ func (h *Hub) LocalDiff(ctx context.Context, nodeID, sessionID string, opts doma
 		SessionID: sessionID,
 		Opts:      opts,
 	}, &res)
-	return res, err
+	if err != nil {
+		return domain.WorkspaceDiff{}, err
+	}
+	if opts.Mode != "" && opts.Mode != domain.DiffModeWorking && res.Mode == "" {
+		return domain.WorkspaceDiff{}, domain.ErrUnsupportedCapability
+	}
+	return res, nil
 }
 
 func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.FileContent, error) {
@@ -318,6 +350,52 @@ func (h *Hub) ReadFile(ctx context.Context, nodeID, sessionID, reqPath string) (
 	err := h.callRPC(ctx, nodeID, MethodReadFile, readFileReq{
 		SessionID: sessionID,
 		ReqPath:   reqPath,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref string) (domain.FileContent, error) {
+	var res domain.FileContent
+	err := h.callRPC(ctx, nodeID, MethodReadFileAtRef, readFileReq{
+		SessionID: sessionID,
+		ReqPath:   reqPath,
+		Ref:       ref,
+	}, &res)
+	if err != nil {
+		return domain.FileContent{}, err
+	}
+	if strings.TrimSpace(ref) != "" && strings.TrimSpace(res.Ref) == "" {
+		return domain.FileContent{}, domain.ErrUnsupportedCapability
+	}
+	return res, nil
+}
+
+func (h *Hub) SearchSessionFiles(ctx context.Context, nodeID, sessionID, query string, limit int) (domain.ProjectFileSearchResult, error) {
+	var res domain.ProjectFileSearchResult
+	err := h.callRPC(ctx, nodeID, MethodSearchSessionFiles, searchSessionFilesReq{
+		SessionID: sessionID,
+		Query:     query,
+		Limit:     limit,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) SearchProjectFiles(ctx context.Context, nodeID string, projectPaths []string, query string, limit int) (domain.ProjectFileSearchResult, error) {
+	var res domain.ProjectFileSearchResult
+	err := h.callRPC(ctx, nodeID, MethodSearchProjectFiles, searchProjectFilesReq{
+		ProjectPaths: projectPaths,
+		Query:        query,
+		Limit:        limit,
+	}, &res)
+	return res, err
+}
+
+func (h *Hub) ListHarnessCommands(ctx context.Context, nodeID, harness, sessionID string, projectPaths []string) (domain.HarnessCommandCatalog, error) {
+	var res domain.HarnessCommandCatalog
+	err := h.callRPC(ctx, nodeID, MethodListHarnessCommands, listHarnessCommandsReq{
+		Harness:      harness,
+		SessionID:    sessionID,
+		ProjectPaths: projectPaths,
 	}, &res)
 	return res, err
 }
@@ -428,6 +506,10 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 }
 
 func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
+	return h.callRPCRawWithTimeout(ctx, pc, h.rpcTimeout, method, reqPayload, uploadData)
+}
+
+func (h *Hub) callRPCRawWithTimeout(ctx context.Context, pc *peerConn, timeout time.Duration, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
 	rawReq, err := marshalPayload(reqPayload)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal rpc request: %w", domain.ErrBadRequest, err)
@@ -452,7 +534,10 @@ func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPa
 		return nil, domain.ErrPeerUncertain
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
+	if timeout <= 0 {
+		timeout = h.rpcTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {

@@ -325,6 +325,20 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 	}
 }
 
+type sessionSubagentInterrupter interface {
+	InterruptSessionRunningSubagents(ctx context.Context, sessionID string) ([]domain.StreamEvent, error)
+}
+
+func (e *Engine) interruptOrphanedSubagentsLocked(ctx context.Context, sessionID string) {
+	interrupter, ok := e.store.(sessionSubagentInterrupter)
+	if !ok {
+		return
+	}
+	if subEvs, err := interrupter.InterruptSessionRunningSubagents(ctx, sessionID); err == nil && len(subEvs) > 0 {
+		e.publishSessionAndShell(subEvs...)
+	}
+}
+
 // StopSession pauses the queue and revokes the active launch before returning.
 // Revocation synchronizes with individual nonblocking writes. Interrupting and
 // closing the driver process happens asynchronously.
@@ -404,6 +418,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 
 	var stopDone chan struct{}
 	var finalizeStatus domain.SessionStatus
+	clearOrphanedSubagents := false
 	switch {
 	case ds != nil:
 		stopDone = make(chan struct{})
@@ -421,15 +436,22 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 		rt.stopping = false
 		finalizeStatus = nonBlockingStopStatus(prevSess.Status)
 		rt.status = finalizeStatus
+		clearOrphanedSubagents = true
+		clear(rt.runningSubagents)
 	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(events...)
-	if finalizeStatus != "" {
+	if finalizeStatus != "" || clearOrphanedSubagents {
 		finCtx, cancelFin := newFinalizationContext()
-		if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
-			if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
-				e.publishSessionAndShell(finEv)
+		if clearOrphanedSubagents {
+			e.interruptOrphanedSubagentsLocked(finCtx, sessionID)
+		}
+		if finalizeStatus != "" {
+			if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
+				if _, finEv, uErr := e.store.UpdateSessionRuntime(finCtx, sessionID, finalizeStatus, nil); uErr == nil {
+					e.publishSessionAndShell(finEv)
+				}
 			}
 		}
 		cancelFin()
@@ -495,6 +517,9 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	rt.mu.Unlock()
 
 	finErr := e.finalizeRuntimeLocked(finCtx, req)
+	if finErr == nil && !exitUnconfirmed {
+		e.interruptOrphanedSubagentsLocked(finCtx, sessionID)
+	}
 	rt.mu.Lock()
 	if finErr == nil {
 		rt.clearClosingLocked(oldLaunchID, req)

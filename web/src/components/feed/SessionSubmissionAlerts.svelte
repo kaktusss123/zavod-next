@@ -20,8 +20,6 @@
     draftDiffersFromPending: boolean;
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
-    canStop?: boolean;
-    stopping?: boolean;
     stopPhase?: StopPhase;
     stopError?: string | null;
     restartPhase?: RestartPhase;
@@ -41,7 +39,6 @@
     onReconcileRestart?: () => void;
     onReconcileSession?: () => void;
     onRestartProcess?: () => void;
-    onStop?: () => void;
     onQueueOnce?: () => void;
     onRetryInput: () => void;
     onDiscardPending: () => void;
@@ -54,8 +51,6 @@
     draftDiffersFromPending,
     canWriteSession,
     sessionWriteDisabledReason,
-    canStop = false,
-    stopping = false,
     stopPhase = "idle",
     stopError = null,
     restartPhase = "idle",
@@ -75,7 +70,6 @@
     onReconcileRestart,
     onReconcileSession,
     onRestartProcess,
-    onStop,
     onQueueOnce,
     onRetryInput,
     onDiscardPending,
@@ -175,32 +169,6 @@
         onclick={onQueueOnce}
       >
         Поставить в очередь
-      </Button>
-    </div>
-  {/if}
-
-  {#if sessionDraft.submitting && pending && canStop && onStop}
-    <div
-      role="status"
-      data-testid="session-submitting-banner"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
-    >
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin" />
-        <span class="truncate">
-          {MODE_LABELS[pending.mode]} выполняется. Можно продолжить набор или остановить процесс сессии.
-        </span>
-      </div>
-      <Button
-        variant="danger"
-        size="xs"
-        data-testid="submitting-stop-btn"
-        class="shrink-0 {touchActionClass}"
-        disabled={stopping || stopPhase === "uncertain"}
-        onclick={onStop}
-      >
-        <Icon name="square" size={10} filled />
-        Остановить процесс сессии
       </Button>
     </div>
   {/if}

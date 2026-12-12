@@ -9,6 +9,7 @@
   import FileCode from "lucide-svelte/icons/file-code";
   import FileText from "lucide-svelte/icons/file-text";
   import Folder from "lucide-svelte/icons/folder";
+  import History from "lucide-svelte/icons/history";
   import List from "lucide-svelte/icons/list";
   import ListTree from "lucide-svelte/icons/list-tree";
   import Minus from "lucide-svelte/icons/minus";
@@ -20,9 +21,12 @@
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import {
+    formatShortRef,
     matchesDiffPathFilter,
     projectRootKey,
     summarizeDiffFiles,
+    type DiffCommit,
+    type DiffMode,
     type FileLineTarget,
   } from "../../lib/diffFiles.js";
   import {
@@ -50,6 +54,7 @@
     readonly sessionId: string;
     readonly fileKey: string;
     readonly requestedPath: string;
+    readonly ref?: string;
     readonly filePath: string;
     readonly root: FileRootIdentity;
     readonly targetLine: FileLineTarget | null;
@@ -108,6 +113,25 @@
   let storeViewMode = $derived(
     inspector.changes.getViewMode(session.activeNodeId, session.activeSessionId),
   );
+  let diffMode = $derived<DiffMode>(
+    inspector.changes.getDiffMode(session.activeNodeId, session.activeSessionId),
+  );
+  let selectedCommit = $derived(
+    inspector.changes.getSelectedCommit(session.activeNodeId, session.activeSessionId),
+  );
+  let userChoseDiffMode = $derived(
+    inspector.changes.hasUserChosenDiffMode(
+      session.activeNodeId,
+      session.activeSessionId,
+    ),
+  );
+  let autoSwitchedKey = $state<string | null>(null);
+  const autoSwitchedRevision = $derived(
+    inspector.changes.getAutoSwitchedRevision(
+      session.activeNodeId,
+      session.activeSessionId,
+    ),
+  );
   let navViewMode = $derived<"tree" | "list">(
     storeViewMode === "tree"
       ? "tree"
@@ -154,12 +178,21 @@
     ),
   );
   let diffScopeKey = $derived(
-    JSON.stringify([
-      session.activeNodeId ?? "",
-      session.activeSessionId ?? "",
-      projectFilter,
-      diffProjects,
-    ]),
+    diffMode === "working"
+      ? JSON.stringify([
+          session.activeNodeId ?? "",
+          session.activeSessionId ?? "",
+          projectFilter,
+          diffProjects,
+        ])
+      : JSON.stringify([
+          session.activeNodeId ?? "",
+          session.activeSessionId ?? "",
+          projectFilter,
+          diffProjects,
+          diffMode,
+          diffMode === "commit" ? selectedCommit : "",
+        ]),
   );
   let diffScope = $derived<ChangesScope | null>(
     session.activeNodeId && session.activeSessionId
@@ -170,6 +203,10 @@
           nodeEpoch: activeNodeEpoch,
           scopeKey: diffScopeKey,
           project: projectFilter,
+          mode: diffMode,
+          ...(diffMode === "commit" && selectedCommit
+            ? { commit: selectedCommit }
+            : {}),
           revision: session.workspaceRevision,
         }
       : null,
@@ -177,6 +214,55 @@
   let diffView = $derived(inspector.changes.getView(diffScope));
   let currentDiff = $derived(diffView.data);
   let files = $derived(currentDiff?.files ?? []);
+  let branchMetaScopeId = $derived(
+    JSON.stringify([
+      session.activeNodeId ?? "",
+      session.activeSessionId ?? "",
+      projectFilter,
+      session.openGeneration,
+    ]),
+  );
+  let lastBranchMeta = $state<{
+    readonly scopeId: string;
+    readonly baseRef: string;
+    readonly aheadCount: number;
+    readonly commits: readonly DiffCommit[];
+  } | null>(null);
+  $effect(() => {
+    const scopeId = branchMetaScopeId;
+    const diff = currentDiff;
+    untrack(() => {
+      if (lastBranchMeta && lastBranchMeta.scopeId !== scopeId) {
+        lastBranchMeta = null;
+      }
+      if (!diff) return;
+      const commits = diff.commits ?? [];
+      const aheadCount = diff.aheadCount ?? commits.length;
+      const baseRef = diff.baseRef ?? "";
+      lastBranchMeta = { scopeId, baseRef, aheadCount, commits };
+    });
+  });
+  let retainedBranchMeta = $derived(
+    lastBranchMeta && lastBranchMeta.scopeId === branchMetaScopeId
+      ? lastBranchMeta
+      : null,
+  );
+  let branchCommits = $derived(
+    currentDiff ? (currentDiff.commits ?? []) : (retainedBranchMeta?.commits ?? []),
+  );
+  let branchAheadCount = $derived(
+    currentDiff
+      ? (currentDiff.aheadCount ?? currentDiff.commits?.length ?? 0)
+      : (retainedBranchMeta?.aheadCount ?? 0),
+  );
+  let branchBaseRef = $derived(
+    currentDiff ? (currentDiff.baseRef ?? "") : (retainedBranchMeta?.baseRef ?? ""),
+  );
+  let selectedCommitMissing = $derived(
+    diffMode === "commit" &&
+      Boolean(selectedCommit) &&
+      !branchCommits.some((c) => c.sha === selectedCommit),
+  );
   let treeVisible = $derived(
     files.length > 0 && (isNarrow ? narrowTreeOpen : desktopTreeOpen),
   );
@@ -378,8 +464,21 @@
     return diffFileKey(file, projectRootKey(project));
   }
 
+  // Background refresh (pending_refresh / refreshing without error or cursor shift)
+  // stays inline in the fixed header so the file tree and diff cards never jump under the cursor.
+  let backgroundSyncStatus = $derived.by(() => {
+    if (!diffView.stale || diffView.error || diffView.cursorShifted) return null;
+    const reason = diffView.staleReason;
+    if (reason !== "pending_refresh" && reason !== "refreshing") return null;
+    return {
+      staleReason: reason,
+      label: "Обновляется…",
+    };
+  });
+
   let statusBanner = $derived.by(() => {
     if (diffView.stale) {
+      if (backgroundSyncStatus) return null;
       const reason = diffView.staleReason;
       return {
         testId: "changes-stale-banner",
@@ -388,20 +487,15 @@
         staleReason: reason ?? undefined,
         cursorShifted: diffView.cursorShifted ? "true" : undefined,
         headline:
-          reason === "refreshing"
-            ? "Showing previous diff while refreshing..."
-            : reason === "refresh_failed"
-              ? "Showing previous diff. Refresh failed."
-              : "Changes may be outdated — refreshing soon...",
+          reason === "refresh_failed"
+            ? "Показан прошлый diff — не удалось обновить."
+            : "Показан прошлый diff — требуется обновление.",
         detail: diffView.error,
-        actionLabel:
-          reason === "refreshing"
-            ? null
-            : diffView.cursorShifted
-              ? "Reload from start"
-              : reason === "refresh_failed"
-                ? "Retry"
-                : "Refresh now",
+        actionLabel: diffView.cursorShifted
+          ? "Reload from start"
+          : reason === "refresh_failed"
+            ? "Retry"
+            : "Refresh now",
       };
     }
     if (!diffView.error) return null;
@@ -533,6 +627,51 @@
       session.activeNodeId,
       session.activeSessionId,
     );
+  });
+
+  // When opening Changes on a clean working tree whose branch has commits ahead of base,
+  // switch once to "commits" unless the user already picked a mode explicitly.
+  // If workspaceRevision later advances while still auto-switched, return to "working"
+  // so fresh uncommitted edits become visible immediately.
+  $effect(() => {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    const revision = session.workspaceRevision;
+    if (!active || !nodeId || !sessionId || userChoseDiffMode) {
+      return;
+    }
+    if (
+      diffMode === "commits" &&
+      autoSwitchedRevision !== null &&
+      revision !== autoSwitchedRevision
+    ) {
+      untrack(() => {
+        inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, null);
+        inspector.changes.setDiffMode(nodeId, sessionId, "working", {
+          userInitiated: false,
+        });
+      });
+      return;
+    }
+    if (
+      diffMode !== "working" ||
+      !currentDiff ||
+      diffView.loading ||
+      diffView.error ||
+      files.length > 0 ||
+      branchAheadCount <= 0
+    ) {
+      return;
+    }
+    const key = `${nodeId}\u0000${sessionId}\u0000${projectFilter}\u0000${session.openGeneration}`;
+    if (autoSwitchedKey === key) return;
+    autoSwitchedKey = key;
+    untrack(() => {
+      inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, revision);
+      inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
+        userInitiated: false,
+      });
+    });
   });
 
   $effect(() => {
@@ -713,11 +852,46 @@
     const sessionId = session.activeSessionId;
     if (!nodeId || !sessionId) return;
     restoredScrollTarget = null;
+    if (diffMode === "commit") {
+      inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
+        userInitiated: true,
+      });
+    }
     inspector.changes.setProjectFilter(
       nodeId,
       sessionId,
       (event.currentTarget as HTMLSelectElement).value,
     );
+  }
+
+  function selectDiffMode(mode: DiffMode): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    restoredScrollTarget = null;
+    inspector.changes.setNotice(null);
+    inspector.changes.setDiffMode(nodeId, sessionId, mode, {
+      userInitiated: true,
+    });
+  }
+
+  function handleCommitSelectChange(event: Event): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    const sha = (event.currentTarget as HTMLSelectElement).value.trim();
+    restoredScrollTarget = null;
+    inspector.changes.setNotice(null);
+    if (!sha) {
+      inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
+        userInitiated: true,
+      });
+      return;
+    }
+    inspector.changes.setDiffMode(nodeId, sessionId, "commit", {
+      commit: sha,
+      userInitiated: true,
+    });
   }
 
   function handlePathFilterInput(event: Event): void {
@@ -806,23 +980,10 @@
     focusedFilePath = file.path;
   }
 
-  function openFile(
-    file: DiffFile,
-    triggerEl: HTMLElement | null,
-    targetLine: FileLineTarget | null = null,
-  ): void {
-    const nodeId = session.activeNodeId;
-    const sessionId = session.activeSessionId;
-    if (!nodeId || !sessionId) return;
-    inspector.changes.setNotice(null);
-
-    if (file.status === "deleted") {
-      inspector.changes.setNotice(
-        `File ${file.path} was deleted in this diff; its previous version is not available via current file read.`,
-      );
-      return;
-    }
-
+  function resolveProjectTargetForFile(file: DiffFile): {
+    readonly project: (typeof session.projects)[number];
+    readonly baseDir: string;
+  } | null {
     const directProject = session.projects.find((p) => p.name === file.projectName);
     const linkedWt = directProject
       ? null
@@ -837,20 +998,79 @@
         )
       : null;
     const project = directProject ?? parentProject;
-    if (!project) {
+    if (!project) return null;
+    return {
+      project,
+      baseDir: linkedWt ? linkedWt.path : project.canonicalPath,
+    };
+  }
+
+  async function loadContextLines(
+    file: DiffFile,
+    options: { readonly useOldVersion: boolean; readonly ref?: string },
+  ): Promise<{ readonly lines: readonly string[]; readonly truncated: boolean } | null> {
+    const resolved = resolveProjectTargetForFile(file);
+    if (!resolved) return null;
+    const relPath = options.useOldVersion ? file.oldPath || file.path : file.path;
+    const reqPath = `${resolved.baseDir.replace(/\/+$/, "")}/${relPath}`;
+    const fc = await session.readSessionFile(reqPath, options.ref);
+    if (!fc || fc.binary || fc.content === undefined) return null;
+    if (fc.content === "") {
+      return { lines: [], truncated: Boolean(fc.truncated) };
+    }
+    const lines = fc.content.split("\n");
+    if (fc.content.endsWith("\n") && lines.length > 0 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    return { lines, truncated: Boolean(fc.truncated) };
+  }
+
+  function openFile(
+    file: DiffFile,
+    triggerEl: HTMLElement | null,
+    targetLine: FileLineTarget | null = null,
+    options?: { readonly useOldVersion?: boolean },
+  ): void {
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    if (!nodeId || !sessionId) return;
+    inspector.changes.setNotice(null);
+
+    const effectiveLeftRef = file.leftRef ?? "";
+    const effectiveRightRef = file.rightRef ?? "";
+    const wantOldVersion = Boolean(options?.useOldVersion || file.status === "deleted");
+
+    let targetRelPath = file.path;
+    let targetRef: string | undefined;
+    if (wantOldVersion) {
+      if (!effectiveLeftRef) {
+        if (file.status === "deleted") {
+          inspector.changes.setNotice(
+            `File ${file.path} was deleted in this diff; its previous version is not available via current file read.`,
+          );
+        }
+        return;
+      }
+      targetRelPath = file.oldPath || file.path;
+      targetRef = effectiveLeftRef;
+    } else if (effectiveRightRef) {
+      targetRef = effectiveRightRef;
+    }
+
+    const resolved = resolveProjectTargetForFile(file);
+    if (!resolved) {
       inspector.changes.setNotice(
         `Project "${file.projectName}" is no longer attached — target file ${file.path} is unavailable.`,
       );
       return;
     }
 
-    const baseDir = linkedWt ? linkedWt.path : project.canonicalPath;
-    const reqPath = `${baseDir.replace(/\/+$/, "")}/${file.path}`;
-    const root = buildProjectRootIdentity(nodeId, activeNodeEpoch, sessionId, project);
+    const reqPath = `${resolved.baseDir.replace(/\/+$/, "")}/${targetRelPath}`;
+    const root = buildProjectRootIdentity(nodeId, activeNodeEpoch, sessionId, resolved.project);
     const key = fileKeyFor(file);
     const effectiveTargetLine =
       targetLine ??
-      (file.staged
+      (!targetRef && file.staged
         ? { line: 1, sourceSide: "staged_index" as const }
         : null);
 
@@ -860,7 +1080,8 @@
         sessionId,
         fileKey: key,
         requestedPath: reqPath,
-        filePath: file.path,
+        ...(targetRef ? { ref: targetRef } : {}),
+        filePath: targetRelPath,
         root,
         targetLine: effectiveTargetLine,
         triggerEl,
@@ -874,9 +1095,10 @@
       key,
       reqPath,
       triggerEl,
-      file.path,
+      targetRelPath,
       {
         root,
+        ...(targetRef ? { ref: targetRef } : {}),
         targetLine: effectiveTargetLine,
       },
     );
@@ -925,6 +1147,24 @@
   {@const open = Boolean(expandedPaths[key])}
   {@const selected = effectiveSelectedFileKey === key}
   {@const parts = splitPathParts(file.path)}
+  {@const effectiveLeftRef = file.leftRef ?? ""}
+  {@const shortLeftRef = formatShortRef(effectiveLeftRef)}
+  {@const hasUnstagedSibling = Boolean(
+    file.staged &&
+      files.some(
+        (other) =>
+          !other.staged &&
+          other.status !== "untracked" &&
+          other.projectName === file.projectName &&
+          other.path === file.path,
+      ),
+  )}
+  {@const disableStagedExpand = Boolean(
+    file.staged && (hasUnstagedSibling || currentDiff?.nextCursor),
+  )}
+  {@const canOpenOldVersion = Boolean(
+    effectiveLeftRef && (file.status === "modified" || file.status === "renamed"),
+  )}
   <div
     data-diff-card-key={key}
     class="zavod-diff-card {selected ? 'is-selected' : ''}"
@@ -971,11 +1211,31 @@
         {@render statusGlyph(file.status)}
       </div>
 
+      {#if canOpenOldVersion}
+        <Tooltip
+          text="Открыть версию до изменений ({shortLeftRef})"
+          placement="left"
+        >
+          <button
+            type="button"
+            data-testid="changes-open-old-btn"
+            onclick={(event) =>
+              openFile(file, event.currentTarget, null, { useOldVersion: true })}
+            aria-label="Открыть старую версию {file.oldPath || file.path}"
+            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] text-[#8e8e88] transition-colors hover:bg-[#30302d] hover:text-[#ecece7] cursor-pointer"
+          >
+            <History class="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      {/if}
+
       <Tooltip
         text={file.oldPath && file.oldPath !== file.path
           ? `Open file ${file.path} (renamed from ${file.oldPath})`
           : file.status === "deleted"
-            ? `Deleted file ${file.path}`
+            ? shortLeftRef
+              ? `Открыть удалённый файл (${shortLeftRef})`
+              : `Deleted file ${file.path}`
             : `Open file ${file.path}`}
         placement="left"
       >
@@ -999,8 +1259,10 @@
         sessionId={session.activeSessionId}
         changes={inspector.changes}
         {active}
-        onOpenLine={(targetFile, targetLine, triggerEl) =>
-          openFile(targetFile, triggerEl, targetLine)}
+        {disableStagedExpand}
+        onLoadFileLines={loadContextLines}
+        onOpenLine={(targetFile, targetLine, triggerEl, opts) =>
+          openFile(targetFile, triggerEl, targetLine, opts)}
       />
     {/if}
   </div>
@@ -1079,6 +1341,17 @@
         {/each}
       </select>
 
+      {#if backgroundSyncStatus}
+        <span
+          role="status"
+          data-testid="changes-stale-banner"
+          data-stale-reason={backgroundSyncStatus.staleReason}
+          class="sr-only"
+        >
+          {backgroundSyncStatus.label}
+        </span>
+      {/if}
+
       <button
         bind:this={refreshButtonEl}
         type="button"
@@ -1086,12 +1359,13 @@
         data-changes-focus-fallback="true"
         onclick={refreshDiff}
         aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
-        aria-label="Refresh changes"
+        aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Refresh changes"}
+        title={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
         class="zavod-review-btn inline-flex h-7 w-7 items-center justify-center p-0 {diffView.loadingCurrentRevision
           ? 'opacity-45 cursor-not-allowed'
           : ''}"
       >
-        <RefreshCw class="h-3.5 w-3.5 {diffView.loading ? 'animate-spin' : ''}" />
+        <RefreshCw class="h-3.5 w-3.5 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}" />
       </button>
 
       {#if onClose}
@@ -1107,6 +1381,101 @@
       {/if}
     </div>
   </div>
+
+  <!-- Diff scope bar (Working tree / Branch commits / Full branch / Single commit) -->
+  {#if hasGitProject}
+    <div
+      data-testid="changes-scope-bar"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-1.5 text-[0.75rem]"
+    >
+      <div
+        role="group"
+        aria-label="Режим диффа"
+        data-testid="changes-mode-switcher"
+        class="inline-flex flex-wrap items-center rounded-[0.4375rem] border border-white/[0.08] bg-[#161615] p-0.5"
+      >
+        <button
+          type="button"
+          data-testid="changes-mode-working"
+          aria-pressed={diffMode === "working"}
+          onclick={() => selectDiffMode("working")}
+          class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+          'working'
+            ? 'bg-[#262624] font-medium text-[#ecebe6]'
+            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
+        >
+          Рабочее дерево
+        </button>
+        <button
+          type="button"
+          data-testid="changes-mode-commits"
+          aria-pressed={diffMode === "commits" || diffMode === "commit"}
+          onclick={() => selectDiffMode("commits")}
+          class="inline-flex items-center gap-1.5 rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+            'commits' || diffMode === 'commit'
+            ? 'bg-[#262624] font-medium text-[#ecebe6]'
+            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
+        >
+          <span>Коммиты</span>
+          {#if branchAheadCount > 0}
+            <span
+              data-testid="changes-ahead-count"
+              class="rounded-full bg-white/[0.08] px-1.5 py-0.2 text-[0.65625rem] tabular-nums text-[#cfcec8]"
+            >
+              {branchAheadCount}
+            </span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          data-testid="changes-mode-branch"
+          aria-pressed={diffMode === "branch"}
+          onclick={() => selectDiffMode("branch")}
+          class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+          'branch'
+            ? 'bg-[#262624] font-medium text-[#ecebe6]'
+            : 'text-[#8e8e88] hover:text-[#d6d5cf]'}"
+        >
+          Вся ветка
+        </button>
+      </div>
+
+      <div class="flex min-w-0 items-center gap-2 max-sm:w-full">
+        {#if (branchCommits.length > 0 || selectedCommitMissing) && (diffMode === "commits" || diffMode === "commit")}
+          <select
+            data-testid="changes-commit-select"
+            aria-label="Выбрать коммит ветки"
+            value={diffMode === "commit" ? selectedCommit : ""}
+            onchange={handleCommitSelectChange}
+            class="max-w-[18rem] max-sm:w-full max-sm:max-w-none truncate rounded-[0.375rem] border border-white/[0.09] bg-[#171716] px-2 py-1 font-mono text-[0.71875rem] text-[#dcdbd4] focus:border-[#4fd69c] focus:outline-none cursor-pointer"
+          >
+            <option value="" class="bg-[#171716] text-[#ecece7]">
+              Все коммиты ({branchBaseRef ? `${branchBaseRef}..HEAD` : "ветка"})
+            </option>
+            {#if selectedCommitMissing}
+              <option value={selectedCommit} class="bg-[#171716] text-[#ecece7]">
+                {formatShortRef(selectedCommit)} · выбранный коммит
+              </option>
+            {/if}
+            {#each branchCommits as commit (commit.sha)}
+              <option value={commit.sha} class="bg-[#171716] text-[#ecece7]">
+                {commit.shortSha} · {commit.subject}
+              </option>
+            {/each}
+          </select>
+        {:else if branchBaseRef && diffMode !== "working"}
+          <span
+            data-testid="changes-range-label"
+            class="truncate font-mono text-[0.6875rem] text-[#8e8e88]"
+          >
+            {diffMode === "branch"
+              ? `${branchBaseRef}..working`
+              : `${branchBaseRef}..HEAD`}
+          </span>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   <!-- Compact stats & expand/collapse bar -->
   {#if files.length > 0}
@@ -1140,8 +1509,11 @@
           <Badge tone="neutral">{summaryCounts.untrackedEntries} untracked</Badge>
         {/if}
         {#if diffView.incomplete}
-          <span data-testid="changes-incomplete-badge">
-            <Badge tone="warning">incomplete</Badge>
+          <span
+            data-testid="changes-incomplete-badge"
+            title="Показаны не все файлы из-за пагинации или лимита размера"
+          >
+            <Badge tone="warning">часть файлов</Badge>
           </span>
         {/if}
       </div>
@@ -1409,9 +1781,29 @@
         {:else}
           <div
             data-testid="changes-empty-clean"
-            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2]"
+            class="rounded-[0.6875rem] bg-[#1c1c1a] px-4 py-8 text-center text-xs text-[#aaa9a2] space-y-3"
           >
-            Нет локальных изменений
+            <div>
+              {#if diffMode === "commits"}
+                В ветке нет коммитов{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
+              {:else if diffMode === "branch"}
+                В ветке нет изменений{branchBaseRef ? ` относительно ${branchBaseRef}` : ""}
+              {:else if diffMode === "commit"}
+                Выбранный коммит не содержит изменений файлов
+              {:else}
+                Нет локальных изменений
+              {/if}
+            </div>
+            {#if diffMode === "working" && branchAheadCount > 0}
+              <button
+                type="button"
+                data-testid="changes-empty-switch-commits-btn"
+                onclick={() => selectDiffMode("commits")}
+                class="inline-flex items-center gap-1.5 rounded-[0.375rem] border border-white/[0.1] bg-[#242422] px-3 py-1.5 text-[0.75rem] text-[#ecebe6] transition-colors hover:bg-[#30302d] cursor-pointer"
+              >
+                Показать коммиты ветки ({branchAheadCount})
+              </button>
+            {/if}
           </div>
         {/if}
       {:else if files.length > 0 && visibleFiles.length === 0}
