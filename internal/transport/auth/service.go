@@ -45,6 +45,7 @@ type Service struct {
 
 	revokeMu      sync.RWMutex
 	onPeerRevoked func(peerID string)
+	onAuthRevoked func(sessionID string)
 }
 
 // NewService creates an authentication and pairing service.
@@ -192,12 +193,36 @@ func (s *Service) VerifyAuthToken(ctx context.Context, rawToken string) (*domain
 	return sess, nil
 }
 
+// ListAuthSessions returns active and pending operator sessions.
+func (s *Service) ListAuthSessions(ctx context.Context) ([]domain.AuthSession, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("%w: auth store not configured", domain.ErrBadRequest)
+	}
+	return s.store.ListAuthSessions(ctx)
+}
+
+// SetOnAuthRevoked registers the active browser connection cleanup hook.
+func (s *Service) SetOnAuthRevoked(fn func(string)) {
+	s.revokeMu.Lock()
+	defer s.revokeMu.Unlock()
+	s.onAuthRevoked = fn
+}
+
 // RevokeAuthSession revokes an operator auth session by ID.
 func (s *Service) RevokeAuthSession(ctx context.Context, sessionID string) error {
 	if s.store == nil {
 		return fmt.Errorf("%w: auth store not configured", domain.ErrBadRequest)
 	}
-	return s.store.RevokeAuthSession(ctx, sessionID)
+	if err := s.store.RevokeAuthSession(ctx, sessionID); err != nil {
+		return err
+	}
+	s.revokeMu.RLock()
+	fn := s.onAuthRevoked
+	s.revokeMu.RUnlock()
+	if fn != nil {
+		fn(sessionID)
+	}
+	return nil
 }
 
 // CreatePeerInvite generates a one-time peer invite token and stores its SHA-256 hash.

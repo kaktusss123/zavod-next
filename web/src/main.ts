@@ -1,6 +1,7 @@
 import { mount, unmount } from "svelte";
 import "./app.css";
-import App from "./App.svelte";
+import OperatorApp from "./OperatorApp.svelte";
+import SignIn from "./components/SignIn.svelte";
 import { bootstrapOperatorApp } from "./lib/authLink";
 
 const target = document.getElementById("app");
@@ -21,9 +22,9 @@ bootstrapOperatorApp({
     target.replaceChildren();
   },
   mountApp() {
-    mountedApp = mount(App, { target });
+    mountedApp = mount(OperatorApp, { target });
   },
   showError(message) {
-    target.textContent = message;
+    mountedApp = mount(SignIn, { target, props: { message } });
   },
 });

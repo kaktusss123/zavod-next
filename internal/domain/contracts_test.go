@@ -163,7 +163,9 @@ func (*stubStore) RedeemAuthLink(context.Context, string, string, string) (*doma
 func (*stubStore) TouchAuthSession(context.Context, string, time.Time) (*domain.AuthSession, error) {
 	return nil, nil
 }
-func (*stubStore) RevokeAuthSession(context.Context, string) error { return nil }
+func (*stubStore) ListAuthSessions(context.Context) ([]domain.AuthSession, error) { return nil, nil }
+func (*stubStore) AuthSessionActive(context.Context, string) (bool, error)        { return false, nil }
+func (*stubStore) RevokeAuthSession(context.Context, string) error                { return nil }
 
 // Compile-time smoke checks for engine, driver, and workspace ports.
 type stubEngine struct{}

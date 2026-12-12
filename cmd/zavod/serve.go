@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,10 @@ const (
 )
 
 type serveOptions struct {
+	tlsListen      string
+	tlsCert        string
+	tlsKey         string
+	publicURL      string
 	listen         string
 	dataDir        string
 	name           string
@@ -75,13 +81,17 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs.SetOutput(stderr)
 
 	var (
-		listen         = fs.String("listen", defaultListenAddr, "HTTP listen address")
+		listen         = fs.String("listen", defaultListenAddr, "HTTP loopback listen address")
+		tlsListen      = fs.String("tls-listen", "", "Optional HTTPS listen address (host:port)")
+		tlsCert        = fs.String("tls-cert", "", "HTTPS certificate chain (PEM)")
+		tlsKey         = fs.String("tls-key", "", "HTTPS private key (PEM)")
+		publicURL      = fs.String("public-url", "", "HTTPS origin used for browser pairing, e.g. https://zavod.example")
 		dataDir        = fs.String("data-dir", defaultDataDir(), "Directory for SQLite database, workspaces, and peer.json")
 		name           = fs.String("name", defaultHostname(), "Display name of this node")
 		roleRaw        = fs.String("role", string(domain.NodeRoleLocal), "Node role: local, hub, or node")
 		hubURL         = fs.String("hub", "", "Hub URL to connect outbound peer tunnel (overrides peer.json)")
 		peerToken      = fs.String("peer-token", "", "Peer credential token for Hub tunnel (overrides peer.json)")
-		trustedLAN     = fs.Bool("trusted-lan", false, "Allow non-loopback LAN/VPN access without operator login cookie")
+		trustedLAN     = fs.Bool("trusted-lan", false, "Deprecated: has no effect on HTTPS")
 		codexBin       = fs.String("codex-bin", "codex", "Path to codex CLI binary")
 		agyBin         = fs.String("agy-bin", "agy", "Path to Antigravity CLI binary")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
@@ -146,6 +156,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 
 	opts := serveOptions{
+		tlsListen:      strings.TrimSpace(*tlsListen),
+		tlsCert:        *tlsCert,
+		tlsKey:         *tlsKey,
+		publicURL:      strings.TrimSpace(*publicURL),
 		listen:         strings.TrimSpace(*listen),
 		dataDir:        dir,
 		name:           strings.TrimSpace(*name),
@@ -177,6 +191,48 @@ func resolveNodeRole(raw string, explicit bool, hasHub bool) (domain.NodeRole, e
 	}
 }
 
+func (opts serveOptions) listeners() ([]net.Listener, error) {
+	host, _, err := net.SplitHostPort(opts.listen)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil, errors.New("--listen requires a loopback IP and port; migrate network access to --tls-listen, --tls-cert and --tls-key")
+	}
+	if opts.tlsListen == "" && (opts.tlsCert != "" || opts.tlsKey != "" || opts.publicURL != "") {
+		return nil, errors.New("--tls-listen is required for HTTPS and --public-url")
+	}
+	if opts.publicURL != "" {
+		u, err := url.Parse(opts.publicURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.EscapedPath() != "/") || strings.ContainsAny(opts.publicURL, "?#") {
+			return nil, errors.New("--public-url must be an HTTPS origin without credentials, path, query or fragment")
+		}
+	}
+	var cert tls.Certificate
+	if opts.tlsListen != "" {
+		if opts.tlsCert == "" || opts.tlsKey == "" {
+			return nil, errors.New("--tls-listen requires --tls-cert and --tls-key")
+		}
+		cert, err = tls.LoadX509KeyPair(opts.tlsCert, opts.tlsKey)
+		if err != nil {
+			return nil, fmt.Errorf("load HTTPS certificate: %w", err)
+		}
+	}
+	local, err := net.Listen("tcp", opts.listen)
+	if err != nil {
+		return nil, fmt.Errorf("listen %q: %w", opts.listen, err)
+	}
+	if opts.tlsListen == "" {
+		return []net.Listener{local}, nil
+	}
+	secure, err := tls.Listen("tcp", opts.tlsListen, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	if err != nil {
+		_ = local.Close()
+		return nil, fmt.Errorf("listen HTTPS %q: %w", opts.tlsListen, err)
+	}
+	return []net.Listener{local, secure}, nil
+}
+
 func serve(
 	ctx context.Context,
 	opts serveOptions,
@@ -184,6 +240,17 @@ func serve(
 	onReady func(addr string),
 ) error {
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// Reject incompatible service flags before touching the database so an
+	// unattended updater can restore the old binary and unit together.
+	listeners, err := opts.listeners()
+	if err != nil {
+		return err
+	}
+	for _, ln := range listeners {
+		defer func() { _ = ln.Close() }()
+	}
+	ln := listeners[0]
 
 	dirLock, err := acquireDataDirLock(opts.dataDir)
 	if err != nil {
@@ -233,6 +300,7 @@ func serve(
 		Engine:         eng,
 		AuthStore:      st,
 		StaticFS:       web.DistFS(),
+		PublicURL:      strings.TrimSuffix(opts.publicURL, "/"),
 		TrustedLAN:     opts.trustedLAN,
 		AllowedOrigins: opts.allowedOrigins,
 		Logger:         logger,
@@ -263,21 +331,12 @@ func serve(
 	}
 	srv.SetOutboundManager(outboundMgr)
 
-	ln, err := net.Listen("tcp", opts.listen)
-	if err != nil {
-		_ = outboundMgr.Close()
-		_ = srv.Close()
-		_ = eng.Shutdown(context.Background())
-		return fmt.Errorf("listen %q: %w", opts.listen, err)
-	}
-
 	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
 		BaseURL:    runtimeBaseURL(ln.Addr().String()),
 		ListenAddr: ln.Addr().String(),
 		PID:        os.Getpid(),
 	})
 	if err != nil {
-		_ = ln.Close()
 		_ = outboundMgr.Close()
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
@@ -296,7 +355,6 @@ func serve(
 	defer cancelRun()
 
 	if err := outboundMgr.Start(runCtx); err != nil {
-		_ = ln.Close()
 		_ = outboundMgr.Close()
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
@@ -304,7 +362,6 @@ func serve(
 	}
 
 	if err := srv.RecoverPeerCommands(runCtx); err != nil {
-		_ = ln.Close()
 		_ = outboundMgr.Close()
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
@@ -314,6 +371,9 @@ func serve(
 	info, _ := eng.NodeActivity(ctx)
 	_, _ = fmt.Fprintf(stdout, "zavod listening on http://%s (node=%s name=%s role=%s)\n",
 		ln.Addr().String(), info.NodeID, info.Name, opts.role)
+	if len(listeners) > 1 {
+		_, _ = fmt.Fprintf(stdout, "zavod listening on https://%s\n", listeners[1].Addr())
+	}
 	if opts.hubURL != "" {
 		_, _ = fmt.Fprintf(stdout, "peer tunnel target: %s\n", opts.hubURL)
 	}
@@ -326,19 +386,20 @@ func serve(
 		_, _ = eng.NodeInfo(runCtx)
 	}()
 
-	serveErrCh := make(chan error, 1)
-	go func() {
-		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErrCh <- err
-			return
-		}
-		serveErrCh <- nil
-	}()
+	serveErrCh := make(chan error, len(listeners))
+	for _, listener := range listeners {
+		go func() { serveErrCh <- httpServer.Serve(listener) }()
+	}
 
-	var serveErr error
+	remaining := len(listeners)
+	var shutdownErrs []error
 	select {
 	case <-ctx.Done():
-	case serveErr = <-serveErrCh:
+	case serveErr := <-serveErrCh:
+		remaining--
+		if !errors.Is(serveErr, http.ErrServerClosed) {
+			shutdownErrs = append(shutdownErrs, serveErr)
+		}
 	}
 
 	cancelRun()
@@ -347,10 +408,6 @@ func serve(
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serveShutdownTimeout)
 	defer cancelShutdown()
 
-	var shutdownErrs []error
-	if serveErr != nil {
-		shutdownErrs = append(shutdownErrs, serveErr)
-	}
 	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("http shutdown: %w", err))
 	}
@@ -360,8 +417,8 @@ func serve(
 	if err := eng.Shutdown(shutdownCtx); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("engine shutdown: %w", err))
 	}
-	if serveErr == nil {
-		if err := <-serveErrCh; err != nil {
+	for range remaining {
+		if err := <-serveErrCh; !errors.Is(err, http.ErrServerClosed) {
 			shutdownErrs = append(shutdownErrs, err)
 		}
 	}
