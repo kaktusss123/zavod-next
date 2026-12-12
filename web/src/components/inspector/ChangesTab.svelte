@@ -1262,9 +1262,10 @@
     <div class="zavod-diff-card-head flex items-center gap-2 {open ? 'is-open' : ''}">
       <button
         type="button"
+        data-testid="changes-card-toggle-btn"
         onclick={() => toggleExpanded(file)}
         class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
-        aria-label="Toggle diff patch"
+        aria-label="Переключить патч {file.path}"
         aria-expanded={open}
       >
         {#if open}
@@ -1332,7 +1333,7 @@
           type="button"
           data-file-viewer-key={key}
           onclick={(event) => openFile(file, event.currentTarget)}
-          aria-label="Open file {file.path}"
+          aria-label="Открыть файл {file.path}"
           class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
         >
           <FileText class="h-[15px] w-[15px]" strokeWidth={1.8} />
@@ -1434,7 +1435,7 @@
         data-changes-focus-fallback="true"
         onclick={refreshDiff}
         aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
-        aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Refresh changes"}
+        aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
         title={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
         class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center {diffView.loadingCurrentRevision
           ? 'opacity-45 cursor-not-allowed'
@@ -1461,13 +1462,13 @@
   </div>
 
   <!-- Row 2: Unified sub-toolbar (tree re-open, mode switcher, commit stepper, inline stats, wrap & expand/collapse) -->
-  {#if hasGitProject || files.length > 0}
+  {#if hasGitProject || files.length > 0 || (!isNarrow && !treeVisible && diffView.loading)}
     <div
       data-testid="changes-scope-bar"
       class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-1.5 text-[0.75rem]"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        {#if files.length > 0 && (!treeVisible || isNarrow)}
+        {#if (files.length > 0 && (!treeVisible || isNarrow)) || (!isNarrow && !treeVisible && diffView.loading)}
           <button
             bind:this={treeReopenBtnEl}
             type="button"
@@ -1479,7 +1480,7 @@
             class="zavod-ghost-icon-btn inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-[0.75rem] font-medium text-[var(--chalk-2)]"
           >
             <PanelLeft class="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span class="tabular-nums">Файлы ({files.length})</span>
+            <span class="tabular-nums">{files.length > 0 ? `Файлы (${files.length})` : "Файлы"}</span>
           </button>
         {/if}
 
@@ -1957,6 +1958,7 @@
     <div
       bind:this={listScrollEl}
       data-testid="changes-scroll-list"
+      inert={isNarrow && narrowTreeOpen ? true : undefined}
       onscroll={handleListScroll}
       class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bench)] zavod-changes-scroll"
     >
@@ -2013,25 +2015,33 @@
               {/if}
             </div>
           {/if}
-        {:else if files.length > 0 && visibleFiles.length === 0}
-          <div
-            data-testid="changes-empty-filtered"
-            class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-6 text-center text-xs text-[var(--chalk-3)] space-y-3"
-          >
-            <div>По фильтру «{pathFilter.trim()}» ничего не найдено.</div>
-            <Button
-              variant="secondary"
-              size="xs"
-              data-testid="changes-clear-filter-btn"
-              onclick={clearPathFilter}
-            >
-              Сбросить фильтр
-            </Button>
-          </div>
         {:else}
-          {#each visibleFiles as file (fileKeyFor(file))}
-            {@render diffCard(file)}
-          {/each}
+          {#if files.length > 0 && visibleFiles.length === 0}
+            <div
+              data-testid="changes-empty-filtered"
+              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-6 text-center text-xs text-[var(--chalk-3)] space-y-3"
+            >
+              <div>
+                {#if currentDiff?.nextCursor}
+                  Среди загруженных файлов по фильтру «{pathFilter.trim()}» ничего не найдено.
+                {:else}
+                  По фильтру «{pathFilter.trim()}» ничего не найдено.
+                {/if}
+              </div>
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="changes-clear-filter-btn"
+                onclick={clearPathFilter}
+              >
+                Сбросить фильтр
+              </Button>
+            </div>
+          {:else}
+            {#each visibleFiles as file (fileKeyFor(file))}
+              {@render diffCard(file)}
+            {/each}
+          {/if}
 
           {#if currentDiff?.nextCursor || currentDiff?.truncated || diffView.hasTruncatedPatches || diffView.pages > 1}
             <div class="pt-1 text-center space-y-1.5">
@@ -2176,6 +2186,7 @@
   }
 
   .zavod-changes-reader {
+    isolation: isolate;
     padding: 0 1rem 2.25rem;
     min-width: 0;
     box-sizing: border-box;

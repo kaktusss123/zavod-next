@@ -220,7 +220,7 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 	res, err := i.runGit(
 		ctx,
 		vp,
-		maxGitFileBytes,
+		maxMetaReadBytes,
 		"for-each-ref",
 		"--format=%(refname)%09%(symref:short)%09%(objecttype)%09%(*objecttype)",
 		"refs/remotes/origin/HEAD",
@@ -236,6 +236,9 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 			return "", err
 		}
 		return "", nil
+	}
+	if res.truncated {
+		return i.detectDefaultBaseRefExact(ctx, vp, currentBranch)
 	}
 
 	fullToShort := make(map[string]string, len(defaultBaseRefSpecs))
@@ -308,6 +311,55 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 
 	for _, cand := range candidates {
 		if present[cand] {
+			return cand, nil
+		}
+	}
+	return "", nil
+}
+
+// detectDefaultBaseRefExact resolves candidate default base refs individually
+// when git for-each-ref output is truncated by large prefix subtrees (e.g. many
+// refs/heads/develop/* branches).
+func (i *Inspector) detectDefaultBaseRefExact(ctx context.Context, vp *verifiedProject, currentBranch string) (string, error) {
+	candidates := make([]string, 0, 10)
+	seen := make(map[string]struct{}, 10)
+	addCandidate := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || ValidateGitRef(ref) != nil {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		candidates = append(candidates, ref)
+	}
+
+	if originHeadRes, err := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		addCandidate(string(originHeadRes.stdout))
+	} else if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
+		return "", err
+	}
+
+	switch currentBranch {
+	case "main", "master", "develop":
+		addCandidate("origin/" + currentBranch)
+	}
+	for _, spec := range defaultBaseRefSpecs {
+		if spec.shortName != currentBranch {
+			addCandidate(spec.shortName)
+		}
+	}
+	for _, spec := range defaultBaseRefSpecs {
+		if spec.shortName == currentBranch {
+			addCandidate(spec.shortName)
+		}
+	}
+
+	for _, cand := range candidates {
+		if _, ok, err := i.resolveCommitSHA(ctx, vp, cand); err != nil {
+			return "", err
+		} else if ok {
 			return cand, nil
 		}
 	}

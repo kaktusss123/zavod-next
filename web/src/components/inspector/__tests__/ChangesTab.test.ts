@@ -284,7 +284,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
     try {
       await flushAll();
       const fileBBtn = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Open file src/b.ts"]',
+        'button[aria-label="Открыть файл src/b.ts"]',
       )!;
       fileBBtn.focus();
       expect(document.activeElement).toBe(fileBBtn);
@@ -292,7 +292,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       // Refresh removes src/b.ts -> focus recovers to panel parent control and explains loss.
       host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
       await flushAll();
-      expect(host.querySelector('button[aria-label="Open file src/b.ts"]')).toBeNull();
+      expect(host.querySelector('button[aria-label="Открыть файл src/b.ts"]')).toBeNull();
       const filter = host.querySelector<HTMLSelectElement>(
         '[data-testid="changes-project-filter"]',
       )!;
@@ -389,7 +389,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
         host.querySelector<HTMLButtonElement>('[data-testid="changes-load-more-btn"]')?.disabled,
       ).toBe(true);
       expect(
-        host.querySelectorAll('button[aria-label="Open file src/file-50.ts"]').length,
+        host.querySelectorAll('button[aria-label="Открыть файл src/file-50.ts"]').length,
       ).toBe(1);
 
       // Reload from start succeeds and allows loading page 2.
@@ -584,7 +584,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       scrollList.dispatchEvent(new Event("scroll"));
 
       const vanishBtn = host.querySelector<HTMLButtonElement>(
-        'button[aria-label="Open file src/vanish.ts"]',
+        'button[aria-label="Открыть файл src/vanish.ts"]',
       )!;
       vanishBtn.focus();
       host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
@@ -685,7 +685,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(host.querySelector('[data-testid="changes-reload-all-btn"]')).toBeNull();
 
       // Expand page-1 file and record scroll offset before closing during loadMore.
-      host.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
       const scrollList = host.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')!;
       scrollList.scrollTop = 180;
       scrollList.dispatchEvent(new Event("scroll"));
@@ -832,7 +832,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       await flushAll();
 
       // Clicking a file whose project is missing must NOT call readSessionFile with bare file.path.
-      host.querySelector<HTMLButtonElement>('button[aria-label="Open file src/secret.ts"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/secret.ts"]')!.click();
       await flushAll();
       expect(readSessionFile).not.toHaveBeenCalled();
       expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')?.textContent).toContain(
@@ -840,7 +840,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       );
 
       // Clicking a deleted file must NOT silently open a same-named current file on disk.
-      host.querySelector<HTMLButtonElement>('button[aria-label="Open file src/removed.ts"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/removed.ts"]')!.click();
       await flushAll();
       expect(readSessionFile).not.toHaveBeenCalled();
       expect(host.querySelector('[data-testid="changes-focus-loss-notice"]')?.textContent).toContain(
@@ -1052,7 +1052,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
 
       // Expand small patch: raw git plumbing hidden, mode-change badge visible, intra-line spans present, no max-h.
       const smallCard = host.querySelector<HTMLElement>('[data-diff-card-key*="scripts/run.sh"]')!;
-      smallCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      smallCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
       await flushAll();
 
       const smallPre = smallCard.querySelector<HTMLElement>('[data-testid="changes-patch-pre"]')!;
@@ -1079,7 +1079,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
 
       // Expand large 350-line patch BEFORE toggling wrapLines so we verify live re-measurement in both directions.
       const bigCard = host.querySelector<HTMLElement>('[data-diff-card-key*="src/generated.ts"]')!;
-      bigCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      bigCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
       await flushAll();
 
       const bigBody = bigCard.querySelector<HTMLElement>("[data-virtualized]")!;
@@ -1211,6 +1211,152 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       select.dispatchEvent(new Event("change", { bubbles: true }));
       await flushAll();
       expect(backBtn.textContent?.trim()).toBe("Изменения");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("preserves outer scrollTop on expanding a virtualized file, retains focus on scrolled virtual rows and context expand, hides typechange plumbing, keeps pagination visible on empty filter, and allows collapsing desktop tree during initial load", async () => {
+    const initialDeferred = deferred<WorkspaceDiff>();
+    const fullLines = Array.from({ length: 100 }, (_, i) => `const line${i + 1} = ${i + 1};`);
+    const typechangePatch = [
+      "diff --git a/link.txt b/link.txt",
+      "deleted file mode 100644",
+      "index 1111111..0000000",
+      "--- a/link.txt",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-old file",
+      "diff --git a/link.txt b/link.txt",
+      "new file mode 120000",
+      "index 0000000..2222222",
+      "--- /dev/null",
+      "+++ b/link.txt",
+      "@@ -0,0 +1 @@",
+      "+target.txt",
+    ].join("\n");
+    const contextPatch = [
+      "diff --git a/ctx.ts b/ctx.ts",
+      "--- a/ctx.ts",
+      "+++ b/ctx.ts",
+      "@@ -50,2 +50,2 @@ function mid()",
+      "-const line50 = 0;",
+      "+const line50 = 50;",
+      " const line51 = 51;",
+    ].join("\n");
+    const bigPatch = [
+      "diff --git a/big.ts b/big.ts",
+      "--- a/big.ts",
+      "+++ b/big.ts",
+      "@@ -1,2 +1,350 @@",
+      ...Array.from({ length: 350 }, (_, idx) => `+const big_${idx + 1} = ${idx + 1};`),
+    ].join("\n");
+
+    const getLocalDiff = vi
+      .fn<ZavodApi["getLocalDiff"]>()
+      .mockReturnValueOnce(initialDeferred.promise);
+    const readSessionFile = vi.fn<ZavodApi["readSessionFile"]>().mockResolvedValue({
+      path: "/repos/zavod-next/ctx.ts",
+      sizeBytes: 1000,
+      binary: false,
+      truncated: false,
+      content: fullLines.join("\n") + "\n",
+    });
+
+    const stores = createTestStores({ getLocalDiff, readSessionFile });
+    activateSession(stores);
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      // F8: Desktop tree can be collapsed during initial load and immediately offers Row 2 reopen button with focus.
+      const collapseDuringLoad = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-file-tree"] [data-testid="changes-tree-toggle-btn"]',
+      )!;
+      expect(collapseDuringLoad).not.toBeNull();
+      collapseDuringLoad.click();
+      await flushAll();
+      const reopenDuringLoad = host.querySelector<HTMLButtonElement>(
+        '[data-testid="changes-scope-bar"] [data-testid="changes-tree-toggle-btn"]',
+      )!;
+      expect(reopenDuringLoad).not.toBeNull();
+      expect(reopenDuringLoad.textContent?.trim()).toBe("Файлы");
+      expect(document.activeElement).toBe(reopenDuringLoad);
+      reopenDuringLoad.click();
+      await flushAll();
+
+      initialDeferred.resolve(
+        makeDiff(
+          [
+            { path: "link.txt", patch: typechangePatch },
+            { path: "ctx.ts", patch: contextPatch },
+            { path: "big.ts", patch: bigPatch },
+          ],
+          "3.abc123",
+        ),
+      );
+      await flushAll();
+
+      // F5: Typechange second section plumbing hidden and symlink badge surfaced.
+      const linkCard = host.querySelector<HTMLElement>('[data-diff-card-key*="link.txt"]')!;
+      linkCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
+      await flushAll();
+      expect(linkCard.textContent).not.toContain("diff --git");
+      expect(linkCard.textContent).not.toContain("new file mode 120000");
+      expect(linkCard.querySelector('[data-testid="changes-patch-meta-bar"]')?.textContent).toContain(
+        "симлинк (120000)",
+      );
+
+      // F6: Expanding context keeps focus on the expand button (stable divider key).
+      const ctxCard = host.querySelector<HTMLElement>('[data-diff-card-key*="ctx.ts"]')!;
+      ctxCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
+      await flushAll();
+      const expandUpBtn = ctxCard.querySelector<HTMLButtonElement>('[data-testid="diff-expand-up-btn"]')!;
+      expandUpBtn.focus();
+      expect(document.activeElement).toBe(expandUpBtn);
+      expandUpBtn.click();
+      await flushAll();
+      expect(expandUpBtn.isConnected).toBe(true);
+      expect(document.activeElement).toBe(expandUpBtn);
+
+      // F1 & F7: Scroll outer reader to 1400, expand 350-line virtualized file -> scrollTop stays 1400,
+      // and focusing a line then scrolling away keeps that focused button mounted.
+      const scrollList = host.querySelector<HTMLDivElement>('[data-testid="changes-scroll-list"]')!;
+      scrollList.scrollTop = 1400;
+      const bigCard = host.querySelector<HTMLElement>('[data-diff-card-key*="big.ts"]')!;
+      bigCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
+      await flushAll();
+      expect(scrollList.scrollTop).toBe(1400);
+
+      const firstLineBtn = bigCard.querySelector<HTMLButtonElement>('button[data-new-line]')!;
+      expect(firstLineBtn.getAttribute("aria-label")).toContain("Открыть big.ts на строке");
+      firstLineBtn.focus();
+      firstLineBtn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      await flushAll();
+      scrollList.scrollTop = 5000;
+      scrollList.dispatchEvent(new Event("scroll"));
+      await flushAll();
+      expect(firstLineBtn.isConnected).toBe(true);
+      expect(document.activeElement).toBe(firstLineBtn);
+
+      // F9: Filtering to zero loaded matches with nextCursor still shows «Загрузить ещё изменения».
+      const filterInput = host.querySelector<HTMLInputElement>('[data-testid="changes-path-filter"]')!;
+      filterInput.value = "on-page-two.ts";
+      filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(host.querySelector('[data-testid="changes-empty-filtered"]')?.textContent).toContain(
+        "Среди загруженных файлов",
+      );
+      expect(host.querySelector('[data-testid="changes-load-more-btn"]')).not.toBeNull();
     } finally {
       unmount(activeMount);
       stores.destroy();

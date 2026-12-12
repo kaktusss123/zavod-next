@@ -803,17 +803,49 @@ export interface GitPatchMetadataBadge {
 }
 
 /**
+ * Returns true for git diff file-header plumbing lines that should not be
+ * rendered verbatim inside the code body (meaningful attributes are surfaced
+ * separately via `extractMeaningfulGitMeta`).
+ */
+export function isRoutineGitPlumbingLine(rawText: string): boolean {
+  const text = rawText.trim();
+  if (!text) return true;
+  return (
+    text.startsWith("diff --git ") ||
+    text.startsWith("index ") ||
+    text.startsWith("--- ") ||
+    text.startsWith("+++ ") ||
+    text.startsWith("rename from ") ||
+    text.startsWith("rename to ") ||
+    text.startsWith("copy from ") ||
+    text.startsWith("copy to ") ||
+    /^old mode \d+$/.test(text) ||
+    /^new mode \d+$/.test(text) ||
+    /^new file mode \d+$/.test(text) ||
+    /^deleted file mode \d+$/.test(text) ||
+    /^similarity index \d+%$/.test(text) ||
+    /^dissimilarity index \d+%$/.test(text)
+  );
+}
+
+/**
  * Extracts only informative git file metadata (mode changes, symlinks, rename/copy
- * similarity) from leading patch headers while discarding routine plumbing lines.
+ * similarity) from patch header metadata lines while discarding routine plumbing lines.
  */
 export function extractMeaningfulGitMeta(
-  leadingMeta: readonly UnifiedDiffLine[],
+  metaLines: readonly UnifiedDiffLine[],
 ): readonly GitPatchMetadataBadge[] {
   const badges: GitPatchMetadataBadge[] = [];
+  const seenLabels = new Set<string>();
+  const pushUnique = (badge: GitPatchMetadataBadge): void => {
+    if (seenLabels.has(badge.label)) return;
+    seenLabels.add(badge.label);
+    badges.push(badge);
+  };
   let oldMode: string | null = null;
   let newMode: string | null = null;
 
-  for (const line of leadingMeta) {
+  for (const line of metaLines) {
     const text = line.text.trim();
     if (!text) continue;
     if (
@@ -844,11 +876,11 @@ export function extractMeaningfulGitMeta(
     if (newFileModeMatch) {
       const mode = newFileModeMatch[1]!;
       if (mode === "120000") {
-        badges.push({ label: "симлинк (120000)", tone: "accent" });
+        pushUnique({ label: "симлинк (120000)", tone: "accent" });
       } else if (mode === "100755") {
-        badges.push({ label: "исполняемый (100755)", tone: "warning" });
+        pushUnique({ label: "исполняемый (100755)", tone: "warning" });
       } else if (mode !== "100644") {
-        badges.push({ label: `режим ${mode}`, tone: "neutral" });
+        pushUnique({ label: `режим ${mode}`, tone: "neutral" });
       }
       continue;
     }
@@ -857,18 +889,18 @@ export function extractMeaningfulGitMeta(
     if (delFileModeMatch) {
       const mode = delFileModeMatch[1]!;
       if (mode === "120000") {
-        badges.push({ label: "удалён симлинк (120000)", tone: "accent" });
+        pushUnique({ label: "удалён симлинк (120000)", tone: "accent" });
       } else if (mode === "100755") {
-        badges.push({ label: "был исполняемым (100755)", tone: "neutral" });
+        pushUnique({ label: "был исполняемым (100755)", tone: "neutral" });
       } else if (mode !== "100644") {
-        badges.push({ label: `режим ${mode}`, tone: "neutral" });
+        pushUnique({ label: `режим ${mode}`, tone: "neutral" });
       }
       continue;
     }
 
     const simMatch = /^similarity index (\d+)%$/.exec(text);
     if (simMatch) {
-      badges.push({ label: `сходство ${simMatch[1]}%`, tone: "accent" });
+      pushUnique({ label: `сходство ${simMatch[1]}%`, tone: "accent" });
       continue;
     }
   }
@@ -876,7 +908,7 @@ export function extractMeaningfulGitMeta(
   if (oldMode && newMode && oldMode !== newMode) {
     const isSymlink = oldMode === "120000" || newMode === "120000";
     const isExec = newMode === "100755" || oldMode === "100755";
-    badges.push({
+    pushUnique({
       label: isSymlink
         ? `симлинк: ${oldMode} → ${newMode}`
         : `права: ${oldMode} → ${newMode}`,

@@ -277,7 +277,7 @@ describe("BranchDiffAndContext", () => {
 
       // Expand src/app.ts card and expand the top gap (lines 1..7 <= 20 -> single button).
       const appCard = host.querySelector<HTMLElement>('[data-diff-card-key*="src/app.ts"]')!;
-      appCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
+      appCard.querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!.click();
       await flushAll();
 
       const expandAllGapBtn = appCard.querySelector<HTMLButtonElement>(
@@ -301,7 +301,7 @@ describe("BranchDiffAndContext", () => {
 
       // Clicking Open file on deleted src/legacy.ts opens its historical version at baseSha!
       host
-        .querySelector<HTMLButtonElement>('button[aria-label="Open file src/legacy.ts"]')!
+        .querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/legacy.ts"]')!
         .click();
       await flushAll();
       expect(readSessionFile).toHaveBeenCalledWith(

@@ -585,3 +585,137 @@ func TestResolveBranchMetaAheadCountUnderAndOverLimitAndMemo(t *testing.T) {
 		t.Fatalf("expected 1 rev-list --count call when commits >= 50, got %d:\n%s", revListCalls, strings.Join(overLogs, "\n"))
 	}
 }
+
+func TestBatchedDiffIgnoresLocalDiffNoPrefixAndMatchesSinglePageCounts(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "noprefix-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitTest(t, repoDir, "init", "-b", "main")
+	runGitTest(t, repoDir, "config", "diff.noprefix", "true")
+	runGitTest(t, repoDir, "config", "diff.mnemonicPrefix", "true")
+	if err := os.WriteFile(filepath.Join(repoDir, "a_huge.txt"), []byte("header\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "b_small.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", ".")
+	runGitTest(t, repoDir, "commit", "-m", "init")
+	runGitTest(t, repoDir, "checkout", "-b", "feat/noprefix")
+
+	var huge strings.Builder
+	huge.WriteString("header\n")
+	for i := 0; i < 400; i++ {
+		fmt.Fprintf(&huge, "added line %04d padding padding padding\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "a_huge.txt"), []byte(huge.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "b_small.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", ".")
+	runGitTest(t, repoDir, "commit", "-m", "update both files")
+
+	gitWrapper, readLog, resetLog := createLoggingGitWrapper(t)
+	ins := New(tmp, WithGitBin(gitWrapper), WithMaxFilePatchBytes(2048))
+	proj, err := ins.CanonicalizeProject(repoDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject: %v", err)
+	}
+	projects := []domain.ProjectRef{proj}
+
+	resetLog()
+	batched, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{
+		Project: proj.Name,
+		Mode:    domain.DiffModeCommits,
+		Limit:   10,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff(batched): %v", err)
+	}
+	if len(batched.Files) != 2 {
+		t.Fatalf("batched files = %d, want 2", len(batched.Files))
+	}
+	if batched.Files[0].Additions != 400 || !batched.Files[0].Truncated {
+		t.Fatalf("batched huge file = (add=%d trunc=%v), want (400, true)",
+			batched.Files[0].Additions, batched.Files[0].Truncated)
+	}
+	// With diff.noprefix=true overridden in prepareGitCommand, only 1 patch git diff call runs (no N+1 fallback).
+	patchCalls := countLogMatching(readLog(), func(s string) bool {
+		return strings.Contains(s, " --unified=3 ")
+	})
+	if patchCalls != 1 {
+		t.Fatalf("expected 1 batched diff call despite local diff.noprefix=true, got %d", patchCalls)
+	}
+
+	// Single-item page (Limit: 1) must compute identical Additions for the truncated huge file.
+	single, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{
+		Project: proj.Name,
+		Mode:    domain.DiffModeCommits,
+		Limit:   1,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff(limit=1): %v", err)
+	}
+	if len(single.Files) != 1 || single.Files[0].Additions != batched.Files[0].Additions || !single.Files[0].Truncated {
+		t.Fatalf("limit=1 huge file = %+v, want Additions=%d Truncated=true",
+			single.Files, batched.Files[0].Additions)
+	}
+}
+
+func TestDetectDefaultBaseRefHandlesDevelopSubtreeRefs(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "many-develop-refs")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", ".")
+	runGitTest(t, repoDir, "commit", "-m", "init")
+	headSHA := runGitTest(t, repoDir, "rev-parse", "HEAD")
+
+	// Create many refs/heads/develop/* branches that would overflow a 4 KiB for-each-ref buffer.
+	var batchRefs strings.Builder
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&batchRefs, "create refs/heads/develop/feature-branch-with-long-name-%04d %s\n", i, headSHA)
+	}
+	cmd := exec.Command("git", "update-ref", "--stdin")
+	cmd.Dir = repoDir
+	cmd.Stdin = strings.NewReader(batchRefs.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref --stdin: %v\n%s", err, string(out))
+	}
+
+	runGitTest(t, repoDir, "checkout", "-b", "feat/work")
+	if err := os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", ".")
+	runGitTest(t, repoDir, "commit", "-m", "edit")
+
+	ins := New(tmp)
+	proj, err := ins.CanonicalizeProject(repoDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject: %v", err)
+	}
+	diff, err := ins.LocalDiff(ctx, []domain.ProjectRef{proj}, domain.DiffOpts{
+		Project: proj.Name,
+		Mode:    domain.DiffModeCommits,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff: %v", err)
+	}
+	if diff.BaseRef != "main" || diff.AheadCount != 1 {
+		t.Fatalf("got BaseRef=%q AheadCount=%d, want BaseRef=\"main\" AheadCount=1", diff.BaseRef, diff.AheadCount)
+	}
+}

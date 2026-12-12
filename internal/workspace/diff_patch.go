@@ -312,20 +312,6 @@ func (i *Inspector) collectEntriesDiffStreaming(
 			idx++
 		}
 
-		if len(batch) == 1 {
-			df, ok, err := spec.fetchFallback(ctx, batch[0], i.singleFileGitOutLimit(pag))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			if pag.addLoaded(df) {
-				return nil
-			}
-			continue
-		}
-
 		if err := i.streamBatchedDiff(ctx, vp, batch, spec, pag); err != nil {
 			return err
 		}
