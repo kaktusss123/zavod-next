@@ -104,6 +104,25 @@ afterEach(() => {
 });
 
 describe("addressed command recovery", () => {
+  it("keeps waiting for a definite preparation rejection after a missing early receipt", async () => {
+    vi.useFakeTimers();
+    const intake = new CommandIntake(() => node);
+    const preparation = { path: "/api", reason: "fetch_failed", message: "failed" };
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === "GET") return new Response(null, { status: 404 });
+      await new Promise((resolve) => setTimeout(resolve, 9_000));
+      return Response.json({ code: "bad_request", message: "failed", preparation }, { status: 400 });
+    });
+    const api = createZavodApi(createApiClient(), "", fetchMock, intake);
+    const rejection = expect(api.createSession(node.nodeId, address.commandId, {
+      harness: "codex", syncRepos: true, projectPaths: ["/api"],
+    })).rejects.toMatchObject({ status: 400, preparation });
+    await vi.advanceTimersByTimeAsync(9_000);
+    await rejection;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(intake.notices).toEqual([]);
+  });
+
   it("keeps only identifiers across tabs and does not replay without the original body", async () => {
     const original = new CommandIntake(() => node);
     const { submit } = attachTransport(original);

@@ -1042,6 +1042,93 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     expect(store.draft.worktreeBranch).toBe("");
   });
 
+  it("retries preparation with a local exception and the same draft and file", async () => {
+    const createSession = mockCreateSession().mockRejectedValueOnce(
+      new ApiError(400, "bad_request", "failed", undefined, {
+        reason: "fetch_failed", path: "/web", message: "failed",
+      }),
+    );
+    const putSessionUpload = mockPutUpload();
+    const { store } = createStore({
+      api: { createSession, putSessionUpload, submitInput: mockSubmitInput() },
+    });
+    store.setNodeId("work-mac");
+    store.setText("Export reports");
+    store.addFiles([makeFile("test", "example.txt")]);
+    store.setProjectPaths(["/api", "/web"]);
+    store.setWorktreeBranch("feat/export");
+    store.setSyncRepos(true);
+    try {
+      store.setProjectBase("/api", "refs/remotes/origin/release");
+      expect((await store.submit()).kind).toBe("needs_action");
+      expect(store.isLaunchLocked).toBe(false);
+      expect(store.preparationError?.path).toBe("/web");
+      expect(store.draft.text).toBe("Export reports");
+      expect(putSessionUpload).not.toHaveBeenCalled();
+      store.setProjectBase("/web", "refs/heads/main");
+      expect((await store.submit()).kind).toBe("completed");
+      expect(createSession.mock.calls[0][1]).not.toBe(createSession.mock.calls[1][1]);
+      expect(createSession.mock.calls[1][2]).toMatchObject({
+        worktreeBranch: "feat/export", syncRepos: true,
+        baseByProject: { "/api": "refs/remotes/origin/release", "/web": "refs/heads/main" },
+      });
+      expect(putSessionUpload).toHaveBeenCalledOnce();
+      expect(store.draft.baseByProject).toEqual({});
+    } finally {
+      window.localStorage.removeItem("zavod.syncRepos.worktree");
+    }
+  });
+
+  it("keeps independent sync preferences and discards out-of-scope project choices", () => {
+    const { store } = createStore({});
+    store.setNodeId("work-mac");
+    store.setProjectPaths(["/api", "/web"]);
+    store.setSyncRepos(true);
+    try {
+      store.setProjectBase("/api", "skip");
+      store.setWorktreeBranch("feat/report");
+      expect(store.syncRepos).toBe(false);
+      expect(store.draft.baseByProject).toEqual({});
+      store.setProjectBase("/api", "refs/heads/main");
+      store.setProjectPaths(["/web"]);
+      expect(store.draft.baseByProject).toEqual({});
+      store.setProjectBase("/web", "refs/heads/main");
+      store.setNodeId(null);
+      expect(store.draft.baseByProject).toEqual({});
+      expect(createStore({}).store.syncRepos).toBe(true);
+    } finally {
+      window.localStorage.removeItem("zavod.syncRepos.checkout");
+    }
+  });
+
+  it("only sends working-copy exclusions while sync is enabled", async () => {
+    const createSession = mockCreateSession().mockRejectedValue(
+      new ApiError(400, "bad_request", "failed", undefined, {
+        reason: "dirty", path: "/web", message: "failed", updated: ["/api"],
+      }),
+    );
+    const { store } = createStore({ api: { createSession } });
+    store.setNodeId("work-mac");
+    store.setText("Inspect projects");
+    store.setProjectPaths(["/api", "/web"]);
+    store.setSyncRepos(true);
+    try {
+      await store.submit();
+      expect(store.preparationError?.updated).toEqual(["/api"]);
+      store.setProjectBase("/web", "skip");
+      await store.submit();
+      expect(createSession.mock.calls[1][2]).toMatchObject({
+        syncRepos: true, baseByProject: { "/web": "skip" },
+      });
+      store.setSyncRepos(false);
+      await store.submit();
+      expect(createSession.mock.calls[2][2]).not.toHaveProperty("syncRepos");
+      expect(createSession.mock.calls[2][2]).not.toHaveProperty("baseByProject");
+    } finally {
+      window.localStorage.removeItem("zavod.syncRepos.checkout");
+    }
+  });
+
   it("unlocks the draft and branch input on 409 worktree_branch_busy without locking into key-conflict recovery", async () => {
     const createSession = vi
       .fn<ZavodApi["createSession"]>()

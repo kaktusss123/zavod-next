@@ -18,6 +18,7 @@
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ProjectPickerPopover from "./ProjectPickerPopover.svelte";
+  import DraftGitOptions from "./DraftGitOptions.svelte";
 
   interface Props {
     firstSend: FirstSendStore;
@@ -28,6 +29,7 @@
     isPhone?: boolean;
     projectsMenuOpen?: boolean;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
+    onRetry: () => void;
   }
 
   let {
@@ -39,6 +41,7 @@
     isPhone = false,
     projectsMenuOpen = $bindable(false),
     onOpenPeers,
+    onRetry,
   }: Props = $props();
 
   let nodeMenuOpen = $state(false);
@@ -528,7 +531,7 @@
             bind:this={worktreeBranchInputEl}
             type="text"
             data-testid="draft-worktree-branch-input"
-            aria-label="Ветка для worktree"
+            aria-label="Ветка задачи для worktree"
             placeholder="feat/my-branch"
             disabled={projectsDisabled}
             value={firstSend.draft.worktreeBranch}
@@ -574,11 +577,23 @@
               : 'min-h-[1.75rem] rounded-[0.4375rem] border border-dashed border-[#383838] bg-transparent px-2 text-[#9a9a9a] hover:border-[#555555] hover:bg-[#1e1e1e] hover:text-[#ededed]'}"
           >
             <Icon name="git-branch" size={11} class="shrink-0" />
-            <span>Ветка worktree</span>
+            <span>Создать worktree</span>
           </button>
         </Tooltip>
       {/if}
     </div>
+  {/if}
+
+  {#if canCreateSessionWorktree && effectiveNodeId}
+    <DraftGitOptions
+      {firstSend}
+      {isPhone}
+      {onRetry}
+      disabled={projectsDisabled}
+      nodeId={effectiveNodeId}
+      paths={selectedEffectivePaths}
+      {kindByPath}
+    />
   {/if}
 
   {#if recentSuggestionItems.length > 0}

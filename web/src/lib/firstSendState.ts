@@ -57,6 +57,7 @@ export interface FirstSendDraft {
   readonly nodeId: string | null;
   readonly projectPaths: readonly string[];
   readonly worktreeBranch: string;
+  readonly baseByProject: Readonly<Record<string, string>>;
   readonly harness: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
@@ -169,6 +170,7 @@ export function createEmptyFirstSendDraft(): FirstSendDraft {
     nodeId: null,
     projectPaths: [],
     worktreeBranch: "",
+    baseByProject: {},
     harness: null,
     modelId: null,
     thinkingLevel: null,
@@ -674,6 +676,7 @@ export function validateLaunchDraft(
   draft: FirstSendDraft,
   node: NodeInfo | undefined,
   files: readonly FirstSendFile[],
+  syncRepos = false,
 ):
   | { readonly ok: true; readonly request: Readonly<Schemas["CreateSessionRequest"]> }
   | { readonly ok: false; readonly reason: string } {
@@ -733,6 +736,10 @@ export function validateLaunchDraft(
   const projectPaths = reduceCoveredProjectPaths(draft.projectPaths).effective;
   const trimmedWorktreeBranch =
     projectPaths.length > 0 ? draft.worktreeBranch.trim() : "";
+  const bases = Object.entries(draft.baseByProject).filter(
+    ([path, ref]) => projectPaths.includes(path) &&
+      (trimmedWorktreeBranch ? ref !== "skip" : syncRepos && ref === "skip"),
+  );
   const req: Schemas["CreateSessionRequest"] = {
     harness: cap.harness,
     ...(trimmedTitle ? { title: trimmedTitle } : {}),
@@ -743,6 +750,8 @@ export function validateLaunchDraft(
       ? { projectPaths: Object.freeze(projectPaths) as string[] }
       : {}),
     ...(trimmedWorktreeBranch ? { worktreeBranch: trimmedWorktreeBranch } : {}),
+    ...(syncRepos && projectPaths.length ? { syncRepos: true } : {}),
+    ...(bases.length ? { baseByProject: Object.freeze(Object.fromEntries(bases)) } : {}),
   };
   return { ok: true, request: Object.freeze(req) };
 }

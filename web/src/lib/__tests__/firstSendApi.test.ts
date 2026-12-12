@@ -34,6 +34,25 @@ describe("First-send API client via CommandIntake", () => {
     vi.restoreAllMocks();
   });
 
+  it("reads a project branch catalog on the selected node without altering the path", async () => {
+    const project = "/work/feature #1+api";
+    const catalog = {
+      kind: "repo", current: "main", upstream: "refs/remotes/team/main",
+      branches: ["refs/heads/main", "refs/remotes/team/main"], truncated: false,
+    };
+    const clientFetch = vi.fn(async (request: Request): Promise<Response> => {
+      const url = new URL(request.url);
+      expect(request.method).toBe("GET");
+      expect(url.pathname).toBe("/api/nodes/work-mac/projects/branches");
+      expect(url.searchParams.get("path")).toBe(project);
+      return Response.json(catalog);
+    });
+    const client = createApiClient({ baseUrl: "https://hub.example", fetch: clientFetch });
+    const api = createZavodApi(client);
+    expect(await api.getProjectBranches!("work-mac", project))
+      .toEqual(catalog);
+  });
+
   it("calls GET known-projects, GET upload metadata, and addressed PUT upload via CommandIntake", async () => {
     const clientFetch = vi.fn(async (request: Request): Promise<Response> => {
       const url = new URL(request.url);

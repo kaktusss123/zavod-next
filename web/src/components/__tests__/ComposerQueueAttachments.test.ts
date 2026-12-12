@@ -470,6 +470,57 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(thumb?.getAttribute("src")).toBe("blob:thumb-1");
   });
 
+  it("selects just one base in a mixed launch and offers explicit remote continuation", async () => {
+    const getProjectBranches = vi.fn(async (_node: string, path: string) => ({
+      kind: "repo" as const, current: "main", upstream: "refs/remotes/origin/main",
+      branches: ["refs/heads/main", "refs/remotes/origin/release",
+        ...(path === "/cli" ? ["refs/heads/feat/export"] : [])],
+      truncated: false,
+    }));
+    const stores = createTestStores({ getProjectBranches });
+    const firstSend = stores.firstSend;
+    firstSend.setNodeId("node-local");
+    firstSend.setProjectPaths(["/api", "/web", "/cli"]);
+    firstSend.setWorktreeBranch("feat/export");
+    mounted.push(mount(DraftLaunchBar, {
+      target: host,
+      props: {
+        firstSend, nodes: Object.values(stores.shell.nodes), isPhone: true,
+        onOpenPeers: vi.fn(), onRetry: vi.fn(),
+      },
+    }));
+    await flushAll();
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
+    expect(trigger.textContent).toContain("Создать 2 · Продолжить 1");
+    firstSend.setText("Export");
+    trigger.click();
+    await flushAll();
+    const row = (path: string) => document.querySelector<HTMLButtonElement>(`[data-path="${path}"]`)!;
+    expect(row("/cli").disabled).toBe(true);
+    row("/web").click();
+    await flushAll();
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Поиск ветки"]')!;
+    search.value = "release";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    pressKey(search, "Enter");
+    await flushAll();
+    expect(firstSend.draft.baseByProject).toEqual({ "/web": "refs/remotes/origin/release" });
+    expect(getProjectBranches).toHaveBeenCalledTimes(3);
+    firstSend.preparationError = {
+      path: "/api", reason: "remote_exists", ref: "refs/remotes/origin/feat/export", message: "failed",
+    };
+    await flushAll();
+    const resume = Array.from(host.querySelectorAll("button"))
+      .find((button) => button.textContent?.includes("Продолжить origin/feat/export"));
+    resume!.click();
+    await flushAll();
+    expect(firstSend.draft.baseByProject["/api"]).toBe("refs/remotes/origin/feat/export");
+    expect(firstSend.preparationError).toBeNull();
+    firstSend.setWorktreeBranch("feat/export-v2");
+    expect(firstSend.draft.baseByProject).toEqual({ "/web": "refs/remotes/origin/release" });
+  });
+
   it("supports keyboard open, wrap-around navigation, Home/End, and Escape focus restore in DraftLaunchBar node menu", async () => {
     const stores = createTestStores();
     const nodes: NodeInfo[] = [
@@ -485,6 +536,7 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
       props: {
         firstSend,
         nodes,
+        onRetry: vi.fn(),
         onOpenPeers: vi.fn(),
       },
     });
