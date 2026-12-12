@@ -202,6 +202,15 @@ export function resolveComposerActions(
     };
   }
 
+  if (!input.hasInput && input.hasRunningSubagents) {
+    return {
+      primary: stopAction,
+      alternative: null,
+      menuItems: [],
+      canOpenMenu: false,
+    };
+  }
+
   if (!input.hasInput && input.canContinueAfterStop) {
     const canContinue = Boolean(input.canSubmitContinue);
     const continueLabel = input.sessionSubmitting
@@ -217,15 +226,6 @@ export function resolveComposerActions(
     };
     return {
       primary: continueAction,
-      alternative: null,
-      menuItems: [],
-      canOpenMenu: false,
-    };
-  }
-
-  if (!input.hasInput && input.hasRunningSubagents && !input.canContinueAfterStop) {
-    return {
-      primary: stopAction,
       alternative: null,
       menuItems: [],
       canOpenMenu: false,

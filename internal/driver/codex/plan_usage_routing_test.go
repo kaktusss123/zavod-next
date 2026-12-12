@@ -361,7 +361,8 @@ func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
 		"threadId": "child-idle", "status": map[string]any{"type": "idle"},
 	}))
 
-	// 3. closeAgent without agentsStates transitions a running subagent to interrupted.
+	// 3. closeAgent without agentsStates transitions a running subagent to interrupted,
+	//    but does not clobber an already-completed subagent or create an unknown stream.
 	sess.handleNotification("thread/started", mustMarshalRaw(t, map[string]any{
 		"thread": map[string]any{"id": "child-closed", "parentThreadId": "thread-root", "name": "Closer"},
 	}))
@@ -369,7 +370,7 @@ func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
 		"threadId": "thread-root", "turnId": "t-1",
 		"item": map[string]any{
 			"type": "collabAgentToolCall", "id": "close-1", "tool": "closeAgent", "status": "completed",
-			"receiverThreadIds": []string{"child-closed"},
+			"receiverThreadIds": []string{"child-closed", "child-done", "child-unknown"},
 		},
 	}))
 
@@ -408,5 +409,8 @@ func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
 		if got := latest[id]; got != wantStatus {
 			t.Errorf("subagent %s final status = %q, want %q", id, got, wantStatus)
 		}
+	}
+	if _, created := latest["child-unknown"]; created {
+		t.Errorf("closeAgent must not create unknown subagent stream, got %+v", latest)
 	}
 }

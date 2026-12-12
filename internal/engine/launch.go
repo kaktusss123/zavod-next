@@ -325,6 +325,20 @@ func nonBlockingStopStatus(prev domain.SessionStatus) domain.SessionStatus {
 	}
 }
 
+type sessionSubagentInterrupter interface {
+	InterruptSessionRunningSubagents(ctx context.Context, sessionID string) ([]domain.StreamEvent, error)
+}
+
+func (e *Engine) interruptOrphanedSubagentsLocked(ctx context.Context, sessionID string) {
+	interrupter, ok := e.store.(sessionSubagentInterrupter)
+	if !ok {
+		return
+	}
+	if subEvs, err := interrupter.InterruptSessionRunningSubagents(ctx, sessionID); err == nil && len(subEvs) > 0 {
+		e.publishSessionAndShell(subEvs...)
+	}
+}
+
 // StopSession pauses the queue and revokes the active launch before returning.
 // Revocation synchronizes with individual nonblocking writes. Interrupting and
 // closing the driver process happens asynchronously.
@@ -431,19 +445,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	if finalizeStatus != "" || clearOrphanedSubagents {
 		finCtx, cancelFin := newFinalizationContext()
 		if clearOrphanedSubagents {
-			if snap, sErr := e.store.ReadSessionSnapshot(finCtx, sessionID); sErr == nil {
-				now := time.Now().UTC()
-				for _, st := range snap.Streams {
-					if st.Role != domain.StreamRoleSubagent || st.Status != domain.StreamStatusRunning {
-						continue
-					}
-					st.Status = domain.StreamStatusInterrupted
-					st.FinishedAt = &now
-					if stEv, uErr := e.store.UpsertStream(finCtx, st); uErr == nil && stEv != nil {
-						e.publishSessionAndShell(*stEv)
-					}
-				}
-			}
+			e.interruptOrphanedSubagentsLocked(finCtx, sessionID)
 		}
 		if finalizeStatus != "" {
 			if curSess, gErr := e.store.GetSession(finCtx, sessionID); gErr == nil && curSess.Status != finalizeStatus {
@@ -515,6 +517,9 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	rt.mu.Unlock()
 
 	finErr := e.finalizeRuntimeLocked(finCtx, req)
+	if finErr == nil && !exitUnconfirmed {
+		e.interruptOrphanedSubagentsLocked(finCtx, sessionID)
+	}
 	rt.mu.Lock()
 	if finErr == nil {
 		rt.clearClosingLocked(oldLaunchID, req)

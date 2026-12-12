@@ -343,6 +343,10 @@ func (s *Session) onThreadClosed(ctx context.Context, params json.RawMessage) {
 	if !ok || streamID == "root" {
 		return
 	}
+	s.interruptRunningSubagent(ctx, streamID)
+}
+
+func (s *Session) interruptRunningSubagent(ctx context.Context, streamID string) {
 	s.eventMu.Lock()
 	stream, exists := s.subagentStreams[streamID]
 	if !exists || stream.Status != domain.StreamStatusRunning {

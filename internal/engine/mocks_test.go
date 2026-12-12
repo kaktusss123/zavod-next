@@ -1141,6 +1141,25 @@ func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) (*domain.S
 	return nil, nil
 }
 
+func (s *mockStore) InterruptSessionRunningSubagents(_ context.Context, sessionID string) ([]domain.StreamEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	var events []domain.StreamEvent
+	for id, st := range s.streams {
+		if st.SessionID != sessionID || st.Role != domain.StreamRoleSubagent || st.Status != domain.StreamStatusRunning {
+			continue
+		}
+		st.Status = domain.StreamStatusInterrupted
+		st.FinishedAt = &now
+		s.streams[id] = st
+		events = append(events, s.appendEventLocked(st.SessionID, st.ID, "", domain.StreamEventKindStream, domain.StreamLifecycleEventPayload{
+			Kind: domain.StreamEventKindStream, Stream: st,
+		}))
+	}
+	return events, nil
+}
+
 func (s *mockStore) hasRegisteredEvidenceLocked(sessionID, streamID, turnID, attemptID string) bool {
 	for _, ev := range s.events[sessionID] {
 		if ev.StreamID != streamID || ev.TurnID != turnID || ev.Kind != domain.StreamEventKindTurn {

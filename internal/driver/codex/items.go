@@ -542,7 +542,7 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 		case status != "":
 			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)
 		case (item.Tool == "closeAgent" || item.Tool == "close_agent") && completed && toolStatus == domain.ToolCallStatusCompleted:
-			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", domain.StreamStatusInterrupted)
+			s.interruptRunningSubagent(ctx, receiverID)
 		}
 
 		msg := ""
