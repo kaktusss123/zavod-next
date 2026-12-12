@@ -62,6 +62,8 @@ export interface OutboundPeerInfo {
 }
 
 export interface PeersListResponse {
+  direct?: { url: string; pin: string };
+  publicUrl?: string;
   localNode: PeerLocalNode;
   inbound: InboundPeerInfo[];
   outbound: OutboundPeerInfo[];
@@ -74,11 +76,7 @@ export interface CreatePeerInviteResponse {
   expiresAt: string;
 }
 
-export interface ConnectPeerRequest {
-  hubUrl: string;
-  token: string;
-  name?: string;
-}
+export type ConnectPeerRequest = Schemas["ConnectPeerCommandBody"];
 
 export class ApiError extends Error {
   readonly status: number;

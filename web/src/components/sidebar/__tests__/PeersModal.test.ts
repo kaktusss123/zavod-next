@@ -88,6 +88,13 @@ function findButtonByText(text: string): HTMLButtonElement {
   return found;
 }
 
+function setInput(id: string, value: string): void {
+  const input = document.querySelector<HTMLInputElement>(`#${id}`)!;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
 describe("PeersModal", () => {
   let host: HTMLDivElement;
 
@@ -212,6 +219,81 @@ describe("PeersModal", () => {
     }
   });
 
+  it("retains a pasted peer key through edits and blocks malformed or insecure direct invites", async () => {
+    const pin = "a2".repeat(32);
+    const connectPeer = vi.fn<ZavodApi["connectPeer"]>().mockRejectedValue(new Error("offline"));
+    const component = mount(PeersModal, {
+      target: host, props: { open: true, api: createMockApi({ connectPeer }), onClose: vi.fn() },
+    });
+    try {
+      await flushPromises();
+      const submit = () => document.querySelector("#peers-panel-connect form")!
+        .dispatchEvent(new Event("submit", { cancelable: true }));
+      const code = "zavod://join?url=https://node:7444&token=once&pin=";
+      for (const malformed of [code, code + "bad", code + pin + "&pin=" + pin,
+        "zavod peer join --hub https://node:7444 --token once --pin"]) {
+        setInput("peer-connect-token", malformed);
+        submit();
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain("fingerprint");
+      }
+      setInput("peer-connect-token", code + pin);
+      setInput("peer-connect-url", "http://127.0.0.1:7444");
+      submit();
+      expect(connectPeer).not.toHaveBeenCalled();
+      setInput("peer-connect-url", "https://node.local:7444");
+      setInput("peer-connect-token", "updated");
+      submit();
+      await flushPromises();
+      expect(connectPeer).toHaveBeenCalledWith({ hubUrl: "https://node.local:7444", token: "updated", pin });
+      setInput("peer-connect-url", "zavod://join?url=https://normal&token=next");
+      submit();
+      await flushPromises();
+      expect(connectPeer).toHaveBeenLastCalledWith({ hubUrl: "https://normal", token: "next" });
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("uses the direct listener by default and offers ordinary HTTPS separately", async () => {
+    const pin = "7c".repeat(32);
+    const direct = { url: "https://192.168.1.4:7444", pin };
+    const publicUrl = "https://home.example";
+    const api = createMockApi({
+      listPeers: async () => makePeersResponse({ direct, publicUrl }),
+      createPeerInvite: async ({ name }) => ({
+        id: "invite", name, token: "once", expiresAt: "2026-12-04T03:00:00Z",
+      }),
+    });
+    const component = mount(PeersModal, {
+      target: host, props: { open: true, api, onClose: vi.fn() },
+    });
+    try {
+      await flushPromises();
+      document.querySelector<HTMLButtonElement>("#peers-tab-invite")!.click();
+      flushSync();
+      const url = document.querySelector<HTMLInputElement>("#peer-invite-url")!;
+      expect(url.value).toBe(direct.url);
+      setInput("peer-invite-name", "laptop");
+      setInput("peer-invite-url", "https://node.local:7444");
+      findButtonByText("Generate invite").click();
+      await flushPromises();
+      const code = () => document.querySelector('[data-testid="generated-invite-code"]')?.textContent?.trim();
+      expect(code()).toBe(`zavod://join?url=https%3A%2F%2Fnode.local%3A7444&token=once&pin=${pin}`);
+      findButtonByText("CLI fallback command").click();
+      flushSync();
+      expect(document.querySelector('[data-testid="generated-cli-command"]')?.textContent).toContain(`--pin ${pin}`);
+      document.querySelector<HTMLInputElement>("#peer-invite-direct")!.click();
+      flushSync();
+      expect(url.value).toBe(publicUrl);
+      setInput("peer-invite-name", "desk");
+      findButtonByText("Generate invite").click();
+      await flushPromises();
+      expect(code()).toBe("zavod://join?url=https%3A%2F%2Fhome.example&token=once");
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("generates an invite code and CLI fallback command in the invite tab", async () => {
     const inviteRes: CreatePeerInviteResponse = {
       id: "inv-42",
@@ -248,7 +330,11 @@ describe("PeersModal", () => {
 
       nameInput!.value = "laptop";
       nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
-      urlInput!.value = "http://homelab.ts.net:7420/";
+      expect(urlInput!.value).toBe("");
+      expect(document.body.textContent).toContain("--peer-listen");
+      setInput("peer-invite-url", "http://homelab.ts.net:7420/");
+      expect(findButtonByText("Generate invite").disabled).toBe(true);
+      urlInput!.value = "https://homelab.ts.net:7420/";
       urlInput!.dispatchEvent(new Event("input", { bubbles: true }));
       flushSync();
 
@@ -260,7 +346,7 @@ describe("PeersModal", () => {
 
       const codeEl = document.body.querySelector('[data-testid="generated-invite-code"]');
       expect(codeEl?.textContent?.trim()).toBe(
-        "zavod://join?url=http%3A%2F%2Fhomelab.ts.net%3A7420&token=zpi_secret_99",
+        "zavod://join?url=https%3A%2F%2Fhomelab.ts.net%3A7420&token=zpi_secret_99",
       );
 
       // Expand CLI fallback
@@ -269,7 +355,7 @@ describe("PeersModal", () => {
 
       const cliEl = document.body.querySelector('[data-testid="generated-cli-command"]');
       expect(cliEl?.textContent?.trim()).toBe(
-        "zavod peer join --hub http://homelab.ts.net:7420 --token zpi_secret_99 --name laptop",
+        "zavod peer join --hub https://homelab.ts.net:7420 --token zpi_secret_99 --name laptop",
       );
     } finally {
       unmount(component);
@@ -490,6 +576,8 @@ describe("PeersModal", () => {
       flushSync();
 
       const nameInput = document.body.querySelector<HTMLInputElement>("#peer-invite-name")!;
+      setInput("peer-invite-url", "http://127.0.0.1:7420");
+      expect(document.body.textContent).toContain("same machine");
       nameInput.value = "laptop";
       nameInput.dispatchEvent(new Event("input", { bubbles: true }));
       flushSync();

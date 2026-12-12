@@ -19,8 +19,10 @@
     ZavodApi,
   } from "../../lib/api.js";
   import {
+    directInviteError,
     formatInviteCode,
     formatJoinCliCommand,
+    inviteAddressKind,
     parseInviteInput,
   } from "../../lib/peerInvite.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -46,13 +48,6 @@
     onPeersChanged,
   }: Props = $props();
 
-  function defaultPublicUrl(): string {
-    if (typeof window !== "undefined" && window.location?.origin) {
-      return window.location.origin;
-    }
-    return "";
-  }
-
   let activeTab = $state<ModalTab>("connect");
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
@@ -73,6 +68,10 @@
   // Connect form state
   let connectHubUrl = $state("");
   let connectToken = $state("");
+  let connectPin = $state<string>();
+  const pinError = $derived(
+    connectPin === undefined ? null : directInviteError(connectHubUrl.trim(), connectPin),
+  );
   let connectName = $state("");
   let connecting = $state(false);
   let connectError = $state<string | null>(null);
@@ -81,10 +80,19 @@
 
   // Invite form state
   let invitePeerName = $state("");
-  let invitePublicUrl = $state(defaultPublicUrl());
+  let useDirect = $state(true);
+  const direct = $derived(useDirect ? peersData?.direct : undefined);
+  const defaultUrl = $derived(direct?.url ?? peersData?.publicUrl ?? globalThis.location?.origin ?? "");
+  let invitePublicUrl = $derived(inviteAddressKind(defaultUrl) === "remote" ? defaultUrl : "");
+  const inviteAddress = $derived(inviteAddressKind(invitePublicUrl.trim()));
+  const invitePinError = $derived(direct && directInviteError(invitePublicUrl.trim(), direct.pin));
   let generatingInvite = $state(false);
+  const canInvite = $derived(
+    !!peersData && !loadingPeers && !generatingInvite && !!invitePeerName.trim() &&
+      inviteAddress !== "invalid" && !invitePinError,
+  );
   let inviteError = $state<string | null>(null);
-  let generatedInvite = $state<CreatePeerInviteResponse | null>(null);
+  let generatedInvite = $state<(CreatePeerInviteResponse & { url: string; pin?: string }) | null>(null);
   let showCliFallback = $state(false);
   let copiedField = $state<"code" | "cli" | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,20 +101,6 @@
   let confirmRemoveKey = $state<string | null>(null);
   let removingKey = $state<string | null>(null);
   let removeError = $state<string | null>(null);
-
-  let effectivePublicUrl = $derived(invitePublicUrl.trim() || defaultPublicUrl());
-  let generatedInviteCode = $derived(
-    generatedInvite ? formatInviteCode(effectivePublicUrl, generatedInvite.token) : "",
-  );
-  let generatedCliCommand = $derived(
-    generatedInvite
-      ? formatJoinCliCommand(
-          effectivePublicUrl,
-          generatedInvite.token,
-          generatedInvite.name,
-        )
-      : "",
-  );
 
   let outboundPeers = $derived(peersData?.outbound ?? []);
   let inboundPeers = $derived(peersData?.inbound ?? []);
@@ -119,9 +113,6 @@
       wasOpen = true;
       confirmRemoveKey = null;
       removeError = null;
-      if (!invitePublicUrl.trim()) {
-        invitePublicUrl = defaultPublicUrl();
-      }
       void loadPeers();
     } else if (!open && wasOpen) {
       wasOpen = false;
@@ -174,6 +165,11 @@
     const parsed = parseInviteInput(raw);
     if (!parsed) return false;
 
+    // Don't carry a previous token over to a different peer key.
+    if (parsed.pin !== undefined && parsed.pin !== connectPin) clearInvite();
+    if (parsed.pin !== undefined || (parsed.hubUrl && parsed.token)) {
+      connectPin = parsed.pin;
+    }
     if (parsed.hubUrl) {
       connectHubUrl = parsed.hubUrl;
     }
@@ -219,7 +215,7 @@
 
   async function handleConnectSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (connecting) return;
+    if (connecting || pinError) return;
 
     const hubUrl = connectHubUrl.trim().replace(/\/+$/, "");
     const token = connectToken.trim();
@@ -233,12 +229,11 @@
       const result = await api.connectPeer({
         hubUrl,
         token,
+        ...(connectPin !== undefined ? { pin: connectPin } : {}),
         ...(name ? { name } : {}),
       });
-      connectHubUrl = "";
-      connectToken = "";
+      clearInvite();
       connectName = "";
-      parsedHint = null;
       const label = result.name || result.hubUrl;
       if (result.online) {
         connectSuccess = `Connected to ${label}.`;
@@ -257,18 +252,27 @@
     }
   }
 
+  function clearInvite(): void {
+    connectHubUrl = "";
+    connectToken = "";
+    connectPin = undefined;
+    parsedHint = null;
+    connectError = null;
+  }
+
   async function handleInviteSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (generatingInvite) return;
+    if (!canInvite) return;
 
     const name = invitePeerName.trim();
-    if (!name) return;
+    const url = invitePublicUrl.trim();
+    const pin = direct?.pin;
 
     generatingInvite = true;
     inviteError = null;
     try {
       const invite = await api.createPeerInvite({ name });
-      generatedInvite = invite;
+      generatedInvite = { ...invite, url, pin };
       copiedField = null;
       showCliFallback = false;
       invitePeerName = "";
@@ -506,7 +510,20 @@
                 />
               </div>
 
-              {#if parsedHint}
+              {#if connectPin !== undefined}
+                <div class="flex items-center justify-between gap-2 text-[0.6875rem]">
+                  {#if pinError}
+                    <span role="alert" class="text-status-danger">{pinError}</span>
+                  {:else}
+                    <span role="status" class="text-text-secondary">
+                      Peer key <code class="whitespace-nowrap">{connectPin.slice(0, 8)}…{connectPin.slice(-8)}</code>
+                    </span>
+                  {/if}
+                  <Button type="button" variant="ghost" size="xs" class="shrink-0" disabled={connecting} onclick={clearInvite}>
+                    Clear invite
+                  </Button>
+                </div>
+              {:else if parsedHint}
                 <p role="status" class="text-[0.6875rem] text-accent">
                   {parsedHint}
                 </p>
@@ -534,7 +551,7 @@
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={connecting || !connectHubUrl.trim() || !connectToken.trim()}
+                  disabled={connecting || !!pinError || !connectHubUrl.trim() || !connectToken.trim()}
                 >
                   <Link2 class="h-3.5 w-3.5" />
                   {connecting ? "Connecting..." : "Connect"}
@@ -550,6 +567,18 @@
               class="mt-3.5 space-y-3"
             >
               <form onsubmit={handleInviteSubmit} autocomplete="off" class="space-y-3">
+                {#if peersData?.direct}
+                  <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                    <input
+                      id="peer-invite-direct"
+                      type="checkbox"
+                      bind:checked={useDirect}
+                      disabled={generatingInvite}
+                      class="accent-accent"
+                    />
+                    Connect directly with this node’s key
+                  </label>
+                {/if}
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
@@ -574,7 +603,7 @@
                       class="block text-[0.6875rem] font-medium text-text-secondary"
                       for="peer-invite-url"
                     >
-                      Public URL of this node
+                      {direct ? "Direct URL of this node" : "Public URL of this node"}
                     </label>
                     <input
                       id="peer-invite-url"
@@ -590,7 +619,18 @@
                 </div>
 
                 <p class="text-[0.6875rem] text-text-muted">
-                  Replace localhost with a LAN or Tailscale URL reachable from the other node.
+                  {#if invitePinError}
+                    <span class="text-status-danger">{invitePinError}</span>
+                  {:else if inviteAddress === "local"}
+                    This address only works for two instances on the same machine.
+                  {:else if direct}
+                    Use a LAN or VPN address the other node can reach. The invite includes this node’s key fingerprint.
+                  {:else}
+                    Use an HTTPS address the other node can reach.
+                    {#if !peersData?.direct}
+                      No certificate? Start this node with <code class="whitespace-nowrap">--peer-listen 192.168.1.4:7444</code> using its own LAN or VPN address.
+                    {/if}
+                  {/if}
                 </p>
 
                 {#if inviteError}
@@ -606,7 +646,7 @@
                   <Button
                     type="submit"
                     variant="primary"
-                    disabled={generatingInvite || !invitePeerName.trim()}
+                    disabled={!canInvite}
                   >
                     <KeyRound class="h-3.5 w-3.5" />
                     {generatingInvite ? "Generating..." : "Generate invite"}
@@ -615,6 +655,9 @@
               </form>
 
               {#if generatedInvite}
+                {@const { url, token, pin, name } = generatedInvite}
+                {@const code = formatInviteCode(url, token, pin)}
+                {@const cli = formatJoinCliCommand(url, token, name, pin)}
                 <div class="space-y-2.5 rounded-md border border-border-default bg-bg-surface p-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-1.5">
@@ -630,17 +673,20 @@
                     </Tooltip>
                   </div>
 
+                  <p class="break-all font-mono text-[0.6875rem] text-text-muted">
+                    {url}{#if pin} · {pin.slice(0, 8)}…{pin.slice(-8)}{/if}
+                  </p>
                   <div class="flex items-center gap-1.5">
                     <code
                       data-testid="generated-invite-code"
                       class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[0.6875rem] whitespace-nowrap text-text-primary select-all"
                     >
-                      {generatedInviteCode}
+                      {code}
                     </code>
                     <Button
                       variant="secondary"
                       size="xs"
-                      onclick={() => void copyText(generatedInviteCode, "code")}
+                      onclick={() => void copyText(code, "code")}
                     >
                       {#if copiedField === "code"}
                         <Check class="h-3 w-3 text-status-online" />
@@ -673,12 +719,12 @@
                           data-testid="generated-cli-command"
                           class="min-w-0 flex-1 overflow-x-auto rounded border border-border-subtle bg-bg-code px-2.5 py-1.5 font-mono text-[0.6875rem] whitespace-nowrap text-text-secondary select-all"
                         >
-                          {generatedCliCommand}
+                          {cli}
                         </code>
                         <Button
                           variant="ghost"
                           size="xs"
-                          onclick={() => void copyText(generatedCliCommand, "cli")}
+                          onclick={() => void copyText(cli, "cli")}
                         >
                           {#if copiedField === "cli"}
                             <Check class="h-3 w-3 text-status-online" />

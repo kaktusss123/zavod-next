@@ -78,6 +78,16 @@ export function createIntakeApiAdapter(
           : receipt;
       if (current.state === "applied") return current;
       if (current.state === "failed") {
+        if (current.operation === "connect_peer") {
+          switch (current.reason) {
+            case "peer_key_mismatch":
+              throw deps.createConflictError("Ключ узла не совпадает с приглашением. Проверьте адрес и получите новое приглашение на нужной машине.");
+            case "peer_unreachable":
+              throw deps.createConflictError("Узел недоступен. Проверьте адрес и порт, а также доступ к сети удалённой машины.");
+            case "invitation_rejected":
+              throw deps.createConflictError("Узел отклонил приглашение. Проверьте адрес и срок действия приглашения.");
+          }
+        }
         throw deps.createConflictError("Владелец подтвердил, что действие не выполнено.");
       }
       throw deps.createUncertainError("Команда принята. Результат пока не подтверждён.");

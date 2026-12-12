@@ -6,6 +6,15 @@ import {
 } from "../peerInvite.js";
 
 describe("peerInvite helpers", () => {
+  it("round-trips a direct peer key in both invite formats", () => {
+    const hubUrl = "https://192.168.1.4:7444";
+    const pin = "4c".repeat(32);
+    const expected = { hubUrl, token: "one-use", pin };
+    expect(parseInviteInput(formatInviteCode(hubUrl, "one-use", pin))).toEqual(expected);
+    expect(parseInviteInput(formatJoinCliCommand(hubUrl, "one-use", "mac", pin))).toEqual(expected);
+    expect(parseInviteInput(`zavod peer join --pin=${pin} --token one-use --hub ${hubUrl}`)).toEqual(expected);
+  });
+
   it("round-trips zavod://join invite codes and normalizes trailing slashes", () => {
     const code = formatInviteCode("  http://homelab:7420///  ", "  zpi_tok+123/==  ");
     expect(code).toBe(
