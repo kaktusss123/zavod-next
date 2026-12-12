@@ -99,20 +99,13 @@
           {
             ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
             isStale,
-            fallbackModelId: session.session?.modelId,
-            fallbackHarness: session.session?.harness,
           },
         )
       : null,
   );
 
   const footerCostLabel = $derived(
-    usageSummary?.root
-      ? formatCostUsd(usageSummary.root.costUsd, {
-          estimated: usageSummary.root.costEstimated,
-          partial: usageSummary.root.costPartial,
-        })
-      : null,
+    usageSummary?.root ? formatCostUsd(usageSummary.root.costUsd) : null,
   );
 
   function summaryBarColor(band: ContextBand): string {
@@ -289,10 +282,9 @@
             {#if footerCostLabel}
               <span
                 data-testid="work-footer-cost"
-                data-cost-estimated={usageSummary?.root?.costEstimated ? "true" : "false"}
                 class="shrink-0 font-mono text-[0.75rem] leading-[1.125rem] font-semibold tabular-nums text-[#ecebe6]"
               >
-                {usageSummary?.root?.costEstimated ? "~" : ""}{footerCostLabel}
+                {footerCostLabel}
               </span>
             {/if}
 

@@ -411,10 +411,9 @@ describe("Usage metrics and context occupancy thresholds", () => {
     expect(formatTokenCount(proj.root?.cacheReadTokens)).toBe("0");
     expect(proj.root?.costUsd).toBeNull(); // Unknown, NOT $0.00!
     expect(formatCostUsd(proj.root?.costUsd)).toBeNull();
-    expect(formatCostUsd(0, { estimated: true })).toBe("$0.00");
-    expect(formatCostUsd(0.0042, { estimated: true })).toBe("$0.0042");
-    expect(formatCostUsd(1.25, { estimated: true })).toBe("$1.25");
-    expect(formatCostUsd(1.25, { estimated: true, partial: true })).toBe("$1.25 (частично)");
+    expect(formatCostUsd(0)).toBe("$0.00");
+    expect(formatCostUsd(0.0042)).toBe("$0.0042");
+    expect(formatCostUsd(1.25)).toBe("$1.25");
     expect(proj.children).toHaveLength(1);
     expect(proj.children[0].scope).toBe("request");
     expect(proj.children[0].isPartial).toBe(true);
