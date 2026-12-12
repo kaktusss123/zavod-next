@@ -456,6 +456,20 @@
     return false;
   });
 
+  // Omit the fold hairline when a visible compaction divider already directly
+  // precedes the final answer (collapsed fold containing any compaction, or
+  // expanded fold ending with compaction) so two horizontal rules never stack.
+  const showFoldDivider = $derived.by(() => {
+    if (!foldPartition) return false;
+    for (let i = foldPartition.priorWorkSegments.length - 1; i >= 0; i -= 1) {
+      const seg = foldPartition.priorWorkSegments[i];
+      if (isFoldExpanded || seg.kind === "compaction") {
+        return seg.kind !== "compaction";
+      }
+    }
+    return true;
+  });
+
   const workDurationLabel = $derived.by(() => {
     if (!foldPartition) return "";
     const durationSec = computeTurnDurationSeconds(
@@ -841,7 +855,7 @@
         {workDurationLabel}
       </button>
     {/if}
-    {#if foldPartition && segIndex === foldPartition.finalAssistantIndex}
+    {#if showFoldDivider && foldPartition && segIndex === foldPartition.finalAssistantIndex}
       <div
         aria-hidden="true"
         data-testid="turn-fold-divider"

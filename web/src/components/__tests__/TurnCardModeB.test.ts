@@ -1021,4 +1021,64 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(target.querySelectorAll("[data-tick-kind][title]").length).toBe(0);
     unmount(comp);
   });
+
+  it("omits turn-fold-divider when compaction already directly precedes the final answer, and restores it after post-compaction work on expand", () => {
+    // 1. Mid-turn compaction followed by more work: collapsed shows only compaction (no duplicate fold-divider);
+    // expanded keeps compaction outside the fold rail and renders fold-divider after the post-compaction tool group.
+    const midCompactionEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
+      makeEvent(3, { kind: "compaction", tokensBefore: 140000, tokensAfter: 32000 }),
+      makeEvent(4, { kind: "tool_call", toolCallId: "tc-2", name: "edit", category: "edit", status: "completed", summary: "a.ts" }),
+      makeEvent(5, { kind: "message", role: "assistant", text: "Final answer after compaction", messageId: "m-final" }),
+      makeEvent(6, { kind: "turn", status: "completed" }),
+    ];
+    const [midTurn] = projectStreamTurns(midCompactionEvents, "sess-1:root", { sessionId: "sess-1" });
+    const midComp = mount(TurnCard, {
+      target,
+      props: { turn: midTurn, streams: [makeStream()], allEvents: midCompactionEvents },
+    });
+    flushSync();
+
+    const midFoldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    expect(midFoldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+
+    midFoldBtn.click();
+    flushSync();
+    expect(midFoldBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector('[data-testid="compaction-divider"]')?.closest('[data-fold-work-segment="true"]')).toBeNull();
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(2);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
+    unmount(midComp);
+
+    // 2. Compaction as the last prior segment before the final answer: fold-divider is omitted in both collapsed and expanded states.
+    const trailingCompactionEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
+      makeEvent(3, { kind: "compaction", tokensBefore: 140000, tokensAfter: 32000 }),
+      makeEvent(4, { kind: "message", role: "assistant", text: "Final answer right after compaction", messageId: "m-final" }),
+      makeEvent(5, { kind: "turn", status: "completed" }),
+    ];
+    const [trailingTurn] = projectStreamTurns(trailingCompactionEvents, "sess-1:root", { sessionId: "sess-1" });
+    const trailingComp = mount(TurnCard, {
+      target,
+      props: { turn: trailingTurn, streams: [makeStream()], allEvents: trailingCompactionEvents },
+    });
+    flushSync();
+
+    const trailingFoldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    expect(trailingFoldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+
+    trailingFoldBtn.click();
+    flushSync();
+    expect(trailingFoldBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector('[data-testid="compaction-divider"]')?.closest('[data-fold-work-segment="true"]')).toBeNull();
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(1);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+    unmount(trailingComp);
+  });
 });
