@@ -1439,6 +1439,39 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     }
   });
 
+  it("does not focus the phone keyboard after answering a permission", async () => {
+    const respondDialog = vi
+      .fn<ZavodApi["respondDialog"]>()
+      .mockImplementation(async (_n, _s, requestId, commandId) => ({
+        commandId, requestId, replayed: false, state: "answered", deliveryState: "delivered",
+      }));
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await openSnapshot(stores, { dialogs: [makeVerifiedPermission()] });
+      const composer = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      const allow = host.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!;
+      allow.focus();
+      const onFocus = vi.fn();
+      composer.addEventListener("focus", onFocus);
+      allow.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledOnce();
+      expect(host.querySelector('[data-testid="dialogs-region"]')).toBeNull();
+      expect(onFocus).not.toHaveBeenCalled();
+      composer.focus();
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("restores focus on external permission close without stealing composer or modal focus", async () => {
     const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
     const stores = createTestStores({ respondDialog });

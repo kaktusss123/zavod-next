@@ -14,7 +14,8 @@ html {
 html,
 body,
 #app {
-  height: 100%;
+  /* Let the shell size its ancestors. The visual viewport can grow beyond
+     the layout viewport when a mobile browser retracts its toolbar. */
   width: 100%;
   max-width: 100vw;
   margin: 0;

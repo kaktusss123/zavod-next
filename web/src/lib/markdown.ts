@@ -422,6 +422,12 @@ function highlightCodeHtml(source: string, lang: string): string {
   return out;
 }
 
+// Local agent URIs are never browser URLs. Send only the absolute path through
+// the same validation and session-root resolution as plain workspace links.
+function agentFilePath(href: string): string | undefined {
+  return /^(?:sandbox:|file:\/\/)(\/(?!\/).*)$/i.exec(href)?.[1];
+}
+
 const markdownParser = new Marked({
   gfm: true,
   breaks: true,
@@ -433,7 +439,18 @@ const markdownParser = new Marked({
       const head = `<div class="zavod-code-head"><span class="zavod-code-lang">${escapeHtml(safeLang)}</span><button type="button" class="zavod-code-copy" data-zavod-code-copy="true">Copy</button></div>`;
       return `<div class="zavod-code-block">${head}<pre><code${langClass}>${highlightCodeHtml(text, safeLang)}</code></pre></div>`;
     },
-    link(this, { href, title, tokens }: Tokens.Link): string {
+    image(this, image: Tokens.Image) {
+      const path = agentFilePath(image.href);
+      if (!path) return false;
+      const text = image.text || path;
+      return this.link({
+        ...image,
+        type: "link",
+        tokens: [{ type: "text", raw: text, text }],
+      });
+    },
+    link(this, { href: destination, title, tokens }: Tokens.Link): string {
+      const href = agentFilePath(destination) ?? destination;
       const label = this.parser.parseInline(tokens);
       if (!href) return label;
       const classified = classifyMarkdownHref(href);

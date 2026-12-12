@@ -176,11 +176,11 @@
 </script>
 
 <div
-  class="zavod-station min-w-0"
+  class="zavod-station min-w-0 [overflow-wrap:anywhere]"
   data-tool-call-id={tool.id}
   data-error={tool.status === "failed" ? "true" : undefined}
 >
-  <div class="zavod-st-head flex min-w-0 items-center gap-2 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
+  <div class="zavod-st-head flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
     <!-- Calm 7px lamp dot matching design system -->
     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
       {#if isLiveRunning}
@@ -207,7 +207,7 @@
       text={station.fullTooltip}
       disabled={!station.fullTooltip}
       placement="top"
-      class="min-w-0 flex-1"
+      class="min-w-0 flex-[1_1_6rem]"
     >
       <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[0.75rem] leading-[1.45]">
         {#each station.subjectParts as part, idx (idx)}
@@ -223,7 +223,7 @@
     </Tooltip>
 
     <!-- Quiet right-side context chips & underlined more toggle -->
-    <div class="ml-auto flex shrink-0 items-center gap-1.5">
+    <div class="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
       {#if elapsedLabel}
         <span
           data-testid="tool-elapsed-clock"
@@ -235,7 +235,7 @@
 
       {#each station.chips as chip (chip.text)}
         {#if chip.title}
-          <Tooltip text={chip.title} placement="top">
+          <Tooltip text={chip.title} placement="top" class="min-w-0 max-w-full">
             <span
               class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
             >
@@ -252,7 +252,7 @@
       {/each}
 
       {#if tool.secretFile}
-        <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top">
+        <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top" class="min-w-0 max-w-full">
           <span
             data-testid="tool-secret-file-chip"
             data-secret-id={tool.secretFile.id}
@@ -315,7 +315,7 @@
               {#if line.envPrefix}
                 <span class="shrink truncate text-[#8b8b85]">{line.envPrefix}</span>
               {/if}
-              <span class="shrink-0 font-medium text-[#e5e4de]">{line.prog}</span>
+              <span class="max-w-full truncate font-medium text-[#e5e4de]">{line.prog}</span>
               <span class="min-w-0 truncate">
                 {#each line.args as arg, argIdx (argIdx)}
                   <span class={arg.dim ? "text-[#8b8b85]" : "text-[#c4c3bc]"}>{arg.text}</span>

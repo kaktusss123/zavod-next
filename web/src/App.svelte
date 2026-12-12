@@ -1296,8 +1296,9 @@
     if (isFocusableElement(gate)) {
       gate.scrollIntoView?.({ block: "nearest" });
       restoreFocusWithoutTooltip(gate);
-    } else if (isFocusableElement(composerTextareaEl)) {
-      restoreFocusWithoutTooltip(composerTextareaEl);
+    } else if (!layout.isPhone) {
+      // Focusing the textarea after a tap would summon the phone keyboard.
+      restoreFocusWithoutTooltip(getIntakeFocusFallback());
     }
   }
 
@@ -1645,20 +1646,9 @@
     const disappearedInSameSession =
       prevPermissionState.visible && !visible && sameSession;
     prevPermissionState = { visible, nodeId, sessionId, generation };
-    if (!disappearedInSameSession) return;
+    if (!disappearedInSameSession || !nodeId || !sessionId) return;
     void tick().then(() => {
-      if (
-        app.session.activeNodeId !== nodeId ||
-        app.session.activeSessionId !== sessionId ||
-        app.session.openGeneration !== generation ||
-        app.session.subscriptionError === "not_found" ||
-        hasOpenModal() ||
-        (layout.isOverlay && layout.overlayPanel !== null) ||
-        isUsableFocusTarget(document.activeElement)
-      ) {
-        return;
-      }
-      restoreFocusWithoutTooltip(getIntakeFocusFallback());
+      restorePermissionFocus(nodeId, sessionId, generation, null);
     });
   });
 </script>

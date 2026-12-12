@@ -17,7 +17,8 @@ import CommandPalette from "../search/CommandPalette.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import SidebarFilterBar from "../sidebar/SidebarFilterBar.svelte";
 import CommandIntakeStatus from "../ui/CommandIntakeStatus.svelte";
-import { createTestStores, flushAll, makeSession } from "./shellFixtures.js";
+import { installReadingGeometryMock, settleFrames } from "./readingFixtures.js";
+import { activateSession, createTestStores, flushAll, makeSession } from "./shellFixtures.js";
 
 function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -414,6 +415,49 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(document.activeElement).toBe(searchBtn);
     } finally {
       await unmount(mounted);
+    }
+  });
+
+  it("routes agent artifact links through the session viewer and its root checks", async () => {
+    const geometry = installReadingGeometryMock();
+    const readSessionFile = vi.fn().mockResolvedValue({
+      path: "/tmp/session/demo.html", content: "Demo", binary: false, sizeBytes: 4, truncated: false,
+    });
+    const stores = createTestStores({ readSessionFile });
+    activateSession(stores, [{
+      seq: 1,
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      turnId: "t1",
+      createdAt: "2026-04-10T10:00:00Z",
+      payload: {
+        kind: "message",
+        role: "assistant",
+        text: "[**Demo**](sandbox:/tmp/session/demo.html) · [Other](file:///other/notes.txt)",
+      },
+    }]);
+    const component = mount(App, {
+      target: host,
+      props: { stores, autoStart: false },
+    });
+    try {
+      await flushAll();
+      await settleFrames();
+      const links = host.querySelectorAll<HTMLAnchorElement>(".markdown-body a");
+      expect(links).toHaveLength(2);
+      links[1].click();
+      await flushAll();
+      expect(readSessionFile).not.toHaveBeenCalled();
+      expect(stores.inspector.viewer.open).toBe(false);
+      expect(host.querySelector('[data-testid="navigation-notice"]')?.textContent).toContain("/other/notes.txt");
+      links[0].querySelector("strong")!.click();
+      await flushAll();
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedPath).toBe("/tmp/session/demo.html");
+      expect(readSessionFile).toHaveBeenCalledOnce();
+    } finally {
+      unmount(component);
+      geometry.restore();
     }
   });
 
