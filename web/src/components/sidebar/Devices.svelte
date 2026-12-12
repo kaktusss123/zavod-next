@@ -18,6 +18,19 @@
   let notice = $state("");
   let generation = 0;
 
+  async function copyLink() {
+    const current = qr;
+    if (!current || current.expiresAt <= Date.now()) return;
+    let message: string;
+    try {
+      await current.copyLink();
+      message = "Ссылка скопирована.";
+    } catch {
+      message = "Не удалось скопировать ссылку. Разрешите доступ к буферу обмена или отсканируйте QR-код.";
+    }
+    if (qr === current && !busy) notice = message;
+  }
+
   async function refresh() {
     const request = ++generation;
     try {
@@ -107,11 +120,15 @@
         {#if qr}
           <div class="grid justify-items-center gap-3 text-center">
             <img class="w-60 max-w-full rounded-lg bg-white" src={qr.src} alt="Одноразовый QR-код для входа в Завод" />
-            <p>Откройте камеру телефона и отсканируйте код.<br />
-              Код действует до {new Date(qr.expiresAt).toLocaleTimeString("ru-RU")}. Не пересылайте его.</p>
-            <Button disabled={busy} onclick={() => qr && void mutate(qr.id)}>Отозвать код</Button>
+            <p>Отсканируйте код или откройте ссылку на своём устройстве.<br />
+              Один вход до {new Date(qr.expiresAt).toLocaleTimeString("ru-RU")}. Не делитесь ссылкой и кодом.</p>
+            <div class="flex flex-wrap justify-center gap-2">
+              <Button variant="primary" disabled={busy} onclick={() => void copyLink()}>Скопировать ссылку</Button>
+              <Button disabled={busy} onclick={() => qr && void mutate(qr.id)}>Отозвать доступ</Button>
+            </div>
           </div>
         {:else}
+          <p>Войти на другом устройстве можно по QR-коду или одноразовой ссылке.</p>
           <form class="flex flex-wrap items-end gap-2" onsubmit={(e) => { e.preventDefault(); void mutate(); }}>
             <label class="min-w-0 flex-1 basis-36 text-text-secondary">
               Название устройства

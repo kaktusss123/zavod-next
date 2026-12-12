@@ -68,7 +68,12 @@ export function deviceApi(nodeId: string, signal: AbortSignal) {
       }
       // Never send the one-time link to a third party or insert it as HTML.
       const svg = renderSVG(link.url, { border: 4, ecc: "M" });
-      return { id: link.id, expiresAt, src: "data:image/svg+xml," + encodeURIComponent(svg) };
+      return {
+        id: link.id,
+        expiresAt,
+        src: "data:image/svg+xml," + encodeURIComponent(svg),
+        copyLink: () => navigator.clipboard.writeText(link.url),
+      };
     },
     async revoke(id: string) {
       await request("DELETE", "/" + encodeURIComponent(id));
