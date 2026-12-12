@@ -1237,7 +1237,9 @@
           {#each answerBlocks(msg.text) as block, index (index)}
             {#if block.kind === "markdown"}
               <MarkdownBody content={block.content} class="text-[#ecebe6]" {onOpenFileLink} />
-            {:else if msg.streaming}
+            {:else if msg.deltaOnly && (turn.status === "interrupted" || turn.status === "failed" || turn.status === "uncertain")}
+              <div class="py-3 text-xs text-text-muted">Ответ не завершён. Визуализация не запущена.</div>
+            {:else if msg.streaming || (msg.deltaOnly && turn.status !== "completed")}
               <div class="py-3 text-xs text-text-muted">Подготовка визуализации…</div>
             {:else if isOffline || !streamAddress}
               <div class="py-3 text-xs text-text-muted">Для просмотра требуется подключение к машине</div>

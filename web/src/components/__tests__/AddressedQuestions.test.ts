@@ -1520,12 +1520,25 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
         deliveryState: "delivered",
       });
 
-    const stores = createTestStores({ respondDialog });
+    const stores = createTestStores({
+      respondDialog,
+      readSessionFile: async (_, _session, path) => ({
+        path, content: "<p>Example</p>", sizeBytes: 14, binary: false, truncated: false,
+      }),
+    });
     activateSession(
       stores,
       [
         {
           seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-preview",
+          createdAt: "2026-12-07T00:00:00Z",
+          payload: { kind: "message", role: "assistant", text: "![Example](zavod-viz:" + "a".repeat(64) + ")" },
+        },
+        {
+          seq: 2,
           sessionId: "sess-1",
           streamId: "stream-root",
           turnId: "turn-plan",
@@ -1586,6 +1599,8 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
       expect(host.querySelector('[data-testid="question-dock"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
 
+      // An inline preview in the previous reply must not block question shortcuts.
+      expect(host.querySelector('iframe[title="Example"]')).not.toBeNull();
       // Typing a number in the active answer must not trigger a shortcut.
       const answer = host.querySelector<HTMLTextAreaElement>('[data-testid="question-dock"] textarea')!;
       answer.focus();

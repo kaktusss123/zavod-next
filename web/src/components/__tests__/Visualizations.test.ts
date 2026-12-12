@@ -23,13 +23,14 @@ describe("visual replies", () => {
   const read = vi.fn<VisualizationReader>(async (_, _s, path) => page(path));
   let cleanup: () => void;
 
-  async function open(text: string, streaming = false) {
+  async function open(text: string, streaming = false, end?: "failed" | "interrupted" | "uncertain" | "completed") {
     document.body.appendChild(host);
     const address = new SvelteMap([["node", "node-local"]]);
     const events = buildSixtyParagraphEvents("sess-1");
     events[0].payload = { kind: "message", role: "user", text: marker };
-    events[1].payload = { kind: "message", role: "assistant", text, delta: streaming };
-    if (streaming) events.pop();
+    events[1].payload = { kind: "message", role: "assistant", text, delta: streaming, messageId: "reply" };
+    if (end) events[2].payload = { kind: "turn", status: end };
+    else if (streaming) events.pop();
     const component = mount(StreamFeed, {
       target: host,
       context: new Map([[visualizationReader, read]]),
@@ -83,6 +84,22 @@ describe("visual replies", () => {
     await open(marker, true);
     expect(host.textContent).toContain("Подготовка визуализации");
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["interrupted", "failed", "uncertain"] as const)("does not execute a delta after a %s turn", async (end) => {
+    await open(marker, true, end);
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("allows a completed delta-only response", async () => {
+    await open(marker, true, "completed");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains a confirmed message when the rest of the turn fails", async () => {
+    await open(marker, false, "failed");
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("requires an explicit click after eight embedded pages", async () => {

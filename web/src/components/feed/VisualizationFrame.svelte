@@ -79,6 +79,7 @@
       <dialog
         open
         bind:this={panel}
+        aria-modal={expanded}
         aria-label={page.title}
         class:wide={page.wide}
         oncancel={(event) => {

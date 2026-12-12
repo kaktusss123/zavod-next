@@ -577,7 +577,7 @@
   });
 
   const EXTERNAL_MODAL_SELECTOR =
-    '[role="dialog"], [role="alertdialog"], dialog[open], [data-testid="command-palette"]';
+    '[role="dialog"], [role="alertdialog"], dialog[open]:not([aria-modal="false"]), [data-testid="command-palette"]';
   const LOWER_DRAWER_SELECTOR =
     '[data-testid="details-sheet"], [data-testid="right-drawer"], [data-testid="left-drawer"]';
 

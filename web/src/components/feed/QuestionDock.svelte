@@ -548,7 +548,7 @@
       '[data-popover-content]',
       '[role="dialog"]',
       '[role="alertdialog"]',
-      'dialog[open]',
+      'dialog[open]:not([aria-modal="false"])',
       '[role="menu"]',
       ...(includePermissions ? ['[data-testid="permission-dock"]', '[data-testid="permission-gate-bar"]'] : []),
     ].join(", ");
