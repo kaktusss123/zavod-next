@@ -2,7 +2,7 @@ import DOMPurify, {
   type Config as DOMPurifyConfig,
   type DOMPurify as DOMPurifyInstance,
 } from "dompurify";
-import { Marked, type Tokens } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import type { ProjectRef } from "../gen/client.js";
 
 export type ParsedMarkdownHref =
@@ -428,6 +428,18 @@ function agentFilePath(href: string): string | undefined {
   return /^(?:sandbox:|file:\/\/)(\/(?!\/).*)$/i.exec(href)?.[1];
 }
 
+// A local image inside a link contributes its label, never a nested anchor.
+function linkLabelToken(token: Token): Token {
+  if (token.type === "image") {
+    const path = agentFilePath(token.href);
+    return path ? { type: "text", raw: token.raw, text: token.text || path } : token;
+  }
+  if ("tokens" in token && token.tokens) {
+    return { ...token, tokens: token.tokens.map(linkLabelToken) };
+  }
+  return token;
+}
+
 const markdownParser = new Marked({
   gfm: true,
   breaks: true,
@@ -451,7 +463,7 @@ const markdownParser = new Marked({
     },
     link(this, { href: destination, title, tokens }: Tokens.Link): string {
       const href = agentFilePath(destination) ?? destination;
-      const label = this.parser.parseInline(tokens);
+      const label = this.parser.parseInline(tokens.map(linkLabelToken));
       if (!href) return label;
       const classified = classifyMarkdownHref(href);
       if (classified.kind === "unsafe") {

@@ -93,6 +93,20 @@ describe("renderMarkdown", () => {
     expect(frag.querySelector("img")).toBeNull();
   });
 
+  it("keeps the enclosing destination when a local image labels a link", () => {
+    const frag = parseHtml(renderMarkdown([
+      "[![Preview](sandbox:/tmp/session/image.png)](https://example.com)",
+      "[**![Demo & <span>](file:///work/image.png)**](sandbox:/tmp/session/demo.html)",
+    ].join("\n\n")));
+    const links = frag.querySelectorAll("a");
+    expect(links).toHaveLength(2);
+    expect(links[0].textContent).toBe("Preview");
+    expect(links[0].getAttribute("href")).toBe("https://example.com");
+    expect(links[1].querySelector("strong")?.textContent).toBe("Demo & <span>");
+    expect(links[1].getAttribute("data-zavod-file-href")).toBe("/tmp/session/demo.html");
+    expect(frag.querySelector("img, span")).toBeNull();
+  });
+
   it("rejects remote authorities and unsafe paths in agent file links", () => {
     const html = renderMarkdown([
       "[Remote](file://host/a.txt)",
