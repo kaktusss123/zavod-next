@@ -210,6 +210,21 @@ func TestDirectPeerPairing(t *testing.T) {
 			"operation": "connect_peer", "body": map[string]any{"hubUrl": direct.URL, "pin": key, "token": issued.PeerInvite.Token},
 		}, want)
 	}
+	// The synchronous endpoint must also report an invalid destination as a
+	// client error without consuming the one-time invitation.
+	for _, destination := range []struct{ url, pin string }{
+		{direct.URL, strings.Repeat("0", 64)},
+		{"https://127.0.0.1:0", ""},
+	} {
+		body := map[string]any{"hubUrl": destination.url, "token": issued.PeerInvite.Token}
+		if destination.pin != "" {
+			body["pin"] = destination.pin
+		}
+		status, _ := httpJSON(t, http.MethodPost, owner.URL+"/api/peers/connect", nil, body)
+		if status != http.StatusBadRequest {
+			t.Errorf("synchronous connection to %s returned %d, want 400", destination.url, status)
+		}
+	}
 	failed := connect(strings.Repeat("0", 64), "failed")
 	if failed.Reason == nil || *failed.Reason != "peer_key_mismatch" {
 		t.Fatalf("wrong reason: %v", failed.Reason)

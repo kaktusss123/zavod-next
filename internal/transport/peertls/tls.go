@@ -21,7 +21,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/localkey"
 )
 
-var ErrKeyMismatch = errors.New("peer key does not match the invitation")
+var ErrKeyMismatch = fmt.Errorf("%w: peer key does not match the invitation", domain.ErrBadRequest)
 
 // Fingerprint identifies a node across certificate renewals and address changes.
 func Fingerprint(cert *x509.Certificate) string {

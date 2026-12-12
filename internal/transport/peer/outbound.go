@@ -705,7 +705,7 @@ func IsJoinOutcomeUncertain(err error) bool {
 	return errors.As(err, &uncertain)
 }
 
-var ErrPeerUnreachable = errors.New("could not reach peer address")
+var ErrPeerUnreachable = fmt.Errorf("%w: could not reach peer address", domain.ErrBadRequest)
 
 func peerHTTPClient(dir string, base *http.Client, hubURL, pin string) (*http.Client, error) {
 	if pin == "" {
