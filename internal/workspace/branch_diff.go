@@ -91,6 +91,27 @@ func (i *Inspector) resolveCommitSHA(ctx context.Context, vp *verifiedProject, r
 	return sha, true, nil
 }
 
+func (i *Inspector) resolveBranchMetaCached(
+	ctx context.Context,
+	cache *branchMetaCache,
+	vp *verifiedProject,
+	explicitBase string,
+) (branchDiffMeta, error) {
+	if cache != nil {
+		if meta, ok := cache.get(vp.canonicalPath, explicitBase); ok {
+			return meta, nil
+		}
+	}
+	meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+	if err != nil {
+		return branchDiffMeta{}, err
+	}
+	if cache != nil {
+		cache.set(vp.canonicalPath, explicitBase, meta)
+	}
+	return meta, nil
+}
+
 func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, explicitBase string) (branchDiffMeta, error) {
 	if explicitBase != "" {
 		if err := ValidateGitRef(explicitBase); err != nil {
@@ -108,13 +129,6 @@ func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, 
 
 	meta := branchDiffMeta{headSHA: headSHA}
 
-	currentBranch := ""
-	if branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD"); branchErr == nil {
-		currentBranch = strings.TrimSpace(string(branchRes.stdout))
-	} else if errors.Is(branchErr, domain.ErrForbidden) || ctx.Err() != nil {
-		return branchDiffMeta{}, branchErr
-	}
-
 	if explicitBase != "" {
 		if _, ok, resolveErr := i.resolveCommitSHA(ctx, vp, explicitBase); resolveErr != nil {
 			return branchDiffMeta{}, resolveErr
@@ -123,6 +137,13 @@ func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, 
 		}
 		meta.baseRef = explicitBase
 	} else {
+		currentBranch := ""
+		if branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "HEAD"); branchErr == nil {
+			currentBranch = strings.TrimSpace(string(branchRes.stdout))
+		} else if errors.Is(branchErr, domain.ErrForbidden) || ctx.Err() != nil {
+			return branchDiffMeta{}, branchErr
+		}
+
 		baseRef, detectErr := i.detectDefaultBaseRef(ctx, vp, currentBranch)
 		if detectErr != nil {
 			return branchDiffMeta{}, detectErr
@@ -148,18 +169,6 @@ func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, 
 	}
 
 	rangeSpec := meta.mergeBaseSHA + ".." + meta.headSHA
-	if countRes, countErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-list", "--count", rangeSpec); countErr == nil {
-		if n, parseErr := strconv.Atoi(strings.TrimSpace(string(countRes.stdout))); parseErr == nil && n > 0 {
-			meta.aheadCount = n
-		}
-	} else if errors.Is(countErr, domain.ErrForbidden) || ctx.Err() != nil {
-		return branchDiffMeta{}, countErr
-	}
-
-	if meta.aheadCount == 0 {
-		return meta, nil
-	}
-
 	logRes, logErr := i.runGit(
 		ctx,
 		vp,
@@ -175,11 +184,94 @@ func (i *Inspector) resolveBranchMeta(ctx context.Context, vp *verifiedProject, 
 		}
 		return meta, nil
 	}
-	meta.commits = parseGitLogCommits(logRes.stdout)
+	meta.commits = parseGitLogCommits(logRes.stdout, logRes.truncated)
+	if !logRes.truncated && len(meta.commits) < maxDiffCommitsList {
+		meta.aheadCount = len(meta.commits)
+		return meta, nil
+	}
+
+	if countRes, countErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-list", "--count", rangeSpec); countErr == nil {
+		if n, parseErr := strconv.Atoi(strings.TrimSpace(string(countRes.stdout))); parseErr == nil && n > 0 {
+			meta.aheadCount = n
+		} else {
+			meta.aheadCount = len(meta.commits)
+		}
+	} else if errors.Is(countErr, domain.ErrForbidden) || ctx.Err() != nil {
+		return branchDiffMeta{}, countErr
+	} else {
+		meta.aheadCount = len(meta.commits)
+	}
 	return meta, nil
 }
 
+var defaultBaseRefSpecs = []struct {
+	fullRef   string
+	shortName string
+}{
+	{fullRef: "refs/heads/main", shortName: "main"},
+	{fullRef: "refs/remotes/origin/main", shortName: "origin/main"},
+	{fullRef: "refs/heads/master", shortName: "master"},
+	{fullRef: "refs/remotes/origin/master", shortName: "origin/master"},
+	{fullRef: "refs/heads/develop", shortName: "develop"},
+	{fullRef: "refs/remotes/origin/develop", shortName: "origin/develop"},
+}
+
 func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProject, currentBranch string) (string, error) {
+	res, err := i.runGit(
+		ctx,
+		vp,
+		maxGitFileBytes,
+		"for-each-ref",
+		"--format=%(refname)%09%(symref:short)%09%(objecttype)%09%(*objecttype)",
+		"refs/remotes/origin/HEAD",
+		"refs/heads/main",
+		"refs/remotes/origin/main",
+		"refs/heads/master",
+		"refs/remotes/origin/master",
+		"refs/heads/develop",
+		"refs/remotes/origin/develop",
+	)
+	if err != nil {
+		if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
+			return "", err
+		}
+		return "", nil
+	}
+
+	fullToShort := make(map[string]string, len(defaultBaseRefSpecs))
+	for _, spec := range defaultBaseRefSpecs {
+		fullToShort[spec.fullRef] = spec.shortName
+	}
+
+	var originHead string
+	present := make(map[string]bool, len(defaultBaseRefSpecs)+1)
+	for line := range strings.SplitSeq(strings.TrimRight(string(res.stdout), "\r\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 4 {
+			continue
+		}
+		refName := parts[0]
+		symrefShort := strings.TrimSpace(parts[1])
+		objType := strings.TrimSpace(parts[2])
+		derefType := strings.TrimSpace(parts[3])
+		if objType != "commit" && derefType != "commit" {
+			continue
+		}
+		if refName == "refs/remotes/origin/HEAD" {
+			if symrefShort != "" && ValidateGitRef(symrefShort) == nil {
+				originHead = symrefShort
+				present[symrefShort] = true
+			}
+			continue
+		}
+		if shortName, ok := fullToShort[refName]; ok {
+			present[shortName] = true
+		}
+	}
+
 	candidates := make([]string, 0, 10)
 	seen := make(map[string]struct{}, 10)
 	addCandidate := func(ref string) {
@@ -194,10 +286,8 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 		candidates = append(candidates, ref)
 	}
 
-	if originHeadRes, err := i.runGit(ctx, vp, maxGitFileBytes, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		addCandidate(string(originHeadRes.stdout))
-	} else if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
-		return "", err
+	if originHead != "" {
+		addCandidate(originHead)
 	}
 
 	switch currentBranch {
@@ -205,33 +295,35 @@ func (i *Inspector) detectDefaultBaseRef(ctx context.Context, vp *verifiedProjec
 		addCandidate("origin/" + currentBranch)
 	}
 
-	defaults := []string{"main", "origin/main", "master", "origin/master", "develop", "origin/develop"}
-	for _, cand := range defaults {
-		if cand != currentBranch {
-			addCandidate(cand)
+	for _, spec := range defaultBaseRefSpecs {
+		if spec.shortName != currentBranch {
+			addCandidate(spec.shortName)
 		}
 	}
-	for _, cand := range defaults {
-		if cand == currentBranch {
-			addCandidate(cand)
+	for _, spec := range defaultBaseRefSpecs {
+		if spec.shortName == currentBranch {
+			addCandidate(spec.shortName)
 		}
 	}
 
 	for _, cand := range candidates {
-		_, ok, err := i.resolveCommitSHA(ctx, vp, cand)
-		if err != nil {
-			return "", err
-		}
-		if ok {
+		if present[cand] {
 			return cand, nil
 		}
 	}
 	return "", nil
 }
 
-func parseGitLogCommits(raw []byte) []domain.DiffCommit {
+func parseGitLogCommits(raw []byte, rawTruncated bool) []domain.DiffCommit {
 	if len(raw) == 0 {
 		return nil
+	}
+	if rawTruncated {
+		lastNL := bytes.LastIndexByte(raw, '\n')
+		if lastNL < 0 {
+			return nil
+		}
+		raw = raw[:lastNL]
 	}
 	lines := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
 	commits := make([]domain.DiffCommit, 0, len(lines))
@@ -302,34 +394,29 @@ func (i *Inspector) collectRangeDiffStreaming(
 	}
 
 	entries := parseNameStatusZ(listRes.stdout, listRes.truncated)
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.path)) ||
-			(entry.oldPath != "" && i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.oldPath))) {
-			continue
-		}
-		decision := pag.classifyNext()
-		if decision < 0 {
-			continue
-		}
-		if decision > 0 {
-			return nil
-		}
-
-		df, ok, err := i.fetchRangeFileDiff(ctx, vp, projectName, leftTree, rightTree, leftRef, rightRef, entry, i.singleFileGitOutLimit(pag))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if pag.addLoaded(df) {
-			return nil
-		}
+	baseArgs := make([]string, 0, 10)
+	baseArgs = append(baseArgs, "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=dirty", "--unified=3", "--diff-filter=ADMRC", leftTree)
+	if rightTree != "" {
+		baseArgs = append(baseArgs, rightTree)
 	}
-	return nil
+	spec := batchDiffSpec{
+		op:          "git diff",
+		projectName: projectName,
+		staged:      false,
+		baseArgs:    baseArgs,
+		decorateFile: func(_ diffNameStatusEntry, df *domain.DiffFile) {
+			if df.Status != domain.DiffFileStatusAdded {
+				df.LeftRef = leftRef
+			}
+			if df.Status != domain.DiffFileStatusDeleted {
+				df.RightRef = rightRef
+			}
+		},
+		fetchFallback: func(ctx context.Context, entry diffNameStatusEntry, gitOutLimit int) (domain.DiffFile, bool, error) {
+			return i.fetchRangeFileDiff(ctx, vp, projectName, leftTree, rightTree, leftRef, rightRef, entry, gitOutLimit)
+		},
+	}
+	return i.collectEntriesDiffStreaming(ctx, vp, entries, spec, pag)
 }
 
 func (i *Inspector) fetchRangeFileDiff(

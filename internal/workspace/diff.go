@@ -19,6 +19,35 @@ import (
 
 const minSingleFileDiffReadBytes = 8 << 10
 
+type branchMetaCacheKey struct {
+	canonicalPath string
+	explicitBase  string
+}
+
+type branchMetaCache struct {
+	mu      sync.Mutex
+	entries map[branchMetaCacheKey]branchDiffMeta
+}
+
+func newBranchMetaCache() *branchMetaCache {
+	return &branchMetaCache{
+		entries: make(map[branchMetaCacheKey]branchDiffMeta),
+	}
+}
+
+func (c *branchMetaCache) get(canonicalPath, explicitBase string) (branchDiffMeta, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	meta, ok := c.entries[branchMetaCacheKey{canonicalPath: canonicalPath, explicitBase: explicitBase}]
+	return meta, ok
+}
+
+func (c *branchMetaCache) set(canonicalPath, explicitBase string, meta branchDiffMeta) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[branchMetaCacheKey{canonicalPath: canonicalPath, explicitBase: explicitBase}] = meta
+}
+
 type diffNameStatusEntry struct {
 	status  byte
 	oldPath string
@@ -188,12 +217,14 @@ func (i *Inspector) LocalDiff(
 		}
 	}
 
+	metaCache := newBranchMetaCache()
+
 	// When inspecting multiple repos/worktrees in working-tree mode, quickly
-	// check in parallel which ones have dirty entries so clean worktrees skip
-	// sequential working-tree git diff commands while still resolving branch meta.
+	// check in parallel which ones have dirty entries and pre-resolve branch meta
+	// so clean worktrees skip sequential working-tree git diff commands.
 	var skipClean []bool
 	if mode == domain.DiffModeWorking && len(targets) > 1 {
-		skipClean = i.probeCleanDiffTargets(ctx, targets)
+		skipClean = i.probeWorkingDiffTargets(ctx, targets, baseRef, metaCache)
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
 		}
@@ -212,7 +243,7 @@ func (i *Inspector) LocalDiff(
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
 	currentFP := ""
 	if mode == domain.DiffModeCommit {
-		matchedTarget, leftTree, rightTree, leftRef, rightRef, meta, found, findErr := i.findCommitTarget(ctx, targets, baseRef, commitRef)
+		matchedTarget, leftTree, rightTree, leftRef, rightRef, meta, found, findErr := i.findCommitTarget(ctx, targets, baseRef, commitRef, metaCache)
 		if findErr != nil {
 			return domain.WorkspaceDiff{}, findErr
 		}
@@ -240,7 +271,7 @@ func (i *Inspector) LocalDiff(
 	} else {
 		if expectedFP != "" {
 			var fpErr error
-			currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+			currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef, metaCache)
 			if fpErr != nil {
 				return domain.WorkspaceDiff{}, fpErr
 			}
@@ -257,7 +288,7 @@ func (i *Inspector) LocalDiff(
 				if gitTargets > 1 && aheadTargets <= 1 && p.Kind != domain.ProjectKindDir {
 					if vp, vpErr := verifyProjectDir(p); vpErr == nil {
 						if vp.kind != domain.ProjectKindDir {
-							if meta, metaErr := i.resolveBranchMeta(ctx, vp, baseRef); metaErr == nil && meta.aheadCount > 0 {
+							if meta, metaErr := i.resolveBranchMetaCached(ctx, metaCache, vp, baseRef); metaErr == nil && meta.aheadCount > 0 {
 								aheadTargets++
 								if aheadTargets == 1 {
 									aheadMeta = meta
@@ -270,7 +301,7 @@ func (i *Inspector) LocalDiff(
 				}
 				break
 			}
-			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, skipWorkingDiff, &pag)
+			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, skipWorkingDiff, metaCache, &pag)
 			if err != nil {
 				return domain.WorkspaceDiff{}, err
 			}
@@ -297,7 +328,7 @@ func (i *Inspector) LocalDiff(
 
 	if pag.hasMore && currentFP == "" {
 		var fpErr error
-		currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+		currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef, metaCache)
 		if fpErr != nil {
 			return domain.WorkspaceDiff{}, fpErr
 		}
@@ -326,7 +357,12 @@ func (i *Inspector) LocalDiff(
 	return res, nil
 }
 
-func (i *Inspector) probeCleanDiffTargets(ctx context.Context, targets []domain.ProjectRef) []bool {
+func (i *Inspector) probeWorkingDiffTargets(
+	ctx context.Context,
+	targets []domain.ProjectRef,
+	explicitBase string,
+	metaCache *branchMetaCache,
+) []bool {
 	const maxConcurrentProbes = 8
 	clean := make([]bool, len(targets))
 	sem := make(chan struct{}, min(len(targets), maxConcurrentProbes))
@@ -337,14 +373,19 @@ func (i *Inspector) probeCleanDiffTargets(ctx context.Context, targets []domain.
 		go func(pos int, ref domain.ProjectRef) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			clean[pos] = i.isDefinitelyCleanRepo(ctx, ref)
+			clean[pos] = i.probeWorkingDiffTarget(ctx, ref, explicitBase, metaCache)
 		}(idx, p)
 	}
 	wg.Wait()
 	return clean
 }
 
-func (i *Inspector) isDefinitelyCleanRepo(ctx context.Context, p domain.ProjectRef) bool {
+func (i *Inspector) probeWorkingDiffTarget(
+	ctx context.Context,
+	p domain.ProjectRef,
+	explicitBase string,
+	metaCache *branchMetaCache,
+) bool {
 	vp, err := verifyProjectDir(p)
 	if err != nil {
 		return false
@@ -353,15 +394,37 @@ func (i *Inspector) isDefinitelyCleanRepo(ctx context.Context, p domain.ProjectR
 	if vp.kind == domain.ProjectKindDir {
 		return true
 	}
+
 	statusArgs := i.appendProtectedExcludePathspec(
 		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
 		vp.canonicalPath,
 	)
-	res, err := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
-	if err != nil || res.truncated {
+
+	var (
+		statusRes gitRunResult
+		statusErr error
+		meta      branchDiffMeta
+		metaErr   error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		statusRes, statusErr = i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
+	}()
+	go func() {
+		defer wg.Done()
+		meta, metaErr = i.resolveBranchMeta(ctx, vp, explicitBase)
+	}()
+	wg.Wait()
+
+	if metaErr == nil && metaCache != nil {
+		metaCache.set(vp.canonicalPath, explicitBase, meta)
+	}
+	if statusErr != nil || statusRes.truncated {
 		return false
 	}
-	counts := parsePorcelainV1ZFiltered(res.stdout, func(entryPath string) bool {
+	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
 		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
 	})
 	return counts.staged == 0 && counts.unstaged == 0 && len(counts.untracked) == 0
@@ -421,6 +484,7 @@ func (i *Inspector) computeDiffFingerprint(
 	targets []domain.ProjectRef,
 	mode domain.DiffMode,
 	explicitBase string,
+	metaCache *branchMetaCache,
 ) (string, error) {
 	h := sha256.New()
 	writePart := func(s string) {
@@ -448,7 +512,7 @@ func (i *Inspector) computeDiffFingerprint(
 		}
 		switch mode {
 		case domain.DiffModeCommits:
-			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			meta, metaErr := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
 			vp.close()
 			if metaErr != nil {
 				return "", metaErr
@@ -459,7 +523,7 @@ func (i *Inspector) computeDiffFingerprint(
 			writePart(meta.headSHA)
 			writePart(meta.mergeBaseSHA)
 		case domain.DiffModeBranch:
-			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			meta, metaErr := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
 			if metaErr != nil {
 				vp.close()
 				return "", metaErr
@@ -481,10 +545,23 @@ func (i *Inspector) computeDiffFingerprint(
 			_, _ = h.Write(statusRes.stdout)
 			_, _ = h.Write([]byte{0})
 		default:
-			headSHA, _, headErr := i.resolveCommitSHA(ctx, vp, "HEAD")
-			if headErr != nil {
-				vp.close()
-				return "", headErr
+			var (
+				headSHA    string
+				headCached bool
+			)
+			if metaCache != nil {
+				if cached, ok := metaCache.get(vp.canonicalPath, explicitBase); ok {
+					headSHA = cached.headSHA
+					headCached = true
+				}
+			}
+			if !headCached {
+				var headErr error
+				headSHA, _, headErr = i.resolveCommitSHA(ctx, vp, "HEAD")
+				if headErr != nil {
+					vp.close()
+					return "", headErr
+				}
 			}
 			statusRes, statusErr := i.runWorkingStatusForFingerprint(ctx, vp)
 			vp.close()
@@ -525,6 +602,7 @@ func (i *Inspector) findCommitTarget(
 	targets []domain.ProjectRef,
 	explicitBase string,
 	commitRef string,
+	metaCache *branchMetaCache,
 ) (domain.ProjectRef, string, string, string, string, branchDiffMeta, bool, error) {
 	type candidate struct {
 		project   domain.ProjectRef
@@ -556,7 +634,7 @@ func (i *Inspector) findCommitTarget(
 			vp.close()
 			continue
 		}
-		meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+		meta, err := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
 		vp.close()
 		if err != nil {
 			return domain.ProjectRef{}, "", "", "", "", branchDiffMeta{}, false, err
@@ -596,6 +674,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	mode domain.DiffMode,
 	explicitBase string,
 	skipWorkingDiff bool,
+	metaCache *branchMetaCache,
 	pag *diffPaginator,
 ) (branchDiffMeta, string, string, bool, error) {
 	vp, err := verifyProjectDir(p)
@@ -608,7 +687,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 		return branchDiffMeta{}, "", "", false, nil
 	}
 
-	meta, err := i.resolveBranchMeta(ctx, vp, explicitBase)
+	meta, err := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
 	if err != nil {
 		return branchDiffMeta{}, "", "", false, err
 	}
@@ -725,22 +804,8 @@ func (i *Inspector) collectTrackedDiffStreaming(
 			}
 		}
 	}
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.path)) ||
-			(entry.oldPath != "" && i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entry.oldPath))) {
-			continue
-		}
-		decision := pag.classifyNext()
-		if decision < 0 {
-			continue
-		}
-		if decision > 0 {
-			return nil
-		}
 
+	resolveEntryHeadSHA := func(entry diffNameStatusEntry) string {
 		entryHeadSHA := headSHA
 		if !staged && stagedPaths != nil {
 			if _, isStaged := stagedPaths[entry.path]; isStaged {
@@ -751,18 +816,31 @@ func (i *Inspector) collectTrackedDiffStreaming(
 				}
 			}
 		}
-		df, ok, err := i.fetchSingleFileDiff(ctx, vp, projectName, staged, entryHeadSHA, entry, i.singleFileGitOutLimit(pag))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if pag.addLoaded(df) {
-			return nil
-		}
+		return entryHeadSHA
 	}
-	return nil
+
+	baseArgs := make([]string, 0, 9)
+	baseArgs = append(baseArgs, "diff")
+	if staged {
+		baseArgs = append(baseArgs, "--cached")
+	}
+	baseArgs = append(baseArgs, "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=dirty", "--unified=3", "--diff-filter=ADMRC")
+
+	spec := batchDiffSpec{
+		op:          op,
+		projectName: projectName,
+		staged:      staged,
+		baseArgs:    baseArgs,
+		decorateFile: func(entry diffNameStatusEntry, df *domain.DiffFile) {
+			if entryHeadSHA := resolveEntryHeadSHA(entry); entryHeadSHA != "" && df.Status != domain.DiffFileStatusAdded {
+				df.LeftRef = entryHeadSHA
+			}
+		},
+		fetchFallback: func(ctx context.Context, entry diffNameStatusEntry, gitOutLimit int) (domain.DiffFile, bool, error) {
+			return i.fetchSingleFileDiff(ctx, vp, projectName, staged, resolveEntryHeadSHA(entry), entry, gitOutLimit)
+		},
+	}
+	return i.collectEntriesDiffStreaming(ctx, vp, entries, spec, pag)
 }
 
 func (i *Inspector) collectUntrackedDiffStreaming(
