@@ -167,6 +167,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/projects/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List locally known Git branches on the owning node without fetching */
+        get: operations["getProjectBranches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/projects/clone": {
         parameters: {
             query?: never;
@@ -746,8 +763,18 @@ export interface components {
     schemas: {
         /** @enum {string} */
         ErrorCode: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "payload_too_large" | "node_offline" | "peer_outcome_uncertain" | "launch_superseded" | "internal_error";
+        ProjectPreparationError: {
+            path: string;
+            /** @description A recoverable project error such as fetch_failed, no_upstream, diverged, ahead, dirty, base_missing, remote_exists, changed or update_failed. */
+            reason: string;
+            ref?: string;
+            message: string;
+            /** @description Working copies already fast-forwarded by this attempt. */
+            updated?: string[];
+        };
         ErrorResponse: {
             code: components["schemas"]["ErrorCode"];
+            preparation?: components["schemas"]["ProjectPreparationError"];
             message: string;
             /**
              * @description Optional structured error metadata. For `409 Conflict` (`code: conflict`), `details.reason` may carry a machine-readable refinement:
@@ -865,6 +892,16 @@ export interface components {
         /** @description Known project paths currently recorded by the owning node without filesystem traversal. */
         KnownProjectsResponse: {
             paths: string[];
+        };
+        ProjectBranches: {
+            /** @description Short name of the checked out branch or an empty string. */
+            current: string;
+            /** @description Full remote-tracking ref or an empty string. */
+            upstream: string;
+            /** @description Full local and remote-tracking branch refs. */
+            branches: string[];
+            kind: components["schemas"]["ProjectKind"];
+            truncated: boolean;
         };
         ProjectCatalogEntry: {
             path: string;
@@ -1496,6 +1533,16 @@ export interface components {
             projectPaths?: string[];
             /** @description Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository. */
             worktreeBranch?: string;
+            /** @description Fetch new worktree bases or fast-forward clean primary checkouts before launch. Off by default. */
+            syncRepos?: boolean;
+            /**
+             * @description Overrides keyed by selected project path. For worktrees, refs/heads/... uses a local branch without fetching,
+             *     refs/remotes/... uses the remote-tracking branch (refreshed when syncRepos is enabled).
+             *     Without worktrees, only skip is accepted to exclude a project from syncRepos.
+             */
+            baseByProject?: {
+                [key: string]: string;
+            };
         };
         CreateSessionResponse: {
             commandId: string;
@@ -2711,6 +2758,37 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getProjectBranches: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local project type and Git branch selection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBranches"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
