@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -87,6 +88,15 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				RawArguments: `{"CommandLine":"agent-kit task ensure '{\"branch\":\"feat/x\",\"source_path\":\"` + wtForeign + `\"}'"}`,
 				Output:       "Command exited with code 0.\n\nCommand output:\n{\"status\":\"branch_in_use\",\"worktree\":\"" + wtForeign + "\"}\n",
 			}),
+			// Running -> Failed pair for `git worktree add` (real driver event sequence):
+			// neither the running start event nor the failed completion may attach wtForeign.
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusRunning,
+				RawArguments: `{"CommandLine":"git worktree add ` + wtForeign + ` feat/foreign"}`,
+				Output:       "Preparing worktree " + wtForeign + "\n",
+			}),
 			mustToolEvent(t, domain.ToolCallEventPayload{
 				Name:         "run_command",
 				Category:     domain.ToolCallCategoryBash,
@@ -94,11 +104,35 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				RawArguments: `{"CommandLine":"git worktree add ` + wtForeign + ` feat/foreign"}`,
 				Output:       "fatal: '" + wtForeign + "' already exists",
 			}),
+			// Completed status with non-zero ExitCode must also be rejected.
 			mustToolEvent(t, domain.ToolCallEventPayload{
 				Name:         "run_command",
 				Category:     domain.ToolCallCategoryBash,
 				Status:       domain.ToolCallStatusCompleted,
-				RawArguments: `{"CommandLine":"export PATH=/opt/homebrew/bin:$PATH; bash -lc 'git -C ` + wtForeign + ` log -n 1'"}`,
+				ExitCode:     intPtr(1),
+				RawArguments: `{"CommandLine":"git worktree add ` + wtForeign + ` feat/foreign"}`,
+				Output:       wtForeign + "\n",
+			}),
+			// Running streaming delta of a mutating command or Pi ensure_task_repo must not populate outputs.
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusRunning,
+				RawArguments: `{"CommandLine":"custom-script"}`,
+				Output:       wtForeign + "\n",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:     "ensure_task_repo",
+				Category: domain.ToolCallCategoryOther,
+				Status:   domain.ToolCallStatusRunning,
+				Output:   `{"status":"created","worktree":"` + wtForeign + `"}`,
+			}),
+			// Shell comments and `-o pipefail` before `-c` keep read-only commands read-only.
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"# inspect foreign worktree\nexport PATH=/opt/homebrew/bin:$PATH; bash -euo pipefail -c 'git -C ` + wtForeign + ` log -n 1'"}`,
 				Output:       wtForeign + "\n",
 			}),
 		}
@@ -107,11 +141,8 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 		if anyOwnedPathMatches(sig.ownedPaths, foreignNeedles) {
 			t.Fatalf("expected passive mentions not to populate ownedPaths for foreign wt, got %+v", sig.ownedPaths)
 		}
-		if anyTextMentionsPath(sig.ownedCommands, foreignNeedles) {
-			t.Fatalf("expected passive mentions not to populate ownedCommands for foreign wt, got %+v", sig.ownedCommands)
-		}
 		if len(sig.freshOutputs) != 0 {
-			t.Fatalf("expected read-only/listing commands not to populate freshOutputs, got %+v", sig.freshOutputs)
+			t.Fatalf("expected read-only/listing/running/failed commands not to populate freshOutputs, got %+v", sig.freshOutputs)
 		}
 		for _, out := range sig.ensureOutputs {
 			if wtPath := parseEnsureOutputWorktree(out); wtPath != "" {
@@ -200,13 +231,31 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				}),
 			},
 			{
+				name: "completed git -C foreign worktree add matches only target path",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "run_command",
+					Category:     domain.ToolCallCategoryBash,
+					Status:       domain.ToolCallStatusCompleted,
+					RawArguments: `{"CommandLine":"git -C ` + wtForeign + ` worktree add -b feat/owned ` + wtOwned + ` origin/main"}`,
+				}),
+			},
+			{
+				name: "bash -o pipefail -c cd into worktree",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "run_command",
+					Category:     domain.ToolCallCategoryBash,
+					Status:       domain.ToolCallStatusCompleted,
+					RawArguments: `{"CommandLine":"bash -o pipefail -c 'cd \"` + wtOwned + `\" && go test ./...'"}`,
+				}),
+			},
+			{
 				name: "clipped large write_file JSON and agy File summary fallback",
 				event: mustToolEvent(t, domain.ToolCallEventPayload{
 					Name:         "write_file",
 					Category:     domain.ToolCallCategoryWrite,
 					Status:       domain.ToolCallStatusCompleted,
 					Summary:      "File " + wtOwned + "/big.go",
-					RawArguments: `{"Path":"` + wtOwned + `/big.go","Content":"very long truncated...`,
+					RawArguments: `{"Path":"` + wtOwned + `/big.go","Content":"` + strings.Repeat(`escaped \"quote\" `, 4096),
 				}),
 			},
 		}
@@ -214,8 +263,10 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				sig := extractWorktreeToolSignals([]domain.StreamEvent{tc.event})
-				matched := anyOwnedPathMatches(sig.ownedPaths, ownedNeedles) ||
-					anyTextMentionsPath(sig.ownedCommands, ownedNeedles)
+				if anyOwnedPathMatches(sig.ownedPaths, foreignNeedles) {
+					t.Fatalf("expected %s not to match foreign worktree, ownedPaths=%+v", tc.name, sig.ownedPaths)
+				}
+				matched := anyOwnedPathMatches(sig.ownedPaths, ownedNeedles)
 				if !matched {
 					for _, out := range sig.ensureOutputs {
 						if wtPath := parseEnsureOutputWorktree(out); wtPath != "" && isOwnedPathMatch(wtPath, ownedNeedles) {
@@ -231,3 +282,5 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 		}
 	})
 }
+
+func intPtr(v int) *int { return &v }

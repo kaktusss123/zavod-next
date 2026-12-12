@@ -234,14 +234,14 @@ func (e *Engine) resolveSessionWorktrees(
 			}
 		}
 
-		// 3. Direct target paths (write/edit targets, bash/write/edit cwd, cd/pushd, mutating git -C)
-		//    and explicit worktree-owning commands (`git worktree add`, `agent-kit task commit`).
-		if len(signals.ownedPaths) > 0 || len(signals.ownedCommands) > 0 {
+		// 3. Direct target paths (write/edit targets, bash/write/edit cwd, cd/pushd,
+		//    mutating git -C, completed `git worktree add`, and `agent-kit task commit`).
+		if len(signals.ownedPaths) > 0 {
 			for _, c := range candidates {
 				if _, already := matchedPaths[c.wt.Path]; already {
 					continue
 				}
-				if anyOwnedPathMatches(signals.ownedPaths, c.needles) || anyTextMentionsPath(signals.ownedCommands, c.needles) {
+				if anyOwnedPathMatches(signals.ownedPaths, c.needles) {
 					matchedPaths[c.wt.Path] = struct{}{}
 				}
 			}
@@ -307,9 +307,15 @@ func (e *Engine) resolveSessionWorktrees(
 
 type worktreeToolSignals struct {
 	ownedPaths    []string
-	ownedCommands []string
 	ensureOutputs []string
 	freshOutputs  []string
+}
+
+func isToolCallSucceeded(payload domain.ToolCallEventPayload) bool {
+	if payload.Status != domain.ToolCallStatusCompleted {
+		return false
+	}
+	return payload.ExitCode == nil || *payload.ExitCode == 0
 }
 
 func extractWorktreeToolSignals(events []domain.StreamEvent) worktreeToolSignals {
@@ -344,9 +350,9 @@ func extractWorktreeToolSignals(events []domain.StreamEvent) worktreeToolSignals
 			if argCwd != "" {
 				sig.ownedPaths = append(sig.ownedPaths, argCwd)
 			}
-			failed := payload.Status == domain.ToolCallStatusFailed
-			isEnsure, isReadOnlyOrListing := inspectBashCommandForWorktrees(cmd, failed, &sig, 0)
-			if out := strings.TrimSpace(payload.Output); out != "" && !failed {
+			succeeded := isToolCallSucceeded(payload)
+			isEnsure, isReadOnlyOrListing := inspectBashCommandForWorktrees(cmd, succeeded, &sig, 0)
+			if out := strings.TrimSpace(payload.Output); out != "" && succeeded {
 				switch {
 				case isEnsure:
 					sig.ensureOutputs = append(sig.ensureOutputs, out)
@@ -358,7 +364,7 @@ func extractWorktreeToolSignals(events []domain.StreamEvent) worktreeToolSignals
 		case domain.ToolCallCategoryOther:
 			switch strings.ToLower(strings.TrimSpace(payload.Name)) {
 			case "ensure_task_repo":
-				if payload.Status != domain.ToolCallStatusFailed {
+				if isToolCallSucceeded(payload) {
 					if out := strings.TrimSpace(payload.Output); out != "" {
 						sig.ensureOutputs = append(sig.ensureOutputs, out)
 					}
@@ -454,8 +460,12 @@ func extractJSONStringFields(text string, wantedKeys ...string) []string {
 		if text[i] != '"' {
 			continue
 		}
-		key, nextIdx, ok := readJSONStringLiteral(text, i)
+		key, nextIdx, ok, eof := readJSONStringLiteral(text, i)
+		if eof {
+			break
+		}
 		if !ok {
+			i = nextIdx - 1
 			continue
 		}
 		i = nextIdx - 1
@@ -476,8 +486,12 @@ func extractJSONStringFields(text string, wantedKeys ...string) []string {
 		if j >= len(text) || text[j] != '"' {
 			continue
 		}
-		val, endIdx, ok := readJSONStringLiteral(text, j)
+		val, endIdx, ok, eof := readJSONStringLiteral(text, j)
+		if eof {
+			break
+		}
 		if !ok {
+			i = endIdx - 1
 			continue
 		}
 		if strings.TrimSpace(val) != "" {
@@ -488,9 +502,9 @@ func extractJSONStringFields(text string, wantedKeys ...string) []string {
 	return out
 }
 
-func readJSONStringLiteral(s string, start int) (string, int, bool) {
+func readJSONStringLiteral(s string, start int) (decoded string, nextIdx int, ok bool, eof bool) {
 	if start >= len(s) || s[start] != '"' {
-		return "", start, false
+		return "", start, false, false
 	}
 	escaped := false
 	for i := start + 1; i < len(s); i++ {
@@ -504,14 +518,15 @@ func readJSONStringLiteral(s string, start int) (string, int, bool) {
 			continue
 		}
 		if ch == '"' {
-			var decoded string
 			if err := json.Unmarshal([]byte(s[start:i+1]), &decoded); err != nil {
-				return "", i + 1, false
+				// Step back onto the closing quote so it can still open a following JSON string
+				// without re-scanning the interior bytes (strictly linear overall).
+				return "", i, false, false
 			}
-			return decoded, i + 1, true
+			return decoded, i + 1, true, false
 		}
 	}
-	return "", len(s), false
+	return "", len(s), false, true
 }
 
 func isASCIIWhitespace(b byte) bool {
@@ -550,14 +565,14 @@ func extractBashCommandAndCwd(rawArgs, summary string) (cmd, cwd string) {
 // inspectBashCommandForWorktrees parses shell segments for explicit worktree ownership
 // signals (cd/pushd, git worktree add, mutating git -C, agent-kit task ensure/commit)
 // and reports whether the command is `agent-kit task ensure` or a read-only/listing command.
-func inspectBashCommandForWorktrees(cmd string, failed bool, sig *worktreeToolSignals, depth int) (isEnsure, isReadOnlyOrListing bool) {
+func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToolSignals, depth int) (isEnsure, isReadOnlyOrListing bool) {
 	if strings.TrimSpace(cmd) == "" || depth > 2 {
 		return false, false
 	}
 	segments := splitShellCommandSegments(cmd)
 	allReadOnly := len(segments) > 0
-	for _, seg := range segments {
-		tokens := skipLeadingShellEnvAndWrappers(seg.tokens)
+	for _, segTokens := range segments {
+		tokens := skipLeadingShellEnvAndWrappers(segTokens)
 		if len(tokens) == 0 {
 			continue
 		}
@@ -569,7 +584,7 @@ func inspectBashCommandForWorktrees(cmd string, failed bool, sig *worktreeToolSi
 
 		case "sh", "bash", "zsh", "dash":
 			if inner, ok := extractShellDashCCommand(tokens[1:]); ok {
-				innerEnsure, innerReadOnly := inspectBashCommandForWorktrees(inner, failed, sig, depth+1)
+				innerEnsure, innerReadOnly := inspectBashCommandForWorktrees(inner, succeeded, sig, depth+1)
 				if innerEnsure {
 					isEnsure = true
 				}
@@ -611,8 +626,10 @@ func inspectBashCommandForWorktrees(cmd string, failed bool, sig *worktreeToolSi
 			switch {
 			case subcmd == "worktree" && len(nextArgs) > 0 && nextArgs[0] == "add":
 				allReadOnly = false
-				if !failed {
-					sig.ownedCommands = append(sig.ownedCommands, seg.raw)
+				if succeeded {
+					if wtPath := gitWorktreeAddPath(nextArgs[1:]); wtPath != "" {
+						sig.ownedPaths = append(sig.ownedPaths, wtPath)
+					}
 				}
 			case subcmd == "worktree" && len(nextArgs) > 0 && nextArgs[0] == "list":
 				// Read-only listing.
@@ -639,19 +656,13 @@ func inspectBashCommandForWorktrees(cmd string, failed bool, sig *worktreeToolSi
 	return isEnsure, allReadOnly
 }
 
-type shellCommandSegment struct {
-	raw    string
-	tokens []string
-}
-
 // splitShellCommandSegments performs a single quote/escape-aware pass splitting a
 // shell command on unquoted `;`, `&&`, `||`, `|`, and `\n` into tokenized segments.
-func splitShellCommandSegments(cmd string) []shellCommandSegment {
+func splitShellCommandSegments(cmd string) [][]string {
 	var (
-		out      []shellCommandSegment
+		out      [][]string
 		tokens   []string
 		tokBuf   strings.Builder
-		segStart int
 		inSingle bool
 		inDouble bool
 		escaped  bool
@@ -664,10 +675,10 @@ func splitShellCommandSegments(cmd string) []shellCommandSegment {
 			hasToken = false
 		}
 	}
-	flushSegment := func(end int) {
+	flushSegment := func() {
 		flushToken()
-		if raw := strings.TrimSpace(cmd[segStart:end]); raw != "" && len(tokens) > 0 {
-			out = append(out, shellCommandSegment{raw: raw, tokens: tokens})
+		if len(tokens) > 0 {
+			out = append(out, tokens)
 		}
 		tokens = nil
 	}
@@ -695,20 +706,23 @@ func splitShellCommandSegments(cmd string) []shellCommandSegment {
 			continue
 		}
 		if !inSingle && !inDouble {
+			if ch == '#' && !hasToken {
+				for i+1 < len(cmd) && cmd[i+1] != '\n' {
+					i++
+				}
+				continue
+			}
 			if ch == '\n' || ch == ';' {
-				flushSegment(i)
-				segStart = i + 1
+				flushSegment()
 				continue
 			}
 			if (ch == '&' || ch == '|') && i+1 < len(cmd) && cmd[i+1] == ch {
-				flushSegment(i)
+				flushSegment()
 				i++
-				segStart = i + 1
 				continue
 			}
 			if ch == '|' {
-				flushSegment(i)
-				segStart = i + 1
+				flushSegment()
 				continue
 			}
 			if ch == ' ' || ch == '\t' || ch == '\r' {
@@ -719,7 +733,7 @@ func splitShellCommandSegments(cmd string) []shellCommandSegment {
 		tokBuf.WriteByte(ch)
 		hasToken = true
 	}
-	flushSegment(len(cmd))
+	flushSegment()
 	return out
 }
 
@@ -729,20 +743,43 @@ func extractShellDashCCommand(args []string) (string, bool) {
 		if a == "--" {
 			return "", false
 		}
-		if !strings.HasPrefix(a, "-") || len(a) < 2 {
+		if len(a) < 2 || (a[0] != '-' && a[0] != '+') {
 			return "", false
 		}
 		if strings.HasPrefix(a, "--") {
 			continue
 		}
-		if strings.ContainsRune(a[1:], 'c') {
+		if a[0] == '-' && strings.ContainsRune(a[1:], 'c') {
 			if i+1 < len(args) {
 				return args[i+1], true
 			}
 			return "", false
 		}
+		if strings.ContainsRune(a[1:], 'o') {
+			i++
+		}
 	}
 	return "", false
+}
+
+func gitWorktreeAddPath(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case a == "-b" || a == "-B" || a == "--reason":
+			i++
+		case strings.HasPrefix(a, "-"):
+			continue
+		default:
+			return a
+		}
+	}
+	return ""
 }
 
 func skipLeadingShellEnvAndWrappers(tokens []string) []string {
@@ -952,16 +989,6 @@ func worktreePathNeedles(parentRoot, wtPath string) []string {
 		}
 	}
 	return needles
-}
-
-func anyTextMentionsPath(texts, needles []string) bool {
-	for _, text := range texts {
-		normalized := strings.ReplaceAll(text, "\\", "/")
-		if textMentionsAnyNeedle(normalized, needles) {
-			return true
-		}
-	}
-	return false
 }
 
 func textMentionsAnyNeedle(normalizedText string, needles []string) bool {
