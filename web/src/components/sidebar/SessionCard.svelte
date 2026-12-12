@@ -642,13 +642,13 @@
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content
-              side="right"
-              align="start"
+              side={isPhone ? "bottom" : "right"}
+              align={isPhone ? "end" : "start"}
               sideOffset={6}
               collisionPadding={8}
               data-testid="session-snooze-menu"
               style="z-index: var(--zavod-z-menu);"
-              class="z-[var(--zavod-z-menu)] w-[15.75rem] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              class="z-[var(--zavod-z-menu)] w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form

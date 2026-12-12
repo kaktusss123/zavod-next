@@ -1,6 +1,7 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
+import appCss from "../../app.css?raw";
 import {
   LEFT_DEFAULT_WIDTH,
   LayoutStore,
@@ -28,6 +29,44 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
   afterEach(() => {
     host.remove();
     vi.restoreAllMocks();
+  });
+
+  it("allows the shell to grow past the layout viewport and shrink for the keyboard", async () => {
+    host.id = "app";
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.appendChild(style);
+    const viewport = Object.assign(new EventTarget(), { height: 720 });
+    vi.stubGlobal("visualViewport", viewport);
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
+      // jsdom has no layout engine. Check the actual clipping rules and the
+      // height fed into the shell as the browser bars and keyboard move.
+      for (const ancestor of [document.documentElement, document.body, host]) {
+        const css = getComputedStyle(ancestor);
+        expect(css.overflow).toBe("hidden");
+        expect(css.height).not.toBe("100%");
+      }
+      for (const height of [844, 355, 844, 720]) {
+        viewport.height = height;
+        viewport.dispatchEvent(new Event("resize"));
+        await flushAll();
+        expect(shell.style.getPropertyValue("--zavod-viewport-height")).toBe(`${height}px`);
+      }
+    } finally {
+      unmount(component);
+      vi.unstubAllGlobals();
+      style.remove();
+    }
   });
 
   it("enforces 1203/1204 and 960/961 transitions, bottom sheet swipe, and 44px phone controls", async () => {

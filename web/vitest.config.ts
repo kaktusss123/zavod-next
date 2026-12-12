@@ -7,6 +7,7 @@ export default defineConfig({
     conditions: ["browser"],
   },
   test: {
+    css: { include: [/\/src\/app\.css\?raw$/] },
     environment: "jsdom",
     pool: "threads",
     globals: false,
