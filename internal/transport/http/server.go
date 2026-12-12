@@ -13,7 +13,7 @@ import (
 
 // PeerRouter is the narrow peer RPC router consumed by the HTTP REST adapter.
 type PeerRouter interface {
-	ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error)
+	ListPeerCatalogs(ctx context.Context) ([]domain.NodeInfo, error)
 	ListProjectPaths(ctx context.Context, nodeID string) ([]string, error)
 	CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error)
 	LookupCreateReceipt(ctx context.Context, nodeID, commandID string) (string, error)
@@ -113,7 +113,7 @@ func (s *Server) ListNodes(ctx context.Context, _ api.ListNodesRequestObject) (a
 	nodes := []api.NodeInfo{convert.NodeInfoToAPI(local)}
 
 	if s.peers != nil {
-		peerNodes, err := s.peers.ListPeerNodes(ctx)
+		peerNodes, err := s.peers.ListPeerCatalogs(ctx)
 		if err != nil {
 			return nil, err
 		}

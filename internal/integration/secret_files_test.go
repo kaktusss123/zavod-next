@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,17 +106,20 @@ func (s *secretCaptureSession) Steer(ctx context.Context, input domain.TurnInput
 	return s.SendInput(ctx, input, guard)
 }
 
-func newSecretTestEnv(t *testing.T, clock *time.Time) (*engine.Engine, *store.Store, *workspace.Inspector, *secretCaptureDriver, string) {
+func newSecretTestEnv(t *testing.T, offset *atomic.Int64) (*engine.Engine, *store.Store, *workspace.Inspector, *secretCaptureDriver, string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "zavod.db")
-	st, err := store.OpenSeeded(context.Background(), dbPath, store.WithClock(func() time.Time { return *clock }))
+	// Queue dispatch and idle cleanup can still read the clock after delivery.
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	st, err := store.OpenSeeded(context.Background(), dbPath, store.WithClock(clock))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	ins := workspace.New(dataDir, workspace.WithClock(func() time.Time { return *clock }))
+	ins := workspace.New(dataDir, workspace.WithClock(clock))
 	drv := &secretCaptureDriver{}
 	eng, err := engine.New(engine.Config{
 		Store:     st,
@@ -151,8 +155,8 @@ func submitSecretIntake(t *testing.T, eng *engine.Engine, meta domain.NodeMeta, 
 func TestSecretFiles_TwoConsecutiveTurnsAcrossRestartAndNoLeaks(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	eng, st, ins, drv, dataDir := newSecretTestEnv(t, &now)
+	var offset atomic.Int64
+	eng, st, ins, drv, dataDir := newSecretTestEnv(t, &offset)
 	ctx := context.Background()
 
 	meta, err := st.NodeMeta(ctx)
@@ -219,7 +223,7 @@ func TestSecretFiles_TwoConsecutiveTurnsAcrossRestartAndNoLeaks(t *testing.T) {
 	}
 
 	// Advance clock by +2h: reuse must NOT extend TTL.
-	now = now.Add(2 * time.Hour)
+	offset.Add(int64(2 * time.Hour))
 	listBefore, err := eng.ListSecretFiles(ctx, s1.Session.ID)
 	if err != nil || len(listBefore) != 1 {
 		t.Fatalf("ListSecretFiles = (%+v, %v)", listBefore, err)
@@ -294,8 +298,8 @@ func TestSecretFiles_TwoConsecutiveTurnsAcrossRestartAndNoLeaks(t *testing.T) {
 func TestSecretFiles_CrossSessionSameNameExpiryDeleteAndOrphanCleanup(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	eng, st, ins, drv, _ := newSecretTestEnv(t, &now)
+	var offset atomic.Int64
+	eng, st, ins, drv, _ := newSecretTestEnv(t, &offset)
 	ctx := context.Background()
 	meta, err := st.NodeMeta(ctx)
 	if err != nil {
@@ -434,7 +438,7 @@ func TestSecretFiles_CrossSessionSameNameExpiryDeleteAndOrphanCleanup(t *testing
 	}
 
 	// Advance clock to exact +24h: sec2 expires, secKeep survives.
-	now = now.Add(24 * time.Hour)
+	offset.Add(int64(24 * time.Hour))
 
 	// Resume queue: queued message referencing expired sec2 must become blocked and NEVER dispatch to driver.
 	if err := eng.ResumeQueue(ctx, sA.Session.ID); err != nil {
@@ -513,8 +517,8 @@ func TestSecretFiles_CrossSessionSameNameExpiryDeleteAndOrphanCleanup(t *testing
 func TestSecretFiles_CaptureToolOutputIdempotent(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	eng, _, ins, _, _ := newSecretTestEnv(t, &now)
+	var offset atomic.Int64
+	eng, _, ins, _, _ := newSecretTestEnv(t, &offset)
 	ctx := context.Background()
 
 	s1, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Capture"})

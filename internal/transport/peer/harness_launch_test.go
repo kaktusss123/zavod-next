@@ -20,8 +20,9 @@ type peerConfigurableDriver struct {
 	bidirFakeDriver
 	defaultBinary string
 
-	mu      sync.Mutex
-	applied []domain.HarnessLaunchSpec
+	mu           sync.Mutex
+	applied      []domain.HarnessLaunchSpec
+	availability string
 }
 
 func (d *peerConfigurableDriver) DefaultBinary() string { return d.defaultBinary }
@@ -31,9 +32,12 @@ func (d *peerConfigurableDriver) Capabilities(context.Context) (domain.Capabilit
 	if spec.Env["HTTPS_PROXY"] != "" {
 		models = []domain.ModelInfo{{ID: "proxy-model-v2", DisplayName: "Proxy Model V2"}}
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return domain.Capabilities{
-		Harness: d.Name(),
-		Models:  models,
+		Availability: d.availability,
+		Harness:      d.Name(),
+		Models:       models,
 	}, nil
 }
 func (d *peerConfigurableDriver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
@@ -69,7 +73,7 @@ func TestPeerHarnessLaunchConfig_LiveTunnelRoundtrip(t *testing.T) {
 	t.Cleanup(func() { _ = remoteStore.Close() })
 
 	agyDrv := &peerConfigurableDriver{bidirFakeDriver: bidirFakeDriver{name: "agy"}, defaultBinary: "/opt/agy"}
-	codexDrv := &peerConfigurableDriver{bidirFakeDriver: bidirFakeDriver{name: "codex"}, defaultBinary: "codex"}
+	codexDrv := &peerConfigurableDriver{bidirFakeDriver: bidirFakeDriver{name: "codex"}, defaultBinary: "codex", availability: domain.HarnessAuthRequired}
 	remoteEng, err := engine.New(engine.Config{
 		DataDir:  remoteDataDir,
 		Store:    remoteStore,
@@ -116,6 +120,17 @@ func TestPeerHarnessLaunchConfig_LiveTunnelRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPeerState(t, hubNode.hub, "remote-node", true)
+
+	// Signing in outside Zavod does not reconnect the tunnel.
+	codexDrv.mu.Lock()
+	codexDrv.availability = domain.HarnessReady
+	codexDrv.mu.Unlock()
+	nodes, err := hubNode.hub.ListPeerCatalogs(ctx)
+	if err != nil || len(nodes) != 1 || !slices.ContainsFunc(nodes[0].Capabilities, func(c domain.Capabilities) bool {
+		return c.Harness == "codex" && c.Availability == domain.HarnessReady
+	}) {
+		t.Fatalf("stale peer availability: %+v %v", nodes, err)
+	}
 
 	// Offline peer returns ErrNodeOffline.
 	if _, err := hubNode.hub.GetHarnessLaunchConfig(ctx, "offline-node"); !errors.Is(err, domain.ErrNodeOffline) {
