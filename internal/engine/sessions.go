@@ -201,6 +201,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 		e.commitPublishMu.Unlock()
 		return domain.Session{}, err
 	}
+	if cmd.MutatesArchive() {
+		e.setArchiveReleaseLocked(cmd.SessionID, sess.ArchivedAt != nil)
+	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
 	e.publishSessionAndShell(ev)
 	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
@@ -394,7 +397,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID, stopDone)
+			e.stopDriverAsync(rt, ds, oldLaunchID, stopDone)
 		}()
 	}
 

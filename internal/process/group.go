@@ -11,7 +11,17 @@ func GroupAlive(pgid, excludePID int) (bool, error) {
 	if pgid <= 0 {
 		return false, nil
 	}
-	return groupAlive(pgid, excludePID)
+	return groupHasMoreThan(pgid, excludePID, 0)
+}
+
+// HasDescendants checks for live members beyond the watchdog and its CLI.
+// On an inspection error automatic cleanup must wait for the next check.
+func HasDescendants(pgid int) bool {
+	if pgid <= 0 {
+		return true
+	}
+	busy, err := groupHasMoreThan(pgid, pgid, 1)
+	return err != nil || busy
 }
 
 func WaitGroupExit(ctx context.Context, pgid int) error {

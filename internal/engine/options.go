@@ -20,13 +20,14 @@ import (
 )
 
 const (
-	defaultShellSubBuffer   = 64
-	defaultSessionSubBuffer = 128
-	defaultEventReplayLimit = 1000
-	defaultStopGraceTimeout = 5 * time.Second
-	defaultKillGraceTimeout = 500 * time.Millisecond
-	sigkillConfirmTimeout   = 2 * time.Second
-	finalizationTimeout     = 10 * time.Second
+	defaultShellSubBuffer     = 64
+	defaultSessionSubBuffer   = 128
+	defaultEventReplayLimit   = 1000
+	DefaultHarnessIdleTimeout = 15 * time.Minute
+	defaultStopGraceTimeout   = 5 * time.Second
+	defaultKillGraceTimeout   = 500 * time.Millisecond
+	sigkillConfirmTimeout     = 2 * time.Second
+	finalizationTimeout       = 10 * time.Second
 
 	// shellPublishTimeout caps cooperative GetShellSession reads under commitPublishMu so a
 	// stalled store does not hold up another session's Stop for long while giving cold/-race
@@ -71,6 +72,7 @@ type Config struct {
 	SessionSubscriberBuffer int
 	EventReplayLimit        int
 	StopGraceTimeout        time.Duration
+	HarnessIdleTimeout      time.Duration
 	Logger                  *slog.Logger
 }
 

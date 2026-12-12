@@ -247,6 +247,8 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	if err == nil {
 		rt.mu.Lock()
 		rt.driverSession = ds
+		rt.idleSince = time.Now()
+		rt.archiveRelease = freshSess.ArchivedAt != nil
 		rt.mu.Unlock()
 	}
 	e.commitPublishMu.Unlock()
@@ -460,14 +462,14 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			e.stopDriverAsync(sessionID, rt, ds, oldLaunchID, stopDone)
+			e.stopDriverAsync(rt, ds, oldLaunchID, stopDone)
 		}()
 	}
 
 	return rt, stopGen, nil
 }
 
-func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {
+func (e *Engine) stopDriverAsync(rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {
 	stopCtx, cancelStop := context.WithTimeout(e.baseCtx, e.cfg.StopGraceTimeout)
 	stopTurnDone := make(chan struct{})
 	go func() {
@@ -479,7 +481,13 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	case <-stopCtx.Done():
 	}
 	cancelStop()
+	e.closeRetiredSession(rt, ds, oldLaunchID, stopDone, false)
+}
 
+// A passive release does not revoke a turn, change queue state or generate a
+// session mutation. An explicit stop racing the close still owns its status.
+func (e *Engine) closeRetiredSession(rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}, passive bool) {
+	sessionID := rt.sessionID
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), closeFallbackTimeout)
 	closeErr := ds.Close(closeCtx)
 	cancelClose()
@@ -508,7 +516,9 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 			rt.unconfirmedDS = nil
 		}
 		if rt.stopping && !rt.deleted && rt.activeLaunchID == 0 {
-			nextStatus = domain.SessionStatusInterrupted
+			if !passive || rt.status == domain.SessionStatusStopping {
+				nextStatus = domain.SessionStatusInterrupted
+			}
 			shouldDispatch = !rt.queuePaused
 		}
 	}
@@ -517,7 +527,7 @@ func (e *Engine) stopDriverAsync(sessionID string, rt *sessionRuntime, ds domain
 	rt.mu.Unlock()
 
 	finErr := e.finalizeRuntimeLocked(finCtx, req)
-	if finErr == nil && !exitUnconfirmed {
+	if finErr == nil && !exitUnconfirmed && !passive {
 		e.interruptOrphanedSubagentsLocked(finCtx, sessionID)
 	}
 	rt.mu.Lock()

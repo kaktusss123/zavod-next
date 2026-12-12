@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func groupAlive(pgid, excludePID int) (bool, error) {
+func groupHasMoreThan(pgid, excludePID, limit int) (bool, error) {
 	err := syscall.Kill(-pgid, 0)
 	if errors.Is(err, syscall.ESRCH) {
 		return false, nil
@@ -49,7 +49,10 @@ func groupAlive(pgid, excludePID int) (bool, error) {
 			return false, fmt.Errorf("invalid process state for PID %d", pid)
 		}
 		if state := raw[idx+2]; state != 'Z' && state != 'X' {
-			return true, nil
+			if limit == 0 {
+				return true, nil
+			}
+			limit--
 		}
 	}
 	return false, nil

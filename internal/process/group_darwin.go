@@ -11,14 +11,17 @@ import (
 
 const zombie = 5 // SZOMB, in XNU's sys/proc.h
 
-func groupAlive(pgid, excludePID int) (bool, error) {
+func groupHasMoreThan(pgid, excludePID, limit int) (bool, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
 	if err != nil {
 		return false, err
 	}
 	for _, proc := range procs {
 		if int(proc.Proc.P_pid) != excludePID && proc.Proc.P_stat != zombie {
-			return true, nil
+			if limit == 0 {
+				return true, nil
+			}
+			limit--
 		}
 	}
 	return false, nil

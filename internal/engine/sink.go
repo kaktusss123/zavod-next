@@ -74,6 +74,7 @@ func (s *driverSink) trackSubagentStream(stream domain.Stream) {
 		s.rt.runningSubagents[stream.ID] = s.launchAttemptID
 	} else {
 		delete(s.rt.runningSubagents, stream.ID)
+		s.rt.idleSince = time.Now()
 	}
 }
 
@@ -264,6 +265,7 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, pay
 		var shouldDispatch bool
 		if applicable {
 			s.rt.turnActive = false
+			s.rt.idleSince = time.Now()
 			s.rt.turnID = ""
 			s.rt.status = nextStatus
 			shouldDispatch = !s.rt.queuePaused && !driverNeedsRestart(s.rt.driverSession)
@@ -352,6 +354,7 @@ func (s *driverSink) OnDialogCancel(ctx context.Context, requestID string) error
 			nextStatus = domain.SessionStatusRunning
 		} else {
 			nextStatus = domain.SessionStatusIdle
+			s.rt.idleSince = time.Now()
 		}
 		s.rt.status = nextStatus
 	}

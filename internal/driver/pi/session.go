@@ -10,6 +10,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 var _ domain.DriverSession = (*Session)(nil)
@@ -84,6 +85,9 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 func (s *Session) PID() int { return s.rpc.stdio.PID() }
 
 func (s *Session) PGID() int { return s.rpc.stdio.PGID() }
+
+// Pi extensions can start workers without exposing subagent streams over RPC.
+func (s *Session) HasBackgroundWork() bool { return process.HasDescendants(s.PGID()) }
 
 func (s *Session) NativeSessionID() string { return s.nativeID }
 

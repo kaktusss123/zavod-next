@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func groupAlive(pgid, _ int) (bool, error) {
+func groupHasMoreThan(pgid, _, _ int) (bool, error) {
 	err := syscall.Kill(-pgid, 0)
 	if errors.Is(err, syscall.ESRCH) {
 		return false, nil

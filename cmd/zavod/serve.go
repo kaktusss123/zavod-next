@@ -53,6 +53,7 @@ type serveOptions struct {
 	codexBin       string
 	agyBin         string
 	piBin          string
+	idleTimeout    time.Duration
 }
 
 type runtimeInfo struct {
@@ -95,6 +96,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		trustedLAN     = fs.Bool("trusted-lan", false, "Deprecated: has no effect on HTTPS")
 		codexBin       = fs.String("codex-bin", "codex", "Path to codex CLI binary")
 		agyBin         = fs.String("agy-bin", "agy", "Path to Antigravity CLI binary")
+		idleTimeout    = fs.Duration("harness-idle-timeout", engine.DefaultHarnessIdleTimeout, "Release idle harnesses after this duration (0 disables timeout, archive still releases)")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
 		allowedOrigins stringListFlag
 	)
@@ -109,6 +111,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			return nil
 		}
 		return err
+	}
+	if *idleTimeout < 0 {
+		return fmt.Errorf("--harness-idle-timeout cannot be negative")
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
@@ -172,6 +177,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		codexBin:       strings.TrimSpace(*codexBin),
 		agyBin:         strings.TrimSpace(*agyBin),
 		piBin:          strings.TrimSpace(*piBin),
+		idleTimeout:    *idleTimeout,
 	}
 	return serve(ctx, opts, stdout, stderr, nil)
 }
@@ -294,6 +300,8 @@ func serve(
 		Drivers:       drivers,
 		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.InspectProcessIdentity},
 		Logger:        logger,
+
+		HarnessIdleTimeout: opts.idleTimeout,
 	})
 	if err != nil {
 		return fmt.Errorf("create engine: %w", err)
