@@ -26,6 +26,7 @@ const (
 )
 
 type peerConfig struct {
+	Pin        string `json:"pin,omitempty"`
 	HubURL     string `json:"hubUrl"`
 	PeerID     string `json:"peerId"`
 	HubNodeID  string `json:"hubNodeId,omitempty"`

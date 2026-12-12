@@ -13,6 +13,19 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestDirectPeerRequiresHTTPSAndValidPin(t *testing.T) {
+	for _, tc := range []struct{ address, pin string }{
+		{"http://127.0.0.1:7420", strings.Repeat("a", 64)},
+		{"https://127.0.0.1:7444", "incomplete"},
+		{"https://127.0.0.1:7444", strings.Repeat("g", 64)},
+	} {
+		input := ConnectRequest{HubURL: tc.address, Pin: tc.pin, Token: "test"}
+		if _, err := JoinHub(t.Context(), t.TempDir(), nil, input, "local"); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("expected rejection before dial, got %v", err)
+		}
+	}
+}
+
 func TestPeerNetworkPolicy(t *testing.T) {
 	for _, base := range []string{"http://home.example", "http://192.0.2.1:7420", "http://[2001:db8::1]"} {
 		if _, err := ValidateHubHTTPURL(base); !errors.Is(err, domain.ErrBadRequest) {

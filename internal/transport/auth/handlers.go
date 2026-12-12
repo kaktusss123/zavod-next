@@ -230,7 +230,7 @@ func (h *Handlers) HandlePeerJoin(w http.ResponseWriter, r *http.Request) {
 	hubNodeID := strings.TrimSpace(hubInfo.NodeID)
 	hubName := strings.TrimSpace(hubInfo.Name)
 
-	peer, rawCred, err := h.svc.JoinPeerForHub(r.Context(), req.Token, req.NodeID, req.Name, hubNodeID)
+	peer, rawCred, err := h.svc.joinPeerForHub(r.Context(), req.Token, req.NodeID, req.Name, hubNodeID, peerKey(r))
 	if err != nil {
 		convert.WriteError(w, err)
 		return

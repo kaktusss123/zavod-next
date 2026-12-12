@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 func TestPeerIntakeInvitationAndBinding(t *testing.T) {
@@ -185,4 +187,63 @@ func waitPeerIntake(t *testing.T, address string, command any, state api.Command
 		t.Fatalf("peer command state: got %+v, want %s", receipt, state)
 	}
 	return receipt
+}
+
+func TestDirectPeerPairing(t *testing.T) {
+	hub, local, _ := startPeerHTTPNode(t, "direct-hub", "Hub", domain.NodeRoleHub, false)
+	_, owner, mgr := startPeerHTTPNode(t, "direct-client", "Client", domain.NodeRoleLocal, true)
+	dir := t.TempDir()
+	config, pin, err := peertls.Server(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := httptest.NewUnstartedServer(hub.PeerOnly)
+	direct.TLS = config
+	direct.StartTLS()
+	defer direct.Close()
+	issued := readIntakeResponse(t, peerCommandAddress(t, local.URL), map[string]any{
+		"operation": "create_peer_invite", "body": map[string]any{"name": "Direct"},
+	})
+	connect := func(key string, want api.CommandIntakeReceiptState) api.CommandIntakeReceipt {
+		t.Helper()
+		return waitPeerIntake(t, peerCommandAddress(t, owner.URL), map[string]any{
+			"operation": "connect_peer", "body": map[string]any{"hubUrl": direct.URL, "pin": key, "token": issued.PeerInvite.Token},
+		}, want)
+	}
+	failed := connect(strings.Repeat("0", 64), "failed")
+	if failed.Reason == nil || *failed.Reason != "peer_key_mismatch" {
+		t.Fatalf("wrong reason: %v", failed.Reason)
+	}
+	connect(pin, "applied")
+	if list := mgr.List(); len(list) != 1 || !list[0].Online {
+		t.Fatalf("direct peer not connected: %+v", list)
+	}
+	_, same, err := peertls.Server(dir)
+	if err != nil || same != pin {
+		t.Fatalf("server key changed: %v", err)
+	}
+	client, err := peertls.Client(t.TempDir(), direct.URL, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/api/peers", "/api/auth/status"} {
+		resp, err := client.Get(direct.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("direct %s: %d", path, resp.StatusCode)
+		}
+	}
+	peers, err := hub.Auth.ListPeers(t.Context())
+	if err != nil || len(peers) != 1 {
+		t.Fatalf("peers: %v", err)
+	}
+	readIntakeResponse(t, peerCommandAddress(t, local.URL), map[string]any{
+		"operation": "disconnect_peer", "body": map[string]any{"peerId": "direct-client", "direction": "inbound", "bindingId": domain.PeerBindingID(peers[0].CredentialHash)},
+	})
+	if len(hub.PeerHub.OnlineNodeIDs()) != 0 {
+		t.Fatal("direct peer still online after revoke")
+	}
 }

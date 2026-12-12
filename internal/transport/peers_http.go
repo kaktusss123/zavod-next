@@ -46,12 +46,6 @@ type listPeersResponse struct {
 	Outbound  []peer.OutboundPeerStatus `json:"outbound"`
 }
 
-type connectPeerRequest struct {
-	HubURL string `json:"hubUrl"`
-	Token  string `json:"token"`
-	Name   string `json:"name,omitempty"`
-}
-
 type peerHandlers struct {
 	direct       *DirectPeerEndpoint
 	publicURL    string
@@ -163,13 +157,13 @@ func (h *peerHandlers) HandleConnectPeer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req connectPeerRequest
+	var req peer.ConnectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		convert.WriteError(w, fmt.Errorf("%w: invalid JSON body", domain.ErrBadRequest))
 		return
 	}
 
-	status, err := mgr.Connect(r.Context(), req.HubURL, req.Token, req.Name)
+	status, err := mgr.ConnectCommand(r.Context(), req, "")
 	if err != nil {
 		convert.WriteError(w, err)
 		return

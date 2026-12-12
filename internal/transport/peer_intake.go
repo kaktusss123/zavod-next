@@ -14,6 +14,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 func (h *peerHandlers) AcceptPeerCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, *domain.PeerInviteIssue, error) {
@@ -95,7 +96,7 @@ func (h *peerHandlers) applyPeerCommand(ctx context.Context, identity domain.Int
 		}
 		return nil, h.intake.RevokePeerInviteCommand(ctx, input.InviteID, &identity)
 	case domain.IntakeConnect:
-		var input connectPeerRequest
+		var input peer.ConnectRequest
 		if err := decodePeerCommand(body, &input); err != nil || !auth.IsGeneratedToken(strings.TrimSpace(input.Token)) {
 			return nil, domain.ErrBadRequest
 		}
@@ -152,12 +153,12 @@ func (h *peerHandlers) acceptOutboundRemoval(ctx context.Context, identity domai
 	return fmt.Errorf("%w: outbound peer binding changed", domain.ErrConflict)
 }
 
-func (h *peerHandlers) connectAcceptedPeer(ctx context.Context, mgr *peer.OutboundManager, address domain.IntakeAddress, req connectPeerRequest) {
+func (h *peerHandlers) connectAcceptedPeer(ctx context.Context, mgr *peer.OutboundManager, address domain.IntakeAddress, req peer.ConnectRequest) {
 	marked, err := h.intake.MarkIntakeWritePossible(ctx, address)
 	if err != nil || !marked {
 		return
 	}
-	_, err = mgr.ConnectCommand(ctx, req.HubURL, req.Token, req.Name, address.CommandID)
+	_, err = mgr.ConnectCommand(ctx, req, address.CommandID)
 	if ctx.Err() != nil {
 		return
 	}
@@ -166,6 +167,10 @@ func (h *peerHandlers) connectAcceptedPeer(ctx context.Context, mgr *peer.Outbou
 		switch {
 		case peer.IsJoinOutcomeUncertain(err):
 			state, reason = domain.IntakeUncertain, "remote_connection_may_exist"
+		case errors.Is(err, peertls.ErrKeyMismatch):
+			state, reason = domain.IntakeFailed, "peer_key_mismatch"
+		case errors.Is(err, peer.ErrPeerUnreachable):
+			state, reason = domain.IntakeFailed, "peer_unreachable"
 		case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrBadRequest),
 			errors.Is(err, domain.ErrForbidden), errors.Is(err, domain.ErrConflict):
 			state, reason = domain.IntakeFailed, "invitation_rejected"

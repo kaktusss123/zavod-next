@@ -267,6 +267,10 @@ func (s *Service) JoinPeer(ctx context.Context, inviteToken, peerID, name string
 // JoinPeerForHub validates the invite token before checking self-join against hubNodeID,
 // then atomically consumes the invite and issues a revocable peer credential.
 func (s *Service) JoinPeerForHub(ctx context.Context, inviteToken, peerID, name, hubNodeID string) (domain.Peer, string, error) {
+	return s.joinPeerForHub(ctx, inviteToken, peerID, name, hubNodeID, "")
+}
+
+func (s *Service) joinPeerForHub(ctx context.Context, inviteToken, peerID, name, hubNodeID, key string) (domain.Peer, string, error) {
 	if s.store == nil {
 		return domain.Peer{}, "", fmt.Errorf("%w: auth store not configured", domain.ErrBadRequest)
 	}
@@ -282,7 +286,7 @@ func (s *Service) JoinPeerForHub(ctx context.Context, inviteToken, peerID, name,
 		}
 		return domain.Peer{}, "", fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
 	}
-	rawCred, credHash, err := GenerateToken()
+	rawCred, _, err := GenerateToken()
 	if err != nil {
 		return domain.Peer{}, "", err
 	}
@@ -290,7 +294,7 @@ func (s *Service) JoinPeerForHub(ctx context.Context, inviteToken, peerID, name,
 		PeerID:         trimmedPeerID,
 		Name:           strings.TrimSpace(name),
 		Role:           domain.PeerRoleNode,
-		CredentialHash: credHash,
+		CredentialHash: HashToken(bindPeerCredential(rawCred, key)),
 	})
 	if err != nil {
 		return domain.Peer{}, "", err

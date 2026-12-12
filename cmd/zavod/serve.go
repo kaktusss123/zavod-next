@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/transport"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 	"github.com/kaktusss123/zavod-next/web"
 )
@@ -38,6 +40,7 @@ const (
 )
 
 type serveOptions struct {
+	peerListen     string
 	tlsListen      string
 	tlsCert        string
 	tlsKey         string
@@ -58,9 +61,10 @@ type serveOptions struct {
 }
 
 type runtimeInfo struct {
-	BaseURL    string `json:"baseURL"`
-	ListenAddr string `json:"listenAddr"`
-	PID        int    `json:"pid"`
+	Direct     *transport.DirectPeerEndpoint `json:"direct,omitempty"`
+	BaseURL    string                        `json:"baseURL"`
+	ListenAddr string                        `json:"listenAddr"`
+	PID        int                           `json:"pid"`
 }
 
 type stringListFlag []string
@@ -85,6 +89,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	var (
 		listen         = fs.String("listen", defaultListenAddr, "HTTP loopback listen address")
+		peerListen     = fs.String("peer-listen", "", "Optional node-only TLS listener on a reachable IP:port, e.g. 192.168.1.10:7444")
 		tlsListen      = fs.String("tls-listen", "", "Optional HTTPS listen address (host:port)")
 		tlsCert        = fs.String("tls-cert", "", "HTTPS certificate chain (PEM)")
 		tlsKey         = fs.String("tls-key", "", "HTTPS private key (PEM)")
@@ -149,6 +154,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 				resolvedHub = strings.TrimSpace(saved.HubURL)
 			}
 			if resolvedToken == "" {
+				if saved.Pin != "" && strings.TrimRight(resolvedHub, "/") != strings.TrimRight(saved.HubURL, "/") {
+					return errors.New("cannot reuse a direct peer credential at another address; pair again with a new invitation")
+				}
 				resolvedToken = strings.TrimSpace(saved.Credential)
 			}
 		}
@@ -164,6 +172,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 
 	opts := serveOptions{
+		peerListen:     strings.TrimSpace(*peerListen),
 		tlsListen:      strings.TrimSpace(*tlsListen),
 		tlsCert:        *tlsCert,
 		tlsKey:         *tlsKey,
@@ -201,7 +210,26 @@ func resolveNodeRole(raw string, explicit bool, hasHub bool) (domain.NodeRole, e
 	}
 }
 
+func (opts serveOptions) directListener() (net.Listener, *transport.DirectPeerEndpoint, error) {
+	cfg, pin, err := peertls.Server(opts.dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	listener, err := tls.Listen("tcp", opts.peerListen, cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen for direct peers: %w", err)
+	}
+	return listener, &transport.DirectPeerEndpoint{URL: "https://" + listener.Addr().String(), Pin: pin}, nil
+}
+
 func (opts serveOptions) listeners() ([]net.Listener, error) {
+	if opts.peerListen != "" {
+		addr, err := netip.ParseAddrPort(opts.peerListen)
+		ip := addr.Addr().Unmap()
+		if err != nil || ip.IsUnspecified() || ip.IsMulticast() || ip.Zone() != "" {
+			return nil, errors.New("--peer-listen requires a specific IP and port reachable by the other node")
+		}
+	}
 	host, _, err := net.SplitHostPort(opts.listen)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("--listen requires a loopback IP and port; migrate network access to --tls-listen, --tls-cert and --tls-key")
@@ -270,6 +298,16 @@ func serve(
 		_ = dirLock.Release()
 	}()
 
+	var direct *transport.DirectPeerEndpoint
+	var directLn net.Listener
+	if opts.peerListen != "" {
+		directLn, direct, err = opts.directListener()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = directLn.Close() }()
+	}
+
 	st, err := store.Open(ctx, filepath.Join(opts.dataDir, sqliteDBFile))
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -319,6 +357,7 @@ func serve(
 		AuthStore:      st,
 		StaticFS:       web.DistFS(),
 		PublicURL:      strings.TrimSuffix(opts.publicURL, "/"),
+		DirectPeer:     direct,
 		TrustedLAN:     opts.trustedLAN,
 		AllowedOrigins: opts.allowedOrigins,
 		Logger:         logger,
@@ -350,6 +389,7 @@ func serve(
 	srv.SetOutboundManager(outboundMgr)
 
 	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
+		Direct:     direct,
 		BaseURL:    runtimeBaseURL(ln.Addr().String()),
 		ListenAddr: ln.Addr().String(),
 		PID:        os.Getpid(),
@@ -392,6 +432,9 @@ func serve(
 	if len(listeners) > 1 {
 		_, _ = fmt.Fprintf(stdout, "zavod listening on https://%s\n", listeners[1].Addr())
 	}
+	if direct != nil {
+		_, _ = fmt.Fprintf(stdout, "zavod direct peers listening on %s\n", direct.URL)
+	}
 	if opts.hubURL != "" {
 		_, _ = fmt.Fprintf(stdout, "peer tunnel target: %s\n", opts.hubURL)
 	}
@@ -404,12 +447,18 @@ func serve(
 		_, _ = eng.NodeInfo(runCtx)
 	}()
 
-	serveErrCh := make(chan error, len(listeners))
+	serveErrCh := make(chan error, len(listeners)+1)
+	remaining := len(listeners)
+	var peerServer *http.Server
+	if directLn != nil {
+		peerServer = &http.Server{Handler: srv.PeerOnly, ReadHeaderTimeout: serveReadHeaderTimeout}
+		remaining++
+		go func() { serveErrCh <- peerServer.Serve(directLn) }()
+	}
 	for _, listener := range listeners {
 		go func() { serveErrCh <- httpServer.Serve(listener) }()
 	}
 
-	remaining := len(listeners)
 	var shutdownErrs []error
 	select {
 	case <-ctx.Done():
@@ -426,6 +475,11 @@ func serve(
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serveShutdownTimeout)
 	defer cancelShutdown()
 
+	if peerServer != nil {
+		if err := peerServer.Shutdown(shutdownCtx); err != nil {
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("direct peer shutdown: %w", err))
+		}
+	}
 	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("http shutdown: %w", err))
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 type ctxKey struct{}
@@ -59,10 +60,30 @@ func ExtractBearerToken(r *http.Request) string {
 
 // ExtractPeerCredential extracts a peer credential from Authorization Bearer or X-Zavod-Peer-Key.
 func ExtractPeerCredential(r *http.Request) string {
-	if tok := ExtractBearerToken(r); tok != "" {
-		return tok
+	tok := ExtractBearerToken(r)
+	if tok == "" {
+		tok = strings.TrimSpace(r.Header.Get("X-Zavod-Peer-Key"))
 	}
-	return strings.TrimSpace(r.Header.Get("X-Zavod-Peer-Key"))
+	if strings.ContainsRune(tok, 0) {
+		return ""
+	}
+	return bindPeerCredential(tok, peerKey(r))
+}
+
+func peerKey(r *http.Request) string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	return peertls.Fingerprint(r.TLS.PeerCertificates[0])
+}
+
+// Direct credentials are hashed with the client key proven by TLS. The NUL
+// separator cannot occur in a wire token, including on the legacy endpoint.
+func bindPeerCredential(credential, key string) string {
+	if credential == "" || key == "" {
+		return credential
+	}
+	return credential + "\x00" + key
 }
 
 // Middleware enforces loopback trust, optional trusted-LAN mode, or sliding HttpOnly cookie / Bearer token auth.

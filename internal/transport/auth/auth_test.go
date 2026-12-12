@@ -3,6 +3,8 @@ package auth_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +24,41 @@ func openTestAuthStore(t *testing.T) *store.Store {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+func TestDirectPeerCredentialBoundToPresentedKey(t *testing.T) {
+	ctx := t.Context()
+	svc := auth.NewService(auth.Config{Store: openTestAuthStore(t)})
+	_, token, err := svc.CreatePeerInvite(ctx, "Laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(auth.PeerJoinRequest{Token: token, NodeID: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/peer/join", bytes.NewReader(body))
+	client := func(key string) *tls.ConnectionState {
+		return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{RawSubjectPublicKeyInfo: []byte(key)}}}
+	}
+	req.TLS = client("original")
+	resp := httptest.NewRecorder()
+	auth.NewHandlers(svc, nil).HandlePeerJoin(resp, req)
+	var joined auth.PeerJoinResponse
+	if resp.Code != http.StatusCreated || json.Unmarshal(resp.Body.Bytes(), &joined) != nil {
+		t.Fatalf("join status: %d", resp.Code)
+	}
+	req.Header.Set("Authorization", "Bearer "+joined.Credential)
+	for _, tc := range []struct {
+		tls  *tls.ConnectionState
+		want bool
+	}{{client("original"), true}, {client("replacement"), false}, {nil, false}} {
+		req.TLS = tc.tls
+		_, err := svc.VerifyPeerCredential(ctx, auth.ExtractPeerCredential(req))
+		if (err == nil) != tc.want {
+			t.Fatalf("expected credential accepted=%v, got %v", tc.want, err)
+		}
+	}
 }
 
 func TestMiddlewareLoopbackCookieBearerAndTrustedLAN(t *testing.T) {
