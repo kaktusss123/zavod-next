@@ -50,3 +50,24 @@ func TestGroupAliveReportsDeadForUnreapedZombieGroup(t *testing.T) {
 		t.Fatalf("GroupAlive(zombie) = true, want false")
 	}
 }
+
+func TestWatchdogGroupDetectsExtraWorkers(t *testing.T) {
+	start := func(group int) int {
+		cmd := exec.Command("sleep", "30")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd.Process.Pid
+	}
+	group := start(0)
+	start(group)
+	if process.HasDescendants(group) {
+		t.Fatal("watchdog and CLI alone should be idle")
+	}
+	start(group)
+	if !process.HasDescendants(group) {
+		t.Fatal("missed worker")
+	}
+}

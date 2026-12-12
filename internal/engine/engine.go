@@ -26,12 +26,15 @@ type sessionRuntime struct {
 
 	activeLaunchID  int64
 	driverSession   domain.DriverSession
+	idleSince       time.Time
+	archiveRelease  bool
 	launching       bool
 	launchDone      chan struct{}
 	stopDone        chan struct{}
 	stopGen         uint64
 	restarting      bool
 	closingLaunchID int64
+	passiveLaunchID int64
 	closingTurnID   string
 
 	exitedLaunchID      int64
@@ -266,6 +269,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.wakeExpiredSnoozesOnce(ctx); err != nil {
 		return fmt.Errorf("wake expired snoozes on start: %w", err)
 	}
+	e.startIdleCleanup()
 	e.startSnoozeWakeLoop()
 	e.startChangeRequestPoller()
 	return nil

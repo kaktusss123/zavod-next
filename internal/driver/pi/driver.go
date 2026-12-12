@@ -55,7 +55,11 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	cat := d.resolveCatalog(ctx)
 	defaultModelID, defaultThinkingLevel := resolveCapabilityDefaults(cat, d.readUserSettings())
+	if ctx.Err() != nil {
+		cat.availability = domain.HarnessUnavailable
+	}
 	return domain.Capabilities{
+		Availability:         cat.availability,
 		Harness:              HarnessName,
 		SupportsSteer:        true,
 		SupportsThinking:     true,

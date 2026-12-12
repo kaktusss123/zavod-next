@@ -32,6 +32,10 @@ const (
 // ErrTransportClosed indicates the transport has closed or the child process has exited.
 var ErrTransportClosed = errors.New("stdio transport closed")
 
+// ErrFrameDiscarded marks a partial write that was explicitly invalidated.
+// Written remains true for byte accounting, but the RPC cannot be executed.
+var ErrFrameDiscarded = errors.New("partial frame discarded")
+
 // Config configures an NDJSON child process and optional JSON-RPC callbacks.
 type Config struct {
 	Binary             string
@@ -41,7 +45,8 @@ type Config struct {
 	AllowedEnvPrefixes []string
 	ExtraEnv           map[string]string
 	MaxFrameBytes      int
-	CloseOnFrameError  bool // Discard the connection after an unreadable incoming frame.
+	CloseOnFrameError  bool                       // Discard the connection after an unreadable incoming frame.
+	AbortPartialFrame  func(prefix []byte) []byte // Optional protocol-specific abort marker.
 	CloseGrace         time.Duration
 	signalGroup        func(int, syscall.Signal) error
 
@@ -83,6 +88,7 @@ type Stdio struct {
 	onStopping        func(error)
 	onFrameError      func(err error)
 	closeOnFrameError bool
+	abortPartialFrame func([]byte) []byte
 	frameErr          error // Written by readLoop, observed after ioWG.Wait.
 	onStderr          func(line string)
 	onExit            func(err error)
@@ -218,6 +224,7 @@ func startStdio(ctx context.Context, cfg Config, onFrame func([]byte) error, onS
 		onStopping:        onStopping,
 		onFrameError:      cfg.OnFrameError,
 		closeOnFrameError: cfg.CloseOnFrameError,
+		abortPartialFrame: cfg.AbortPartialFrame,
 		onStderr:          cfg.OnStderr,
 		onExit:            cfg.OnExit,
 		writeSem:          writeSem,
@@ -299,13 +306,30 @@ func (t *Stdio) RecentStderr() string {
 	return strings.TrimSpace(t.stderrBuf.String())
 }
 
+var errMissingExecutable = errors.New("start CLI: executable not found")
+
+// ErrAuthRequired identifies an explicit sign-in requirement from a driver probe.
+var ErrAuthRequired = errors.New("authentication required")
+
+// ProbeFailure keeps arbitrary CLI messages out of the capabilities payload.
+func ProbeFailure(err error) string {
+	switch {
+	case errors.Is(err, errMissingExecutable):
+		return domain.HarnessMissing
+	case errors.Is(err, ErrAuthRequired):
+		return domain.HarnessAuthRequired
+	default:
+		return domain.HarnessUnavailable
+	}
+}
+
 // ProcessStartError reports an exec failure from the watchdog after it exits.
 func (t *Stdio) ProcessStartError() error {
 	t.stateMu.RLock()
 	defer t.stateMu.RUnlock()
 
 	var exitErr *exec.ExitError
-	if !errors.As(t.exitErr, &exitErr) || exitErr.ExitCode() != watchdogStartFailed {
+	if !errors.As(t.exitErr, &exitErr) || (exitErr.ExitCode() != watchdogStartFailed && exitErr.ExitCode() != watchdogBinaryMissing) {
 		return nil
 	}
 	line := strings.TrimSpace(t.stderrBuf.String())
@@ -316,6 +340,9 @@ func (t *Stdio) ProcessStartError() error {
 	message, err := strconv.Unquote(quoted)
 	if err != nil {
 		return nil
+	}
+	if exitErr.ExitCode() == watchdogBinaryMissing {
+		return fmt.Errorf("%w: %s", errMissingExecutable, message)
 	}
 	return fmt.Errorf("start CLI: %s", message)
 }
@@ -375,13 +402,6 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		_ = t.stdin.SetWriteDeadline(time.Now())
 		close(woken)
 	})
-	defer func() {
-		if !stopWake() {
-			<-woken
-			_ = t.stdin.SetWriteDeadline(time.Time{})
-		}
-	}()
-
 	withWriteAttempt := guard.WithWriteAttempt
 	if withWriteAttempt == nil {
 		withWriteAttempt = func(write func()) error {
@@ -439,6 +459,10 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		}
 		return true
 	})
+	if !stopWake() {
+		<-woken
+		_ = t.stdin.SetWriteDeadline(time.Time{})
+	}
 	if pollErr != nil {
 		attemptErr = pollErr
 		if errors.Is(pollErr, os.ErrDeadlineExceeded) && ctx.Err() != nil {
@@ -449,6 +473,9 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 	}
 	if attemptErr != nil {
 		if totalWritten > 0 {
+			if t.abortWrite(payload[:totalWritten]) {
+				return true, fmt.Errorf("%w: %w", ErrFrameDiscarded, attemptErr)
+			}
 			// A later frame would be appended to an incomplete NDJSON record.
 			t.closing.Store(true)
 			t.startClose(false, false)
@@ -456,6 +483,21 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		return totalWritten > 0, fmt.Errorf("write stdin frame: %w", attemptErr)
 	}
 	return true, nil
+}
+
+// Still under writeSem. Never continue a revoked frame. A shared protocol
+// may explicitly discard it and restore framing before the next writer.
+func (t *Stdio) abortWrite(prefix []byte) bool {
+	if t.abortPartialFrame == nil || t.closing.Load() {
+		return false
+	}
+	marker := t.abortPartialFrame(prefix)
+	if len(marker) == 0 || t.stdin.SetWriteDeadline(time.Now().Add(time.Second)) != nil {
+		return false
+	}
+	defer func() { _ = t.stdin.SetWriteDeadline(time.Time{}) }()
+	n, err := t.stdin.Write(marker)
+	return err == nil && n == len(marker)
 }
 
 // Close gracefully terminates the process group (SIGTERM -> grace -> SIGKILL),

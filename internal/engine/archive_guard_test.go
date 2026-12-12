@@ -141,6 +141,17 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 
 	// Active lease at idle MUST NOT block archiving.
 	rev := mockArchiveRevision(t, st, sess.ID)
+	// No shell subscribers here. The first release check hits a transient
+	// summary timeout and must retry even with automatic expiry disabled.
+	var reads atomic.Int32
+	st.mu.Lock()
+	st.onGetShellSession = func(context.Context, string, string) error {
+		if reads.Add(1) == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	st.mu.Unlock()
 	archived, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
 		SessionID: sess.ID,
 		GuardedArchive: &domain.GuardedArchiveCmd{
@@ -151,6 +162,13 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 		t.Fatalf("idle active lease archive failed: sess=%+v err=%v", archived, err)
 	}
 
+	waitCondition(t, 2*time.Second, "archived process released", func() bool {
+		remaining, err := st.ListStaleLeases(ctx)
+		return err == nil && len(remaining) == 0
+	})
+	if reads.Load() < 2 {
+		t.Fatal("archive did not recheck failed summary")
+	}
 	// Restore using returned ArchiveRevision.
 	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
 		SessionID: sess.ID,
@@ -161,6 +179,21 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 		t.Fatalf("conditional restore: %v", err)
 	}
 
+	resume := func(id string) domain.DriverEventSink {
+		previous := sinkRef.Load()
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: id, SessionID: sess.ID, Mode: domain.InputModeSend, Text: "resume",
+		}); err != nil {
+			t.Fatalf("resume after archive: %v", err)
+		}
+		if sinkRef.Load() == previous {
+			t.Fatal("old archived process reused")
+		}
+		current := *sinkRef.Load()
+		emitTurnCompleted(t, current, sess.ID)
+		return current
+	}
+	sink := resume("resume-first")
 	// 2. Running subagent blocks archiving even when root session is idle;
 	// finishing the subagent via OnStreamUpsert refreshes shell summary revision and unblocks.
 	shellSub, err := eng.SubscribeShell(ctx)
@@ -169,7 +202,6 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 	}
 	defer shellSub.Close()
 
-	sink := *sinkRef.Load()
 	if err := sink.OnStreamUpsert(ctx, domain.Stream{
 		ID: "sub-1", SessionID: sess.ID, Role: domain.StreamRoleSubagent,
 		Title: "Worker", Harness: "codex", Status: domain.StreamStatusRunning,
@@ -224,6 +256,15 @@ func TestArchiveAllowsIdleProcessWithActiveLeaseAndBlocksLiveRuntime(t *testing.
 		t.Fatalf("archive after subagent completion: %v", err)
 	}
 
+	waitCondition(t, 2*time.Second, "second archive released", func() bool {
+		remaining, err := st.ListStaleLeases(ctx)
+		return err == nil && len(remaining) == 0
+	})
+	restore := false
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: sess.ID, Archived: &restore}); err != nil {
+		t.Fatal(err)
+	}
+	sink = resume("resume-second")
 	// 3. Open dialog blocks archiving.
 	if err := sink.OnDialogOpen(ctx, domain.Dialog{RequestID: "dlg-open", SessionID: sess.ID, Kind: "confirm"}); err != nil {
 		t.Fatalf("OnDialogOpen: %v", err)

@@ -30,6 +30,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     const capabilitiesList: Capabilities[] = [
       {
         harness: "codex",
+        availability: "unverified",
         models: [
           { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["low", "medium", "high", "xhigh"] },
           { id: "gpt-5-mini", displayName: "GPT-5 mini", thinkingLevels: ["low", "high"] },
@@ -43,6 +44,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       },
       {
         harness: "pi",
+        availability: "auth_required",
         models: [{ id: "sonnet", displayName: "Claude Sonnet" }],
         permissionModes: ["workspace-write"],
         supportsSteer: false,
@@ -85,8 +87,10 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     // Executor rail uses icon-only full-color buttons with accessible harness labels
     const rail = menu.querySelector('aside[aria-label="Среда"]')!;
     expect(rail).not.toBeNull();
-    const codexBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="codex"]')!;
-    const piBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="pi"]')!;
+    const codexBtn = rail.querySelector<HTMLButtonElement>('button[aria-label^="codex"]')!;
+    const piBtn = rail.querySelector<HTMLButtonElement>('button[aria-label^="pi"]')!;
+    expect(menu.textContent).toContain("подтвердить вход не удалось");
+    expect(piBtn.getAttribute("aria-label")).toContain("Требуется вход");
     expect(codexBtn.getAttribute("aria-pressed")).toBe("true");
     expect(piBtn.getAttribute("aria-pressed")).toBe("false");
     expect(codexBtn.querySelector('[data-executor-variant="color"]')).not.toBeNull();

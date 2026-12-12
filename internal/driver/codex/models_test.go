@@ -48,6 +48,63 @@ func countLogOccurrences(t *testing.T, logPath, substr string) int {
 	return strings.Count(string(raw), substr)
 }
 
+func TestCapabilitiesAccountRead(t *testing.T) {
+	for _, tc := range []struct{ name, account, want string }{
+		{"configured", `{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}`, domain.HarnessReady},
+		{"signed out", `{"requiresOpenaiAuth":true,"account":null}`, domain.HarnessAuthRequired},
+		{"external provider", `{"requiresOpenaiAuth":false,"account":null}`, domain.HarnessUnverified},
+		{"legacy", "unsupported", domain.HarnessUnverified},
+		{"invalid", `{}`, domain.HarnessUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "log")
+			d := dynamicFakeDriver("model_list_paginated", map[string]string{
+				"ZAVOD_CODEX_LOG_FILE": path, "ZAVOD_CODEX_ACCOUNT": tc.account,
+			}, nil)
+			for range 2 {
+				caps, err := d.Capabilities(t.Context())
+				if err != nil || caps.Availability != tc.want {
+					t.Fatalf("availability = %q, want %q (err=%v)", caps.Availability, tc.want, err)
+				}
+			}
+			if countLogOccurrences(t, path, `"method":"account/read","params":{"refreshToken":false}`) != 1 {
+				t.Fatal("expected one read-only account probe")
+			}
+		})
+	}
+}
+
+func TestCapabilitiesBinaryLookup(t *testing.T) {
+	dir := t.TempDir()
+	d := codex.New(codex.Config{BinaryPath: "test-codex"})
+	for _, tc := range []struct {
+		mode os.FileMode
+		want string
+	}{
+		{0, domain.HarnessMissing},
+		{0o600, domain.HarnessUnavailable},
+		{0o700, domain.HarnessUnavailable},
+	} {
+		path := filepath.Join(dir, "test-codex")
+		if tc.mode != 0 {
+			if err := os.WriteFile(path, []byte("#!/missing/interpreter\n"), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d.ApplyLaunchSpec(domain.HarnessLaunchSpec{Env: map[string]string{"PATH": dir}})
+		if got, err := d.Capabilities(t.Context()); err != nil || got.Availability != tc.want {
+			t.Fatalf("mode %o availability = %q, want %q (err=%v)", tc.mode, got.Availability, tc.want, err)
+		}
+	}
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{Command: []string{filepath.Join(dir, "missing-wrapper")}})
+	if got, err := d.Capabilities(t.Context()); err != nil || got.Availability != domain.HarnessMissing {
+		t.Fatalf("missing wrapper: %q (err=%v)", got.Availability, err)
+	}
+}
+
 func TestCapabilitiesDynamicModelListPaginatedAndFiltered(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model_list.log")
 	d := dynamicFakeDriver("model_list_paginated", map[string]string{
@@ -317,7 +374,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stale-while-error Capabilities failed: %v", err)
 	}
-	if len(caps2.Models) != 1 || caps2.Models[0].ID != "gpt-6.2-sol" ||
+	if caps2.Availability != domain.HarnessUnavailable || len(caps2.Models) != 1 || caps2.Models[0].ID != "gpt-6.2-sol" ||
 		caps2.DefaultModelID != "gpt-6.2-sol" || caps2.DefaultThinkingLevel != "low" {
 		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
 	}
@@ -330,7 +387,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cooldown Capabilities failed: %v", err)
 	}
-	if len(caps3.Models) != 1 || caps3.Models[0].ID != "gpt-6.2-sol" {
+	if caps3.Availability != domain.HarnessUnavailable || len(caps3.Models) != 1 || caps3.Models[0].ID != "gpt-6.2-sol" {
 		t.Fatalf("expected preserved models during cooldown, got %+v", caps3.Models)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 2 {

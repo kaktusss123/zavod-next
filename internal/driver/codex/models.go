@@ -42,6 +42,7 @@ type modelListResponse struct {
 }
 
 type modelCatalog struct {
+	availability   string
 	models         []domain.ModelInfo
 	defaultModelID string
 	defaultEfforts map[string]string
@@ -49,6 +50,7 @@ type modelCatalog struct {
 
 func (c modelCatalog) clone() modelCatalog {
 	return modelCatalog{
+		availability:   c.availability,
 		models:         cloneModels(c.models),
 		defaultModelID: c.defaultModelID,
 		defaultEfforts: maps.Clone(c.defaultEfforts),
@@ -94,7 +96,7 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 
 func (d *Driver) resolveCatalog(ctx context.Context) modelCatalog {
 	if len(d.cfg.Models) > 0 {
-		return modelCatalog{models: cloneModels(d.cfg.Models)}
+		return modelCatalog{models: cloneModels(d.cfg.Models), availability: domain.HarnessUnverified}
 	}
 
 	d.modelCache.mu.Lock()
@@ -135,37 +137,20 @@ func (d *Driver) resolveCatalog(ctx context.Context) modelCatalog {
 	d.modelCache.mu.Unlock()
 
 	fetched, err := d.fetchCatalog(ctx)
-	failed := err != nil || len(fetched.models) == 0
-	cacheTTL := d.cfg.ModelListCacheTTL
-	shouldCache := true
-	if failed {
-		cacheTTL = d.cfg.ModelListFailureCooldown
-		if errors.Is(ctx.Err(), context.Canceled) {
-			shouldCache = false
-		}
-	}
-
+	ttl := d.cfg.ModelListCacheTTL
 	d.modelCache.mu.Lock()
-	var result modelCatalog
-	if failed {
+	result := fetched
+	if err != nil {
+		ttl = d.cfg.ModelListFailureCooldown
+		result = modelCatalog{models: DefaultModels()}
 		if d.modelCache.generation == fetchGen && len(d.modelCache.result.models) > 0 {
-			result = d.modelCache.result.clone()
-			if shouldCache {
-				d.modelCache.expires = time.Now().Add(cacheTTL)
-			}
-		} else {
-			result = modelCatalog{models: DefaultModels()}
-			if shouldCache && d.modelCache.generation == fetchGen {
-				d.modelCache.result = result.clone()
-				d.modelCache.expires = time.Now().Add(cacheTTL)
-			}
+			result = d.modelCache.result
 		}
-	} else {
-		result = fetched.clone()
-		if d.modelCache.generation == fetchGen {
-			d.modelCache.result = fetched.clone()
-			d.modelCache.expires = time.Now().Add(cacheTTL)
-		}
+		result.availability = transport.ProbeFailure(err)
+	}
+	if ctx.Err() == nil && d.modelCache.generation == fetchGen {
+		d.modelCache.result = result
+		d.modelCache.expires = time.Now().Add(ttl)
 	}
 	if d.modelCache.inflight == call {
 		d.modelCache.inflight = nil
@@ -177,26 +162,26 @@ func (d *Driver) resolveCatalog(ctx context.Context) modelCatalog {
 	return result.clone()
 }
 
-func (d *Driver) fetchCatalog(ctx context.Context) (modelCatalog, error) {
+func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, d.cfg.ModelListTimeout)
 	defer cancel()
 
 	tr, err := transport.Start(fetchCtx, d.baseTransportConfig())
-	if err != nil {
-		if tr != nil {
+	if tr != nil {
+		defer func() {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
-			_ = d.closeTr(closeCtx, tr)
-			closeCancel()
-		}
+			defer closeCancel()
+			err = errors.Join(err, d.closeTr(closeCtx, tr), tr.ProcessStartError())
+		}()
+	}
+	if err != nil {
 		return modelCatalog{}, err
 	}
-	defer func() {
-		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
-		defer closeCancel()
-		_ = d.closeTr(closeCtx, tr)
-	}()
-
 	if err := d.initialize(fetchCtx, tr); err != nil {
+		return modelCatalog{}, err
+	}
+	availability, err := probeAccount(fetchCtx, tr)
+	if err != nil {
 		return modelCatalog{}, err
 	}
 
@@ -229,10 +214,46 @@ func (d *Driver) fetchCatalog(ctx context.Context) (modelCatalog, error) {
 	}
 
 	cat := mapModelListItems(allItems)
+	cat.availability = availability
 	if len(cat.models) == 0 {
 		return modelCatalog{}, errors.New("codex model/list returned no visible models")
 	}
 	return cat, nil
+}
+
+// Read the configured account without refreshing tokens or submitting a turn.
+func probeAccount(ctx context.Context, tr *transport.JsonRpcStdioTransport) (string, error) {
+	res := tr.Call(ctx, "account/read", map[string]bool{"refreshToken": false}, nil)
+	if res.Err != nil {
+		var rpcErr *transport.RPCError
+		if errors.As(res.Err, &rpcErr) && rpcErr.Code == -32601 {
+			return domain.HarnessUnverified, nil
+		}
+		return "", res.Err
+	}
+	var state struct {
+		RequiresAuth *bool `json:"requiresOpenaiAuth"`
+		Account      *struct {
+			Type string `json:"type"`
+		} `json:"account"`
+	}
+	if err := json.Unmarshal(res.Result, &state); err != nil {
+		return "", err
+	}
+	if state.RequiresAuth == nil {
+		return "", errors.New("codex account/read response missing requiresOpenaiAuth")
+	}
+	if !*state.RequiresAuth {
+		// An external provider can still require its own credentials.
+		return domain.HarnessUnverified, nil
+	}
+	if state.Account == nil {
+		return "", transport.ErrAuthRequired
+	}
+	if state.Account.Type == "" {
+		return "", errors.New("codex account/read response missing account type")
+	}
+	return domain.HarnessReady, nil
 }
 
 func mapModelListItems(items []modelListItemWire) modelCatalog {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { harnessNotice } from "../../lib/harnessAvailability.js";
   import { Popover } from "bits-ui";
   import type { Capabilities } from "../../gen/client.js";
   import {
@@ -116,6 +117,7 @@
       thinkingLevel !== null &&
       !thinkingLevels.includes(thinkingLevel),
   );
+  const notice = $derived(harnessNotice(activeCapability));
   const hasConflict = $derived(
     harnessUnavailable || modelUnavailable || thinkingUnavailable,
   );
@@ -249,7 +251,7 @@
 {#if activeCapability || harness || capabilitiesList.length > 0}
   <Tooltip
     text="Среда, модель и рассуждение"
-    detail={errorSummary ??
+    detail={errorSummary ?? notice ??
       (disabled && effectiveDisabledReason
         ? effectiveDisabledReason
         : hasConflict
@@ -272,6 +274,9 @@
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
               : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
           >
+            {#if notice}
+              <span class="text-[#efb17e]" role="img" aria-label={notice}>!</span>
+            {/if}
             {#if harness}
               <ExecutorIcon
                 {harness}
@@ -395,20 +400,24 @@
               >
                 {#each capabilitiesList as cap (cap.harness)}
                   {@const active = cap.harness === harness}
-                  <Tooltip text={cap.harness} placement={isPhone ? "top" : "left"}>
+                  {@const warning = harnessNotice(cap)}
+                  <Tooltip text={cap.harness} detail={warning} placement={isPhone ? "top" : "left"}>
                     <button
                       type="button"
-                      aria-label={cap.harness}
+                      aria-label={warning ? cap.harness + " — " + warning : cap.harness}
                       aria-pressed={active}
                       disabled={disabled || (capabilitiesList.length <= 1 && active)}
                       onclick={() => onSelectHarness?.(cap.harness)}
-                      class="inline-flex items-center justify-center rounded-[0.4375rem] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
+                      class="relative inline-flex items-center justify-center rounded-[0.4375rem] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
                         ? 'min-h-[44px] min-w-[44px]'
                         : 'h-[2.375rem] w-[2.3125rem]'} {active
                         ? 'bg-[#252525] shadow-[inset_0_0_0_1px_#414141]'
                         : 'bg-transparent hover:bg-[#303030]'}"
                     >
                       <ExecutorIcon harness={cap.harness} size={20} />
+                      {#if warning}
+                        <span aria-hidden="true" class="absolute right-0.5 top-0 text-xs font-bold text-[#efb17e]">!</span>
+                      {/if}
                       <span class="sr-only">{cap.harness}</span>
                     </button>
                   </Tooltip>
@@ -420,6 +429,9 @@
               aria-label="Модель"
               class="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-[0.4375rem]"
             >
+              {#if notice}
+                <div role="status" class="px-2.5 py-2 text-xs leading-snug text-[#efb17e]">{notice}</div>
+              {/if}
               {#if activeCapability && (models.length > 0 || !modelUnavailable)}
                 {#if modelSavedText}
                   <div

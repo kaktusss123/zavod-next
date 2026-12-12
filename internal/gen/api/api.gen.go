@@ -57,6 +57,33 @@ func (e AttachProjectCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for CapabilitiesAvailability.
+const (
+	CapabilitiesAvailabilityAuthRequired CapabilitiesAvailability = "auth_required"
+	CapabilitiesAvailabilityMissing      CapabilitiesAvailability = "missing"
+	CapabilitiesAvailabilityReady        CapabilitiesAvailability = "ready"
+	CapabilitiesAvailabilityUnavailable  CapabilitiesAvailability = "unavailable"
+	CapabilitiesAvailabilityUnverified   CapabilitiesAvailability = "unverified"
+)
+
+// Valid indicates whether the value is a known member of the CapabilitiesAvailability enum.
+func (e CapabilitiesAvailability) Valid() bool {
+	switch e {
+	case CapabilitiesAvailabilityAuthRequired:
+		return true
+	case CapabilitiesAvailabilityMissing:
+		return true
+	case CapabilitiesAvailabilityReady:
+		return true
+	case CapabilitiesAvailabilityUnavailable:
+		return true
+	case CapabilitiesAvailabilityUnverified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChangeRequestCIState.
 const (
 	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
@@ -1878,6 +1905,9 @@ type AttachmentRef struct {
 
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
+	// Availability Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
+	Availability *CapabilitiesAvailability `json:"availability,omitempty"`
+
 	// DefaultModelId Optional native default model ID configured in the harness on this node.
 	DefaultModelId *string `json:"defaultModelId,omitempty"`
 
@@ -1898,6 +1928,9 @@ type Capabilities struct {
 	SupportsSubagents    bool                          `json:"supportsSubagents"`
 	SupportsThinking     bool                          `json:"supportsThinking"`
 }
+
+// CapabilitiesAvailability Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
+type CapabilitiesAvailability string
 
 // ChangeRequest defines model for ChangeRequest.
 type ChangeRequest struct {

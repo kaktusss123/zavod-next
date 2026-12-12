@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -605,6 +606,7 @@ func (rt *sessionRuntime) releaseTurn(turnID string) {
 	defer rt.unlockWriteState()
 	if rt.turnID == turnID {
 		rt.turnActive = false
+		rt.idleSince = time.Now()
 		rt.turnID = ""
 	}
 }
@@ -634,6 +636,7 @@ func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launc
 	var nextStatus domain.SessionStatus
 	if shouldUpdate {
 		rt.turnActive = false
+		rt.idleSince = time.Now()
 		rt.turnID = ""
 		nextStatus = domain.SessionStatusIdle
 		if rt.queuePaused {

@@ -433,6 +433,18 @@ func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
 	}
 }
 
+func TestHarnessAvailability(t *testing.T) {
+	for _, status := range []string{"ready", "missing", "auth_required", "unavailable", "unverified"} {
+		got := convert.CapabilitiesToAPI(domain.Capabilities{Availability: status})
+		if got.Availability == nil || string(*got.Availability) != status {
+			t.Fatalf("lost availability %q", status)
+		}
+	}
+	if convert.CapabilitiesToAPI(domain.Capabilities{}).Availability != nil {
+		t.Fatal("legacy node reported a probe result")
+	}
+}
+
 func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 	converted := convert.CapabilitiesToAPI(domain.Capabilities{
 		Harness:         "agy",

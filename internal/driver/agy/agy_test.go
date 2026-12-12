@@ -117,7 +117,13 @@ func runACPHelper(t *testing.T, mode string) int {
 			if mode == "slow" {
 				time.Sleep(100 * time.Millisecond)
 			}
-			reply(inbound.ID, map[string]int{"protocolVersion": 1})
+			if strings.HasPrefix(mode, "status-") {
+				reply(inbound.ID, json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"auth":{"status":{}}}}`))
+			} else {
+				reply(inbound.ID, map[string]int{"protocolVersion": 1})
+			}
+		case "auth/status":
+			reply(inbound.ID, map[string]string{"state": strings.TrimPrefix(mode, "status-")})
 		case "session/new":
 			switch mode {
 			case "auth":
@@ -762,13 +768,39 @@ func TestCapabilitiesConcurrentCache(t *testing.T) {
 	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new", "session/close")
 }
 
+func TestCapabilitiesAuthStatus(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"authenticated", domain.HarnessReady}, {"unauthenticated", domain.HarnessAuthRequired},
+		{"unknown", domain.HarnessUnverified}, {"not_required", domain.HarnessReady},
+		{"legacy", domain.HarnessUnverified},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			mode := "legacy"
+			methods := []string{"initialize"}
+			if tc.state != "legacy" {
+				methods = append(methods, "auth/status")
+				mode = "status-" + tc.state
+			}
+			cfg, log := fakeConfig(t, mode)
+			caps, err := New(cfg).Capabilities(t.Context())
+			if err != nil || caps.Availability != tc.want {
+				t.Fatalf("availability = %q, want %q (err=%v)", caps.Availability, tc.want, err)
+			}
+			if tc.want != domain.HarnessAuthRequired {
+				methods = append(methods, "session/new", "session/close")
+			}
+			wantMethods(t, log, methods...)
+		})
+	}
+}
+
 func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 	t.Run("auth", func(t *testing.T) {
 		cfg, log := fakeConfig(t, "auth")
 		d := New(cfg)
 		for range 2 {
 			caps, err := d.Capabilities(t.Context())
-			if err != nil || len(caps.Models) != 0 || !slices.Contains(caps.PermissionModes, "plan") {
+			if err != nil || caps.Availability != domain.HarnessAuthRequired || len(caps.Models) != 0 || !slices.Contains(caps.PermissionModes, "plan") {
 				t.Fatalf("unexpected fallback %+v (%v)", caps, err)
 			}
 		}
@@ -784,7 +816,7 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 	t.Run("missing binary", func(t *testing.T) {
 		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), CloseGrace: 25 * time.Millisecond})
 		caps, err := d.Capabilities(t.Context())
-		if err != nil || len(caps.Models) != 0 || caps.Harness != HarnessName {
+		if err != nil || caps.Availability != domain.HarnessMissing || len(caps.Models) != 0 || caps.Harness != HarnessName {
 			t.Fatalf("unexpected fallback %+v (%v)", caps, err)
 		}
 		_, err = d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
@@ -933,6 +965,9 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	checkCatalog(t, d)
 	// Second call during cooldown must not re-spawn.
 	checkCatalog(t, d)
+	if got, _ := d.Capabilities(t.Context()); got.Availability != domain.HarnessAuthRequired {
+		t.Fatalf("stale catalog reported %q", got.Availability)
+	}
 	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new")
 
 	// 3. Empty model response also preserves stale cache.

@@ -92,7 +92,12 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		permModeKinds[mode] = apiKind
 	}
 
+	var availability *api.CapabilitiesAvailability
+	if state := api.CapabilitiesAvailability(c.Availability); state.Valid() {
+		availability = &state
+	}
 	return api.Capabilities{
+		Availability:          availability,
 		Harness:               c.Harness,
 		SupportsSteer:         c.SupportsSteer,
 		SupportsThinking:      c.SupportsThinking,

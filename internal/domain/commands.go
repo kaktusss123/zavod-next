@@ -205,12 +205,13 @@ func (cmd ResumeQueueGuardedCmd) Validate() error {
 
 // RuntimeFinalization contains changes owned by a single retiring driver generation.
 type RuntimeFinalization struct {
-	SessionID       string
-	DialogIDs       []string
-	ChildStreamIDs  []string // Running subagents observed in ConfirmedLaunch.
-	Terminal        *NewStreamEvent
-	Status          SessionStatus
-	ConfirmedLaunch int64 // Zero leaves the lease available for a later exit confirmation.
+	SessionID          string
+	DialogIDs          []string
+	ChildStreamIDs     []string // Running subagents observed in ConfirmedLaunch.
+	Terminal           *NewStreamEvent
+	Status             SessionStatus
+	NotifySandboxReset bool  // Notify open clients without touching the session sort timestamp.
+	ConfirmedLaunch    int64 // Zero leaves the lease available for a later exit confirmation.
 }
 
 type BeginDialogAnswerReq struct {

@@ -112,6 +112,17 @@ func runFakeCodexServer(scenario string) {
 			case "initialized":
 				// Client notification; no response.
 
+			case "account/read":
+				result := os.Getenv("ZAVOD_CODEX_ACCOUNT")
+				if result == "unsupported" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported method"}})
+					continue
+				}
+				if result == "" {
+					result = `{"requiresOpenaiAuth":true,"account":{"type":"apiKey"}}`
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(result)})
+
 			case "model/list":
 				handleFakeModelList(scenario, req, releasePath, writeFrame)
 

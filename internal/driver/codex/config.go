@@ -24,6 +24,9 @@ const (
 
 // Config configures the Codex app-server driver.
 type Config struct {
+	// ShareAppServer opts single-project sessions into one process per compatible launch.
+	ShareAppServer bool
+
 	// BinaryPath overrides the codex CLI executable path (defaults to "codex").
 	BinaryPath string
 

@@ -66,7 +66,11 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 	if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
 		defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig())
 	}
+	if ctx.Err() != nil {
+		cat.availability = domain.HarnessUnavailable
+	}
 	return domain.Capabilities{
+		Availability:          cat.availability,
 		Harness:               HarnessName,
 		SupportsThinking:      true,
 		SupportsSteer:         true,
@@ -221,7 +225,7 @@ func call(ctx context.Context, tr *transport.JsonRpcStdioTransport, method strin
 	return nil
 }
 
-func initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
+func initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) (bool, error) {
 	params := map[string]any{
 		"protocolVersion": 1,
 		"clientInfo":      map[string]string{"name": "zavod", "version": "1.0"},
@@ -232,19 +236,24 @@ func initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) error 
 		},
 	}
 	var result struct {
-		Version int `json:"protocolVersion"`
+		Version           int `json:"protocolVersion"`
+		AgentCapabilities struct {
+			Auth struct {
+				Status *struct{} `json:"status"`
+			} `json:"auth"`
+		} `json:"agentCapabilities"`
 	}
 	if err := call(ctx, tr, "initialize", params, &result); err != nil {
-		return err
+		return false, err
 	}
 	if result.Version != 1 {
-		return fmt.Errorf("agy initialize negotiated unsupported ACP version %d", result.Version)
+		return false, fmt.Errorf("agy initialize negotiated unsupported ACP version %d", result.Version)
 	}
-	return nil
+	return result.AgentCapabilities.Auth.Status != nil, nil
 }
 
 func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
-	if err := initialize(ctx, tr); err != nil {
+	if _, err := initialize(ctx, tr); err != nil {
 		return err
 	}
 	var metadata sessionMetadata

@@ -216,6 +216,8 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, req.Status, nowStr); err != nil {
 				return err
 			}
+		}
+		if req.Status != "" || req.NotifySandboxReset {
 			ev, err := s.appendSessionUpdateTx(ctx, q, req.SessionID, now)
 			if err != nil {
 				return err
@@ -262,9 +264,21 @@ func (s *Store) clearRuntimeLeaseTx(ctx context.Context, q *db.Queries, sessionI
 		return fmt.Errorf("check remaining runtime lease: %w", err)
 	}
 	if hasLease == 0 {
+		// Releasing a process is not user activity. Preserve the session's
+		// sort position, including when the release clears stale project roots.
+		row, err := q.GetSessionByID(ctx, sessionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.SandboxRestartRequired == 0 {
+			return nil
+		}
 		if err := q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
 			SandboxRestartRequired: 0,
-			UpdatedAt:              formatTime(s.now()),
+			UpdatedAt:              row.UpdatedAt,
 			ID:                     sessionID,
 		}); err != nil {
 			return fmt.Errorf("clear sandbox_restart_required: %w", err)
