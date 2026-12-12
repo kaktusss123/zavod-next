@@ -765,13 +765,22 @@
     });
   });
 
+  let lastMeasuredWrapLines: boolean | null = null;
+
   $effect(() => {
     const rows = patchRows;
     const wrapped = wrapLines;
     const inst = virtualizer;
-    if (!inst) return;
+    if (!inst) {
+      lastMeasuredWrapLines = null;
+      return;
+    }
 
     untrack(() => {
+      const wrapChanged =
+        lastMeasuredWrapLines !== null && lastMeasuredWrapLines !== wrapped;
+      lastMeasuredWrapLines = wrapped;
+
       const nextMargin = computeScrollMargin(scrollContainerEl, patchBodyEl);
       scrollMargin = nextMargin;
       inst.setOptions({
@@ -787,10 +796,16 @@
         },
         getItemKey: (index) => rows[index]?.key ?? index,
       });
-      if (wrapped) {
+      if (wrapChanged) {
         inst.measure();
       }
       inst._willUpdate();
+      if (wrapChanged && patchBodyEl) {
+        const mountedRows = patchBodyEl.querySelectorAll<HTMLElement>("[data-index]");
+        for (const rowEl of mountedRows) {
+          inst.measureElement(rowEl);
+        }
+      }
       syncVirtualSnapshot(inst);
     });
   });
@@ -809,7 +824,6 @@
 
   interface MeasureVirtualRowParams {
     readonly index: number;
-    readonly enabled: boolean;
     readonly instance: Virtualizer<HTMLElement, HTMLElement> | null;
   }
 
@@ -817,9 +831,7 @@
     let current = params;
     const sync = () => {
       node.dataset.index = String(current.index);
-      if (current.enabled) {
-        current.instance?.measureElement(node);
-      }
+      current.instance?.measureElement(node);
     };
     sync();
 
@@ -827,7 +839,6 @@
       update(next: MeasureVirtualRowParams) {
         const changed =
           next.index !== current.index ||
-          next.enabled !== current.enabled ||
           next.instance !== current.instance;
         current = next;
         if (changed) {
@@ -835,9 +846,7 @@
         }
       },
       destroy() {
-        if (current.enabled) {
-          current.instance?.measureElement(null);
-        }
+        current.instance?.measureElement(null);
       },
     };
   }
@@ -1001,87 +1010,94 @@
   <div
     data-testid={gap ? "diff-expand-bar" : "diff-hunk-divider"}
     data-gap-id={gap ? gap.gapId : undefined}
-    class="flex flex-wrap items-center justify-between gap-2 border-y border-[var(--seam)] bg-[var(--zavod-diff-hunk-bg)] px-2.5 py-1 font-sans text-[0.71875rem] leading-[1.125rem] text-[var(--zavod-diff-hunk-text)]"
+    class="border-y border-[var(--seam)] bg-[var(--zavod-diff-hunk-bg)] font-sans text-[0.71875rem] leading-[1.125rem] text-[var(--zavod-diff-hunk-text)]"
   >
-    {#if gap}
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#if gap.remaining !== null && gap.remaining <= CONTEXT_EXPAND_STEP}
-          <button
-            type="button"
-            data-testid="diff-expand-all-gap-btn"
-            disabled={loadingContext}
-            onclick={() =>
-              void expandGap(gap.gapId, "all", gap.startLine, gap.endLine, gap.totalSize)}
-            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
-          >
-            <ChevronsUpDown class="h-3.5 w-3.5" strokeWidth={1.8} />
-            Показать {formatRussianLineCount(gap.remaining)}
-          </button>
-        {:else if gap.barKind === "top"}
-          <button
-            type="button"
-            data-testid="diff-expand-up-btn"
-            disabled={loadingContext}
-            onclick={() =>
-              void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
-            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
-          >
-            <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
-            +{CONTEXT_EXPAND_STEP} строк выше
-          </button>
-          {#if gap.remaining !== null}
-            <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+    <div
+      data-testid="diff-hunk-divider-inner"
+      class={wrapLines
+        ? "flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2.5 py-1"
+        : "sticky left-0 inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1"}
+    >
+      {#if gap}
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if gap.remaining !== null && gap.remaining <= CONTEXT_EXPAND_STEP}
+            <button
+              type="button"
+              data-testid="diff-expand-all-gap-btn"
+              disabled={loadingContext}
+              onclick={() =>
+                void expandGap(gap.gapId, "all", gap.startLine, gap.endLine, gap.totalSize)}
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+            >
+              <ChevronsUpDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+              Показать {formatRussianLineCount(gap.remaining)}
+            </button>
+          {:else if gap.barKind === "top"}
+            <button
+              type="button"
+              data-testid="diff-expand-up-btn"
+              disabled={loadingContext}
+              onclick={() =>
+                void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+            >
+              <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
+              +{CONTEXT_EXPAND_STEP} строк выше
+            </button>
+            {#if gap.remaining !== null}
+              <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+            {/if}
+          {:else if gap.barKind === "tail"}
+            <button
+              type="button"
+              data-testid="diff-expand-down-btn"
+              disabled={loadingContext}
+              onclick={() =>
+                void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+            >
+              <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+              +{CONTEXT_EXPAND_STEP} строк ниже
+            </button>
+            {#if gap.remaining !== null}
+              <span class="text-[var(--chalk-4)]">осталось {formatRussianLineCount(gap.remaining)}</span>
+            {/if}
+          {:else}
+            <button
+              type="button"
+              data-testid="diff-expand-down-btn"
+              disabled={loadingContext}
+              onclick={() =>
+                void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+            >
+              <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
+              +{CONTEXT_EXPAND_STEP} ниже
+            </button>
+            <button
+              type="button"
+              data-testid="diff-expand-up-btn"
+              disabled={loadingContext}
+              onclick={() =>
+                void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+            >
+              <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
+              +{CONTEXT_EXPAND_STEP} выше
+            </button>
+            {#if gap.remaining !== null}
+              <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+            {/if}
           {/if}
-        {:else if gap.barKind === "tail"}
-          <button
-            type="button"
-            data-testid="diff-expand-down-btn"
-            disabled={loadingContext}
-            onclick={() =>
-              void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
-            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
-          >
-            <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
-            +{CONTEXT_EXPAND_STEP} строк ниже
-          </button>
-          {#if gap.remaining !== null}
-            <span class="text-[var(--chalk-4)]">осталось {formatRussianLineCount(gap.remaining)}</span>
-          {/if}
-        {:else}
-          <button
-            type="button"
-            data-testid="diff-expand-down-btn"
-            disabled={loadingContext}
-            onclick={() =>
-              void expandGap(gap.gapId, "down", gap.startLine, gap.endLine, gap.totalSize)}
-            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
-          >
-            <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
-            +{CONTEXT_EXPAND_STEP} ниже
-          </button>
-          <button
-            type="button"
-            data-testid="diff-expand-up-btn"
-            disabled={loadingContext}
-            onclick={() =>
-              void expandGap(gap.gapId, "up", gap.startLine, gap.endLine, gap.totalSize)}
-            class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
-          >
-            <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
-            +{CONTEXT_EXPAND_STEP} выше
-          </button>
-          {#if gap.remaining !== null}
-            <span class="text-[var(--chalk-4)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
-          {/if}
-        {/if}
-      </div>
-    {/if}
+        </div>
+      {/if}
 
-    {#if hunkHeader}
-      <span class="min-w-0 truncate font-mono text-[0.71875rem] text-[var(--chalk-3)]">
-        {hunkHeader}
-      </span>
-    {/if}
+      {#if hunkHeader}
+        <span class="min-w-0 truncate font-mono text-[0.71875rem] text-[var(--chalk-3)]">
+          {hunkHeader}
+        </span>
+      {/if}
+    </div>
   </div>
 {/snippet}
 
@@ -1248,7 +1264,6 @@
                 data-index={vItem.index}
                 use:measureVirtualRow={{
                   index: vItem.index,
-                  enabled: wrapLines,
                   instance: virtualizer,
                 }}
               >

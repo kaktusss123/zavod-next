@@ -955,6 +955,10 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       const loadingEl = host.querySelector('[data-testid="changes-loading-state"]');
       expect(loadingEl).not.toBeNull();
       expect(loadingEl?.textContent).toContain("Загрузка изменений…");
+      // Desktop file tree stays mounted with loading skeleton so the layout does not collapse/jump.
+      expect(host.querySelector('[data-testid="changes-file-tree"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="changes-tree-loading"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="changes-tree-clear-filter-btn"]')).toBeNull();
 
       initialDeferred.resolve(
         makeDiff([{ path: "src/alpha.ts" }, { path: "src/beta.ts" }]),
@@ -1055,6 +1059,13 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       expect(smallPre.className).not.toContain("max-h-");
       expect(smallPre.className).toContain("overflow-x-auto");
       expect(smallPre.dataset.wrapLines).toBe("false");
+      // Hunk divider inner stays sticky left-0 without justify-between in nowrap mode so header never drifts off w-max.
+      const dividerInnerNoWrap = smallCard.querySelector<HTMLElement>(
+        '[data-testid="diff-hunk-divider-inner"]',
+      )!;
+      expect(dividerInnerNoWrap.className).toContain("sticky");
+      expect(dividerInnerNoWrap.className).toContain("left-0");
+      expect(dividerInnerNoWrap.className).not.toContain("justify-between");
       expect(smallCard.textContent).not.toContain("diff --git");
       expect(smallCard.textContent).not.toContain("--- a/scripts/run.sh");
       expect(smallCard.querySelector('[data-testid="changes-patch-meta-bar"]')?.textContent).toContain(
@@ -1066,15 +1077,7 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       ).map((el) => el.textContent);
       expect(inlineSpans).toEqual(["50", "200"]);
 
-      // Toggle wrapLines from toolbar.
-      const wrapBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-wrap-toggle-btn"]')!;
-      expect(wrapBtn.getAttribute("aria-pressed")).toBe("false");
-      wrapBtn.click();
-      await flushAll();
-      expect(wrapBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(smallPre.dataset.wrapLines).toBe("true");
-
-      // Expand large 350-line patch: virtualized against outer scroll container with bounded DOM node count.
+      // Expand large 350-line patch BEFORE toggling wrapLines so we verify live re-measurement in both directions.
       const bigCard = host.querySelector<HTMLElement>('[data-diff-card-key*="src/generated.ts"]')!;
       bigCard.querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!.click();
       await flushAll();
@@ -1085,6 +1088,129 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       const renderedBigLines = bigCard.querySelectorAll('[data-testid="diff-code-line"]');
       expect(renderedBigLines.length).toBeGreaterThan(0);
       expect(renderedBigLines.length).toBeLessThan(150);
+
+      // Mock dynamic wrapped row heights and verify toggling wrapLines false -> true -> false updates virtual padding.
+      let wrappedHeight = 66;
+      const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.hasAttribute("data-index") && bigBody.contains(this)) {
+          const isWrapped = bigCard.querySelector<HTMLElement>('[data-testid="changes-patch-pre"]')?.dataset.wrapLines === "true";
+          const h = isWrapped ? wrappedHeight : 22;
+          return {
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: 600,
+            bottom: h,
+            width: 600,
+            height: h,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return origGetBoundingClientRect.call(this);
+      });
+
+      const readBottomSpacerPx = (): number => {
+        const spacers = Array.from(bigBody.children).filter(
+          (el): el is HTMLElement => el instanceof HTMLElement && el.getAttribute("aria-hidden") === "true",
+        );
+        const last = spacers[spacers.length - 1];
+        return last ? Number.parseFloat(last.style.height || "0") : 0;
+      };
+      const baseSpacer = readBottomSpacerPx();
+
+      // Toggle wrapLines false -> true on the already-expanded virtualized patch.
+      const wrapBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-wrap-toggle-btn"]')!;
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("false");
+      wrapBtn.click();
+      await flushAll();
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(smallPre.dataset.wrapLines).toBe("true");
+      expect(bigBody.querySelectorAll('[data-index]').length).toBeGreaterThan(0);
+      // After wrapLines=true, mounted rows re-measured at 66px instead of being cleared back to 22px.
+      const wrappedSpacer = readBottomSpacerPx();
+      expect(wrappedSpacer).toBeGreaterThan(baseSpacer);
+
+      // Toggle wrapLines back true -> false: stale 66px heights must clear back to 22px.
+      wrappedHeight = 66;
+      wrapBtn.click();
+      await flushAll();
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(smallPre.dataset.wrapLines).toBe("false");
+      const unwrappedSpacer = readBottomSpacerPx();
+      expect(unwrappedSpacer).toBe(baseSpacer);
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("shows concise header title without duplicating project/branch when project filter selector is active", async () => {
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockResolvedValue(
+      makeDiff([{ path: "src/index.ts", projectName: "zavod-next" }]),
+    );
+    const stores = createTestStores({ getLocalDiff });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const subId = stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: {
+          id: "sess-1",
+          title: "Two projects",
+          harness: "codex",
+          workspaceDir: "/tmp/session",
+          status: "idle",
+          hasUncertain: false,
+          queuePaused: false,
+          sandboxRestartRequired: false,
+          updatedAt: "2026-12-11T00:00:00Z",
+          createdAt: "2026-12-11T00:00:00Z",
+          modelId: "gpt-5.4",
+          thinkingLevel: "high",
+          permissionMode: "workspace-write",
+        },
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [
+          { name: "zavod-next", canonicalPath: "/repos/zavod-next", kind: "repo", addedAt: "2026-12-11T00:00:00Z" },
+          { name: "agent-kit", canonicalPath: "/repos/agent-kit", kind: "repo", addedAt: "2026-12-11T00:00:00Z" },
+        ],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+        onClose: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const select = host.querySelector<HTMLSelectElement>('[data-testid="changes-project-filter"]')!;
+      expect(select).not.toBeNull();
+      const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="changes-back-btn"]')!;
+      expect(backBtn.textContent?.trim()).toBe("Изменения");
+
+      select.value = "agent-kit";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+      expect(backBtn.textContent?.trim()).toBe("Изменения");
     } finally {
       unmount(activeMount);
       stores.destroy();

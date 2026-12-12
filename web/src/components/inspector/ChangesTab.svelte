@@ -295,7 +295,9 @@
     return "Загрузка изменений…";
   });
   let treeVisible = $derived(
-    files.length > 0 && (isNarrow ? narrowTreeOpen : desktopTreeOpen),
+    isNarrow
+      ? files.length > 0 && narrowTreeOpen
+      : desktopTreeOpen && (files.length > 0 || diffView.loading),
   );
   let visibleFiles = $derived(
     pathFilter.trim()
@@ -343,7 +345,7 @@
     inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId),
   );
   let headerProjectName = $derived.by(() => {
-    if (projectFilter) return projectFilter;
+    if (showProjectFilter) return null;
     if (filteredProjects.length === 1) return filteredProjects[0]!.name;
     return null;
   });
@@ -1822,7 +1824,18 @@
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[0.8125rem] zavod-changes-scroll">
-          {#if visibleFiles.length === 0}
+          {#if diffView.loading && files.length === 0}
+            <div
+              data-testid="changes-tree-loading"
+              aria-live="polite"
+              class="space-y-2 px-2 py-3"
+            >
+              <div class="h-5 w-4/5 animate-pulse rounded bg-[var(--plate)]"></div>
+              <div class="h-5 w-11/12 animate-pulse rounded bg-[var(--plate)]"></div>
+              <div class="h-5 w-3/4 animate-pulse rounded bg-[var(--plate)]"></div>
+              <div class="h-5 w-5/6 animate-pulse rounded bg-[var(--plate)]"></div>
+            </div>
+          {:else if visibleFiles.length === 0}
             <div class="px-2 py-6 text-center text-[0.75rem] text-[var(--chalk-3)] space-y-2.5">
               <div>Нет совпадений</div>
               <Button
