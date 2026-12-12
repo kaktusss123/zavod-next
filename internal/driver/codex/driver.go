@@ -215,6 +215,10 @@ func (d *Driver) Start(
 			return d.startShared(ctx, key, trCfg, sess, onSpawned)
 		}
 	}
+	return d.startDedicated(ctx, trCfg, sess, onSpawned)
+}
+
+func (d *Driver) startDedicated(ctx context.Context, trCfg transport.Config, sess *Session, onSpawned func(domain.RuntimeLease) error) (domain.DriverSession, error) {
 	trCfg.OnSpawned = onSpawned
 	trCfg.OnNotification = sess.handleNotification
 	trCfg.OnServerRequest = sess.handleServerRequest
@@ -235,7 +239,7 @@ func (d *Driver) Start(
 	defer cancel()
 
 	if err = d.initialize(initCtx, tr); err == nil {
-		err = openThread(initCtx, tr, sess, spec)
+		err = openThread(initCtx, tr, sess, sess.spec)
 	}
 	if err != nil {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)

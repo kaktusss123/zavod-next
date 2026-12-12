@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,6 +37,9 @@ func TestRealCodexSharedServer(t *testing.T) {
 			return
 		}
 		label := "answer-B"
+		if strings.Contains(string(body), "revoked-input") {
+			t.Error("revoked frame reached the model")
+		}
 		if strings.Contains(string(body), "hold-thread-A") {
 			started()
 			select {
@@ -115,6 +119,38 @@ func TestRealCodexSharedServer(t *testing.T) {
 		t.Fatal("shared native identity")
 	}
 	pid := checkShared()
+	// Interrupt a third session in the middle of a large UTF-8 frame. A
+	// partial request must neither reach the model nor kill A and B.
+	projects, err := st.ListProjects(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := drv.Start(ctx, domain.LaunchSpec{SessionID: "partial", LaunchAttemptID: 1, WorkspaceDir: t.TempDir(), Projects: projects, PermissionMode: "on-request"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = third.Close(ctx) }()
+	if third.PID() != pid {
+		t.Fatal("partial write used separate process")
+	}
+	wrote := false
+	out := third.SendInput(ctx, domain.TurnInput{TurnID: "cancel", Text: "revoked-input" + strings.Repeat("界", 30000)}, domain.DeliveryGuard{
+		OnWriteStart: func() { wrote = true },
+		WithWriteAttempt: func(write func()) error {
+			if wrote {
+				return domain.ErrLaunchSuperseded
+			}
+			write()
+			return nil
+		},
+	})
+	if !wrote || !errors.Is(out.Err, domain.ErrLaunchSuperseded) {
+		t.Fatalf("partial write: %+v", out)
+	}
+	if err = third.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := eng.StopSession(ctx, b); err != nil {
 		t.Fatal(err)
 	}

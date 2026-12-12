@@ -395,7 +395,9 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	if isUnconfirmed {
 		var status domain.SessionStatus
 		if !rt.deleted {
-			status = domain.SessionStatusInterrupted
+			if rt.passiveLaunchID != launchAttemptID {
+				status = domain.SessionStatusInterrupted
+			}
 			shouldDispatch = !rt.queuePaused
 		}
 		req = rt.closingFinalizationLocked(launchAttemptID, status, true)

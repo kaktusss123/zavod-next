@@ -34,6 +34,7 @@ type sessionRuntime struct {
 	stopGen         uint64
 	restarting      bool
 	closingLaunchID int64
+	passiveLaunchID int64
 	closingTurnID   string
 
 	exitedLaunchID      int64

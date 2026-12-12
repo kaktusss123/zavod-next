@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -144,5 +145,16 @@ func TestEffectiveCodexCwd(t *testing.T) {
 		Projects:     []domain.ProjectRef{{CanonicalPath: "relative/path"}},
 	}); got != wsDir {
 		t.Fatalf("relative project cwd = %q, want %q", got, wsDir)
+	}
+}
+
+func TestDiscardCodexFrameAtEveryByteBoundary(t *testing.T) {
+	frame := []byte("{\"id\":17,\"text\":\"a\u00f1\u0800\u754c\U00010000\U0001f600\U0010ffff\"}")
+	for n := 1; n <= len(frame); n++ {
+		prefix := frame[:n:n]
+		line := append(prefix, discardCodexFrame(prefix)...)
+		if !utf8.Valid(line) || line[len(line)-1] != '\n' || json.Valid(line) {
+			t.Fatalf("invalid abort marker at byte %d: %q", n, line)
+		}
 	}
 }

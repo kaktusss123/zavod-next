@@ -41,7 +41,8 @@ type Config struct {
 	AllowedEnvPrefixes []string
 	ExtraEnv           map[string]string
 	MaxFrameBytes      int
-	CloseOnFrameError  bool // Discard the connection after an unreadable incoming frame.
+	CloseOnFrameError  bool                       // Discard the connection after an unreadable incoming frame.
+	AbortPartialFrame  func(prefix []byte) []byte // Optional protocol-specific abort marker.
 	CloseGrace         time.Duration
 	signalGroup        func(int, syscall.Signal) error
 
@@ -83,6 +84,7 @@ type Stdio struct {
 	onStopping        func(error)
 	onFrameError      func(err error)
 	closeOnFrameError bool
+	abortPartialFrame func([]byte) []byte
 	frameErr          error // Written by readLoop, observed after ioWG.Wait.
 	onStderr          func(line string)
 	onExit            func(err error)
@@ -218,6 +220,7 @@ func startStdio(ctx context.Context, cfg Config, onFrame func([]byte) error, onS
 		onStopping:        onStopping,
 		onFrameError:      cfg.OnFrameError,
 		closeOnFrameError: cfg.CloseOnFrameError,
+		abortPartialFrame: cfg.AbortPartialFrame,
 		onStderr:          cfg.OnStderr,
 		onExit:            cfg.OnExit,
 		writeSem:          writeSem,
@@ -395,13 +398,6 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		_ = t.stdin.SetWriteDeadline(time.Now())
 		close(woken)
 	})
-	defer func() {
-		if !stopWake() {
-			<-woken
-			_ = t.stdin.SetWriteDeadline(time.Time{})
-		}
-	}()
-
 	withWriteAttempt := guard.WithWriteAttempt
 	if withWriteAttempt == nil {
 		withWriteAttempt = func(write func()) error {
@@ -459,6 +455,10 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		}
 		return true
 	})
+	if !stopWake() {
+		<-woken
+		_ = t.stdin.SetWriteDeadline(time.Time{})
+	}
 	if pollErr != nil {
 		attemptErr = pollErr
 		if errors.Is(pollErr, os.ErrDeadlineExceeded) && ctx.Err() != nil {
@@ -468,7 +468,7 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		}
 	}
 	if attemptErr != nil {
-		if totalWritten > 0 {
+		if totalWritten > 0 && !t.abortWrite(payload[:totalWritten]) {
 			// A later frame would be appended to an incomplete NDJSON record.
 			t.closing.Store(true)
 			t.startClose(false, false)
@@ -476,6 +476,21 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		return totalWritten > 0, fmt.Errorf("write stdin frame: %w", attemptErr)
 	}
 	return true, nil
+}
+
+// Still under writeSem. Never continue a revoked frame. A shared protocol
+// may explicitly discard it and restore framing before the next writer.
+func (t *Stdio) abortWrite(prefix []byte) bool {
+	if t.abortPartialFrame == nil || t.closing.Load() {
+		return false
+	}
+	marker := t.abortPartialFrame(prefix)
+	if len(marker) == 0 || t.stdin.SetWriteDeadline(time.Now().Add(time.Second)) != nil {
+		return false
+	}
+	defer func() { _ = t.stdin.SetWriteDeadline(time.Time{}) }()
+	n, err := t.stdin.Write(marker)
+	return err == nil && n == len(marker)
 }
 
 // Close gracefully terminates the process group (SIGTERM -> grace -> SIGKILL),

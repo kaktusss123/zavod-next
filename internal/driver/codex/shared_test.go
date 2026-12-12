@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
@@ -21,6 +23,7 @@ func TestHelperSharedServer(t *testing.T) {
 		return
 	}
 	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(nil, 1<<20)
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) {
 		if err := out.Encode(v); err != nil {
@@ -30,7 +33,12 @@ func TestHelperSharedServer(t *testing.T) {
 	starts := 0
 	for in.Scan() {
 		var req fakeReq
-		_ = json.Unmarshal(in.Bytes(), &req)
+		if !utf8.Valid(in.Bytes()) {
+			os.Exit(10)
+		}
+		if err := json.Unmarshal(in.Bytes(), &req); err != nil {
+			continue
+		}
 		var p struct {
 			ThreadID string         `json:"threadId"`
 			TurnID   string         `json:"turnId"`
@@ -48,7 +56,7 @@ func TestHelperSharedServer(t *testing.T) {
 			reply(map[string]any{})
 		case "thread/start", "thread/resume":
 			starts++
-			if delay, ok := p.Config["thread_unload_delay_secs"]; !ok || delay != 0 {
+			if delay, ok := p.Config["thread_unload_delay_secs"]; p.Config != nil && (!ok || delay != 0) {
 				os.Exit(4)
 			}
 			if id == "" {
@@ -66,9 +74,17 @@ func TestHelperSharedServer(t *testing.T) {
 					time.Sleep(time.Millisecond)
 				}
 			}
+			if id == "invalid-model" {
+				reply(map[string]any{"thread": map[string]any{"id": id}, "model": 123})
+				continue
+			}
 			reply(map[string]any{"thread": map[string]any{"id": id}})
 		case "turn/start":
 			input := p.Input[0].Text
+			if input == "duplicate" {
+				emit(map[string]any{"id": "dialog-thread-1", "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": id, "turnId": "turn-" + id, "itemId": "cmd", "command": "echo duplicate"}})
+				continue
+			}
 			if input == "crash" {
 				os.Exit(13)
 			}
@@ -87,6 +103,15 @@ func TestHelperSharedServer(t *testing.T) {
 		case "turn/steer":
 			reply(map[string]any{"turnId": "turn-" + id})
 		case "thread/unsubscribe":
+			if id == "invalid-model" {
+				if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "unloaded"), nil, 0600); err != nil {
+					os.Exit(6)
+				}
+			}
+			if id == "unsupported" {
+				emit(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported"}})
+				continue
+			}
 			reply(map[string]any{"status": "unsubscribed"})
 			if id == "child-thread-1" {
 				time.Sleep(80 * time.Millisecond)
@@ -286,5 +311,76 @@ func TestSharedServerLateOpenAndInterruptedCall(t *testing.T) {
 	}
 	if out := first.SendInput(ctx, domain.TurnInput{TurnID: "alive", Text: "alive"}, domain.DeliveryGuard{}); out.Err != nil {
 		t.Fatal(out.Err)
+	}
+}
+
+func TestSharedServerRejectsAmbiguousDialog(t *testing.T) {
+	d, project := sharingDriver(t), t.TempDir()
+	a := newRecordingSink()
+	first := startShared(t, d, sharedSpec(t, project, 1), a)
+	second := startShared(t, d, sharedSpec(t, project, 2), newRecordingSink())
+	if out := first.SendInput(t.Context(), domain.TurnInput{TurnID: "first", Text: "first"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatal(out.Err)
+	}
+	_ = second.SendInput(t.Context(), domain.TurnInput{TurnID: "second", Text: "duplicate"}, domain.DeliveryGuard{})
+	waitUntil(t, 3*time.Second, func() bool { a.mu.Lock(); defer a.mu.Unlock(); return len(a.canceledDialogs) == 1 })
+}
+
+func TestSharedServerAbortsPartialFrame(t *testing.T) {
+	d, project := sharingDriver(t), t.TempDir()
+	first := startShared(t, d, sharedSpec(t, project, 1), newRecordingSink())
+	second := startShared(t, d, sharedSpec(t, project, 2), newRecordingSink())
+	if out := second.SendInput(t.Context(), domain.TurnInput{TurnID: "active", Text: "active"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatal(out.Err)
+	}
+	started := false
+	out := first.SendInput(t.Context(), domain.TurnInput{TurnID: "revoked", Text: strings.Repeat("界", 30000)}, domain.DeliveryGuard{
+		OnWriteStart: func() { started = true }, WithWriteAttempt: func(write func()) error {
+			if started {
+				return domain.ErrLaunchSuperseded
+			}
+			write()
+			return nil
+		},
+	})
+	if !started || out.Err == nil {
+		t.Fatalf("expected partial revoke: %+v", out)
+	}
+	if err := first.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if out := second.Steer(t.Context(), domain.TurnInput{Text: "continue"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatal(out.Err)
+	}
+}
+
+func TestSharedServerRetainsOwnershipUntilUnload(t *testing.T) {
+	project, home := t.TempDir(), t.TempDir()
+	d := codex.New(codex.Config{BinaryPath: os.Args[0], BaseArgs: []string{"-test.run=^TestHelperSharedServer$"}, ExtraEnv: map[string]string{"ZAVOD_SHARED_HELPER": "1", "CODEX_HOME": home}, ShareAppServer: true})
+	first := startShared(t, d, sharedSpec(t, project, 1), newRecordingSink())
+	bad := sharedSpec(t, project, 2)
+	bad.NativeSessionID = "invalid-model"
+	if _, err := d.Start(t.Context(), bad, nil, newRecordingSink()); err == nil {
+		t.Fatal("accepted malformed model")
+	}
+	if _, err := os.Stat(filepath.Join(home, "unloaded")); err != nil {
+		t.Fatal("malformed response orphaned thread", err)
+	}
+	bad.NativeSessionID = "unsupported"
+	s := startShared(t, d, bad, newRecordingSink())
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := s.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unconfirmed close: %v", err)
+	}
+	if _, err := d.Start(t.Context(), bad, nil, newRecordingSink()); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("lost reservation: %v", err)
+	}
+	other := startShared(t, d, sharedSpec(t, project, 3), newRecordingSink())
+	if first.PID() == other.PID() {
+		t.Fatal("reused server with unconfirmed unload")
+	}
+	if err := first.Close(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

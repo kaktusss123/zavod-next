@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -103,6 +104,14 @@ func (d *Driver) startShared(ctx context.Context, key serverKey, cfg transport.C
 				d.launchMu.Unlock()
 				return nil, fmt.Errorf("%w: native thread already attached", domain.ErrConflict)
 			}
+			// Don't add users to a server with an unconfirmed unload.
+			// Keep its native IDs reserved until that thread actually closes.
+			for member := range server.members {
+				if member.isClosing() {
+					d.launchMu.Unlock()
+					return d.startDedicated(ctx, cfg, s, spawned)
+				}
+			}
 		}
 		s.server = server
 		s.calls, s.cancelCalls = context.WithCancel(context.Background())
@@ -119,6 +128,7 @@ func (d *Driver) startShared(ctx context.Context, key serverKey, cfg transport.C
 				}
 				return nil
 			}
+			cfg.AbortPartialFrame = discardCodexFrame
 			cfg.OnNotification = server.notify
 			cfg.OnServerRequest = server.request
 			cfg.OnExit = server.exit
@@ -160,6 +170,27 @@ func (d *Driver) startShared(ctx context.Context, key serverKey, cfg transport.C
 	}
 }
 
+// Codex skips malformed JSON lines but closes on invalid UTF-8. Finish
+// any split rune with padding (never more user data), then force a parse
+// error even if the only missing byte was the newline.
+func discardCodexFrame(prefix []byte) []byte {
+	i := len(prefix) - 1
+	for i > 0 && !utf8.RuneStart(prefix[i]) {
+		i--
+	}
+	var tail [utf8.UTFMax]byte
+	n := copy(tail[:], prefix[i:])
+	end := n
+	for end < len(tail) && !utf8.FullRune(tail[:end]) {
+		tail[end] = 0x80
+		if end == 1 && (tail[0] == 0xe0 || tail[0] == 0xf0) {
+			tail[end] = 0xa0
+		}
+		end++
+	}
+	return append(tail[n:end], 0, '\n')
+}
+
 // Reserve native IDs before thread/resume writes. Two overlapping opens
 // have no registered thread until the first RPC returns.
 func (a *appServer) nativeInUseLocked(id string) bool {
@@ -191,26 +222,38 @@ func (s *Session) callOpen(ctx context.Context, tr *transport.JsonRpcStdioTransp
 	a.driver.launchMu.Lock()
 	s.openPending = true
 	a.driver.launchMu.Unlock()
-	res, observing := pending.WaitOrObserve(ctx, tr.Done(), s.lateResponseTimeout(), func(late transport.CallResult) {
-		var opened threadOpenResponse
-		if late.Err == nil {
-			if json.Unmarshal(late.Result, &opened) != nil || opened.Thread.ID == "" || !a.claim(s, opened.Thread.ID) {
+	settle := func(res transport.CallResult) {
+		if res.Err == nil {
+			// Establish ownership before decoding optional metadata. A malformed
+			// model field does not mean the server failed to load the thread.
+			var opened struct {
+				Thread struct {
+					ID string `json:"id"`
+				} `json:"thread"`
+			}
+			if json.Unmarshal(res.Result, &opened) != nil {
 				return
 			}
-		} else if late.RPCError == nil {
+			id := opened.Thread.ID
+			if id == "" && method == "thread/resume" {
+				id = s.spec.NativeSessionID
+			}
+			if !a.claim(s, id) {
+				return
+			}
+		} else if res.RPCError == nil {
 			return
 		}
 		a.driver.launchMu.Lock()
 		s.openPending = false
-		if late.RPCError != nil && s.isClosing() && a.members[s] != nil {
+		if res.RPCError != nil && s.isClosing() && a.members[s] != nil {
 			a.detachLocked(s)
 		}
 		a.driver.launchMu.Unlock()
-	})
+	}
+	res, observing := pending.WaitOrObserve(ctx, tr.Done(), s.lateResponseTimeout(), settle)
 	if !observing {
-		a.driver.launchMu.Lock()
-		s.openPending = false
-		a.driver.launchMu.Unlock()
+		settle(res)
 	}
 	return res
 }
@@ -313,14 +356,20 @@ func (a *appServer) request(req transport.IncomingRequest) {
 	t := a.threads[hint.ThreadID]
 	for s := range a.members {
 		s.eventMu.Lock()
-		_, duplicate := s.pendingByRPCID[req.IDKey]
-		s.eventMu.Unlock()
-		if duplicate {
+		if _, duplicate := s.pendingByRPCID[req.IDKey]; duplicate {
+			// Revoke queued answers synchronously with the guarded write.
+			canceled := s.abortPendingDialogsLocked()
+			s.eventMu.Unlock()
 			a.driver.launchMu.RUnlock()
-			// The ID is ambiguous; no safe response can be correlated.
 			go func() { _ = tr.Close(context.Background()) }()
+			if s.sink != nil {
+				for _, id := range canceled {
+					_ = s.sink.OnDialogCancel(context.Background(), id)
+				}
+			}
 			return
 		}
+		s.eventMu.Unlock()
 	}
 	a.driver.launchMu.RUnlock()
 	if t != nil && !t.owner.isClosing() {

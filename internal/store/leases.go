@@ -216,6 +216,8 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, req.Status, nowStr); err != nil {
 				return err
 			}
+		}
+		if req.Status != "" || req.NotifySandboxReset {
 			ev, err := s.appendSessionUpdateTx(ctx, q, req.SessionID, now)
 			if err != nil {
 				return err

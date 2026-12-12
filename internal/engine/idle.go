@@ -107,8 +107,9 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) {
 	rt.driverSession = nil
 	rt.activeLaunchID = 0
 	rt.rememberClosingTurnLocked(launchID)
+	rt.passiveLaunchID = launchID
 	go func() {
 		defer e.wg.Done()
-		e.closeRetiredSession(rt, ds, launchID, done, true)
+		e.closeRetiredSession(rt, ds, launchID, done)
 	}()
 }
