@@ -370,7 +370,11 @@ func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completed
 	}
 
 	title := firstText(child.role, "Subagent")
-	if _, startChild := s.prepareChildWithGen(child.id, "", title, discoverySpawnGen); startChild != nil {
+	unlinkedGen := s.currentKillAllGen()
+	if child.callID != "" && child.callID == completedToolCallID {
+		unlinkedGen = discoverySpawnGen
+	}
+	if _, startChild := s.prepareChildWithGen(child.id, "", title, unlinkedGen); startChild != nil {
 		startChild(true)
 		return true
 	}

@@ -529,7 +529,7 @@ function sameSnoozeEntry(a: SnoozeEntry | undefined | null, b: SnoozeEntry | und
   return true;
 }
 
-function resolvedExpiredSnoozeMs(
+function expiredTimedSnoozeTransitionMs(
   prevEntry: SnoozeEntry | undefined,
   session: AutoWakeSessionSnapshot,
   nowMs: number,
@@ -541,12 +541,6 @@ function resolvedExpiredSnoozeMs(
     prevEntry.untilMs <= nowMs
   ) {
     return prevEntry.untilMs;
-  }
-  if (session.snoozedUntil) {
-    const parsed = Date.parse(session.snoozedUntil);
-    if (isValidSnoozeTimestamp(parsed) && parsed <= nowMs) {
-      return parsed;
-    }
   }
   return null;
 }
@@ -898,7 +892,7 @@ export class SnoozeStore {
         const mutable = ensureMutable();
         if (serverEntry === null) {
           delete mutable[key];
-          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
           if (expiredAt !== null) {
             ensureMutableWoken()[key] = expiredAt;
           } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
@@ -910,15 +904,8 @@ export class SnoozeStore {
             delete ensureMutableWoken()[key];
           }
         }
-      } else if (serverEntry === null) {
-        if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-          delete ensureMutableWoken()[key];
-        } else {
-          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
-          if (expiredAt !== null && !Object.hasOwn(this.wokenEntries, key)) {
-            ensureMutableWoken()[key] = expiredAt;
-          }
-        }
+      } else if (serverEntry === null && session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+        delete ensureMutableWoken()[key];
       }
     }
 
@@ -1029,7 +1016,7 @@ export class SnoozeStore {
         const mutable = ensureMutable();
         if (serverEntry === null) {
           delete mutable[key];
-          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
+          const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
           if (expiredAt !== null) {
             ensureMutableWoken()[key] = expiredAt;
           } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
@@ -1041,15 +1028,8 @@ export class SnoozeStore {
             delete ensureMutableWoken()[key];
           }
         }
-      } else if (serverEntry === null) {
-        if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-          delete ensureMutableWoken()[key];
-        } else {
-          const expiredAt = resolvedExpiredSnoozeMs(prevEntry, session, nowMs);
-          if (expiredAt !== null && !Object.hasOwn(this.wokenEntries, key)) {
-            ensureMutableWoken()[key] = expiredAt;
-          }
-        }
+      } else if (serverEntry === null && session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+        delete ensureMutableWoken()[key];
       }
     }
 

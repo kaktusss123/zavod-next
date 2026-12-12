@@ -268,7 +268,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 				id = conversationID(update.Content)
 			}
 			if id != "" {
-				tool.payload.ChildStreamID, startChild = s.prepareChild(id, update.ID, firstText(subagentTitle(tool.payload), "Subagent"))
+				tool.payload.ChildStreamID, startChild = s.prepareChildWithGen(id, update.ID, firstText(subagentTitle(tool.payload), "Subagent"), tool.spawnGen)
 			}
 		}
 		emitPlan := tool.payload.Name == "update_steps" &&

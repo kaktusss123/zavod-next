@@ -729,11 +729,20 @@
             align="start"
             sideOffset={6}
             collisionPadding={10}
-            data-testid="session-crq-popover-{item.nodeId}-{item.id}"
-            style="z-index: var(--zavod-z-menu);"
-            class="zavod-card-tooltip focus:outline-none"
+            avoidCollisions={true}
+            style="z-index: var(--zavod-z-tooltip);"
           >
-            {@render summaryCardBody(true)}
+            {#snippet child({ wrapperProps, props })}
+              <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+                <div
+                  {...props}
+                  data-testid="session-crq-popover-{item.nodeId}-{item.id}"
+                  class="zavod-card-tooltip focus:outline-none"
+                >
+                  {@render summaryCardBody(true)}
+                </div>
+              </div>
+            {/snippet}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>

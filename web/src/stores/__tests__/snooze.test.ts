@@ -685,6 +685,26 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     );
     expect(store.get("local", "sess-snap", untilMs + 1000)).toBeNull();
     expect(store.getWokenAt("local", "sess-snap", untilMs + 1000)).toBe(untilMs);
+
+    // 3. After clearWoken, reconnecting with a snapshot that still carries an expired snoozedUntil
+    // must NOT recreate the dismissed woken highlight.
+    store.clearWoken("local", "sess-snap");
+    expect(store.getWokenAt("local", "sess-snap", untilMs + 2000)).toBeNull();
+    store.syncNodeSnapshot(
+      "local",
+      "ep-2",
+      1,
+      [
+        {
+          id: "sess-snap",
+          nodeId: "local",
+          status: "idle",
+          snoozedUntil: new Date(untilMs).toISOString(),
+        },
+      ],
+      untilMs + 2000,
+    );
+    expect(store.getWokenAt("local", "sess-snap", untilMs + 2000)).toBeNull();
     store.destroy();
   });
 
