@@ -73,6 +73,42 @@ export function formatProviderDisplayName(provider: ForgeProvider): string {
   return provider === "gitlab" ? "GitLab" : "GitHub";
 }
 
+export type ChangeRequestKindLabel = "PR" | "MR" | "CRQ";
+
+export function formatChangeRequestKind(
+  items: readonly Pick<ChangeRequest, "provider">[] | null | undefined,
+): ChangeRequestKindLabel {
+  if (!items || items.length === 0) return "CRQ";
+  let hasGitHub = false;
+  let hasGitLab = false;
+  for (const item of items) {
+    if (item.provider === "github") {
+      hasGitHub = true;
+    } else if (item.provider === "gitlab") {
+      hasGitLab = true;
+    } else {
+      return "CRQ";
+    }
+    if (hasGitHub && hasGitLab) return "CRQ";
+  }
+  if (hasGitHub) return "PR";
+  if (hasGitLab) return "MR";
+  return "CRQ";
+}
+
+export function formatRelatedChangeRequestsHeading(
+  items: readonly Pick<ChangeRequest, "provider">[] | null | undefined,
+): string {
+  const kind = formatChangeRequestKind(items);
+  return items && items.length === 1 ? `Связанный ${kind}` : `Связанные ${kind}`;
+}
+
+export function formatRefreshChangeRequestsLabel(
+  items: readonly Pick<ChangeRequest, "provider">[] | null | undefined,
+): string {
+  return `Обновить ${formatChangeRequestKind(items)} и CI`;
+}
+
 /**
  * Aggregates a session's change requests for the compact sidebar badge following
  * the approved 4Zh / 6.html precedence:

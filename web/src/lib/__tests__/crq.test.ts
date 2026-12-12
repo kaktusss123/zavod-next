@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatChangeRequestKind,
   formatChangeRequestNumber,
+  formatRefreshChangeRequestsLabel,
+  formatRelatedChangeRequestsHeading,
   orderChangeRequestsForSummary,
   safeExternalHttpUrl,
   summarizeChangeRequests,
@@ -74,5 +77,28 @@ describe("crq helpers", () => {
     ];
     const ordered = orderChangeRequestsForSummary(five);
     expect(ordered[0]?.number).toBe(5);
+  });
+
+  it("picks provider-specific PR/MR labels and falls back to CRQ when empty or mixed", () => {
+    const gh1 = makeCRQ({ provider: "github", number: 1 });
+    const gh2 = makeCRQ({ provider: "github", number: 2 });
+    const gl1 = makeCRQ({ provider: "gitlab", number: 10 });
+    const gl2 = makeCRQ({ provider: "gitlab", number: 11 });
+
+    expect(formatChangeRequestKind([])).toBe("CRQ");
+    expect(formatChangeRequestKind([gh1])).toBe("PR");
+    expect(formatChangeRequestKind([gl1])).toBe("MR");
+    expect(formatChangeRequestKind([gh1, gl1])).toBe("CRQ");
+
+    expect(formatRelatedChangeRequestsHeading([gh1])).toBe("Связанный PR");
+    expect(formatRelatedChangeRequestsHeading([gh1, gh2])).toBe("Связанные PR");
+    expect(formatRelatedChangeRequestsHeading([gl1])).toBe("Связанный MR");
+    expect(formatRelatedChangeRequestsHeading([gl1, gl2])).toBe("Связанные MR");
+    expect(formatRelatedChangeRequestsHeading([gh1, gl1])).toBe("Связанные CRQ");
+
+    expect(formatRefreshChangeRequestsLabel([])).toBe("Обновить CRQ и CI");
+    expect(formatRefreshChangeRequestsLabel([gh1])).toBe("Обновить PR и CI");
+    expect(formatRefreshChangeRequestsLabel([gl1])).toBe("Обновить MR и CI");
+    expect(formatRefreshChangeRequestsLabel([gh1, gl1])).toBe("Обновить CRQ и CI");
   });
 });

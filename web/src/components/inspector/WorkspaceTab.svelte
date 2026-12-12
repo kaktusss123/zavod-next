@@ -17,6 +17,10 @@
     collectChildOutcomes,
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
+  import {
+    formatRefreshChangeRequestsLabel,
+    formatRelatedChangeRequestsHeading,
+  } from "../../lib/crq.js";
   import type {
     KnownProjectsCatalog,
     KnownProjectsEntry,
@@ -379,6 +383,12 @@
   });
 
   let unmatchedWorkspaceCRQs = $derived(crqBuckets.unmatched);
+  let relatedCRQHeading = $derived(
+    formatRelatedChangeRequestsHeading(unmatchedWorkspaceCRQs),
+  );
+  let refreshCRQLabel = $derived(
+    formatRefreshChangeRequestsLabel(workspaceCRQs),
+  );
 
   async function refreshCRQs(): Promise<void> {
     if (crqRefreshing) return;
@@ -854,12 +864,12 @@
         <span class="zavod-rl-sec-title">Проекты</span>
         <div class="flex items-center gap-1">
           {#if hasGitProjectsOrCRQs}
-            <Tooltip text="Обновить PR/MR и CI" placement="left">
+            <Tooltip text={refreshCRQLabel} placement="left">
               <button
                 type="button"
                 data-testid="workspace-crq-refresh-btn"
                 disabled={crqRefreshing || isStale}
-                aria-label="Обновить PR/MR и CI"
+                aria-label={refreshCRQLabel}
                 onclick={() => void refreshCRQs()}
                 class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
               >
@@ -1146,7 +1156,7 @@
             ? 'mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2'
             : ''} space-y-1"
         >
-          <div class="text-[0.6875rem] text-[#9b9e98]">Связанные PR / MR</div>
+          <div class="text-[0.6875rem] text-[#9b9e98]">{relatedCRQHeading}</div>
           {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
             <div class="flex items-center justify-between gap-2 text-[0.75rem]">
               <span class="truncate text-[#b7bab5]">
