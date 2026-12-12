@@ -542,6 +542,34 @@ func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("explicit_close", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-close", "steer-primary", "att-primary")
+		steerWithAttempt(t, session, "turn-close", "steer-hold", "att-steer")
+		closeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := session.Close(closeCtx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		end, events := terminal(t, sink, "turn-close")
+		if end.Status != domain.TurnStatusInterrupted || end.ErrorCode != "" || end.ErrorMessage != "" {
+			t.Fatalf("terminal status = %+v, want clean interrupted", end)
+		}
+		ev := extractEvidence(t, events)
+		for _, attemptID := range []string{"att-primary", "att-steer"} {
+			got := evidenceForAttempt(ev, attemptID)
+			if len(got) != 2 || got[0].evidence != domain.DeliveryEvidenceWritten ||
+				got[1].evidence != domain.DeliveryEvidenceUncertain ||
+				!slices.Contains([]string{"transport_closed", deliveryErrTransport}, got[1].errorCode) {
+				t.Fatalf("attempt %q close evidence = %+v", attemptID, got)
+			}
+		}
+	})
 }
 
 func TestClassifyPromptResultSafeErrorCodes(t *testing.T) {
