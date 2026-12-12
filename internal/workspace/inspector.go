@@ -21,8 +21,8 @@ const (
 	DefaultMaxUploadBytes = domain.DefaultMaxUploadBytes
 	// DefaultMaxFileReadBytes is the default maximum bytes returned by ReadAuthorizedFile (2 MiB).
 	DefaultMaxFileReadBytes int64 = 2 << 20
-	// DefaultMaxDiffBytes is the default maximum git output / response diff byte budget (2 MiB).
-	DefaultMaxDiffBytes = 2 << 20
+	// DefaultMaxDiffBytes is the default maximum git output / response diff byte budget (4 MiB).
+	DefaultMaxDiffBytes = 4 << 20
 	// DefaultMaxFilePatchBytes is the default maximum patch size per file in LocalDiff (256 KiB).
 	DefaultMaxFilePatchBytes = 256 << 10
 	// DefaultDiffLimit is the default page size for LocalDiff.

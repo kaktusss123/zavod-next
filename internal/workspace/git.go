@@ -254,11 +254,13 @@ func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, 
 }
 
 func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, args []string) (*exec.Cmd, error) {
-	fullArgs := make([]string, 0, len(args)+14)
+	fullArgs := make([]string, 0, len(args)+18)
 	fullArgs = append(fullArgs,
 		"-C", vp.canonicalPath,
 		"-c", "core.fsmonitor=false",
 		"-c", "diff.external=",
+		"-c", "diff.noprefix=false",
+		"-c", "diff.mnemonicPrefix=false",
 		"-c", "core.pager=cat",
 		"-c", "protocol.ext.allow=never",
 		"-c", "core.quotepath=false",

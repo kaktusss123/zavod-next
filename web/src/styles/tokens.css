@@ -90,10 +90,14 @@
   /* Diff colors */
   --zavod-diff-add-bg: #173329;
   --zavod-diff-add-text: #a2e5bd;
+  --zavod-diff-add-inline: #245943;
   --zavod-diff-del-bg: #372120;
   --zavod-diff-del-text: #efaaa4;
-  --zavod-diff-hunk-bg: #1c1c1a;
-  --zavod-diff-hunk-text: #aaa9a2;
+  --zavod-diff-del-inline: #5c2c2b;
+  --zavod-diff-hunk-bg: #161614;
+  --zavod-diff-hunk-text: #999992;
+  --zavod-diff-gutter-border: rgba(240, 236, 224, 0.06);
+  --zavod-diff-expanded-bg: #131312;
 
   /* Shell geometry & motion */
   --zavod-header-height: 3.125rem;
@@ -165,8 +169,10 @@
 
   --color-diff-add-bg: var(--zavod-diff-add-bg);
   --color-diff-add-text: var(--zavod-diff-add-text);
+  --color-diff-add-inline: var(--zavod-diff-add-inline);
   --color-diff-del-bg: var(--zavod-diff-del-bg);
   --color-diff-del-text: var(--zavod-diff-del-text);
+  --color-diff-del-inline: var(--zavod-diff-del-inline);
   --color-diff-hunk-bg: var(--zavod-diff-hunk-bg);
   --color-diff-hunk-text: var(--zavod-diff-hunk-text);
 

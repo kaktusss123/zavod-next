@@ -104,8 +104,8 @@ export function matchesDiffPathFilter(file: DiffFile, query: string): boolean {
 }
 
 export function diffSideLabel(file: Pick<DiffFile, "staged" | "status">): string {
-  if (file.status === "untracked") return "Untracked";
-  return file.staged ? "HEAD → Index (staged)" : "Index → Working tree";
+  if (file.status === "untracked") return "Не отслеживается";
+  return file.staged ? "HEAD → индекс" : "Индекс → рабочее дерево";
 }
 
 export function diffStatusTone(
@@ -565,4 +565,356 @@ export function parseDiffHunkSections(
   }
   flush();
   return { leadingMeta, hunks };
+}
+
+export interface InlineDiffRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface InlineDiffResult {
+  readonly delRanges: readonly InlineDiffRange[];
+  readonly addRanges: readonly InlineDiffRange[];
+}
+
+interface DiffWordToken {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+const MAX_INLINE_DIFF_LINE_LEN = 1000;
+const MAX_INLINE_DIFF_LCS_TOKENS = 80;
+const MAX_INLINE_DIFF_RUN_LINES = 64;
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36 ||
+    code >= 128
+  );
+}
+
+function isSpaceCharCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 13;
+}
+
+function tokenizeInlineLine(text: string): DiffWordToken[] {
+  const tokens: DiffWordToken[] = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const start = i;
+    const code = text.charCodeAt(i);
+    if (isSpaceCharCode(code)) {
+      i += 1;
+      while (i < n && isSpaceCharCode(text.charCodeAt(i))) i += 1;
+    } else if (isWordCharCode(code)) {
+      i += 1;
+      while (i < n && isWordCharCode(text.charCodeAt(i))) i += 1;
+    } else {
+      i += 1;
+    }
+    tokens.push({ text: text.slice(start, i), start, end: i });
+  }
+  return tokens;
+}
+
+function pushMergedRange(ranges: InlineDiffRange[], start: number, end: number): void {
+  if (end <= start) return;
+  const prev = ranges[ranges.length - 1];
+  if (prev && prev.end === start) {
+    ranges[ranges.length - 1] = { start: prev.start, end };
+    return;
+  }
+  ranges.push({ start, end });
+}
+
+/**
+ * Computes bounded word/token intra-line diff ranges between paired old/new lines.
+ * Skips lines exceeding 1000 characters and suppresses noise when two long lines
+ * share no common non-whitespace tokens.
+ */
+export function computeInlineDiff(oldText: string, newText: string): InlineDiffResult {
+  if (
+    !oldText ||
+    !newText ||
+    oldText === newText ||
+    oldText.length > MAX_INLINE_DIFF_LINE_LEN ||
+    newText.length > MAX_INLINE_DIFF_LINE_LEN
+  ) {
+    return { delRanges: [], addRanges: [] };
+  }
+
+  const oldTokens = tokenizeInlineLine(oldText);
+  const newTokens = tokenizeInlineLine(newText);
+
+  let prefix = 0;
+  const minLen = Math.min(oldTokens.length, newTokens.length);
+  while (prefix < minLen && oldTokens[prefix]!.text === newTokens[prefix]!.text) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldTokens[oldTokens.length - 1 - suffix]!.text ===
+      newTokens[newTokens.length - 1 - suffix]!.text
+  ) {
+    suffix += 1;
+  }
+
+  const oldMidStart = prefix;
+  const oldMidEnd = oldTokens.length - suffix;
+  const newMidStart = prefix;
+  const newMidEnd = newTokens.length - suffix;
+  const m = oldMidEnd - oldMidStart;
+  const n = newMidEnd - newMidStart;
+
+  const delRanges: InlineDiffRange[] = [];
+  const addRanges: InlineDiffRange[] = [];
+
+  if (m === 0 && n === 0) {
+    return { delRanges: [], addRanges: [] };
+  }
+
+  if (m === 0) {
+    pushMergedRange(addRanges, newTokens[newMidStart]!.start, newTokens[newMidEnd - 1]!.end);
+  } else if (n === 0) {
+    pushMergedRange(delRanges, oldTokens[oldMidStart]!.start, oldTokens[oldMidEnd - 1]!.end);
+  } else if (m <= MAX_INLINE_DIFF_LCS_TOKENS && n <= MAX_INLINE_DIFF_LCS_TOKENS) {
+    const stride = n + 1;
+    const dp = new Uint16Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i--) {
+      const oldTok = oldTokens[oldMidStart + i]!.text;
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = n - 1; j >= 0; j--) {
+        if (oldTok === newTokens[newMidStart + j]!.text) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1;
+        } else {
+          const down = dp[nextRowOffset + j]!;
+          const right = dp[rowOffset + j + 1]!;
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      const oldTok = oldTokens[oldMidStart + i]!;
+      const newTok = newTokens[newMidStart + j]!;
+      if (oldTok.text === newTok.text) {
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + j + 1]!) {
+        pushMergedRange(delRanges, oldTok.start, oldTok.end);
+        i += 1;
+      } else {
+        pushMergedRange(addRanges, newTok.start, newTok.end);
+        j += 1;
+      }
+    }
+    while (i < m) {
+      const oldTok = oldTokens[oldMidStart + i]!;
+      pushMergedRange(delRanges, oldTok.start, oldTok.end);
+      i += 1;
+    }
+    while (j < n) {
+      const newTok = newTokens[newMidStart + j]!;
+      pushMergedRange(addRanges, newTok.start, newTok.end);
+      j += 1;
+    }
+  } else {
+    pushMergedRange(delRanges, oldTokens[oldMidStart]!.start, oldTokens[oldMidEnd - 1]!.end);
+    pushMergedRange(addRanges, newTokens[newMidStart]!.start, newTokens[newMidEnd - 1]!.end);
+  }
+
+  // Suppress noisy full-line highlights when > 80% of both non-trivial lines changed.
+  const oldTrimLen = oldText.trim().length;
+  const newTrimLen = newText.trim().length;
+  if (oldTrimLen >= 12 && newTrimLen >= 12) {
+    let oldChanged = 0;
+    for (const r of delRanges) oldChanged += r.end - r.start;
+    let newChanged = 0;
+    for (const r of addRanges) newChanged += r.end - r.start;
+    if (oldChanged / oldText.length > 0.8 && newChanged / newText.length > 0.8) {
+      return { delRanges: [], addRanges: [] };
+    }
+  }
+
+  return { delRanges, addRanges };
+}
+
+/**
+ * Computes intra-line highlight ranges for paired contiguous del/add runs in a hunk.
+ * Skips oversized replacement blocks (> 64 lines on either side) to stay fast.
+ */
+export function computeHunkInlineDiffs(
+  lines: readonly UnifiedDiffLine[],
+): ReadonlyMap<number, readonly InlineDiffRange[]> {
+  const result = new Map<number, readonly InlineDiffRange[]>();
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i]!.kind !== "del") {
+      i += 1;
+      continue;
+    }
+    const delStart = i;
+    while (i < lines.length && lines[i]!.kind === "del") i += 1;
+    const delEnd = i;
+    const addStart = i;
+    while (i < lines.length && lines[i]!.kind === "add") i += 1;
+    const addEnd = i;
+
+    const delCount = delEnd - delStart;
+    const addCount = addEnd - addStart;
+    if (
+      addCount === 0 ||
+      delCount > MAX_INLINE_DIFF_RUN_LINES ||
+      addCount > MAX_INLINE_DIFF_RUN_LINES
+    ) {
+      continue;
+    }
+
+    const pairCount = Math.min(delCount, addCount);
+    for (let k = 0; k < pairCount; k++) {
+      const delLine = lines[delStart + k]!;
+      const addLine = lines[addStart + k]!;
+      const { delRanges, addRanges } = computeInlineDiff(delLine.content, addLine.content);
+      if (delRanges.length > 0) {
+        result.set(delLine.index, delRanges);
+      }
+      if (addRanges.length > 0) {
+        result.set(addLine.index, addRanges);
+      }
+    }
+  }
+  return result;
+}
+
+export interface GitPatchMetadataBadge {
+  readonly label: string;
+  readonly tone: "neutral" | "accent" | "warning";
+}
+
+/**
+ * Returns true for git diff file-header plumbing lines that should not be
+ * rendered verbatim inside the code body (meaningful attributes are surfaced
+ * separately via `extractMeaningfulGitMeta`).
+ */
+export function isRoutineGitPlumbingLine(rawText: string): boolean {
+  const text = rawText.trim();
+  if (!text) return true;
+  return (
+    text.startsWith("diff --git ") ||
+    text.startsWith("index ") ||
+    text.startsWith("--- ") ||
+    text.startsWith("+++ ") ||
+    text.startsWith("rename from ") ||
+    text.startsWith("rename to ") ||
+    text.startsWith("copy from ") ||
+    text.startsWith("copy to ") ||
+    /^old mode \d+$/.test(text) ||
+    /^new mode \d+$/.test(text) ||
+    /^new file mode \d+$/.test(text) ||
+    /^deleted file mode \d+$/.test(text) ||
+    /^similarity index \d+%$/.test(text) ||
+    /^dissimilarity index \d+%$/.test(text)
+  );
+}
+
+/**
+ * Extracts only informative git file metadata (mode changes, symlinks, rename/copy
+ * similarity) from patch header metadata lines while discarding routine plumbing lines.
+ */
+export function extractMeaningfulGitMeta(
+  metaLines: readonly UnifiedDiffLine[],
+): readonly GitPatchMetadataBadge[] {
+  const badges: GitPatchMetadataBadge[] = [];
+  const seenLabels = new Set<string>();
+  const pushUnique = (badge: GitPatchMetadataBadge): void => {
+    if (seenLabels.has(badge.label)) return;
+    seenLabels.add(badge.label);
+    badges.push(badge);
+  };
+  let oldMode: string | null = null;
+  let newMode: string | null = null;
+
+  for (const line of metaLines) {
+    const text = line.text.trim();
+    if (!text) continue;
+    if (
+      text.startsWith("diff --git ") ||
+      text.startsWith("index ") ||
+      text.startsWith("--- ") ||
+      text.startsWith("+++ ") ||
+      text.startsWith("rename from ") ||
+      text.startsWith("rename to ") ||
+      text.startsWith("copy from ") ||
+      text.startsWith("copy to ")
+    ) {
+      continue;
+    }
+
+    const oldModeMatch = /^old mode (\d+)$/.exec(text);
+    if (oldModeMatch) {
+      oldMode = oldModeMatch[1]!;
+      continue;
+    }
+    const newModeMatch = /^new mode (\d+)$/.exec(text);
+    if (newModeMatch) {
+      newMode = newModeMatch[1]!;
+      continue;
+    }
+
+    const newFileModeMatch = /^new file mode (\d+)$/.exec(text);
+    if (newFileModeMatch) {
+      const mode = newFileModeMatch[1]!;
+      if (mode === "120000") {
+        pushUnique({ label: "симлинк (120000)", tone: "accent" });
+      } else if (mode === "100755") {
+        pushUnique({ label: "исполняемый (100755)", tone: "warning" });
+      } else if (mode !== "100644") {
+        pushUnique({ label: `режим ${mode}`, tone: "neutral" });
+      }
+      continue;
+    }
+
+    const delFileModeMatch = /^deleted file mode (\d+)$/.exec(text);
+    if (delFileModeMatch) {
+      const mode = delFileModeMatch[1]!;
+      if (mode === "120000") {
+        pushUnique({ label: "удалён симлинк (120000)", tone: "accent" });
+      } else if (mode === "100755") {
+        pushUnique({ label: "был исполняемым (100755)", tone: "neutral" });
+      } else if (mode !== "100644") {
+        pushUnique({ label: `режим ${mode}`, tone: "neutral" });
+      }
+      continue;
+    }
+
+    const simMatch = /^similarity index (\d+)%$/.exec(text);
+    if (simMatch) {
+      pushUnique({ label: `сходство ${simMatch[1]}%`, tone: "accent" });
+      continue;
+    }
+  }
+
+  if (oldMode && newMode && oldMode !== newMode) {
+    const isSymlink = oldMode === "120000" || newMode === "120000";
+    const isExec = newMode === "100755" || oldMode === "100755";
+    pushUnique({
+      label: isSymlink
+        ? `симлинк: ${oldMode} → ${newMode}`
+        : `права: ${oldMode} → ${newMode}`,
+      tone: isSymlink ? "accent" : isExec ? "warning" : "neutral",
+    });
+  }
+
+  return badges;
 }

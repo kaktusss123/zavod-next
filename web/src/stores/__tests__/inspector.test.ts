@@ -556,7 +556,7 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     await vi.waitFor(() => {
       expect(getLocalDiff).toHaveBeenLastCalledWith("node-A", "sess-A", {
         cursor: "50-v2",
-        limit: 50,
+        limit: 200,
       });
     });
     expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
@@ -600,7 +600,11 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.changes.getView(scopeB).data?.files.map((f) => f.path)).toEqual([
       "src/only-b.ts",
     ]);
-    expect(inspector.changes.getView(scopeAll).data).toBeNull();
+    // Scope A remains cached in LRU with its previous v2 data, never overwritten by the dropped late response.
+    expect(inspector.changes.getView(scopeAll).data?.files.map((f) => f.path)).toEqual([
+      "src/p1-v2.ts",
+      "src/p2-v2.ts",
+    ]);
     inspector.destroy();
   });
 
@@ -652,7 +656,7 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
 
     const shiftedView = inspector.changes.getView(scope);
     expect(shiftedView.cursorShifted).toBe(true);
-    expect(shiftedView.error).toContain("shifted");
+    expect(shiftedView.error).toContain("сместились");
     expect(shiftedView.data?.files.map((f) => f.path)).toEqual(["src/f1.ts", "src/f50.ts"]);
 
     // Reloading from start clears cursorShifted and publishes the fresh list.

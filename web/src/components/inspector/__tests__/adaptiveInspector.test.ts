@@ -348,7 +348,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     const getFileBtn = () =>
       document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Open file src/main.ts"]',
+        'button[aria-label="Открыть файл src/main.ts"]',
       );
     const getViewer = () =>
       document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]');
@@ -501,7 +501,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     // Manual refresh fetches rev-1 immediately and renders only the fresh diff.
     const refreshBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Refresh changes"]',
+      'button[aria-label="Обновить изменения"]',
     );
     expect(refreshBtn).not.toBeNull();
     refreshBtn!.click();
@@ -598,11 +598,11 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     // Expand file-51 on page 2 and scroll down.
     const file51Btn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open file src/file-51.ts"]',
+      'button[aria-label="Открыть файл src/file-51.ts"]',
     )!;
     file51Btn
       .closest("div")!
-      .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!
+      .querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!
       .click();
     await flushAll();
     expect(document.body.textContent).toContain("+page2-expand-marker");
@@ -616,7 +616,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     // Open FileViewerModal on page-2 file-52.
     document
-      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/file-52.ts"]')!
       .click();
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
@@ -649,7 +649,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       .click();
     await flushAll();
     expect(document.activeElement).toBe(
-      document.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+      document.querySelector('button[aria-label="Открыть файл src/file-52.ts"]'),
     );
 
     // Deliberate overlay return (Work -> Changes) refreshes both pages from disk without WS events.
@@ -666,7 +666,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     // Open file-52, then delete it via a diff refresh while viewer is open ->
     // closing FileViewerModal recovers focus to panel parent control with explicit loss notice.
     document
-      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/file-52.ts"]')!
+      .querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/file-52.ts"]')!
       .click();
     await flushAll();
     phase = "afterDelete";
@@ -678,7 +678,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       '[data-testid="changes-scroll-list"]',
     )!;
     expect(
-      changesList.querySelector('button[aria-label="Open file src/file-52.ts"]'),
+      changesList.querySelector('button[aria-label="Открыть файл src/file-52.ts"]'),
     ).toBeNull();
     expect(changesList.textContent).not.toContain("src/file-52.ts");
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
@@ -688,7 +688,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       .click();
     await flushAll();
     expect(document.activeElement).toBe(
-      document.querySelector('[data-testid="changes-project-filter"]'),
+      document.querySelector('[data-testid="changes-refresh-btn"]'),
     );
     const lossNotice = document.querySelector<HTMLElement>(
       '[data-testid="changes-focus-loss-notice"]',
@@ -742,9 +742,9 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     };
     const getToggleBtn = (path: string) =>
       document
-        .querySelector<HTMLButtonElement>(`button[aria-label="Open file ${path}"]`)!
+        .querySelector<HTMLButtonElement>(`button[aria-label="Открыть файл ${path}"]`)!
         .closest("div")!
-        .querySelector<HTMLButtonElement>('button[aria-label="Toggle diff patch"]')!;
+        .querySelector<HTMLButtonElement>('button[data-testid="changes-card-toggle-btn"]')!;
     const getPatchPre = () =>
       document.querySelector<HTMLPreElement>('[data-testid="changes-patch-pre"]');
 
@@ -960,7 +960,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     // Opening a file strips the system root prefix and displays the clean relative path.
     document
-      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/stores/composer.ts"]')!
+      .querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/stores/composer.ts"]')!
       .click();
     await flushAll();
     const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]')!;
@@ -1028,7 +1028,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     // Open FileViewerModal on top of Changes, then resize 1040 -> 1204 (remounts RightInspector/Changes under open FileViewerModal):
     // Escape must still defer to FileViewerModal and leave Changes open underneath.
     document
-      .querySelector<HTMLButtonElement>('button[aria-label="Open file src/app.ts"]')!
+      .querySelector<HTMLButtonElement>('button[aria-label="Открыть файл src/app.ts"]')!
       .click();
     await flushAll();
     expect(document.querySelector('[data-testid="file-viewer-modal"]')).not.toBeNull();
