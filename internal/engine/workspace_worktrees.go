@@ -221,32 +221,16 @@ func (e *Engine) resolveSessionWorktrees(
 			}
 		}
 
-		// 2. Explicit `agent-kit task ensure` outputs (including reused existing worktrees).
+		// 2. Explicit `agent-kit task ensure` / Pi `ensure_task_repo` outputs:
+		//    require an allowlisted success status with a structured `worktree` path
+		//    (works for reused existing worktrees and rejects refusals like `branch_in_use`).
 		for _, out := range signals.ensureOutputs {
-			if wtPath, parsed := parseEnsureOutputWorktree(out); parsed {
-				if wtPath != "" {
-					for _, c := range candidates {
-						if isOwnedPathMatch(wtPath, c.needles) {
-							matchedPaths[c.wt.Path] = struct{}{}
-						}
+			if wtPath := parseEnsureOutputWorktree(out); wtPath != "" {
+				for _, c := range candidates {
+					if isOwnedPathMatch(wtPath, c.needles) {
+						matchedPaths[c.wt.Path] = struct{}{}
 					}
 				}
-				continue
-			}
-			normalized := strings.ReplaceAll(out, "\\", "/")
-			matchIdx := -1
-			matchCount := 0
-			for idx, c := range candidates {
-				if textMentionsAnyNeedle(normalized, c.needles) {
-					matchIdx = idx
-					matchCount++
-					if matchCount > 1 {
-						break
-					}
-				}
-			}
-			if matchCount == 1 {
-				matchedPaths[candidates[matchIdx].wt.Path] = struct{}{}
 			}
 		}
 
@@ -345,10 +329,11 @@ func extractWorktreeToolSignals(events []domain.StreamEvent) worktreeToolSignals
 			}
 			targetPaths, parsedJSON := extractWriteTargetPaths(payload.RawArguments)
 			sig.ownedPaths = append(sig.ownedPaths, targetPaths...)
-			if !parsedJSON && strings.TrimSpace(payload.RawArguments) == "" {
-				if summary := strings.TrimSpace(payload.Summary); summary != "" {
-					sig.ownedPaths = append(sig.ownedPaths, summary)
-				}
+			if !parsedJSON {
+				// Large write/edit calls may have truncated RawArguments JSON; recover
+				// target path fields from the unclipped prefix and/or Summary fallback.
+				sig.ownedPaths = append(sig.ownedPaths, extractClippedJSONTargetPaths(payload.RawArguments)...)
+				sig.ownedPaths = append(sig.ownedPaths, extractWriteSummaryPaths(payload.Summary)...)
 			}
 
 		case domain.ToolCallCategoryBash:
@@ -359,14 +344,27 @@ func extractWorktreeToolSignals(events []domain.StreamEvent) worktreeToolSignals
 			if argCwd != "" {
 				sig.ownedPaths = append(sig.ownedPaths, argCwd)
 			}
-			isEnsure, isReadOnlyOrListing := inspectBashCommandForWorktrees(cmd, &sig)
-			if out := strings.TrimSpace(payload.Output); out != "" && payload.Status != domain.ToolCallStatusFailed {
+			failed := payload.Status == domain.ToolCallStatusFailed
+			isEnsure, isReadOnlyOrListing := inspectBashCommandForWorktrees(cmd, failed, &sig, 0)
+			if out := strings.TrimSpace(payload.Output); out != "" && !failed {
 				switch {
 				case isEnsure:
 					sig.ensureOutputs = append(sig.ensureOutputs, out)
 				case !isReadOnlyOrListing:
 					sig.freshOutputs = append(sig.freshOutputs, out)
 				}
+			}
+
+		case domain.ToolCallCategoryOther:
+			switch strings.ToLower(strings.TrimSpace(payload.Name)) {
+			case "ensure_task_repo":
+				if payload.Status != domain.ToolCallStatusFailed {
+					if out := strings.TrimSpace(payload.Output); out != "" {
+						sig.ensureOutputs = append(sig.ensureOutputs, out)
+					}
+				}
+			case "checkpoint_commit":
+				sig.ownedPaths = append(sig.ownedPaths, extractJSONStringFields(payload.RawArguments, "repo")...)
 			}
 		}
 	}
@@ -412,6 +410,114 @@ func collectTargetPathFields(obj map[string]any, out *[]string) {
 	}
 }
 
+func extractClippedJSONTargetPaths(rawArgs string) []string {
+	return extractJSONStringFields(
+		rawArgs,
+		"path", "file_path", "filepath", "targetfile", "target_file",
+		"destination", "dest", "new_path", "newpath", "old_path", "oldpath",
+	)
+}
+
+func extractWriteSummaryPaths(summary string) []string {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return nil
+	}
+	for _, prefix := range []string{"File ", "Edit ", "Write ", "Update ", "Create ", "Delete "} {
+		if strings.HasPrefix(trimmed, prefix) {
+			trimmed = strings.TrimSpace(trimmed[len(prefix):])
+			break
+		}
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// extractJSONStringFields extracts string values for matching JSON keys even inside
+// heredoc bodies, shell-wrapped JSON, or clipped RawArguments payloads.
+func extractJSONStringFields(text string, wantedKeys ...string) []string {
+	if strings.TrimSpace(text) == "" || len(wantedKeys) == 0 {
+		return nil
+	}
+	want := make(map[string]struct{}, len(wantedKeys))
+	for _, k := range wantedKeys {
+		want[strings.ToLower(k)] = struct{}{}
+	}
+	var out []string
+	for i := 0; i < len(text); i++ {
+		if text[i] != '"' {
+			continue
+		}
+		key, nextIdx, ok := readJSONStringLiteral(text, i)
+		if !ok {
+			continue
+		}
+		i = nextIdx - 1
+		if _, match := want[strings.ToLower(key)]; !match {
+			continue
+		}
+		j := nextIdx
+		for j < len(text) && isASCIIWhitespace(text[j]) {
+			j++
+		}
+		if j >= len(text) || text[j] != ':' {
+			continue
+		}
+		j++
+		for j < len(text) && isASCIIWhitespace(text[j]) {
+			j++
+		}
+		if j >= len(text) || text[j] != '"' {
+			continue
+		}
+		val, endIdx, ok := readJSONStringLiteral(text, j)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(val) != "" {
+			out = append(out, val)
+		}
+		i = endIdx - 1
+	}
+	return out
+}
+
+func readJSONStringLiteral(s string, start int) (string, int, bool) {
+	if start >= len(s) || s[start] != '"' {
+		return "", start, false
+	}
+	escaped := false
+	for i := start + 1; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			var decoded string
+			if err := json.Unmarshal([]byte(s[start:i+1]), &decoded); err != nil {
+				return "", i + 1, false
+			}
+			return decoded, i + 1, true
+		}
+	}
+	return "", len(s), false
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
 func extractBashCommandAndCwd(rawArgs, summary string) (cmd, cwd string) {
 	trimmed := strings.TrimSpace(rawArgs)
 	if trimmed != "" && trimmed[0] == '{' {
@@ -444,20 +550,36 @@ func extractBashCommandAndCwd(rawArgs, summary string) (cmd, cwd string) {
 // inspectBashCommandForWorktrees parses shell segments for explicit worktree ownership
 // signals (cd/pushd, git worktree add, mutating git -C, agent-kit task ensure/commit)
 // and reports whether the command is `agent-kit task ensure` or a read-only/listing command.
-func inspectBashCommandForWorktrees(cmd string, sig *worktreeToolSignals) (isEnsure, isReadOnlyOrListing bool) {
-	if strings.TrimSpace(cmd) == "" {
+func inspectBashCommandForWorktrees(cmd string, failed bool, sig *worktreeToolSignals, depth int) (isEnsure, isReadOnlyOrListing bool) {
+	if strings.TrimSpace(cmd) == "" || depth > 2 {
 		return false, false
 	}
-	segments := splitShellSegments(cmd)
+	segments := splitShellCommandSegments(cmd)
 	allReadOnly := len(segments) > 0
 	for _, seg := range segments {
-		tokens := tokenizeShellWords(seg)
-		tokens = skipLeadingShellEnvAndWrappers(tokens)
+		tokens := skipLeadingShellEnvAndWrappers(seg.tokens)
 		if len(tokens) == 0 {
 			continue
 		}
 		bin := filepath.Base(tokens[0])
 		switch bin {
+		case "export", "unset", "set", "true", ":":
+			// Shell env/setup statements (e.g. `export PATH=...; <cmd>`) do not confer
+			// ownership and do not turn a following read-only command into a mutator.
+
+		case "sh", "bash", "zsh", "dash":
+			if inner, ok := extractShellDashCCommand(tokens[1:]); ok {
+				innerEnsure, innerReadOnly := inspectBashCommandForWorktrees(inner, failed, sig, depth+1)
+				if innerEnsure {
+					isEnsure = true
+				}
+				if !innerReadOnly {
+					allReadOnly = false
+				}
+			} else {
+				allReadOnly = false
+			}
+
 		case "cd", "pushd":
 			allReadOnly = false
 			if target := firstDirArg(tokens[1:]); target != "" {
@@ -470,10 +592,11 @@ func inspectBashCommandForWorktrees(cmd string, sig *worktreeToolSignals) (isEns
 				case "ensure":
 					isEnsure = true
 					allReadOnly = false
-					sig.ownedCommands = append(sig.ownedCommands, seg)
 				case "commit":
 					allReadOnly = false
-					sig.ownedCommands = append(sig.ownedCommands, seg)
+					// Extract `"repo"` from the full command text to handle inline JSON,
+					// stdin heredocs (`agent-kit task commit - <<'JSON'`), and piped JSON.
+					sig.ownedPaths = append(sig.ownedPaths, extractJSONStringFields(cmd, "repo")...)
 				case "status", "current":
 					// Read-only listing: keep allReadOnly as-is.
 				default:
@@ -488,7 +611,9 @@ func inspectBashCommandForWorktrees(cmd string, sig *worktreeToolSignals) (isEns
 			switch {
 			case subcmd == "worktree" && len(nextArgs) > 0 && nextArgs[0] == "add":
 				allReadOnly = false
-				sig.ownedCommands = append(sig.ownedCommands, seg)
+				if !failed {
+					sig.ownedCommands = append(sig.ownedCommands, seg.raw)
+				}
 			case subcmd == "worktree" && len(nextArgs) > 0 && nextArgs[0] == "list":
 				// Read-only listing.
 			case isMutatingGitSubcommand(subcmd):
@@ -514,83 +639,42 @@ func inspectBashCommandForWorktrees(cmd string, sig *worktreeToolSignals) (isEns
 	return isEnsure, allReadOnly
 }
 
-func splitShellSegments(cmd string) []string {
-	var (
-		out      []string
-		cur      strings.Builder
-		inSingle bool
-		inDouble bool
-		escaped  bool
-	)
-	flush := func() {
-		if s := strings.TrimSpace(cur.String()); s != "" {
-			out = append(out, s)
-		}
-		cur.Reset()
-	}
-	for i := 0; i < len(cmd); i++ {
-		ch := cmd[i]
-		if escaped {
-			cur.WriteByte(ch)
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			cur.WriteByte(ch)
-			escaped = true
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			cur.WriteByte(ch)
-			continue
-		}
-		if !inSingle && !inDouble {
-			if ch == '\n' || ch == ';' {
-				flush()
-				continue
-			}
-			if (ch == '&' || ch == '|') && i+1 < len(cmd) && cmd[i+1] == ch {
-				flush()
-				i++
-				continue
-			}
-			if ch == '|' {
-				flush()
-				continue
-			}
-		}
-		cur.WriteByte(ch)
-	}
-	flush()
-	return out
+type shellCommandSegment struct {
+	raw    string
+	tokens []string
 }
 
-func tokenizeShellWords(seg string) []string {
+// splitShellCommandSegments performs a single quote/escape-aware pass splitting a
+// shell command on unquoted `;`, `&&`, `||`, `|`, and `\n` into tokenized segments.
+func splitShellCommandSegments(cmd string) []shellCommandSegment {
 	var (
+		out      []shellCommandSegment
 		tokens   []string
-		cur      strings.Builder
+		tokBuf   strings.Builder
+		segStart int
 		inSingle bool
 		inDouble bool
 		escaped  bool
 		hasToken bool
 	)
-	flush := func() {
+	flushToken := func() {
 		if hasToken {
-			tokens = append(tokens, cur.String())
-			cur.Reset()
+			tokens = append(tokens, tokBuf.String())
+			tokBuf.Reset()
 			hasToken = false
 		}
 	}
-	for i := 0; i < len(seg); i++ {
-		ch := seg[i]
+	flushSegment := func(end int) {
+		flushToken()
+		if raw := strings.TrimSpace(cmd[segStart:end]); raw != "" && len(tokens) > 0 {
+			out = append(out, shellCommandSegment{raw: raw, tokens: tokens})
+		}
+		tokens = nil
+	}
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
 		if escaped {
-			cur.WriteByte(ch)
+			tokBuf.WriteByte(ch)
 			escaped = false
 			hasToken = true
 			continue
@@ -610,15 +694,55 @@ func tokenizeShellWords(seg string) []string {
 			hasToken = true
 			continue
 		}
-		if !inSingle && !inDouble && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-			flush()
-			continue
+		if !inSingle && !inDouble {
+			if ch == '\n' || ch == ';' {
+				flushSegment(i)
+				segStart = i + 1
+				continue
+			}
+			if (ch == '&' || ch == '|') && i+1 < len(cmd) && cmd[i+1] == ch {
+				flushSegment(i)
+				i++
+				segStart = i + 1
+				continue
+			}
+			if ch == '|' {
+				flushSegment(i)
+				segStart = i + 1
+				continue
+			}
+			if ch == ' ' || ch == '\t' || ch == '\r' {
+				flushToken()
+				continue
+			}
 		}
-		cur.WriteByte(ch)
+		tokBuf.WriteByte(ch)
 		hasToken = true
 	}
-	flush()
-	return tokens
+	flushSegment(len(cmd))
+	return out
+}
+
+func extractShellDashCCommand(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return "", false
+		}
+		if !strings.HasPrefix(a, "-") || len(a) < 2 {
+			return "", false
+		}
+		if strings.HasPrefix(a, "--") {
+			continue
+		}
+		if strings.ContainsRune(a[1:], 'c') {
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", false
+		}
+	}
+	return "", false
 }
 
 func skipLeadingShellEnvAndWrappers(tokens []string) []string {
@@ -711,23 +835,83 @@ func isReadOnlyGitSubcommand(subcmd string) bool {
 	}
 }
 
-func parseEnsureOutputWorktree(out string) (string, bool) {
+// parseEnsureOutputWorktree extracts the confirmed worktree path from an
+// `agent-kit task ensure` / Pi `ensure_task_repo` output, handling raw JSON,
+// `agy` stdout prefixes ("Command exited with code 0.\n\nCommand output:\n{...}"),
+// and Pi JSON envelopes (`{"content":[{"type":"text","text":"..."}]}` / `{"details":...}`).
+// Only explicit allowlisted success statuses return a worktree path.
+func parseEnsureOutputWorktree(out string) string {
 	trimmed := strings.TrimSpace(out)
-	if trimmed == "" || trimmed[0] != '{' {
+	if trimmed == "" {
+		return ""
+	}
+	// 1. Direct JSON object or Pi envelope (`details` / `content[].text`).
+	if wt, ok := extractAllowlistedEnsureWorktree(trimmed); ok {
+		return wt
+	}
+	// 2. Embedded JSON after `agy` / shell framing prefix (e.g. "Command output:\n{...}").
+	for idx := strings.IndexByte(trimmed, '{'); idx >= 0; {
+		if wt, ok := extractAllowlistedEnsureWorktree(trimmed[idx:]); ok {
+			return wt
+		}
+		next := strings.IndexByte(trimmed[idx+1:], '{')
+		if next < 0 {
+			break
+		}
+		idx = idx + 1 + next
+	}
+	return ""
+}
+
+func extractAllowlistedEnsureWorktree(raw string) (string, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return "", false
 	}
-	var payload struct {
-		Status   string `json:"status"`
-		Worktree string `json:"worktree"`
-	}
-	if json.Unmarshal([]byte(trimmed), &payload) != nil {
-		return "", false
-	}
-	switch strings.ToLower(strings.TrimSpace(payload.Status)) {
-	case "error", "blocked", "refused", "base_selection_required", "remote_selection_required", "branch_in_use":
+	if status, ok := obj["status"].(string); ok {
+		if isAllowedEnsureStatus(status) {
+			if wt, ok := obj["worktree"].(string); ok && strings.TrimSpace(wt) != "" {
+				return strings.TrimSpace(wt), true
+			}
+		}
 		return "", true
 	}
-	return strings.TrimSpace(payload.Worktree), true
+	// Pi native tool output envelope: {"details": {"status": ..., "worktree": ...}}
+	// or {"content": [{"type": "text", "text": "{...}"}]}.
+	if details, ok := obj["details"].(map[string]any); ok {
+		if status, ok := details["status"].(string); ok {
+			if isAllowedEnsureStatus(status) {
+				if wt, ok := details["worktree"].(string); ok && strings.TrimSpace(wt) != "" {
+					return strings.TrimSpace(wt), true
+				}
+			}
+			return "", true
+		}
+	}
+	if content, ok := obj["content"].([]any); ok {
+		for _, item := range content {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if text, ok := m["text"].(string); ok && strings.TrimSpace(text) != "" {
+				if wt := parseEnsureOutputWorktree(text); wt != "" {
+					return wt, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func isAllowedEnsureStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "created", "created_from_remote", "reused", "attached", "ok":
+		return true
+	default:
+		return false
+	}
 }
 
 func anyOwnedPathMatches(paths, needles []string) bool {

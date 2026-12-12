@@ -84,8 +84,22 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				Name:         "run_command",
 				Category:     domain.ToolCallCategoryBash,
 				Status:       domain.ToolCallStatusCompleted,
-				RawArguments: `{"CommandLine":"agent-kit task ensure '{\"branch\":\"feat/x\"}'"}`,
-				Output:       `{"status":"branch_in_use","worktree":"` + wtForeign + `"}`,
+				RawArguments: `{"CommandLine":"agent-kit task ensure '{\"branch\":\"feat/x\",\"source_path\":\"` + wtForeign + `\"}'"}`,
+				Output:       "Command exited with code 0.\n\nCommand output:\n{\"status\":\"branch_in_use\",\"worktree\":\"" + wtForeign + "\"}\n",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusFailed,
+				RawArguments: `{"CommandLine":"git worktree add ` + wtForeign + ` feat/foreign"}`,
+				Output:       "fatal: '" + wtForeign + "' already exists",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"export PATH=/opt/homebrew/bin:$PATH; bash -lc 'git -C ` + wtForeign + ` log -n 1'"}`,
+				Output:       wtForeign + "\n",
 			}),
 		}
 
@@ -100,7 +114,7 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 			t.Fatalf("expected read-only/listing commands not to populate freshOutputs, got %+v", sig.freshOutputs)
 		}
 		for _, out := range sig.ensureOutputs {
-			if wtPath, parsed := parseEnsureOutputWorktree(out); parsed && wtPath != "" {
+			if wtPath := parseEnsureOutputWorktree(out); wtPath != "" {
 				t.Fatalf("expected refused ensure output to resolve empty worktree, got %q", wtPath)
 			}
 		}
@@ -149,22 +163,50 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				}),
 			},
 			{
-				name: "bash agent-kit task commit",
+				name: "bash agent-kit task commit stdin heredoc",
 				event: mustToolEvent(t, domain.ToolCallEventPayload{
 					Name:         "run_command",
 					Category:     domain.ToolCallCategoryBash,
 					Status:       domain.ToolCallStatusCompleted,
-					RawArguments: `{"CommandLine":"agent-kit task commit '{\"repo\":\"` + wtOwned + `\",\"paths\":[\"a.go\"]}'"}`,
+					RawArguments: `{"CommandLine":"agent-kit task commit - <<'JSON'\n{\n  \"repo\": \"` + wtOwned + `\",\n  \"paths\": [\"a.go\"],\n  \"message\": \"fix\"\n}\nJSON"}`,
 				}),
 			},
 			{
-				name: "bash agent-kit task ensure reused output",
+				name: "bash agent-kit task ensure reused output with agy framing",
 				event: mustToolEvent(t, domain.ToolCallEventPayload{
 					Name:         "run_command",
 					Category:     domain.ToolCallCategoryBash,
 					Status:       domain.ToolCallStatusCompleted,
-					RawArguments: `{"CommandLine":"agent-kit task ensure '{\"branch\":\"feat/owned\"}'"}`,
-					Output:       `{"status":"reused","worktree":"` + wtOwned + `"}`,
+					RawArguments: `{"CommandLine":"export PATH=/opt/homebrew/bin:$PATH; zsh -lc \"agent-kit task ensure '{\\\"branch\\\":\\\"feat/owned\\\"}'\""}`,
+					Output:       "Command exited with code 0.\n\nCommand output:\n{\"status\":\"reused\",\"worktree\":\"" + wtOwned + "\"}\n",
+				}),
+			},
+			{
+				name: "pi native ensure_task_repo with JSON content envelope",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:     "ensure_task_repo",
+					Category: domain.ToolCallCategoryOther,
+					Status:   domain.ToolCallStatusCompleted,
+					Output:   `{"content":[{"type":"text","text":"{\"status\":\"reused\",\"worktree\":\"` + wtOwned + `\"}"}]}`,
+				}),
+			},
+			{
+				name: "pi native checkpoint_commit",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "checkpoint_commit",
+					Category:     domain.ToolCallCategoryOther,
+					Status:       domain.ToolCallStatusCompleted,
+					RawArguments: `{"repo":"` + wtOwned + `","paths":["a.go"]}`,
+				}),
+			},
+			{
+				name: "clipped large write_file JSON and agy File summary fallback",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "write_file",
+					Category:     domain.ToolCallCategoryWrite,
+					Status:       domain.ToolCallStatusCompleted,
+					Summary:      "File " + wtOwned + "/big.go",
+					RawArguments: `{"Path":"` + wtOwned + `/big.go","Content":"very long truncated...`,
 				}),
 			},
 		}
@@ -176,7 +218,7 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 					anyTextMentionsPath(sig.ownedCommands, ownedNeedles)
 				if !matched {
 					for _, out := range sig.ensureOutputs {
-						if wtPath, parsed := parseEnsureOutputWorktree(out); parsed && isOwnedPathMatch(wtPath, ownedNeedles) {
+						if wtPath := parseEnsureOutputWorktree(out); wtPath != "" && isOwnedPathMatch(wtPath, ownedNeedles) {
 							matched = true
 							break
 						}
