@@ -318,27 +318,80 @@ func TestSessionLinkedWorktreesIgnoreStatusListingsAndOldOutput(t *testing.T) {
 		t.Fatalf("expected only newWT (%s), got %+v", canonNew, view.Projects[0].Worktrees)
 	}
 
-	// 4. Actively editing/reading an old worktree (via RawArguments) attaches it too.
-	activeOld, _ := json.Marshal(domain.ToolCallEventPayload{
+	// 4. Passive reads, subagent prompts, read-only bash/git inspection, and writing another file
+	//    whose body quotes an old worktree path must NOT attach that foreign worktree.
+	passiveRead, _ := json.Marshal(domain.ToolCallEventPayload{
 		Kind:         domain.StreamEventKindToolCall,
 		ToolCallID:   "tc-read-old",
 		Name:         "read_file",
 		Category:     domain.ToolCallCategoryRead,
 		Status:       domain.ToolCallStatusCompleted,
 		RawArguments: `{"Path":"` + filepath.Join(canonOld2, "README.md") + `"}`,
+		Output:       "transcript mentioning " + canonOld2,
+	})
+	passiveSubagent, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-subagent-quote",
+		Name:         "invoke_subagent",
+		Category:     domain.ToolCallCategorySubagent,
+		Status:       domain.ToolCallStatusCompleted,
+		RawArguments: `{"Prompt":"Inspect example session in ` + canonOld2 + `"}`,
+	})
+	passiveWriteOther, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-write-notes",
+		Name:         "write_file",
+		Category:     domain.ToolCallCategoryWrite,
+		Status:       domain.ToolCallStatusCompleted,
+		RawArguments: `{"Path":"` + filepath.Join(repoRef.CanonicalPath, "notes.md") + `","Content":"See ` + canonOld2 + `/README.md"}`,
+	})
+	passiveGitLog, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-git-log-old",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusCompleted,
+		RawArguments: `{"CommandLine":"git -C ` + canonOld2 + ` log -n 3 --oneline"}`,
+		Output:       "abc123 initial\n",
 	})
 	if _, err := st.AppendEvents(ctx, sess.Session.ID, []domain.NewStreamEvent{
-		{StreamID: "root", TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: activeOld},
+		{StreamID: "root", TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: passiveRead},
+		{StreamID: "root", TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: passiveSubagent},
+		{StreamID: "root", TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: passiveWriteOther},
+		{StreamID: "root", TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: passiveGitLog},
 	}); err != nil {
-		t.Fatalf("AppendEvents activeOld: %v", err)
+		t.Fatalf("AppendEvents passive checks: %v", err)
 	}
 
 	view, err = eng.InspectWorkspace(ctx, sess.Session.ID)
 	if err != nil {
-		t.Fatalf("InspectWorkspace after active old read: %v", err)
+		t.Fatalf("InspectWorkspace after passive mentions: %v", err)
+	}
+	if len(view.Projects[0].Worktrees) != 1 || view.Projects[0].Worktrees[0].Path != canonNew {
+		t.Fatalf("passive mentions must not attach oldWT2, got %+v", view.Projects[0].Worktrees)
+	}
+
+	// 5. Actively editing a file inside an existing old worktree attaches it cleanly.
+	activeOldEdit, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-edit-old",
+		Name:         "edit_file",
+		Category:     domain.ToolCallCategoryEdit,
+		Status:       domain.ToolCallStatusCompleted,
+		RawArguments: `{"Path":"` + filepath.Join(canonOld2, "README.md") + `","Target":"hello","Replacement":"updated"}`,
+	})
+	if _, err := st.AppendEvents(ctx, sess.Session.ID, []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "turn-4", Kind: domain.StreamEventKindToolCall, PayloadJSON: activeOldEdit},
+	}); err != nil {
+		t.Fatalf("AppendEvents activeOldEdit: %v", err)
+	}
+
+	view, err = eng.InspectWorkspace(ctx, sess.Session.ID)
+	if err != nil {
+		t.Fatalf("InspectWorkspace after active old edit: %v", err)
 	}
 	if len(view.Projects[0].Worktrees) != 2 {
-		t.Fatalf("expected 2 worktrees (newWT + active oldWT2), got %+v", view.Projects[0].Worktrees)
+		t.Fatalf("expected 2 worktrees (newWT + edited oldWT2), got %+v", view.Projects[0].Worktrees)
 	}
 }
 
