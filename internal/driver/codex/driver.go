@@ -25,6 +25,7 @@ var (
 type Driver struct {
 	cfg            Config
 	launchMu       sync.RWMutex
+	servers        map[serverKey]*appServer
 	launchSpec     domain.HarnessLaunchSpec
 	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
 	modelCache     modelCache
@@ -41,6 +42,8 @@ func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTranspor
 func New(cfg Config) *Driver {
 	cfg = cfg.withDefaults()
 	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
+	cfg.BaseArgs = slices.Clone(cfg.BaseArgs)
+	cfg.ExtraArgs = slices.Clone(cfg.ExtraArgs)
 	return &Driver{cfg: cfg}
 }
 
@@ -58,6 +61,7 @@ func (d *Driver) DefaultBinary() string {
 func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.launchMu.Lock()
 	d.launchSpec = spec.Clone()
+	clear(d.servers)
 	d.launchMu.Unlock()
 	d.invalidateModelCache()
 }
@@ -70,7 +74,11 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 }
 
 func (d *Driver) baseTransportConfig() transport.Config {
-	binary, args, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, d.cfg.commandArgs(), d.cfg.ExtraEnv, d.currentLaunchSpec())
+	return d.transportConfig(d.currentLaunchSpec())
+}
+
+func (d *Driver) transportConfig(launch domain.HarnessLaunchSpec) transport.Config {
+	binary, args, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, d.cfg.commandArgs(), d.cfg.ExtraEnv, launch)
 	return transport.Config{
 		Binary:             binary,
 		Args:               args,
@@ -188,8 +196,7 @@ func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.La
 	}, nil
 }
 
-// Start spawns codex app-server, calls onSpawned before any protocol frames,
-// performs initialize + thread/start (or thread/resume), and returns a live Session.
+// Start records the process lease before opening or resuming a native thread.
 func (d *Driver) Start(
 	ctx context.Context,
 	spec domain.LaunchSpec,
@@ -198,10 +205,16 @@ func (d *Driver) Start(
 ) (domain.DriverSession, error) {
 	sess := newSession(d.cfg, spec, sink)
 
-	trCfg := d.baseTransportConfig()
+	launch := d.currentLaunchSpec()
+	trCfg := d.transportConfig(launch)
 	trCfg.Dir = spec.WorkspaceDir
 	trCfg.SessionID = spec.SessionID
 	trCfg.LaunchAttemptID = spec.LaunchAttemptID
+	if d.cfg.ShareAppServer && len(launch.Command) == 0 && len(launch.Env) == 0 {
+		if key, ok := d.compatibleServer(spec, &trCfg); ok {
+			return d.startShared(ctx, key, trCfg, sess, onSpawned)
+		}
+	}
 	trCfg.OnSpawned = onSpawned
 	trCfg.OnNotification = sess.handleNotification
 	trCfg.OnServerRequest = sess.handleServerRequest
@@ -221,7 +234,10 @@ func (d *Driver) Start(
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
 
-	if err := d.handshake(initCtx, tr, sess, spec); err != nil {
+	if err = d.initialize(initCtx, tr); err == nil {
+		err = openThread(initCtx, tr, sess, spec)
+	}
+	if err != nil {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), d.cfg.CloseGrace+time.Second)
 		closeErr := d.closeTr(closeCtx, tr)
 		closeCancel()
@@ -276,14 +292,15 @@ func effectiveCodexCwd(spec domain.LaunchSpec) string {
 	return spec.WorkspaceDir
 }
 
-func (d *Driver) handshake(
+func openThread(
 	ctx context.Context,
 	tr *transport.JsonRpcStdioTransport,
 	sess *Session,
 	spec domain.LaunchSpec,
 ) error {
-	if err := d.initialize(ctx, tr); err != nil {
-		return err
+	var config map[string]any
+	if sess.server != nil {
+		config = map[string]any{"thread_unload_delay_secs": 0}
 	}
 
 	cwd := effectiveCodexCwd(spec)
@@ -291,26 +308,28 @@ func (d *Driver) handshake(
 
 	var openRes transport.CallResult
 	if spec.NativeSessionID != "" {
-		openRes = tr.Call(ctx, "thread/resume", threadResumeParams{
+		openRes = sess.callOpen(ctx, tr, "thread/resume", threadResumeParams{
+			Config:         config,
 			ThreadID:       spec.NativeSessionID,
 			Model:          spec.ModelID,
 			Cwd:            cwd,
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandboxMode,
 			ExcludeTurns:   true,
-		}, nil)
+		})
 		if openRes.Err != nil && !canStartMissingThread(spec, openRes.RPCError) {
 			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
 		}
 	}
 	resuming := spec.NativeSessionID != "" && openRes.Err == nil
 	if !resuming {
-		openRes = tr.Call(ctx, "thread/start", threadStartParams{
+		openRes = sess.callOpen(ctx, tr, "thread/start", threadStartParams{
+			Config:         config,
 			Model:          spec.ModelID,
 			Cwd:            cwd,
 			ApprovalPolicy: approvalPolicy,
 			Sandbox:        sandboxMode,
-		}, nil)
+		})
 		if openRes.Err != nil {
 			return fmt.Errorf("codex thread/start: %w", openRes.Err)
 		}
@@ -326,6 +345,9 @@ func (d *Driver) handshake(
 	}
 	if threadID == "" {
 		return fmt.Errorf("codex thread open response missing thread.id")
+	}
+	if sess.server != nil && !sess.server.claim(sess, threadID) {
+		return fmt.Errorf("codex: native thread ownership conflict")
 	}
 	if resuming && threadID != spec.NativeSessionID {
 		return fmt.Errorf("codex thread/resume returned thread %q, want %q", threadID, spec.NativeSessionID)

@@ -42,19 +42,21 @@ type initializeResponse struct {
 }
 
 type threadStartParams struct {
-	Model          string `json:"model,omitempty"`
-	Cwd            string `json:"cwd,omitempty"`
-	ApprovalPolicy string `json:"approvalPolicy,omitempty"`
-	Sandbox        string `json:"sandbox,omitempty"`
+	Config         map[string]any `json:"config,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	Cwd            string         `json:"cwd,omitempty"`
+	ApprovalPolicy string         `json:"approvalPolicy,omitempty"`
+	Sandbox        string         `json:"sandbox,omitempty"`
 }
 
 type threadResumeParams struct {
-	ThreadID       string `json:"threadId"`
-	Model          string `json:"model,omitempty"`
-	Cwd            string `json:"cwd,omitempty"`
-	ApprovalPolicy string `json:"approvalPolicy,omitempty"`
-	Sandbox        string `json:"sandbox,omitempty"`
-	ExcludeTurns   bool   `json:"excludeTurns,omitempty"`
+	Config         map[string]any `json:"config,omitempty"`
+	ThreadID       string         `json:"threadId"`
+	Model          string         `json:"model,omitempty"`
+	Cwd            string         `json:"cwd,omitempty"`
+	ApprovalPolicy string         `json:"approvalPolicy,omitempty"`
+	Sandbox        string         `json:"sandbox,omitempty"`
+	ExcludeTurns   bool           `json:"excludeTurns,omitempty"`
 }
 
 type threadWire struct {

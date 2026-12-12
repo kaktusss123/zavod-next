@@ -330,6 +330,12 @@ type PendingCall struct {
 	response  <-chan rpcResponse
 }
 
+// Cancel abandons this RPC without affecting other users of the transport.
+// If an answer already won the race, the waiter still receives it.
+func (p *PendingCall) Cancel() {
+	p.transport.deliverResponse(p.idKey, rpcResponse{transportErr: ErrTransportClosed})
+}
+
 // CallAsyncGuarded writes the complete request under guard. The write context
 // applies only to stdin; callers choose the response lifetime when calling Wait.
 // On error, written indicates whether any bytes reached stdin, as in CallGuarded.

@@ -65,7 +65,11 @@ type Session struct {
 	spec domain.LaunchSpec
 	sink domain.DriverEventSink
 
-	tr atomic.Pointer[transport.JsonRpcStdioTransport]
+	tr          atomic.Pointer[transport.JsonRpcStdioTransport]
+	server      *appServer
+	openPending bool // protected by server.driver.launchMu
+	calls       context.Context
+	cancelCalls context.CancelFunc
 
 	metaMu          sync.RWMutex
 	nativeSessionID string
@@ -173,6 +177,25 @@ func (s *Session) NativeSessionID() string {
 	return s.nativeSessionID
 }
 
+// Recheck under the stdin lock. Close may have unsubscribed this thread
+// while the write was queued, leaving the transport alive for another session.
+func (s *Session) liveGuard(guard domain.DeliveryGuard) domain.DeliveryGuard {
+	if s.server == nil {
+		return guard
+	}
+	check := guard.BeforeWrite
+	guard.BeforeWrite = func() error {
+		if s.isClosing() {
+			return transport.ErrTransportClosed
+		}
+		if check != nil {
+			return check()
+		}
+		return nil
+	}
+	return guard
+}
+
 // SendInput starts a new Codex turn via turn/start with exact DeliveryOutcome classification.
 func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	tr := s.tr.Load()
@@ -216,7 +239,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	}
 	defer tracker.finish()
 
-	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/start", params, guard)
+	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/start", params, s.liveGuard(guard))
 	if err != nil {
 		outcome := classifyCallFailure(transport.CallResult{Written: written, Err: err})
 		if outcome.State == domain.DeliveryStateNotSent {
@@ -293,7 +316,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 	}
 
 	var tracker deliveryTracker
-	if guard.DeliveryAttemptID != "" {
+	if guard.DeliveryAttemptID != "" || s.server != nil {
 		var ok bool
 		tracker, ok = s.beginDeliveryOutcome()
 		if !ok {
@@ -306,7 +329,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		defer tracker.finish()
 	}
 
-	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/steer", params, guard)
+	pending, written, err := tr.CallAsyncGuarded(ctx, "turn/steer", params, s.liveGuard(guard))
 	if err != nil {
 		return classifyCallFailure(transport.CallResult{Written: written, Err: err})
 	}
@@ -373,7 +396,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 			onWriteComplete()
 		}
 	}
-	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, guard)
+	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, s.liveGuard(guard))
 	if err != nil {
 		if !written {
 			code := classifyWriteErrCode(err)
@@ -503,9 +526,12 @@ func (s *Session) StopTurn(ctx context.Context) error {
 	}
 }
 
-// Close idempotently terminates the Codex process.
+// Close retires the session, terminating the process only for the last user.
 func (s *Session) Close(ctx context.Context) error {
 	s.signalClosing()
+	if s.server != nil {
+		return s.server.release(ctx, s)
+	}
 
 	if tr := s.tr.Load(); tr != nil {
 		return tr.Close(ctx)
@@ -514,7 +540,12 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 func (s *Session) signalClosing() {
-	s.closeOnce.Do(func() { close(s.closeCh) })
+	s.closeOnce.Do(func() {
+		close(s.closeCh)
+		if s.cancelCalls != nil {
+			s.cancelCalls()
+		}
+	})
 }
 
 func (s *Session) beginTurnLaunch(localTurnID string, sent *domain.ExecutionSettings) (*turnBinding, deliveryTracker, error) {

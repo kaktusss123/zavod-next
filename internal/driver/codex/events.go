@@ -745,6 +745,9 @@ func (s *Session) registerSubagentStream(
 	modelID string,
 	status domain.StreamStatus,
 ) {
+	if s.server != nil && !s.server.claim(s, childThreadID) {
+		return
+	}
 	now := time.Now().UTC()
 	s.eventMu.Lock()
 	s.streamByThread[childThreadID] = childThreadID

@@ -50,12 +50,22 @@ func (t *deliveryTracker) waitAndResolve(
 		return resolve(pending.Wait(ctx), false)
 	}
 	sess := t.session
+	// The process and its pending RPC table can outlive a shared thread.
+	var stop func() bool
+	if sess.calls != nil {
+		stop = context.AfterFunc(sess.calls, pending.Cancel)
+	}
 	res, observing := pending.WaitOrObserve(ctx, turnDone, sess.lateResponseTimeout(), func(late transport.CallResult) {
 		defer sess.outcomeWG.Done()
+		if stop != nil {
+			stop()
+		}
 		_ = resolve(late, true)
 	})
 	if observing {
 		t.session = nil
+	} else if stop != nil {
+		stop()
 	}
 	return resolve(res, false)
 }
