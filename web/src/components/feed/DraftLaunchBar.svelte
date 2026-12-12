@@ -260,7 +260,7 @@
 
 <div
   data-testid="draft-launch-bar"
-  class="flex flex-wrap items-center gap-[2px] pl-[0.1875rem] text-[#acacac]"
+  class="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 pl-[0.1875rem] text-[#acacac]"
 >
   {#if showNodePicker}
     <Tooltip
@@ -451,14 +451,14 @@
           <span
             data-testid="draft-project-selected-chip"
             data-project-path={path}
-            class="inline-flex max-w-[12.5rem] items-center gap-1 rounded-[0.4375rem] border border-[#3f3f3f] bg-[#262626] pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-[#ededed] {isPhone
-              ? 'min-h-[44px]'
-              : 'min-h-[1.75rem]'}"
+            class="inline-flex max-w-[12.5rem] items-center gap-1 pl-2 pr-1 text-[0.75rem] leading-[1.125rem] {isPhone
+              ? 'min-h-[2rem] rounded-[0.5rem] border border-[#343532] bg-[#20211f] pl-2.5 text-[#ecebe6]'
+              : 'min-h-[1.75rem] rounded-[0.4375rem] border border-[#3f3f3f] bg-[#262626] text-[#ededed]'}"
           >
             <Icon
               name={kind === "repo" || kind === "worktree" ? "git-branch" : "folder"}
               size={12}
-              class="shrink-0 text-[#cccccc]"
+              class="shrink-0 text-[#a8a9a3]"
             />
             <span class="truncate">{label}</span>
             <button
@@ -467,8 +467,8 @@
               data-testid="draft-project-chip-remove"
               aria-label="Убрать проект {label}"
               onclick={() => handleRemoveDraftChip(path)}
-              class="inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaaaaa] transition-colors hover:bg-[#383838] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-                ? 'h-11 w-11'
+              class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#9a9b95] transition-colors hover:bg-[#323330] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                ? 'h-6 w-6 before:absolute before:-inset-2'
                 : 'h-5 w-5'}"
             >
               <Icon name="x" size={11} />
@@ -495,9 +495,9 @@
             data-project-path={item.path}
             aria-label="Добавить проект {label}"
             onclick={() => handleToggleDraftPath(item.path, true)}
-            class="inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.4375rem] border border-dashed border-[#303030] bg-transparent px-2 text-[0.75rem] leading-[1.125rem] text-[#888888] transition-colors hover:border-[#4a4a4a] hover:bg-[#1e1e1e] hover:text-[#dddddd] focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'min-h-[44px]'
-              : 'min-h-[1.75rem]'}"
+            class="relative inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.5rem] px-2.5 text-[0.75rem] leading-[1.125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[2rem] border border-transparent bg-white/[0.04] text-[#9b9c96] hover:border-[#343532] hover:bg-[#20211f] hover:text-[#ecebe6] before:absolute before:-inset-y-1.5 before:inset-x-0'
+              : 'min-h-[1.75rem] border border-dashed border-[#303030] bg-transparent text-[#888888] hover:border-[#4a4a4a] hover:bg-[#1e1e1e] hover:text-[#dddddd]'}"
           >
             <Icon name="plus" size={11} class="shrink-0" />
             <span class="truncate">{label}</span>

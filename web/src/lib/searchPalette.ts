@@ -505,11 +505,13 @@ export function buildSearchPaletteResults(
       const phraseJump: PalettePhraseJump | null =
         hit.role !== "title" && hit.snippet
           ? {
-              query: trimmed,
+              query: resolveLocalJumpQuery(trimmed, hit.snippet),
               matchKey: "",
               includeTools: false,
               snippet: hit.snippet,
               area: hit.role === "user" ? "user" : "assistant",
+              targetTurnId: hit.turnId || null,
+              targetSeq: hit.seq || null,
             }
           : null;
       rankedSessions.push({

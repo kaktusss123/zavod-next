@@ -1818,7 +1818,7 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"];
         /**
          * @description Optional structured phase of an assistant message when reported by the harness.
          * @enum {string}
@@ -1997,6 +1997,19 @@ export interface components {
             entries: components["schemas"]["PlanEntry"][];
             explanation?: string;
             toolCallId?: string;
+        };
+        /** @description Marker emitted when a harness compacts conversation context. */
+        CompactionEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "compaction";
+            /** Format: int64 */
+            tokensBefore?: number;
+            /** Format: int64 */
+            tokensAfter?: number;
+            summary?: string;
         };
         NodeCursor: {
             nodeEpoch: string;

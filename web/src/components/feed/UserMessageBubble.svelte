@@ -167,6 +167,16 @@
     {/if}
   </div>
 
+  {#if isWaitingBubble}
+    <div
+      role="status"
+      data-testid="user-bubble-sending-label"
+      class="flex w-full items-center justify-end px-1 text-[0.75rem] leading-[1.125rem] text-[#999a95]"
+    >
+      <span>Отправка…</span>
+    </div>
+  {/if}
+
   <div
     class="zavod-msg-meta flex w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1 px-1 text-[0.6875rem] text-text-muted transition-opacity {copyState !==
     'idle'

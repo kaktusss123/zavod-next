@@ -116,6 +116,9 @@ type sessionUpdate struct {
 	CurrentModeID string            `json:"currentModeId"`
 	Used          *int64            `json:"used"`
 	Size          *int64            `json:"size"`
+	TokensBefore  *int64            `json:"tokensBefore"`
+	TokensAfter   *int64            `json:"tokensAfter"`
+	Summary       string            `json:"summary"`
 	Usage         usageWire         `json:"usage"`
 	usageWire
 	toolUpdate
@@ -305,6 +308,18 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		update.apply(&turn.snapshotUsage)
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
+	case "compaction", "context_compacted", "history_compacted":
+		s.endThinking(ctx, turn)
+		summary := ""
+		if !domain.HasSecretMarkerJSON(raw) {
+			summary = strings.TrimSpace(update.Summary)
+		}
+		_ = s.emit(ctx, "root", turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+			Kind:         domain.StreamEventKindCompaction,
+			TokensBefore: firstNonNegInt64(update.TokensBefore),
+			TokensAfter:  firstNonNegInt64(update.TokensAfter),
+			Summary:      summary,
+		})
 	}
 }
 

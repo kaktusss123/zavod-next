@@ -10,15 +10,16 @@ import (
 type StreamEventKind string
 
 const (
-	StreamEventKindMessage  StreamEventKind = "message"
-	StreamEventKindThinking StreamEventKind = "thinking"
-	StreamEventKindToolCall StreamEventKind = "tool_call"
-	StreamEventKindTurn     StreamEventKind = "turn"
-	StreamEventKindStream   StreamEventKind = "stream"
-	StreamEventKindDialog   StreamEventKind = "dialog"
-	StreamEventKindQueue    StreamEventKind = "queue"
-	StreamEventKindSession  StreamEventKind = "session"
-	StreamEventKindPlan     StreamEventKind = "plan"
+	StreamEventKindMessage    StreamEventKind = "message"
+	StreamEventKindThinking   StreamEventKind = "thinking"
+	StreamEventKindToolCall   StreamEventKind = "tool_call"
+	StreamEventKindTurn       StreamEventKind = "turn"
+	StreamEventKindStream     StreamEventKind = "stream"
+	StreamEventKindDialog     StreamEventKind = "dialog"
+	StreamEventKindQueue      StreamEventKind = "queue"
+	StreamEventKindSession    StreamEventKind = "session"
+	StreamEventKindPlan       StreamEventKind = "plan"
+	StreamEventKindCompaction StreamEventKind = "compaction"
 )
 
 // NewStreamEvent is an event ready to be persisted in stream_events.
@@ -368,6 +369,13 @@ type PlanEventPayload struct {
 	Entries     []PlanEntry     `json:"entries"`
 	Explanation string          `json:"explanation,omitempty"`
 	ToolCallID  string          `json:"toolCallId,omitempty"`
+}
+
+type CompactionEventPayload struct {
+	Kind         StreamEventKind `json:"kind"`
+	TokensBefore *int64          `json:"tokensBefore,omitempty"`
+	TokensAfter  *int64          `json:"tokensAfter,omitempty"`
+	Summary      string          `json:"summary,omitempty"`
 }
 
 type ResyncReason string

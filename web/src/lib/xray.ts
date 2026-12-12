@@ -152,6 +152,16 @@ export interface XRayActionGroup {
   hasFailedAction: boolean;
 }
 
+export interface XRayCompactionSegment {
+  kind: "compaction";
+  id: string;
+  seq: number;
+  createdAt: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+  summary?: string;
+}
+
 export type XRayTurnSegment =
   | {
       kind: "user_message";
@@ -160,6 +170,7 @@ export type XRayTurnSegment =
     }
   | XRayActionGroup
   | XRayDialogSeries
+  | XRayCompactionSegment
   | {
       kind: "assistant_message";
       id: string;
@@ -457,7 +468,8 @@ export function projectStreamTurns(
     currentTurn !== null &&
     (currentTurn.userMessages.length > 0 ||
       currentTurn.actions.length > 0 ||
-      currentTurn.assistantMessages.length > 0);
+      currentTurn.assistantMessages.length > 0 ||
+      currentTurn.segments.length > 0);
 
   const resolveTurnForAttempt = (
     attempt: ProjectedUserAttempt,
@@ -1019,6 +1031,25 @@ export function projectStreamTurns(
         break;
       }
 
+      case "compaction": {
+        const turn = resolveTurn(ev);
+        closeOpenAssistant(turn);
+        turn.segments.push({
+          kind: "compaction",
+          id: `cmp-${ev.seq}`,
+          seq: ev.seq,
+          createdAt: ev.createdAt,
+          ...(typeof payload.tokensBefore === "number"
+            ? { tokensBefore: payload.tokensBefore }
+            : {}),
+          ...(typeof payload.tokensAfter === "number"
+            ? { tokensAfter: payload.tokensAfter }
+            : {}),
+          ...(payload.summary ? { summary: payload.summary } : {}),
+        });
+        break;
+      }
+
       case "plan":
       case "stream":
       case "queue":
@@ -1050,7 +1081,9 @@ export function projectStreamTurns(
                 ? existing.message.seq
                 : existing.kind === "action_group"
                   ? existing.actions[0]?.seq
-                  : existing.entries[0]?.seq;
+                  : existing.kind === "compaction"
+                    ? existing.seq
+                    : existing.entries[0]?.seq;
             return existingSeq !== undefined && existingSeq > msg.seq;
           });
           if (insertIdx >= 0) {

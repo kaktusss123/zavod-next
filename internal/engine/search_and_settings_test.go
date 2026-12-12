@@ -131,6 +131,68 @@ func TestMatchPermissionDialogAgainstRules(t *testing.T) {
 			t.Fatalf("got (%q, %q), want empty when allow option unavailable", decision, rule)
 		}
 	})
+
+	t.Run("fails closed when authoritative x-zavod-permission clears conflicting rawInput", func(t *testing.T) {
+		dlg := domain.Dialog{
+			Kind: "permission",
+			SchemaJSON: json.RawMessage(`{
+				"x-zavod-permission": {
+					"actionKind": "command",
+					"command": ""
+				},
+				"properties": {
+					"decision": {
+						"anyOf": [
+							{"const": "opt-allow-once", "x-zavod-option": {"kind": "allow_once"}},
+							{"const": "opt-deny-once", "x-zavod-option": {"kind": "deny_once"}}
+						]
+					}
+				}
+			}`),
+			PayloadJSON: json.RawMessage(`{
+				"toolCall": {
+					"kind": "execute",
+					"rawInput": {"CommandLine": "git status"},
+					"args": {"command": "rm -rf /tmp/x"}
+				}
+			}`),
+		}
+		decision, rule := matchPermissionDialogAgainstRules(dlg, rules)
+		if decision != "opt-deny-once" || rule != "rm -rf*" {
+			t.Fatalf("expected Deny to still catch raw args, got (%q, %q)", decision, rule)
+		}
+
+		// Without matching Deny, Allow must NOT fall back to rawInput.CommandLine when schema.Permission is present.
+		allowOnly := domain.HarnessPermissionRules{Allow: []string{"git status*"}}
+		decision, rule = matchPermissionDialogAgainstRules(dlg, allowOnly)
+		if decision != "" || rule != "" {
+			t.Fatalf("conflicting rawInput bypassed authoritative x-zavod-permission: got (%q, %q), want empty", decision, rule)
+		}
+	})
+
+	t.Run("fails closed when schema decision anyOf lacks matching x-zavod-option kind", func(t *testing.T) {
+		dlg := domain.Dialog{
+			Kind: "permission",
+			SchemaJSON: json.RawMessage(`{
+				"x-zavod-permission": {
+					"actionKind": "command",
+					"command": "git status --short"
+				},
+				"properties": {
+					"decision": {
+						"anyOf": [
+							{"const": "opt-deny-once", "x-zavod-option": {"kind": "deny_once"}}
+						]
+					}
+				}
+			}`),
+			PayloadJSON: json.RawMessage(`{}`),
+		}
+		decision, rule := matchPermissionDialogAgainstRules(dlg, rules)
+		if decision != "" || rule != "" {
+			t.Fatalf("got (%q, %q), want empty when schema anyOf has no allow_once option", decision, rule)
+		}
+	})
 }
 
 func TestApplyCachedNodeSettingsRejectsStaleVersion(t *testing.T) {

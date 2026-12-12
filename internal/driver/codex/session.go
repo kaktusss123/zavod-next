@@ -84,18 +84,20 @@ type Session struct {
 	outcomeWG             sync.WaitGroup
 
 	// eventMu protects stream routing, dialogs, tool calls, usage, observed thread settings, and child turn errors.
-	eventMu           sync.Mutex
-	streamByThread    map[string]string
-	subagentStreams   map[string]domain.Stream
-	threadObserved    map[string]*domain.ExecutionSettings
-	childTurnErrors   map[string]childTurnError
-	pendingDialogs    map[string]pendingDialog
-	pendingByRPCID    map[string]string
-	dialogsClosed     bool
-	toolCalls         map[toolCallKey]*toolCallSnapshot
-	turnUsage         map[turnUsageKey]turnUsageRecord
-	turnUsageBaseline map[turnUsageKey]tokenUsageBreakdown
-	threadTotalUsage  map[string]tokenUsageBreakdown
+	eventMu                sync.Mutex
+	streamByThread         map[string]string
+	subagentStreams        map[string]domain.Stream
+	threadObserved         map[string]*domain.ExecutionSettings
+	childTurnErrors        map[string]childTurnError
+	pendingDialogs         map[string]pendingDialog
+	pendingByRPCID         map[string]string
+	dialogsClosed          bool
+	toolCalls              map[toolCallKey]*toolCallSnapshot
+	turnUsage              map[turnUsageKey]turnUsageRecord
+	turnUsageBaseline      map[turnUsageKey]tokenUsageBreakdown
+	threadTotalUsage       map[string]tokenUsageBreakdown
+	lastCompactionNotif    map[string]string
+	lastCompactionItemTurn map[string]string
 
 	closeOnce sync.Once
 	closeCh   chan struct{}
@@ -103,22 +105,24 @@ type Session struct {
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink) *Session {
 	return &Session{
-		cfg:                   cfg,
-		spec:                  spec,
-		sink:                  sink,
-		nativeTurnToCanonical: make(map[string]string),
-		turnStateCh:           make(chan struct{}),
-		streamByThread:        make(map[string]string),
-		subagentStreams:       make(map[string]domain.Stream),
-		threadObserved:        make(map[string]*domain.ExecutionSettings),
-		childTurnErrors:       make(map[string]childTurnError),
-		pendingDialogs:        make(map[string]pendingDialog),
-		pendingByRPCID:        make(map[string]string),
-		toolCalls:             make(map[toolCallKey]*toolCallSnapshot),
-		turnUsage:             make(map[turnUsageKey]turnUsageRecord),
-		turnUsageBaseline:     make(map[turnUsageKey]tokenUsageBreakdown),
-		threadTotalUsage:      make(map[string]tokenUsageBreakdown),
-		closeCh:               make(chan struct{}),
+		cfg:                    cfg,
+		spec:                   spec,
+		sink:                   sink,
+		nativeTurnToCanonical:  make(map[string]string),
+		turnStateCh:            make(chan struct{}),
+		streamByThread:         make(map[string]string),
+		subagentStreams:        make(map[string]domain.Stream),
+		threadObserved:         make(map[string]*domain.ExecutionSettings),
+		childTurnErrors:        make(map[string]childTurnError),
+		pendingDialogs:         make(map[string]pendingDialog),
+		pendingByRPCID:         make(map[string]string),
+		toolCalls:              make(map[toolCallKey]*toolCallSnapshot),
+		turnUsage:              make(map[turnUsageKey]turnUsageRecord),
+		turnUsageBaseline:      make(map[turnUsageKey]tokenUsageBreakdown),
+		threadTotalUsage:       make(map[string]tokenUsageBreakdown),
+		lastCompactionNotif:    make(map[string]string),
+		lastCompactionItemTurn: make(map[string]string),
+		closeCh:                make(chan struct{}),
 	}
 }
 

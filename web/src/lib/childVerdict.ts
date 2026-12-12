@@ -1,7 +1,7 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
+import { formatActiveActionCaption } from "./toolPresentation.js";
 import {
-  formatToolSummary,
   projectStreamTurns,
   type ChildOutcome,
   type XRayMessage,
@@ -483,7 +483,10 @@ export function resolveChildRunSummary(
     for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
       const act = lastTurn.actions[i];
       if (act.kind === "tool_call" && act.status === "running") {
-        activeActionLabel = formatToolSummary(act);
+        const caption = formatActiveActionCaption(act);
+        activeActionLabel = caption.detail
+          ? `${caption.verb} ${caption.detail}`
+          : caption.verb;
         break;
       }
     }

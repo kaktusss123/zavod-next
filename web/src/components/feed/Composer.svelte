@@ -1217,8 +1217,6 @@
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
-        {canStop}
-        stopping={sessionStore.stopPending}
         stopPhase={sessionStore.stopPhase}
         stopError={sessionStore.stopError}
         restartPhase={sessionStore.restartPhase}
@@ -1238,7 +1236,6 @@
         onReconcileSession={() =>
           sessionStore.resubscribeAddress(nodeId, activeSessionId, true)}
         onRestartProcess={() => void sessionStore.restart()}
-        onStop={() => void actionRunner.stop(getActionContext())}
         onQueueOnce={() => void actionRunner.execute("queue", getActionContext())}
         onRetryInput={() => composer.retryInput(nodeId, activeSessionId)}
         onDiscardPending={() => {

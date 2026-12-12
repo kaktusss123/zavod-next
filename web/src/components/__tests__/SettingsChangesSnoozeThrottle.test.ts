@@ -848,7 +848,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       await flushFake();
       expect(
         host.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim(),
-      ).toBe("npm test");
+      ).toBe("Выполняю npm · test");
     } finally {
       await unmount(comp);
       stores.destroy();

@@ -196,6 +196,7 @@
         resetUndoTimer.setFocus(false, undoPauseOwner);
         resetUndoTimer.dismiss();
         resetLaunchConfigState();
+        resetRemotePermState();
       });
       return;
     }
@@ -507,11 +508,21 @@
     }
   }
 
+  function resetRemotePermState(): void {
+    remotePermReqSeq += 1;
+    remotePermNodeId = null;
+    remotePermState = null;
+    remotePermLoading = false;
+    remotePermSaving = false;
+    remotePermError = null;
+  }
+
   async function saveRemotePermissionRules(
     nextRules: Record<string, { allow: string[]; deny: string[] }>,
   ): Promise<void> {
-    if (!permTargetNode || !onSaveNodeSettings || !remotePermState) return;
+    if (!permTargetNode || !onSaveNodeSettings || !remotePermState || !remotePermReady) return;
     const nodeId = permTargetNode.nodeId;
+    const reqSeq = remotePermReqSeq;
     remotePermSaving = true;
     remotePermError = null;
     try {
@@ -522,23 +533,28 @@
           permissionRules: nextRules,
         },
       });
-      if (remotePermNodeId === nodeId) {
+      if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
         remotePermState = updated;
       }
     } catch (err) {
-      remotePermError =
-        err instanceof Error && err.message
-          ? err.message
-          : "Не удалось сохранить правила на удалённом узле.";
+      if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
+        remotePermError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось сохранить правила на удалённом узле.";
+      }
     } finally {
-      remotePermSaving = false;
+      if (reqSeq === remotePermReqSeq) {
+        remotePermSaving = false;
+      }
     }
   }
 
   function handleAddPermissionRule(): void {
     const pattern = permRuleDraft.trim();
     if (!pattern) return;
-    if (isRemotePermNode && remotePermState) {
+    if (isRemotePermTarget) {
+      if (!remotePermReady || !remotePermState || remotePermSaving) return;
       const key = permRuleHarness.trim().toLowerCase();
       const existing = remotePermState.settings.permissionRules ?? {};
       const cur = existing[key] ?? { allow: [], deny: [] };
@@ -566,7 +582,8 @@
     kind: "allow" | "deny",
     pattern: string,
   ): void {
-    if (isRemotePermNode && remotePermState) {
+    if (isRemotePermTarget) {
+      if (!remotePermReady || !remotePermState || remotePermSaving) return;
       const key = permRuleHarness.trim().toLowerCase();
       const existing = remotePermState.settings.permissionRules ?? {};
       const cur = existing[key];
@@ -705,19 +722,39 @@
   const isSelectedNodeOnline = $derived(selectedNode?.state === "online");
   const accessNode = $derived(activeNode ?? selectedNode);
   const permTargetNode = $derived(accessNode ?? null);
-  const isRemotePermNode = $derived(
+  const isRemotePermTarget = $derived(
     Boolean(
       permTargetNode &&
         preferences.serverSyncNodeId &&
-        permTargetNode.nodeId !== preferences.serverSyncNodeId &&
-        permTargetNode.supportsNodeSettings &&
+        permTargetNode.nodeId !== preferences.serverSyncNodeId,
+    ),
+  );
+  const remoteSupportsNodeSettings = $derived(
+    Boolean(
+      isRemotePermTarget &&
+        permTargetNode?.supportsNodeSettings &&
         onLoadNodeSettings &&
         onSaveNodeSettings,
     ),
   );
+  const isRemotePermNode = $derived(isRemotePermTarget && remoteSupportsNodeSettings);
+  const remotePermReady = $derived(
+    Boolean(
+      isRemotePermNode &&
+        permTargetNode?.state === "online" &&
+        remotePermNodeId === permTargetNode.nodeId &&
+        remotePermState !== null,
+    ),
+  );
+  const permRulesReadOnly = $derived(
+    isRemotePermTarget &&
+      (!remotePermReady || remotePermLoading || remotePermSaving),
+  );
   const effectivePermissionRules = $derived.by(() => {
-    if (isRemotePermNode && remotePermNodeId === permTargetNode?.nodeId && remotePermState) {
-      return remotePermState.settings.permissionRules ?? {};
+    if (isRemotePermTarget) {
+      return remotePermReady
+        ? (remotePermState!.settings.permissionRules ?? {})
+        : {};
     }
     return permissionRules;
   });
@@ -750,6 +787,7 @@
     if (!onLoadNodeSettings) return;
     const seq = ++remotePermReqSeq;
     remotePermNodeId = nodeId;
+    remotePermState = null;
     remotePermLoading = true;
     remotePermError = null;
     try {
@@ -758,6 +796,7 @@
       remotePermState = res;
     } catch (err) {
       if (seq !== remotePermReqSeq || !open) return;
+      remotePermState = null;
       remotePermError =
         err instanceof Error && err.message
           ? err.message
@@ -770,16 +809,24 @@
   }
 
   $effect(() => {
-    if (!open || activeSection !== "session" || !isRemotePermNode || !permTargetNode) {
+    if (!open || activeSection !== "session" || !isRemotePermTarget || !permTargetNode) {
       return;
     }
     const targetId = permTargetNode.nodeId;
-    if (permTargetNode.state !== "online") return;
+    if (!isRemotePermNode || permTargetNode.state !== "online") {
+      untrack(() => {
+        if (remotePermNodeId !== null || remotePermState !== null || remotePermLoading) {
+          resetRemotePermState();
+        }
+      });
+      return;
+    }
     untrack(() => {
-      if (
-        remotePermNodeId === targetId &&
-        (remotePermLoading || remotePermState !== null)
-      ) {
+      if (remotePermNodeId !== targetId) {
+        void loadRemotePermissionSettings(targetId);
+        return;
+      }
+      if (remotePermLoading || remotePermState !== null || remotePermError !== null) {
         return;
       }
       void loadRemotePermissionSettings(targetId);
@@ -2300,8 +2347,31 @@
                       <p class="hintM">
                         Шаблоны со звёздочкой <code class="monoInlineM">*</code> автоматически одобряют или отклоняют запросы разрешений выбранной среды{permTargetNode ? ` на узле «${getSavedNodeName(permTargetNode)}»` : " на узле"}. Правила <strong class="permDenyTextM">deny</strong> всегда имеют приоритет над <strong class="permAllowTextM">allow</strong>.
                       </p>
-                      {#if isRemotePermNode && remotePermError}
-                        <p class="launchFieldErrM">{remotePermError}</p>
+                      {#if isRemotePermTarget && !remoteSupportsNodeSettings}
+                        <p class="hintM" data-testid="settings-remote-perm-unsupported">
+                          Узел «{permTargetNode ? getSavedNodeName(permTargetNode) : ""}» не поддерживает удалённое редактирование правил разрешений.
+                        </p>
+                      {:else if isRemotePermTarget && permTargetNode?.state !== "online"}
+                        <p class="hintM" data-testid="settings-remote-perm-offline">
+                          Узел «{permTargetNode ? getSavedNodeName(permTargetNode) : ""}» сейчас не в сети — правила разрешений недоступны для редактирования.
+                        </p>
+                      {:else if isRemotePermNode && remotePermLoading}
+                        <p class="hintM" data-testid="settings-remote-perm-loading">
+                          Загружаю правила разрешений узла…
+                        </p>
+                      {:else if isRemotePermNode && remotePermError}
+                        <div class="flex flex-wrap items-center gap-2">
+                          <p class="launchFieldErrM">{remotePermError}</p>
+                          {#if permTargetNode}
+                            <button
+                              type="button"
+                              class="secResetBtnM"
+                              onclick={() => void loadRemotePermissionSettings(permTargetNode.nodeId)}
+                            >
+                              Повторить
+                            </button>
+                          {/if}
+                        </div>
                       {/if}
                       <div class="permTabsM" role="tablist" aria-label="Среда для правил разрешений">
                         {#each PERMISSION_RULE_HARNESSES as harness (harness)}
@@ -2342,6 +2412,7 @@
                             aria-label="Тип правила"
                             data-testid="settings-permission-rule-kind"
                             value={permRuleKind}
+                            disabled={permRulesReadOnly}
                             onchange={(e) =>
                               (permRuleKind =
                                 e.currentTarget.value === "deny"
@@ -2360,6 +2431,7 @@
                           aria-label="Шаблон правила разрешений"
                           data-testid="settings-permission-rule-input"
                           value={permRuleDraft}
+                          disabled={permRulesReadOnly}
                           oninput={(e) =>
                             (permRuleDraft = e.currentTarget.value)}
                           placeholder="Например: git status* или rm -rf*"
@@ -2369,7 +2441,7 @@
                           type="submit"
                           data-testid="settings-permission-rule-add-btn"
                           class="goM"
-                          disabled={permRuleDraft.trim().length === 0 || remotePermLoading || remotePermSaving}
+                          disabled={permRuleDraft.trim().length === 0 || permRulesReadOnly}
                         >
                           {remotePermSaving ? "Сохранение…" : "Добавить"}
                         </button>
@@ -2397,6 +2469,7 @@
                                       type="button"
                                       aria-label="Удалить правило deny: {pattern}"
                                       class="permChipRemoveM"
+                                      disabled={permRulesReadOnly}
                                       onclick={() =>
                                         handleRemovePermissionRule("deny", pattern)}
                                     >
@@ -2424,6 +2497,7 @@
                                       type="button"
                                       aria-label="Удалить правило allow: {pattern}"
                                       class="permChipRemoveM"
+                                      disabled={permRulesReadOnly}
                                       onclick={() =>
                                         handleRemovePermissionRule("allow", pattern)}
                                     >

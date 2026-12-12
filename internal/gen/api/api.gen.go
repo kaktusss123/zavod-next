@@ -159,6 +159,21 @@ func (e CommandIntakeReceiptState) Valid() bool {
 	}
 }
 
+// Defines values for CompactionEventPayloadKind.
+const (
+	CompactionEventPayloadKindCompaction CompactionEventPayloadKind = "compaction"
+)
+
+// Valid indicates whether the value is a known member of the CompactionEventPayloadKind enum.
+func (e CompactionEventPayloadKind) Valid() bool {
+	switch e {
+	case CompactionEventPayloadKindCompaction:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConnectPeerCommandOperation.
 const (
 	ConnectPeerCommandOperationConnectPeer ConnectPeerCommandOperation = "connect_peer"
@@ -1963,6 +1978,17 @@ type CommandIntakeReceiptState string
 type CommandRequest struct {
 	union json.RawMessage
 }
+
+// CompactionEventPayload Marker emitted when a harness compacts conversation context.
+type CompactionEventPayload struct {
+	Kind         CompactionEventPayloadKind `json:"kind"`
+	Summary      *string                    `json:"summary,omitempty"`
+	TokensAfter  *int64                     `json:"tokensAfter,omitempty"`
+	TokensBefore *int64                     `json:"tokensBefore,omitempty"`
+}
+
+// CompactionEventPayloadKind defines model for CompactionEventPayload.Kind.
+type CompactionEventPayloadKind string
 
 // ConnectPeerCommand defines model for ConnectPeerCommand.
 type ConnectPeerCommand struct {
@@ -4865,6 +4891,40 @@ func (t *StreamEventPayload) MergePlanEventPayload(v PlanEventPayload) error {
 	return err
 }
 
+// AsCompactionEventPayload returns the union data inside the StreamEventPayload as a CompactionEventPayload
+func (t StreamEventPayload) AsCompactionEventPayload() (CompactionEventPayload, error) {
+	var body CompactionEventPayload
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCompactionEventPayload overwrites any union data inside the StreamEventPayload as the provided CompactionEventPayload
+func (t *StreamEventPayload) FromCompactionEventPayload(v CompactionEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"compaction"}`))
+	t.union = b
+	return err
+}
+
+// MergeCompactionEventPayload performs a merge with any union data inside the StreamEventPayload, using the provided CompactionEventPayload
+func (t *StreamEventPayload) MergeCompactionEventPayload(v CompactionEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"compaction"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t StreamEventPayload) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"kind"`
@@ -4879,6 +4939,8 @@ func (t StreamEventPayload) ValueByDiscriminator() (any, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "compaction":
+		return t.AsCompactionEventPayload()
 	case "dialog":
 		return t.AsDialogEventPayload()
 	case "message":

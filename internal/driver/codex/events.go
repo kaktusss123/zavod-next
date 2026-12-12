@@ -48,6 +48,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.onTokenUsageUpdated(params)
 	case "turn/plan/updated":
 		s.onPlanUpdated(ctx, params)
+	case "thread/compacted":
+		s.onThreadCompacted(ctx, params)
 	case "serverRequest/resolved":
 		s.onServerRequestResolved(ctx, params)
 	case "error":
@@ -491,6 +493,62 @@ func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
 		Entries:     entries,
 		Explanation: strings.TrimSpace(derefStr(n.Explanation)),
 	})
+}
+
+func (s *Session) emitCompactionOnce(
+	ctx context.Context,
+	streamID, turnID string,
+	fromNotification bool,
+	tokensBefore, tokensAfter *int64,
+	summary string,
+) {
+	if turnID != "" {
+		s.eventMu.Lock()
+		if fromNotification {
+			if s.lastCompactionItemTurn[streamID] == turnID {
+				delete(s.lastCompactionItemTurn, streamID)
+				s.eventMu.Unlock()
+				return
+			}
+			s.lastCompactionNotif[streamID] = turnID
+		} else {
+			if s.lastCompactionNotif[streamID] == turnID {
+				delete(s.lastCompactionNotif, streamID)
+				s.eventMu.Unlock()
+				return
+			}
+			s.lastCompactionItemTurn[streamID] = turnID
+		}
+		s.eventMu.Unlock()
+	}
+	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+		Kind:         domain.StreamEventKindCompaction,
+		TokensBefore: tokensBefore,
+		TokensAfter:  tokensAfter,
+		Summary:      strings.TrimSpace(summary),
+	})
+}
+
+func (s *Session) onThreadCompacted(ctx context.Context, params json.RawMessage) {
+	var n struct {
+		ThreadID     string `json:"threadId"`
+		TurnID       string `json:"turnId"`
+		TokensBefore *int64 `json:"tokensBefore"`
+		TokensAfter  *int64 `json:"tokensAfter"`
+		Summary      string `json:"summary"`
+	}
+	if err := json.Unmarshal(params, &n); err != nil {
+		return
+	}
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
+		return
+	}
+	summary := n.Summary
+	if domain.HasSecretMarkerJSON(params) {
+		summary = ""
+	}
+	s.emitCompactionOnce(ctx, streamID, n.TurnID, true, n.TokensBefore, n.TokensAfter, summary)
 }
 
 func (s *Session) onTokenUsageUpdated(params json.RawMessage) {

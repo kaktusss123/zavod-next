@@ -1,7 +1,12 @@
+import { mount, tick, unmount } from "svelte";
 import { describe, expect, it, vi } from "vitest";
-import type { NodeInfo, Schemas, SessionSummary } from "../../gen/client.js";
+import type { NodeInfo, Schemas, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
+import TurnCard from "../../components/feed/TurnCard.svelte";
+import UserMessageBubble from "../../components/feed/UserMessageBubble.svelte";
+import SettingsModal from "../../components/sidebar/SettingsModal.svelte";
 import { ApiError } from "../api.js";
 import { BackgroundNotificationTracker } from "../backgroundNotifications.js";
+import { resolveChildRunSummary } from "../childVerdict.js";
 import { buildSearchPaletteResults } from "../searchPalette.js";
 import {
   PreferencesStore,
@@ -10,6 +15,7 @@ import {
 } from "../../stores/preferences.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { parseCleanPath } from "../toolPresentation.js";
+import { projectStreamTurns } from "../xray.js";
 
 function createMemoryStorage(): PreferencesStorage & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -438,5 +444,351 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     );
     expect(item?.phraseJump?.targetTurnId).toBe("turn-sync-9");
     expect(item?.phraseJump?.query).toBe("синхронизац");
+
+    // Unlisted session branch must also resolve multi-word query and preserve targetTurnId/targetSeq.
+    const unlisted = buildSearchPaletteResults({
+      query: "синхронизац WebSocket",
+      nodeFilter: "all",
+      nodes: [node],
+      sessionsByNode: { "node-local": [] },
+      wsConnected: true,
+      nodeSummarySynced: { "node-local": true },
+      recentSessionKeys: [],
+      serverHits: [
+        {
+          nodeId: "node-local",
+          sessionId: "sess-unlisted",
+          title: "Older session",
+          harness: "agy",
+          status: "idle",
+          archived: true,
+          seq: 44,
+          turnId: "turn-unlisted-4",
+          role: "assistant",
+          snippet: "Починили синхронизацию WebSocket на узле.",
+          updatedAt: "2026-12-12T00:00:00Z",
+        },
+      ],
+    });
+    const unlistedItem = unlisted.items.find(
+      (i): i is Extract<typeof i, { kind: "session" }> => i.kind === "session",
+    );
+    expect(unlistedItem?.phraseJump?.targetTurnId).toBe("turn-unlisted-4");
+    expect(unlistedItem?.phraseJump?.targetSeq).toBe(44);
+    expect(unlistedItem?.phraseJump?.query).toBe("синхронизац");
+  });
+
+  it("replays incremental permission rule edits over server rules during GET and isolates epoch-2 saves from slow epoch-1 PUTs", async () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    let resolveGet1!: (v: Schemas["NodeSettingsResponse"]) => void;
+    let resolvePut1!: (v: Schemas["NodeSettingsResponse"]) => void;
+    let putCount = 0;
+    const savedBodies: Schemas["UpdateNodeSettingsRequest"][] = [];
+
+    const api: NodeSettingsSyncApi = {
+      getNodeSettings: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+              resolveGet1 = resolve;
+            }),
+        )
+        .mockImplementationOnce(async () => ({
+          version: 10,
+          updatedAt: "2026-12-12T01:00:00Z",
+          settings: {
+            busySubmitMode: "steer",
+            actionGroupDefault: "collapsed",
+            readingFont: "system",
+            feedColumnWidth: "normal",
+            notificationsEnabled: false,
+            notificationsSound: false,
+            harnessDefaultModes: {},
+            permissionRules: {
+              agy: { allow: [], deny: ["rm -rf*"] },
+            },
+          },
+        })),
+      updateNodeSettings: vi.fn(async (_nodeId, body) => {
+        putCount += 1;
+        savedBodies.push(body);
+        if (putCount === 1) {
+          return new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+            resolvePut1 = resolve;
+          });
+        }
+        return {
+          version: body.expectedVersion + 1,
+          updatedAt: "2026-12-12T01:05:00Z",
+          settings: body.settings,
+        };
+      }),
+    };
+
+    const load1 = prefs.loadNodeSettings("node-local", api);
+    // Add a codex allow rule while initial GET is still in flight.
+    prefs.addPermissionRule("codex", "allow", "git status*");
+
+    resolveGet1({
+      version: 5,
+      updatedAt: "2026-12-12T00:50:00Z",
+      settings: {
+        busySubmitMode: "steer",
+        actionGroupDefault: "collapsed",
+        readingFont: "system",
+        feedColumnWidth: "normal",
+        notificationsEnabled: false,
+        notificationsSound: false,
+        harnessDefaultModes: {},
+        permissionRules: {
+          agy: { allow: [], deny: ["rm -rf*"] },
+        },
+      },
+    });
+    await load1;
+
+    // Server agy deny rule MUST be preserved alongside the newly added codex allow rule.
+    expect(prefs.permissionRules.agy?.deny).toEqual(["rm -rf*"]);
+    expect(prefs.permissionRules.codex?.allow).toEqual(["git status*"]);
+
+    // Epoch-1 PUT is currently in flight (unresolved). Reload into epoch 2.
+    await prefs.reloadNodeSettings();
+    expect(prefs.serverSyncVersion).toBe(10);
+    expect(prefs.serverSyncBusy).toBe(false);
+
+    // Edit in epoch 2 MUST trigger PUT #2 immediately without being blocked by slow epoch-1 PUT.
+    prefs.setFeedColumnWidth("wide");
+    await vi.waitFor(() => {
+      expect(putCount).toBe(2);
+      expect(prefs.serverSyncVersion).toBe(11);
+      expect(prefs.serverSyncBusy).toBe(false);
+    });
+    expect(savedBodies[1]!.expectedVersion).toBe(10);
+    expect(savedBodies[1]!.settings.feedColumnWidth).toBe("wide");
+
+    // Late epoch-1 PUT settles now -> must NOT corrupt version or busy state.
+    resolvePut1({
+      version: 6,
+      updatedAt: "2026-12-12T00:55:00Z",
+      settings: savedBodies[0]!.settings,
+    });
+    await Promise.resolve();
+    expect(prefs.serverSyncVersion).toBe(11);
+    expect(prefs.serverSyncBusy).toBe(false);
+  });
+
+  it("SettingsModal never leaks or mutates local permission rules when targeting a remote node whose GET failed", async () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+    prefs.addPermissionRule("codex", "allow", "local-only-rule*");
+    prefs.serverSyncNodeId = "node-local";
+
+    const remoteNode = makeNode({
+      nodeId: "node-remote",
+      name: "Remote Linux",
+      role: "node",
+      state: "online",
+      supportsNodeSettings: true,
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const onLoadNodeSettings = vi.fn(async () => {
+      throw new Error("remote timeout");
+    });
+    const onSaveNodeSettings = vi.fn();
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        activeNode: remoteNode,
+        nodes: [makeNode(), remoteNode],
+        onLoadNodeSettings,
+        onSaveNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(onLoadNodeSettings).toHaveBeenCalledWith("node-remote");
+      });
+      await tick();
+
+      // Local rule must NEVER be rendered for remote target.
+      expect(document.body.textContent).not.toContain("local-only-rule*");
+
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-permission-rule-input"]',
+      )!;
+      const addBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-permission-rule-add-btn"]',
+      )!;
+      expect(input.disabled).toBe(true);
+      expect(addBtn.disabled).toBe(true);
+      expect(onSaveNodeSettings).not.toHaveBeenCalled();
+      expect(prefs.permissionRules.codex?.allow).toEqual(["local-only-rule*"]);
+    } finally {
+      unmount(comp);
+      host.remove();
+    }
+  });
+
+  it("renders compaction divider even when a completed turn is folded, shows Отправка… on dashed bubble, and cleans active subagent captions", async () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-c",
+        streamId: "sess-c:root",
+        turnId: "t1",
+        createdAt: "2026-12-12T00:00:00Z",
+        payload: { kind: "message", role: "user", text: "Do big task" },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-c",
+        streamId: "sess-c:root",
+        turnId: "t1",
+        createdAt: "2026-12-12T00:00:01Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "read_file",
+          category: "read",
+          status: "completed",
+          summary: '"internal/store/streams.go"',
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-c",
+        streamId: "sess-c:root",
+        turnId: "t1",
+        createdAt: "2026-12-12T00:00:02Z",
+        payload: {
+          kind: "compaction",
+          tokensBefore: 140000,
+          tokensAfter: 32000,
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-c",
+        streamId: "sess-c:root",
+        turnId: "t1",
+        createdAt: "2026-12-12T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "Final answer." },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-c",
+        streamId: "sess-c:root",
+        turnId: "t1",
+        createdAt: "2026-12-12T00:00:04Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "sess-c:root");
+    expect(turns).toHaveLength(1);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const turnComp = mount(TurnCard, {
+      target: host,
+      props: {
+        turn: turns[0]!,
+        streams: [],
+        allEvents: events,
+        isActiveTurn: false,
+      },
+    });
+    const bubbleHost = document.createElement("div");
+    document.body.appendChild(bubbleHost);
+    const bubbleComp = mount(UserMessageBubble, {
+      target: bubbleHost,
+      props: {
+        segmentId: "opt-1",
+        message: {
+          id: "opt-1",
+          seq: 0,
+          role: "user",
+          text: "Уточнение в полёте",
+          createdAt: "",
+          attachments: [],
+          deliveryState: "dispatching",
+          inputMode: "steer",
+          streaming: false,
+        },
+      },
+    });
+
+    try {
+      await tick();
+      // Turn prior work is folded by default, yet compaction divider MUST remain visible!
+      const foldBtn = host.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]');
+      expect(foldBtn?.getAttribute("aria-expanded")).toBe("false");
+      const divider = host.querySelector('[data-testid="compaction-divider"]');
+      expect(divider).not.toBeNull();
+      expect(divider?.textContent).toContain("Контекст сжат");
+      expect(divider?.textContent).toContain("140k → 32k");
+
+      // Dashed waiting bubble displays quiet "Отправка…" label underneath.
+      expect(
+        bubbleHost.querySelector('[data-testid="user-bubble-sending-label"]')?.textContent?.trim(),
+      ).toBe("Отправка…");
+
+      // Active subagent caption cleans quotes via formatActiveActionCaption.
+      const subStream: Stream = {
+        id: "sess-c:sub-1",
+        sessionId: "sess-c",
+        role: "subagent",
+        parentStreamId: "sess-c:root",
+        title: "Worker",
+        harness: "agy",
+        status: "running",
+        startedAt: "2026-12-12T00:00:00Z",
+      };
+      const subEvents: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "sess-c",
+          streamId: subStream.id,
+          turnId: "st1",
+          createdAt: "2026-12-12T00:00:00Z",
+          payload: { kind: "turn", status: "started" },
+        },
+        {
+          seq: 2,
+          sessionId: "sess-c",
+          streamId: subStream.id,
+          turnId: "st1",
+          createdAt: "2026-12-12T00:00:01Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-sub-1",
+            name: "read_file",
+            category: "read",
+            status: "running",
+            summary: '"internal/store/streams.go"',
+          },
+        },
+      ];
+      const summary = resolveChildRunSummary(subStream, subEvents, [subStream], {
+        isStale: false,
+      });
+      expect(summary.activeActionLabel).toBe("Читаю streams.go");
+    } finally {
+      unmount(turnComp);
+      unmount(bubbleComp);
+      host.remove();
+      bubbleHost.remove();
+    }
   });
 });

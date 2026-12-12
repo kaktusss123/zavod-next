@@ -92,15 +92,15 @@ func (s *Store) SearchSessions(
 		}, nil
 	}
 
-	// Deduplicate per session inside SQL so one session with many matching messages
-	// never crowds out other matching sessions, while fetching extra distinct
-	// sessions so secret-stream filtering still fills the requested limit.
-	rawLimit := limit * 4
-	if rawLimit < 32 {
-		rawLimit = 32
+	// Keep top-3 hits per session inside SQL so one noisy session cannot crowd
+	// out other sessions, while still allowing Go-side secret-stream filtering to
+	// fall back to a public hit in the same session when rank #1 is a secret child.
+	rawLimit := limit * 6
+	if rawLimit < 60 {
+		rawLimit = 60
 	}
-	if rawLimit > 200 {
-		rawLimit = 200
+	if rawLimit > 300 {
+		rawLimit = 300
 	}
 
 	const searchSQL = `
@@ -159,8 +159,8 @@ SELECT
 	archived_at,
 	updated_at
 FROM matched
-WHERE rn = 1
-ORDER BY role_rank ASC, fts_rank ASC, updated_at DESC
+WHERE rn <= 3
+ORDER BY rn ASC, role_rank ASC, fts_rank ASC, updated_at DESC
 LIMIT ?`
 
 	includeArchivedInt := 0

@@ -39,6 +39,7 @@
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
+  import CompactionDivider from "./CompactionDivider.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
@@ -148,6 +149,11 @@
             recordEnd(entry.createdAt);
             recordEnd(entry.resolvedAt);
           }
+        }
+      } else if (seg.kind === "compaction") {
+        recordStart(seg.createdAt);
+        if (isWorkOrAfter) {
+          recordEnd(seg.createdAt);
         }
       }
     }
@@ -842,7 +848,7 @@
       !isFoldExpanded &&
       segIndex >= foldPartition.workStartIndex &&
       segIndex < foldPartition.finalAssistantIndex}
-    {#if !isHiddenByFold}
+    {#if !isHiddenByFold || segment.kind === "compaction"}
     {#if segment.kind === "user_message"}
       <UserMessageBubble
         segmentId={segment.id}
@@ -1188,6 +1194,8 @@
       </div>
     {:else if segment.kind === "dialog_series"}
       <DialogHistoryCard series={segment} {dialogAnswerMode} />
+    {:else if segment.kind === "compaction"}
+      <CompactionDivider compaction={segment} />
     {:else}
       {@const msg = segment.message}
       {@const isEarlierAssistant = turn.segments

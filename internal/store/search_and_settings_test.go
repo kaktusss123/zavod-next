@@ -236,6 +236,74 @@ func TestSearchSessionsFTS5AndNodeSettingsCAS(t *testing.T) {
 		t.Fatalf("quiet session %s was crowded out by noisy session hits: %+v", resQuiet.Session.ID, crowdRes.Hits)
 	}
 
+	// Secret child stream hit ranked #1 must not shadow a public root hit in the same session.
+	resMixed, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Mixed public and secret child session",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession mixed: %v", err)
+	}
+	secretChildID := resMixed.Session.ID + ":secret-child"
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID:             secretChildID,
+		SessionID:      resMixed.Session.ID,
+		ParentStreamID: rootStreamID(resMixed.Session.ID),
+		Role:           domain.StreamRoleSubagent,
+		Title:          "secret worker",
+		Harness:        "codex",
+		Status:         domain.StreamStatusCompleted,
+	}); err != nil {
+		t.Fatalf("UpsertStream secret child: %v", err)
+	}
+	if _, err := st.AppendEvents(ctx, resMixed.Session.ID, []domain.NewStreamEvent{
+		{
+			StreamID: rootStreamID(resMixed.Session.ID),
+			TurnID:   "turn-mixed-root",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "PublicRootHitShadowCheck mentioned once in root stream.",
+			}),
+		},
+		{
+			StreamID:         rootStreamID(resMixed.Session.ID),
+			TurnID:           "turn-mixed-root",
+			Kind:             domain.StreamEventKindToolCall,
+			SecretToolCallID: "tc-secret-child",
+			PayloadJSON: mustMarshalPayload(t, domain.ToolCallEventPayload{
+				Kind:          domain.StreamEventKindToolCall,
+				ToolCallID:    "tc-secret-child",
+				Name:          "subagent",
+				Status:        domain.ToolCallStatusCompleted,
+				ChildStreamID: secretChildID,
+			}),
+		},
+		{
+			StreamID: secretChildID,
+			TurnID:   "turn-mixed-secret",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "PublicRootHitShadowCheck PublicRootHitShadowCheck PublicRootHitShadowCheck secret child text",
+			}),
+		},
+	}); err != nil {
+		t.Fatalf("AppendEvents mixed: %v", err)
+	}
+	mixedRes, err := st.SearchSessions(ctx, "local", "PublicRootHitShadowCheck", 10, true)
+	if err != nil || len(mixedRes.Hits) != 1 {
+		t.Fatalf("expected public root hit when secret child ranks first, got %+v (%v)", mixedRes.Hits, err)
+	}
+	if mixedRes.Hits[0].SessionID != resMixed.Session.ID || mixedRes.Hits[0].TurnID != "turn-mixed-root" {
+		t.Fatalf("unexpected mixed hit: %+v", mixedRes.Hits[0])
+	}
+	if strings.Contains(mixedRes.Hits[0].Snippet, "secret child text") {
+		t.Fatalf("secret child snippet leaked: %+v", mixedRes.Hits[0])
+	}
+
 	// 2. Versioned NodeSettings CAS lifecycle.
 	initial, err := st.GetNodeSettings(ctx)
 	if err != nil {

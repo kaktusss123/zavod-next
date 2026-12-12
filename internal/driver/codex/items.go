@@ -84,6 +84,10 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 		s.emitCollabAgentToolCall(ctx, n.ThreadID, streamID, n.TurnID, item, completed)
 	case "subAgentActivity":
 		s.emitSubAgentActivity(ctx, streamID, item)
+	case "contextCompaction":
+		if completed {
+			s.emitCompactionOnce(ctx, streamID, n.TurnID, false, nil, nil, "")
+		}
 	}
 }
 

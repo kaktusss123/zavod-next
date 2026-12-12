@@ -328,11 +328,22 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
 
-      const stopDuringSubmitBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="submitting-stop-btn"]',
+      // Submitting banner must NOT clutter composer — pending submission is tracked for the
+      // optimistic dashed bubble ("Отправка…"), while Stop stays reachable via composer menu.
+      expect(host.querySelector('[data-testid="session-submitting-banner"]')).toBeNull();
+      expect(stores.composer.getDraft("node-local", "sess-1").pendingSubmission?.text).toBe(
+        "First steer",
+      );
+
+      const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      sendBtn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+
+      const stopMenuItem = document.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-action-item"][data-action="stop"]',
       )!;
-      expect(stopDuringSubmitBtn).not.toBeNull();
-      stopDuringSubmitBtn.click();
+      expect(stopMenuItem).not.toBeNull();
+      stopMenuItem.click();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
 

@@ -3825,6 +3825,7 @@ components:
         - $ref: '#/components/schemas/QueueEventPayload'
         - $ref: '#/components/schemas/SessionEventPayload'
         - $ref: '#/components/schemas/PlanEventPayload'
+        - $ref: '#/components/schemas/CompactionEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -3837,6 +3838,7 @@ components:
           queue: '#/components/schemas/QueueEventPayload'
           session: '#/components/schemas/SessionEventPayload'
           plan: '#/components/schemas/PlanEventPayload'
+          compaction: '#/components/schemas/CompactionEventPayload'
 
     MessagePhase:
       type: string
@@ -4117,6 +4119,25 @@ components:
         explanation:
           type: string
         toolCallId:
+          type: string
+
+    CompactionEventPayload:
+      type: object
+      description: Marker emitted when a harness compacts conversation context.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [compaction]
+        tokensBefore:
+          type: integer
+          format: int64
+          minimum: 0
+        tokensAfter:
+          type: integer
+          format: int64
+          minimum: 0
+        summary:
           type: string
 
     # -------------------------------------------------------------------------

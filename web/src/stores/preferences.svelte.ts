@@ -406,12 +406,18 @@ export class PreferencesStore {
   private readonly storage: PreferencesStorage | null;
   private readonly usesWindowStorage: boolean;
   private serverSyncApi: NodeSettingsSyncApi | null = null;
-  private serverSaveInFlight = false;
+  private activeSaveEpoch: number | null = null;
   private serverSavePending = false;
   private suppressServerSave = false;
   private serverSyncEpoch = 0;
   private serverLoadInFlight = false;
   private dirtyDuringLoad: Record<string, true> = Object.create(null);
+  private pendingRuleOps: Array<{
+    readonly op: "add" | "remove";
+    readonly harness: string;
+    readonly kind: "allow" | "deny";
+    readonly pattern: string;
+  }> = [];
 
   private readonly handleStorageEvent = (event: StorageEvent): void => {
     if (!event.key) {
@@ -521,7 +527,9 @@ export class PreferencesStore {
     this.serverSyncApi = api;
     this.serverSyncNodeId = nodeId;
     this.serverLoadInFlight = true;
+    this.activeSaveEpoch = null;
     this.dirtyDuringLoad = Object.create(null);
+    this.pendingRuleOps = [];
     this.serverSavePending = false;
     this.serverSyncBusy = true;
     this.serverSyncError = null;
@@ -536,10 +544,27 @@ export class PreferencesStore {
       const dirtyKeys = options?.forceOverwrite
         ? (Object.create(null) as Record<string, true>)
         : this.dirtyDuringLoad;
-      const hadLocalEditsDuringLoad = Object.keys(dirtyKeys).length > 0;
+      const ruleOps = options?.forceOverwrite ? [] : this.pendingRuleOps;
+      const hadLocalEditsDuringLoad =
+        Object.keys(dirtyKeys).length > 0 || ruleOps.length > 0;
       this.dirtyDuringLoad = Object.create(null);
+      this.pendingRuleOps = [];
       if (res.version > 0) {
         this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
+        if (ruleOps.length > 0 && !dirtyKeys.permissionRules) {
+          this.suppressServerSave = true;
+          try {
+            for (const op of ruleOps) {
+              if (op.op === "add") {
+                this.addPermissionRule(op.harness, op.kind, op.pattern);
+              } else {
+                this.removePermissionRule(op.harness, op.kind, op.pattern);
+              }
+            }
+          } finally {
+            this.suppressServerSave = false;
+          }
+        }
       }
       if (hadLocalEditsDuringLoad) {
         this.scheduleServerSave();
@@ -549,6 +574,7 @@ export class PreferencesStore {
       if (epoch !== this.serverSyncEpoch) return false;
       this.serverLoadInFlight = false;
       this.dirtyDuringLoad = Object.create(null);
+      this.pendingRuleOps = [];
       this.serverSyncError =
         err instanceof Error && err.message
           ? err.message
@@ -557,7 +583,7 @@ export class PreferencesStore {
     } finally {
       if (epoch === this.serverSyncEpoch) {
         this.serverLoadInFlight = false;
-        if (!this.serverSaveInFlight) {
+        if (this.activeSaveEpoch !== epoch) {
           this.serverSyncBusy = false;
         }
       }
@@ -648,7 +674,7 @@ export class PreferencesStore {
     ) {
       return;
     }
-    if (this.serverSaveInFlight) {
+    if (this.activeSaveEpoch === this.serverSyncEpoch) {
       this.serverSavePending = true;
       return;
     }
@@ -664,7 +690,7 @@ export class PreferencesStore {
     ) {
       return;
     }
-    this.serverSaveInFlight = true;
+    this.activeSaveEpoch = epoch;
     this.serverSyncBusy = true;
     try {
       do {
@@ -703,9 +729,11 @@ export class PreferencesStore {
             : "Не удалось синхронизировать настройки с узлом.";
       }
     } finally {
-      this.serverSaveInFlight = false;
-      if (epoch === this.serverSyncEpoch && !this.serverLoadInFlight) {
-        this.serverSyncBusy = false;
+      if (this.activeSaveEpoch === epoch) {
+        this.activeSaveEpoch = null;
+        if (epoch === this.serverSyncEpoch && !this.serverLoadInFlight) {
+          this.serverSyncBusy = false;
+        }
       }
     }
   }
@@ -791,17 +819,29 @@ export class PreferencesStore {
     this.scheduleServerSave();
   }
 
-  setPermissionRules(
+  private applyPermissionRulesState(
     nextRules: Readonly<Record<string, HarnessPermissionRules>>,
+    markFullDirty: boolean,
   ): void {
     const normalized = normalizePermissionRulesRecord(nextRules);
     this.permissionRules = normalized;
-    this.markDirtyIfLoading("permissionRules");
+    if (markFullDirty) {
+      this.markDirtyIfLoading("permissionRules");
+      if (!this.suppressServerSave && this.serverLoadInFlight) {
+        this.pendingRuleOps = [];
+      }
+    }
     this.persistValue(
       PERMISSION_RULES_STORAGE_KEY,
       serializePermissionRules(normalized),
     );
     this.scheduleServerSave();
+  }
+
+  setPermissionRules(
+    nextRules: Readonly<Record<string, HarnessPermissionRules>>,
+  ): void {
+    this.applyPermissionRulesState(nextRules, true);
   }
 
   addPermissionRule(
@@ -819,7 +859,10 @@ export class PreferencesStore {
       kind === "allow"
         ? { allow: [...current.allow, trimmed], deny: [...current.deny] }
         : { allow: [...current.allow], deny: [...current.deny, trimmed] };
-    this.setPermissionRules({ ...this.permissionRules, [key]: updated });
+    if (!this.suppressServerSave && this.serverLoadInFlight) {
+      this.pendingRuleOps.push({ op: "add", harness: key, kind, pattern: trimmed });
+    }
+    this.applyPermissionRulesState({ ...this.permissionRules, [key]: updated }, false);
     return true;
   }
 
@@ -851,7 +894,10 @@ export class PreferencesStore {
     } else {
       next[key] = { allow: nextAllow, deny: nextDeny };
     }
-    this.setPermissionRules(next);
+    if (!this.suppressServerSave && this.serverLoadInFlight) {
+      this.pendingRuleOps.push({ op: "remove", harness: key, kind, pattern });
+    }
+    this.applyPermissionRulesState(next, false);
     return true;
   }
 

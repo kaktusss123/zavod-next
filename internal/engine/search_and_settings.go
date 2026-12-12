@@ -219,32 +219,40 @@ func matchPermissionDialogAgainstRules(
 		}
 	}
 
+	authoritative := make([]string, 0, 6)
 	structured := make([]string, 0, 12)
 	freeform := make([]string, 0, 4)
-	addStructured := func(s string) {
-		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(structured, trimmed) {
-			structured = append(structured, trimmed)
+	addUnique := func(dst *[]string, s string) {
+		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(*dst, trimmed) {
+			*dst = append(*dst, trimmed)
 		}
 	}
+	addAuthoritative := func(s string) {
+		addUnique(&authoritative, s)
+	}
+	addStructured := func(s string) {
+		addUnique(&structured, s)
+	}
 	addFreeform := func(s string) {
-		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(freeform, trimmed) {
-			freeform = append(freeform, trimmed)
-		}
+		addUnique(&freeform, s)
 	}
 
 	// Authoritative normalized metadata emitted by drivers (e.g. agy/codex).
+	// When present, Allow rules evaluate ONLY these normalized descriptors so raw
+	// conflicting toolCall.rawInput/args fields cleared by the driver cannot
+	// bypass fail-closed permission checks.
 	if schema.Permission != nil {
 		ak := strings.TrimSpace(schema.Permission.ActionKind)
 		cmd := strings.TrimSpace(schema.Permission.Command)
 		tgt := strings.TrimSpace(schema.Permission.Target)
-		addStructured(ak)
-		addStructured(cmd)
-		addStructured(tgt)
+		addAuthoritative(ak)
+		addAuthoritative(cmd)
+		addAuthoritative(tgt)
 		if ak != "" && cmd != "" {
-			addStructured(ak + "(" + cmd + ")")
+			addAuthoritative(ak + "(" + cmd + ")")
 		}
 		if ak != "" && tgt != "" {
-			addStructured(ak + "(" + tgt + ")")
+			addAuthoritative(ak + "(" + tgt + ")")
 		}
 	}
 
@@ -289,21 +297,28 @@ func matchPermissionDialogAgainstRules(
 	addFreeform(payload.Title)
 	addFreeform(payload.Description)
 
-	// Defense-in-depth against prompt injection:
-	// 1. Deny rules check both structured AND freeform descriptors.
-	// 2. Allow rules check ONLY structured descriptors whenever any structured
-	//    command/path/target/tool field is present (never letting an agent-supplied
-	//    title/toolSummary satisfy an Allow rule for an unrelated command).
-	//    Only generic confirm dialogs without structured fields (e.g. Pi confirm)
-	//    fall back to freeform title/description for Allow rules.
-	denyCandidates := make([]string, 0, len(structured)+len(freeform))
-	denyCandidates = append(denyCandidates, structured...)
-	denyCandidates = append(denyCandidates, freeform...)
+	// Defense-in-depth against prompt injection and conflicting raw arguments:
+	// 1. Deny rules check authoritative, structured, AND freeform descriptors.
+	// 2. When schema x-zavod-permission is present, Allow rules check ONLY
+	//    authoritative descriptors (never raw payload/toolCall fallbacks).
+	// 3. Otherwise Allow rules check structured descriptors, falling back to
+	//    freeform title/description only for generic confirm dialogs (e.g. Pi).
+	denyCandidates := make([]string, 0, len(authoritative)+len(structured)+len(freeform))
+	for _, src := range [][]string{authoritative, structured, freeform} {
+		for _, item := range src {
+			addUnique(&denyCandidates, item)
+		}
+	}
 
 	verdict, rule := domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Deny: rules.Deny}, denyCandidates)
 	if verdict == "" {
-		allowCandidates := structured
-		if len(allowCandidates) == 0 {
+		var allowCandidates []string
+		switch {
+		case schema.Permission != nil:
+			allowCandidates = authoritative
+		case len(structured) > 0:
+			allowCandidates = structured
+		default:
 			allowCandidates = freeform
 		}
 		verdict, rule = domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Allow: rules.Allow}, allowCandidates)
@@ -313,8 +328,14 @@ func matchPermissionDialogAgainstRules(
 	}
 
 	// Prefer canonical x-zavod-option.kind in SchemaJSON when present.
+	hasSchemaDecisionOptions := schema.Properties != nil &&
+		schema.Properties.Decision != nil &&
+		len(schema.Properties.Decision.AnyOf) > 0
 	if decision := selectDecisionFromSchemaOptions(&schema, verdict); decision != "" {
 		return decision, rule
+	}
+	if hasSchemaDecisionOptions && len(payload.AvailableDecisions) == 0 {
+		return "", ""
 	}
 
 	if len(payload.AvailableDecisions) == 0 {

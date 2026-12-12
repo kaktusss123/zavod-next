@@ -63,6 +63,7 @@ FROM stream_events tc
 JOIN sessions s ON s.id = tc.session_id
 WHERE s.deleted_at IS NULL
   AND tc.kind = 'turn'
+  AND length(trim(COALESCE(tc.turn_id, ''))) > 0
   AND json_extract(tc.payload_json, '$.status') IN ('completed', 'interrupted', 'failed')
   AND NOT EXISTS (
       SELECT 1
@@ -154,6 +155,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_stream_events_fts_turn_done
 AFTER INSERT ON stream_events
 WHEN NEW.kind = 'turn'
+  AND length(trim(COALESCE(NEW.turn_id, ''))) > 0
   AND json_extract(NEW.payload_json, '$.status') IN ('completed', 'interrupted', 'failed')
   AND EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND deleted_at IS NULL)
   AND NOT EXISTS (

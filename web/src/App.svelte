@@ -130,7 +130,7 @@
   let paletteServerHits = $state<readonly Schemas["SessionSearchHit"][]>([]);
   let paletteServerSearchLoading = $state(false);
   let syncedSettingsNodeId = $state<string | null>(null);
-  let settingsLoadInFlightNodeId = $state<string | null>(null);
+  let settingsLoadInFlightNodeId: string | null = null;
   let pendingPhraseJumpTurnId = $state<string | null>(null);
   const backgroundNotificationTracker = new BackgroundNotificationTracker();
   let recentSessionKeys = $state<string[]>([]);
@@ -320,6 +320,7 @@
     localSearchQuery = "";
     localSearchActiveMatchKey = null;
     localSearchActiveMatchIndex = 0;
+    pendingPhraseJumpTurnId = null;
     void tick().then(() => {
       if (isUsableFocusTarget(document.activeElement)) return;
       const target = isFocusableElement(returnTarget)
@@ -1893,6 +1894,7 @@
           localSearchQuery = next;
           localSearchActiveMatchIndex = 0;
           localSearchActiveMatchKey = null;
+          pendingPhraseJumpTurnId = null;
           localSearchJumpSeq += 1;
           navigation.updateCurrentStep({
             localSearch: {

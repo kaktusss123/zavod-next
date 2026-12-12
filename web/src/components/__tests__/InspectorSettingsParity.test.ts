@@ -429,8 +429,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     flushSync();
 
     // First action displays immediately.
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
     // 2s later a second tool starts -> held at first caption until 5s elapses.
     vi.advanceTimersByTime(2000);
@@ -450,8 +450,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
       ),
     ];
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
     // 1s later a third tool starts -> still held at first caption.
     vi.advanceTimersByTime(1000);
@@ -471,13 +471,13 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
       ),
     ];
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("read first.ts");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Читаю first.ts");
 
-    // At t=5000ms, swaps directly to latest ("npm test").
+    // At t=5000ms, swaps directly to latest ("Выполняю npm · test").
     vi.advanceTimersByTime(2000);
     flushSync();
-    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("npm test");
-    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("npm test");
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
 
     unmount(wsComp);
     unmount(subComp);
