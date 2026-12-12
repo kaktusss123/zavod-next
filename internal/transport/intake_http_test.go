@@ -82,6 +82,36 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			if !replay.Replayed || replay.SessionId == nil || *replay.SessionId != sessionID {
 				t.Fatalf("creation replay: %+v", replay)
 			}
+			for _, defaults := range []map[string]any{
+				{"syncRepos": false},
+				{"baseByProject": map[string]string{}},
+				{"syncRepos": false, "baseByProject": map[string]string{}},
+			} {
+				defaults["harness"], defaults["title"] = "codex", "Original"
+				again := readIntakeResponse(t, address, map[string]any{"operation": "create_session", "body": defaults})
+				if !again.Replayed || again.SessionId == nil || *again.SessionId != sessionID {
+					t.Fatalf("default Git options changed create identity: %+v", again)
+				}
+			}
+			for _, options := range []map[string]any{
+				{"syncRepos": true},
+				{"baseByProject": map[string]string{"/repo": "refs/heads/main"}},
+				{"SyncRepos": true, "syncRepos": false},
+			} {
+				options["harness"], options["title"] = "codex", "Original"
+				other := map[string]any{"operation": "create_session", "body": options}
+				if status, raw := httpJSON(t, http.MethodPost, address, nil, other); status != http.StatusConflict {
+					t.Fatalf("changed or ambiguous Git options reused a key: %d %s", status, raw)
+				}
+			}
+			// A later canonical false must not expose an earlier alias set to
+			// true. Enabling sync here would require at least one project.
+			aliasAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			alias := json.RawMessage(`{"operation":"create_session","body":{"harness":"codex","SyncRepos":true,"syncRepos":false}}`)
+			aliased := readIntakeResponse(t, aliasAddress, alias)
+			if aliased.SessionId == nil || aliased.Replayed {
+				t.Fatalf("ambiguous create changed meaning: %+v", aliased)
+			}
 			changed := map[string]any{"operation": "patch_session", "sessionId": sessionID, "body": map[string]any{"title": "Changed"}}
 			if status, raw := httpJSON(t, http.MethodPost, address, nil, changed); status != http.StatusConflict {
 				t.Fatalf("changed operation reused a key: %d %s", status, raw)

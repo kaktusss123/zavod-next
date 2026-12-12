@@ -362,6 +362,48 @@ func TestSessionGitPartialFastForward(t *testing.T) {
 	}
 }
 
+func TestSessionGitMovedProjectAfterFastForward(t *testing.T) {
+	secondPath := filepath.Join(t.TempDir(), "second")
+	wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+	// Move the next checkout at the first merge, after both plans are ready.
+	script := `#!/bin/sh
+case " $* " in
+  *' merge '*) mv '` + secondPath + `' '` + secondPath + `-moved' || exit 1 ;;
+esac
+exec git "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ins := workspace.New(t.TempDir(), workspace.WithGitBin(wrapper))
+	first, remote := sessionRepo(t, ins)
+	runGitCmd(t, first.CanonicalPath, "clone", first.CanonicalPath, secondPath)
+	runGitCmd(t, secondPath, "remote", "set-url", "origin", "git@example.invalid:repo.git")
+	second, err := ins.CanonicalizeProject(secondPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ins.PrepareSessionProjects(t.Context(), "", []domain.ProjectRef{first, second}, "", domain.SessionGitOptions{SyncRepos: true})
+	var failure *domain.ProjectPreparationError
+	if !errors.As(err, &failure) || failure.Path != secondPath || failure.Reason != "changed" || !slices.Equal(failure.Updated, []string{first.CanonicalPath}) {
+		t.Fatalf("missing partial update after move: %#v", err)
+	}
+	if runGitCmd(t, first.CanonicalPath, "rev-parse", "HEAD") != runGitCmd(t, remote, "rev-parse", "HEAD") {
+		t.Fatal("first project was not updated")
+	}
+}
+
+func TestSessionGitPlanningDeadline(t *testing.T) {
+	ins := workspace.New(t.TempDir())
+	p, _ := sessionRepo(t, ins)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancel()
+	for _, task := range []string{"", "feat/task"} {
+		_, _, err := ins.PrepareSessionProjects(ctx, t.TempDir(), []domain.ProjectRef{p}, task, domain.SessionGitOptions{SyncRepos: true})
+		assertSessionError(t, err, p.CanonicalPath, "update_failed")
+	}
+}
+
 func TestSessionGitConcurrentAndCanceled(t *testing.T) {
 	ins := workspace.New(t.TempDir())
 	p, _ := sessionRepo(t, ins)

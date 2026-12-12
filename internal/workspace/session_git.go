@@ -36,7 +36,16 @@ func (i *Inspector) PrepareSessionProjects(ctx context.Context, sessionDir strin
 		defer i.preparingProjects.Delete(p.CanonicalPath)
 	}
 	if branch != "" {
-		return i.createSessionWorktrees(ctx, sessionDir, projects, branch, opts)
+		created, rollback, err := i.createSessionWorktrees(ctx, sessionDir, projects, branch, opts)
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Branch validation runs on the first repository before planning.
+			for _, p := range projects {
+				if p.Kind == domain.ProjectKindRepo {
+					return nil, nil, preparationTimeout(p)
+				}
+			}
+		}
+		return created, rollback, err
 	}
 	plans, err := i.planSession(ctx, projects, branch, opts)
 	if err != nil {
@@ -53,11 +62,16 @@ func (i *Inspector) PrepareSessionProjects(ctx context.Context, sessionDir strin
 			updated = append(updated, proj.CanonicalPath)
 		}
 		if err != nil {
-			var e *domain.ProjectPreparationError
-			if errors.As(err, &e) {
-				e.Updated = updated
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, nil, ctx.Err()
 			}
-			return nil, nil, err
+			var e *domain.ProjectPreparationError
+			if !errors.As(err, &e) {
+				// The checkout may have moved or been replaced after planning.
+				e = &domain.ProjectPreparationError{Path: proj.CanonicalPath, Reason: "changed", Message: "Project changed during preparation"}
+			}
+			e.Updated = updated
+			return nil, nil, e
 		}
 	}
 	return projects, nil, nil
@@ -88,7 +102,8 @@ func (i *Inspector) planSession(ctx context.Context, projects []domain.ProjectRe
 		if p.Kind != domain.ProjectKindRepo || ref == "skip" || (!opts.SyncRepos && count == 0) {
 			continue
 		}
-		if ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			errs[idx] = err
 			break
 		}
 		sem <- struct{}{}
@@ -98,15 +113,35 @@ func (i *Inspector) planSession(ctx context.Context, projects []domain.ProjectRe
 		})
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	if err := sessionPlanError(ctx, projects, errs); err != nil {
 		return nil, err
 	}
-	for _, err := range errs {
+	return plans, nil
+}
+
+func preparationTimeout(p domain.ProjectRef) error {
+	return &domain.ProjectPreparationError{Path: p.CanonicalPath, Reason: "update_failed", Message: "Git preparation timed out"}
+}
+
+// Cancellation belongs to the caller. A planning deadline, however, must
+// not mask a concrete failure already reported by a project.
+func sessionPlanError(ctx context.Context, projects []domain.ProjectRef, errs []error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	var timeout error
+	for idx, err := range errs {
+		if errors.Is(err, context.DeadlineExceeded) {
+			if timeout == nil {
+				timeout = preparationTimeout(projects[idx])
+			}
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return plans, nil
+	return timeout
 }
 
 // Reject project options that can redirect the checkout or start external

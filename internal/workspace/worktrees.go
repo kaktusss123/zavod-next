@@ -317,6 +317,9 @@ func (i *Inspector) createSessionWorktrees(
 		}
 		if wtErr != nil {
 			rollback()
+			if plans[idx] != nil && errors.Is(wtErr, context.DeadlineExceeded) {
+				return nil, nil, preparationTimeout(proj)
+			}
 			var prep *domain.ProjectPreparationError
 			if plans[idx] != nil && !errors.As(wtErr, &prep) && !errors.Is(wtErr, domain.ErrForbidden) && !errors.Is(wtErr, domain.ErrConflict) && ctx.Err() == nil {
 				return nil, nil, &domain.ProjectPreparationError{Path: proj.CanonicalPath, Reason: "update_failed", Ref: plans[idx].base.name, Message: "Could not create session worktree"}
