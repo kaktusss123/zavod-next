@@ -876,6 +876,35 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.queue[0].state).toBe("queued");
   });
 
+  it("keeps a preview scoped to the current subscription and rejects mixed sessions", () => {
+    let nextSub = 0;
+    const session = new SessionStore(createFakeTransport(), undefined, () => `sub-${++nextSub}`);
+    const nodeId = "work-mac";
+    const header = (sessionId: string) => ({
+      type: "session.history" as const, nodeId, sessionId, nodeEpoch: "epoch", baseSeq: 0, seq: 9,
+      index: 0, done: false, subId: session.open(nodeId, sessionId), session: makeSession(sessionId),
+    });
+    const recent: StreamEvent = {
+      sessionId: "first", streamId: "root", seq: 7, createdAt: "2026-01-01T00:00:00Z",
+      payload: { kind: "message", role: "assistant", text: "Recent" },
+    };
+    const first = { ...header("first"), previewEvents: [recent] };
+    session.handleFrame(first);
+    expect(session.historyPreview).toEqual([recent]);
+    const second = header("second");
+    expect(session.historyPreview).toBeUndefined();
+    session.handleFrame(first);
+    expect(session.historyPreview).toBeUndefined();
+    session.handleFrame({
+      ...second,
+      previewEvents: [{ ...recent, sessionId: "second", seq: 6 }, recent],
+    });
+    expect(session.historyPreview).toBeUndefined();
+    expect(session.getCursor(nodeId, "first")).toBeUndefined();
+    expect(session.getCursor(nodeId, "second")).toBeUndefined();
+    expect(session.subscriptionError).toBeNull();
+  });
+
   it("discards interrupted and out-of-order pages without advancing the cursor", () => {
     const transport = createFakeTransport();
     let nextSub = 0;

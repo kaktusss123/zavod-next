@@ -917,6 +917,7 @@
   const rootTurns = $derived(
     app.session.rootStream
       ? projectStreamTurns(app.session.events, app.session.rootStream.id, {
+          prepared: app.session.rootPreparedHistory,
           ...(app.session.activeSessionId
             ? { sessionId: app.session.activeSessionId }
             : {}),
@@ -926,6 +927,7 @@
   const rootPlan = $derived(
     app.session.rootStream
       ? projectStreamPlan(app.session.events, app.session.rootStream.id, {
+          prepared: app.session.rootPreparedHistory,
           ...(app.session.activeSessionId
             ? { sessionId: app.session.activeSessionId }
             : {}),
@@ -1902,6 +1904,22 @@
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
           />
+        </div>
+      {:else if !showFirstSendTransitionFeed && app.session.historyPreview && !activeNodeOffline && app.ws.status === "connected"}
+        {@const recent = app.session.historyPreview}
+        <div class="min-h-0 flex-1 overflow-hidden" data-testid="session-history-preview">
+          <StreamFeed
+            streamId={recent[0]!.streamId}
+            events={recent}
+            streams={[]}
+            loading={true}
+            isOffline={true}
+            isPhone={layout.isPhone}
+            reserveScrollbarGutter={layout.scrollbarWidth > 0}
+          />
+        </div>
+        <div role="status" class="zavod-column-track py-1 text-center text-xs text-text-muted">
+          Загружаем полную историю. Пока можно написать черновик.
         </div>
       {:else if !showFirstSendTransitionFeed}
         <div

@@ -9,7 +9,9 @@
 
   let { content, class: className = "", onOpenFileLink }: Props = $props();
 
-  let html = $derived(renderMarkdown(content));
+  // A new projection replaces message objects even when their text is unchanged.
+  const source = $derived(content);
+  const html = $derived(renderMarkdown(source));
 
   function handleClick(event: MouseEvent): void {
     const target = event.target;

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -91,6 +92,12 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
 		return header, 0, err
 	}
+	if afterSeq == 0 && tip > 0 {
+		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, tip)
+		if err != nil {
+			return header, 0, err
+		}
+	}
 
 	encoder := gob.NewEncoder(spool)
 	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
@@ -118,6 +125,43 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		return header, 0, err
 	}
 	return header, tip, tx.Commit()
+}
+
+// Read recent conversation and the latest actions at the same cut as the
+// header. Use positions in the root stream since global sequence numbers can
+// have arbitrarily large gaps. Bound the scan even for a long tool run.
+// The regular page loop must still deliver every event in sequence.
+func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, tip int64) ([]domain.StreamEvent, error) {
+	const previewBytes = 256 << 10
+	const query = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+		FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq <= ?3
+		AND seq >= COALESCE((SELECT seq FROM stream_events WHERE stream_id = ?2 AND seq <= ?3
+			ORDER BY seq DESC LIMIT 1 OFFSET 1023), 0)
+		AND (kind IN ('message', 'turn') OR (kind IN ('thinking', 'tool_call') AND seq IN (
+			SELECT seq FROM stream_events WHERE stream_id = ?2 AND seq <= ?3 ORDER BY seq DESC LIMIT 16)))
+		AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 LIMIT 1 OFFSET 128)
+		ORDER BY seq DESC LIMIT 32`
+	rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), tip)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var recent []domain.StreamEvent
+	size := 0
+	for rows.Next() {
+		event, err := scanHistoryEvent(rows, secrets)
+		if err != nil {
+			return nil, err
+		}
+		eventSize := estimateStreamEventBytes(event)
+		if size+eventSize > previewBytes {
+			continue
+		}
+		size += eventSize
+		recent = append(recent, event)
+	}
+	slices.Reverse(recent)
+	return recent, rows.Err()
 }
 
 func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send func(domain.SessionHistoryPage) error) error {

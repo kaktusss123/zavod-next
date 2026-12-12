@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -9,6 +10,60 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	rows := make([]domain.NewStreamEvent, 160)
+	for i := range rows {
+		rows[i] = domain.NewStreamEvent{
+			Kind:        domain.StreamEventKindMessage,
+			PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"reply"}`),
+		}
+	}
+	committed, err := s.AppendEvents(ctx, id, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var epoch string
+	var replayed int
+	err = s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			epoch = page.NodeEpoch
+			if len(page.PreviewEvents) != 32 || len(page.Events) != 0 {
+				t.Fatalf("header has %d preview and %d replay events", len(page.PreviewEvents), len(page.Events))
+			}
+			for i, event := range page.PreviewEvents {
+				if event.Seq != committed[len(committed)-32+i].Seq {
+					t.Fatalf("unexpected preview sequence at %d: %d", i, event.Seq)
+				}
+			}
+		}
+		for _, event := range page.Events {
+			if event.Kind == domain.StreamEventKindMessage {
+				replayed++
+			}
+		}
+		return nil
+	})
+	if err != nil || replayed != len(rows) {
+		t.Fatalf("replayed %d messages: %v", replayed, err)
+	}
+	err = s.ReadSessionHistory(ctx, id, epoch, committed[0].Seq, func(page domain.SessionHistoryPage) error {
+		if len(page.PreviewEvents) > 0 {
+			t.Fatal("incremental resume included a preview")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSessionHistoryAbortsAfterCascadeDeleteBetweenEventPages(t *testing.T) {
 	ctx := context.Background()

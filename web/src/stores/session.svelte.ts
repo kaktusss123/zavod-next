@@ -54,7 +54,21 @@ export interface ReadOnlyOfflineSnapshot {
 
 type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
 
+function historyPreviewEvents(frame: SessionHistoryFrame): readonly StreamEvent[] | undefined {
+  const events = frame.previewEvents;
+  if (frame.baseSeq !== 0 || !events?.length) return;
+  const streamId = events[0]?.streamId;
+  let seq = 0;
+  for (const event of events) {
+    if (!streamId || event.streamId !== streamId || event.sessionId !== frame.sessionId ||
+        event.seq <= seq || event.seq > frame.seq) return;
+    seq = event.seq;
+  }
+  return events;
+}
+
 interface SessionHistoryAssembly {
+  previewEvents?: readonly StreamEvent[];
   nextIndex: number;
   nodeEpoch: string;
   baseSeq: number;
@@ -124,7 +138,7 @@ export class SessionStore {
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
   private readonly now: () => number;
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
-  private history: SessionHistoryAssembly | null = null;
+  private history = $state.raw<SessionHistoryAssembly | null>(null);
   private pendingResumeSnapshot: ReadOnlyOfflineSnapshot | null = null;
   private activeRequestAbort: AbortController | null = null;
 
@@ -253,6 +267,11 @@ export class SessionStore {
 
   get openGeneration(): number {
     return this.generation;
+  }
+
+  // Never publish partial history as live state or use it for cursor recovery.
+  get historyPreview(): readonly StreamEvent[] | undefined {
+    return this.session === null && this.loading ? this.history?.previewEvents : undefined;
   }
 
   open(nodeId: string, sessionId: string): string {
@@ -555,6 +574,7 @@ export class SessionStore {
         this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
       }
       this.history = {
+        previewEvents: historyPreviewEvents(frame),
         nextIndex: 0,
         nodeEpoch: frame.nodeEpoch,
         baseSeq: frame.baseSeq,

@@ -673,6 +673,7 @@
   } {
     const all: StripTick[] = [];
     for (const act of seg.actions) {
+      if (all.length === MAX_STRIP_TICKS) break;
       if (act.kind === "thinking") {
         all.push({
           id: act.id,
@@ -696,8 +697,8 @@
       }
     }
     return {
-      ticks: all.slice(0, MAX_STRIP_TICKS),
-      moreCount: Math.max(0, all.length - MAX_STRIP_TICKS),
+      ticks: all,
+      moreCount: seg.actions.length - all.length,
     };
   }
 

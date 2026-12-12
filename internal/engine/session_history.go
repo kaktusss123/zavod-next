@@ -24,9 +24,29 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 	historyCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	sub := e.broker.prepareSessionSub(sessionID, cancel)
+	// Read one page ahead while the transport encodes the current page and
+	// waits for its ACK. An unbuffered handoff bounds the lookahead even if
+	// the browser stalls. Closing pages joins the reader on every exit path.
+	pages := make(chan domain.SessionHistoryPage)
+	var readErr error
+	go func() {
+		defer close(pages)
+		readErr = reader.ReadSessionHistory(historyCtx, sessionID, afterEpoch, afterSeq, func(page domain.SessionHistoryPage) error {
+			select {
+			case pages <- page:
+				return historyCtx.Err()
+			case <-historyCtx.Done():
+				return historyCtx.Err()
+			}
+		})
+	}()
+
 	var header domain.SessionHistoryPage
 	var index int64
-	err := reader.ReadSessionHistory(historyCtx, sessionID, afterEpoch, afterSeq, func(page domain.SessionHistoryPage) error {
+	for page := range pages {
+		if historyCtx.Err() != nil {
+			continue
+		}
 		if index == 0 {
 			header = domain.SessionHistoryPage{NodeEpoch: page.NodeEpoch, BaseSeq: page.BaseSeq, Seq: page.Seq}
 			page.Session.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
@@ -34,9 +54,12 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 		page.NodeEpoch, page.BaseSeq, page.Seq = header.NodeEpoch, header.BaseSeq, header.Seq
 		page.Index = index
 		index++
-		return send(historyCtx, page)
-	})
-	if err == nil {
+		if err := send(historyCtx, page); err != nil {
+			cancel(err)
+		}
+	}
+	err := readErr
+	if err == nil && historyCtx.Err() == nil {
 		header.Index = index
 		header.Done = true
 		err = send(historyCtx, header)

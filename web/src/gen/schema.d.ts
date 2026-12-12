@@ -1802,6 +1802,8 @@ export interface components {
              * @description Server UTC wall-clock timestamp when this history frame was encoded.
              */
             serverTime?: string;
+            /** @description Optional recent root activity on the first page of a full load. Display only. These events are repeated in the ordered history and never advance the cursor. */
+            previewEvents?: components["schemas"]["StreamEvent"][];
             session?: components["schemas"]["Session"];
             streams?: components["schemas"]["Stream"][];
             events?: components["schemas"]["StreamEvent"][];
