@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -55,8 +54,8 @@ type sessionRuntime struct {
 	openDialogs            map[string]int64
 	runningSubagents       map[string]int64
 
-	crqDeltaKey string
-	crqDeltaBuf strings.Builder
+	crqDeltaBufs       map[crqDeltaKey]*crqDeltaBuffer
+	crqDeltaTotalBytes int
 }
 
 func (rt *sessionRuntime) lockWriteState() {

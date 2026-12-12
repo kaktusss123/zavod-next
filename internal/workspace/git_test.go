@@ -889,8 +889,9 @@ func TestStreamingLocalDiffPaginationAndBudget(t *testing.T) {
 	if len(page1.Files) != 3 {
 		t.Fatalf("page1 len = %d, want 3 (small tracked diffs fit within budget)", len(page1.Files))
 	}
-	if page1.NextCursor != "3" {
-		t.Fatalf("page1 NextCursor = %q, want \"3\"", page1.NextCursor)
+	page1Offset, page1FP, page1HasFP := strings.Cut(page1.NextCursor, ".")
+	if page1Offset != "3" || !page1HasFP || len(page1FP) != 16 {
+		t.Fatalf("page1 NextCursor = %q, want \"3.<16-hex-fingerprint>\"", page1.NextCursor)
 	}
 	if elapsed > 3*time.Second {
 		t.Fatalf("page1 took too long (%s); expected streaming skip without reading all 50 untracked files", elapsed)
@@ -910,8 +911,9 @@ func TestStreamingLocalDiffPaginationAndBudget(t *testing.T) {
 	if !uPage.Truncated {
 		t.Fatalf("expected uPage.Truncated=true when 3rd file exceeds 512 KiB budget")
 	}
-	if uPage.NextCursor != "7" {
-		t.Fatalf("uPage.NextCursor = %q, want \"7\"", uPage.NextCursor)
+	uOffset, uFP, uHasFP := strings.Cut(uPage.NextCursor, ".")
+	if uOffset != "7" || !uHasFP || uFP != page1FP {
+		t.Fatalf("uPage NextCursor = %q, want \"7.%s\"", uPage.NextCursor, page1FP)
 	}
 	totalPatchBytes := 0
 	for _, f := range uPage.Files {

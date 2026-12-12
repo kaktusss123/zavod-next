@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -400,5 +401,96 @@ func TestBranchDiffModesAndReadFileAtRef(t *testing.T) {
 	}
 	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{orphanProj}, domain.DiffOpts{Mode: domain.DiffModeBranch}); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("LocalDiff(orphan branch) err = %v, want ErrBadRequest", err)
+	}
+}
+
+func TestLocalDiffMultiRepoCursorFingerprintDetectsBoundaryShift(t *testing.T) {
+	ctx := context.Background()
+	initBranchRepo := func(name string, numFiles int) (string, domain.ProjectRef) {
+		t.Helper()
+		dir := t.TempDir()
+		runGitTest(t, dir, "init", "-b", "main")
+		runGitTest(t, dir, "config", "user.email", "test@example.com")
+		runGitTest(t, dir, "config", "user.name", "Test")
+		if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, dir, "add", ".")
+		runGitTest(t, dir, "commit", "-m", "init")
+		runGitTest(t, dir, "checkout", "-b", "feat/boundary")
+		for idx := 1; idx <= numFiles; idx++ {
+			fn := fmt.Sprintf("f_%02d.txt", idx)
+			if err := os.WriteFile(filepath.Join(dir, fn), []byte("v1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGitTest(t, dir, "add", ".")
+		runGitTest(t, dir, "commit", "-m", "add files")
+		canon, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return canon, domain.ProjectRef{Name: name, CanonicalPath: canon, Kind: domain.ProjectKindRepo}
+	}
+
+	dirA, projA := initBranchRepo("repo-a", 3)
+	_, projB := initBranchRepo("repo-b", 2)
+	projects := []domain.ProjectRef{projA, projB}
+	ins := New(t.TempDir())
+
+	// Page 1 returns all 3 files from repo-a (boundary sits right between repo-a and repo-b).
+	page1, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Mode: domain.DiffModeCommits, Limit: 3})
+	if err != nil {
+		t.Fatalf("page1 commits diff: %v", err)
+	}
+	if len(page1.Files) != 3 || page1.NextCursor == "" {
+		t.Fatalf("page1 files=%d nextCursor=%q, want 3 + cursor", len(page1.Files), page1.NextCursor)
+	}
+
+	// Control run without revision changes loads both files from repo-b cleanly.
+	page2OK, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{
+		Mode:   domain.DiffModeCommits,
+		Limit:  3,
+		Cursor: page1.NextCursor,
+	})
+	if err != nil {
+		t.Fatalf("control page2 commits diff: %v", err)
+	}
+	if len(page2OK.Files) != 2 || page2OK.Files[0].ProjectName != "repo-b" || page2OK.Files[0].Path != "f_01.txt" || page2OK.NextCursor != "" {
+		t.Fatalf("control page2 unexpected result: %+v", page2OK.Files)
+	}
+
+	// Now a new commit in repo-a reduces repo-a's changed files from 3 to 2 (removing f_03.txt).
+	// Without a fingerprinted cursor, cursor=3 would skip repo-b/f_01.txt silently.
+	runGitTest(t, dirA, "rm", "f_03.txt")
+	runGitTest(t, dirA, "commit", "-m", "drop f_03")
+
+	if _, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{
+		Mode:   domain.DiffModeCommits,
+		Limit:  3,
+		Cursor: page1.NextCursor,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("page2 after repo-a shift err = %v, want ErrConflict", err)
+	}
+
+	// Working-tree shift without any new commit must also invalidate the cursor.
+	for _, fn := range []string{"w1.txt", "w2.txt"} {
+		if err := os.WriteFile(filepath.Join(dirA, fn), []byte("dirty\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wPage1, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{Mode: domain.DiffModeWorking, Limit: 1})
+	if err != nil || wPage1.NextCursor == "" {
+		t.Fatalf("working page1 err=%v nextCursor=%q", err, wPage1.NextCursor)
+	}
+	if err := os.Remove(filepath.Join(dirA, "w2.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ins.LocalDiff(ctx, projects, domain.DiffOpts{
+		Mode:   domain.DiffModeWorking,
+		Limit:  1,
+		Cursor: wPage1.NextCursor,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("working page2 after unstaged shift err = %v, want ErrConflict", err)
 	}
 }

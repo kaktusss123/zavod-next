@@ -317,51 +317,124 @@ func hasActiveChangeRequest(items []domain.ChangeRequest) bool {
 	return false
 }
 
-const maxCRQDeltaBufferBytes = 256 << 10
+const (
+	maxCRQDeltaBufferBytes = 256 << 10
+	maxCRQDeltaTotalBytes  = 1 << 20
+	maxCRQDeltaKeys        = 64
+)
 
-func (rt *sessionRuntime) appendCRQDelta(streamID, turnID, text string) string {
-	key := streamID + "\x00" + turnID
+type crqDeltaKey struct {
+	streamID string
+	turnID   string
+	role     string
+}
+
+type crqDeltaBuffer struct {
+	buf         strings.Builder
+	truncated   bool
+	partialTail bool
+}
+
+func isCRQWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func (b *crqDeltaBuffer) appendBounded(text string, totalRem int) int {
+	if text == "" || b.truncated {
+		return 0
+	}
+	rem := maxCRQDeltaBufferBytes - b.buf.Len()
+	if totalRem < rem {
+		rem = totalRem
+	}
+	if rem < 0 {
+		rem = 0
+	}
+	if len(text) <= rem {
+		b.buf.WriteString(text)
+		return len(text)
+	}
+	if rem > 0 {
+		b.buf.WriteString(text[:rem])
+	}
+	b.truncated = true
+	// If the first dropped byte is non-whitespace, the trailing token in buf may
+	// be a cut URL (e.g. ".../pull/4" before "0"); drop that trailing token on scan.
+	if !isCRQWhitespace(text[rem]) {
+		b.partialTail = true
+	}
+	return rem
+}
+
+func (b *crqDeltaBuffer) safeText() string {
+	s := b.buf.String()
+	if !b.partialTail {
+		return s
+	}
+	end := len(s)
+	for end > 0 && !isCRQWhitespace(s[end-1]) {
+		end--
+	}
+	return s[:end]
+}
+
+func (rt *sessionRuntime) appendCRQDelta(streamID, turnID, role, text string) []string {
+	key := crqDeltaKey{streamID: streamID, turnID: turnID, role: role}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	var flushed string
-	if rt.crqDeltaKey != "" && rt.crqDeltaKey != key {
-		flushed = rt.crqDeltaBuf.String()
-		rt.crqDeltaBuf.Reset()
+	if rt.crqDeltaBufs == nil {
+		rt.crqDeltaBufs = make(map[crqDeltaKey]*crqDeltaBuffer)
 	}
-	rt.crqDeltaKey = key
-	if text != "" && rt.crqDeltaBuf.Len() < maxCRQDeltaBufferBytes {
-		rem := maxCRQDeltaBufferBytes - rt.crqDeltaBuf.Len()
-		if len(text) > rem {
-			text = text[:rem]
+	var flushed []string
+	// Only flush earlier turns on the SAME stream; interleaved subagent streams stay isolated.
+	for k, entry := range rt.crqDeltaBufs {
+		if k.streamID == streamID && k.turnID != turnID {
+			if s := entry.safeText(); s != "" {
+				flushed = append(flushed, s)
+			}
+			rt.crqDeltaTotalBytes -= entry.buf.Len()
+			delete(rt.crqDeltaBufs, k)
 		}
-		rt.crqDeltaBuf.WriteString(text)
+	}
+	entry, ok := rt.crqDeltaBufs[key]
+	if !ok {
+		if len(rt.crqDeltaBufs) >= maxCRQDeltaKeys {
+			return flushed
+		}
+		entry = &crqDeltaBuffer{}
+		rt.crqDeltaBufs[key] = entry
+	}
+	written := entry.appendBounded(text, maxCRQDeltaTotalBytes-rt.crqDeltaTotalBytes)
+	rt.crqDeltaTotalBytes += written
+	return flushed
+}
+
+func (rt *sessionRuntime) flushCRQDelta(streamID, turnID string) []string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.crqDeltaBufs) == 0 {
+		return nil
+	}
+	var flushed []string
+	for k, entry := range rt.crqDeltaBufs {
+		if k.streamID == streamID && k.turnID == turnID {
+			if s := entry.safeText(); s != "" {
+				flushed = append(flushed, s)
+			}
+			rt.crqDeltaTotalBytes -= entry.buf.Len()
+			delete(rt.crqDeltaBufs, k)
+		}
 	}
 	return flushed
 }
 
-func (rt *sessionRuntime) flushCRQDelta(streamID, turnID string) string {
-	key := streamID + "\x00" + turnID
+func (rt *sessionRuntime) clearCRQDelta(streamID, turnID, role string) {
+	key := crqDeltaKey{streamID: streamID, turnID: turnID, role: role}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.crqDeltaKey != key || rt.crqDeltaBuf.Len() == 0 {
-		if rt.crqDeltaKey == key {
-			rt.crqDeltaKey = ""
-		}
-		return ""
-	}
-	out := rt.crqDeltaBuf.String()
-	rt.crqDeltaBuf.Reset()
-	rt.crqDeltaKey = ""
-	return out
-}
-
-func (rt *sessionRuntime) clearCRQDelta(streamID, turnID string) {
-	key := streamID + "\x00" + turnID
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if rt.crqDeltaKey == key {
-		rt.crqDeltaBuf.Reset()
-		rt.crqDeltaKey = ""
+	if entry, ok := rt.crqDeltaBufs[key]; ok {
+		rt.crqDeltaTotalBytes -= entry.buf.Len()
+		delete(rt.crqDeltaBufs, key)
 	}
 }
 
@@ -402,14 +475,16 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
 				rt := e.getOrCreateRuntime(ev.SessionID)
 				if p.Delta {
-					if flushed := rt.appendCRQDelta(ev.StreamID, ev.TurnID, p.Text); strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
-						msgTexts = append(msgTexts, flushed)
-						sessionID = ev.SessionID
+					for _, flushed := range rt.appendCRQDelta(ev.StreamID, ev.TurnID, p.Role, p.Text) {
+						if strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
+							msgTexts = append(msgTexts, flushed)
+							sessionID = ev.SessionID
+						}
 					}
 					continue
 				}
 				if strings.TrimSpace(p.Text) != "" {
-					rt.clearCRQDelta(ev.StreamID, ev.TurnID)
+					rt.clearCRQDelta(ev.StreamID, ev.TurnID, p.Role)
 					if strings.Contains(p.Text, "http://") || strings.Contains(p.Text, "https://") {
 						msgTexts = append(msgTexts, p.Text)
 						sessionID = ev.SessionID
@@ -420,9 +495,11 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 			var p domain.TurnEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isTerminalTurnStatus(p.Status) {
 				rt := e.getOrCreateRuntime(ev.SessionID)
-				if flushed := rt.flushCRQDelta(ev.StreamID, ev.TurnID); strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
-					msgTexts = append(msgTexts, flushed)
-					sessionID = ev.SessionID
+				for _, flushed := range rt.flushCRQDelta(ev.StreamID, ev.TurnID) {
+					if strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
+						msgTexts = append(msgTexts, flushed)
+						sessionID = ev.SessionID
+					}
 				}
 			}
 		}
@@ -906,14 +983,10 @@ func extractCRQRefsFromEventsFiltered(
 			}
 		}
 	}
-	type deltaMsgKey struct {
-		streamID string
-		turnID   string
-		role     string
-	}
-	deltaBufs := make(map[deltaMsgKey]*strings.Builder)
-	var deltaOrder []deltaMsgKey
-	hasFinalMsg := make(map[deltaMsgKey]bool)
+	deltaBufs := make(map[crqDeltaKey]*crqDeltaBuffer)
+	var deltaOrder []crqDeltaKey
+	deltaTotalBytes := 0
+	hasFinalMsg := make(map[crqDeltaKey]bool)
 
 	for _, ev := range events {
 		if len(ev.PayloadJSON) == 0 {
@@ -933,22 +1006,15 @@ func extractCRQRefsFromEventsFiltered(
 		case domain.StreamEventKindMessage:
 			var p domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
-				dk := deltaMsgKey{streamID: ev.StreamID, turnID: ev.TurnID, role: p.Role}
+				dk := crqDeltaKey{streamID: ev.StreamID, turnID: ev.TurnID, role: p.Role}
 				if p.Delta {
 					buf, ok := deltaBufs[dk]
 					if !ok {
-						buf = &strings.Builder{}
+						buf = &crqDeltaBuffer{}
 						deltaBufs[dk] = buf
 						deltaOrder = append(deltaOrder, dk)
 					}
-					if buf.Len() < maxCRQDeltaBufferBytes {
-						text := p.Text
-						rem := maxCRQDeltaBufferBytes - buf.Len()
-						if len(text) > rem {
-							text = text[:rem]
-						}
-						buf.WriteString(text)
-					}
+					deltaTotalBytes += buf.appendBounded(p.Text, maxCRQDeltaTotalBytes-deltaTotalBytes)
 					continue
 				}
 				if strings.TrimSpace(p.Text) != "" {
@@ -964,7 +1030,7 @@ func extractCRQRefsFromEventsFiltered(
 		if hasFinalMsg[dk] {
 			continue
 		}
-		if text := deltaBufs[dk].String(); strings.Contains(text, "http://") || strings.Contains(text, "https://") {
+		if text := deltaBufs[dk].safeText(); strings.Contains(text, "http://") || strings.Contains(text, "https://") {
 			add(text, true)
 		}
 	}

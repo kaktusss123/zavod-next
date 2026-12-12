@@ -3,7 +3,10 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -106,14 +109,19 @@ func (p *diffPaginator) addLoaded(f domain.DiffFile) bool {
 	return p.done()
 }
 
-func (p *diffPaginator) result() domain.WorkspaceDiff {
+func (p *diffPaginator) result(fingerprint string) domain.WorkspaceDiff {
 	files := p.page
 	if files == nil {
 		files = []domain.DiffFile{}
 	}
 	nextCursor := ""
 	if p.hasMore {
-		nextCursor = strconv.Itoa(p.offset + len(files))
+		nextOffset := strconv.Itoa(p.offset + len(files))
+		if fingerprint != "" {
+			nextCursor = nextOffset + "." + fingerprint
+		} else {
+			nextCursor = nextOffset
+		}
 	}
 	return domain.WorkspaceDiff{
 		Files:      files,
@@ -155,7 +163,7 @@ func (i *Inspector) LocalDiff(
 		}
 	}
 
-	offset, err := parseDiffCursor(opts.Cursor)
+	offset, expectedFP, err := parseDiffCursor(opts.Cursor)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
@@ -202,6 +210,7 @@ func (i *Inspector) LocalDiff(
 	)
 
 	pag := newDiffPaginator(offset, limit, i.maxDiffBytes)
+	currentFP := ""
 	if mode == domain.DiffModeCommit {
 		matchedTarget, leftTree, rightTree, leftRef, rightRef, meta, found, findErr := i.findCommitTarget(ctx, targets, baseRef, commitRef)
 		if findErr != nil {
@@ -209,6 +218,10 @@ func (i *Inspector) LocalDiff(
 		}
 		if !found {
 			return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
+		}
+		currentFP = commitDiffFingerprint(commitRef, matchedTarget.Name, leftTree, rightTree)
+		if expectedFP != "" && currentFP != expectedFP {
+			return domain.WorkspaceDiff{}, fmt.Errorf("%w: diff cursor shifted", domain.ErrConflict)
 		}
 		vp, vpErr := verifyProjectDir(matchedTarget)
 		if vpErr != nil {
@@ -225,6 +238,16 @@ func (i *Inspector) LocalDiff(
 		topLeftRef = leftRef
 		topRightRef = rightRef
 	} else {
+		if expectedFP != "" {
+			var fpErr error
+			currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+			if fpErr != nil {
+				return domain.WorkspaceDiff{}, fpErr
+			}
+			if currentFP != expectedFP {
+				return domain.WorkspaceDiff{}, fmt.Errorf("%w: diff cursor shifted", domain.ErrConflict)
+			}
+		}
 		for idx, p := range targets {
 			if err := ctx.Err(); err != nil {
 				return domain.WorkspaceDiff{}, err
@@ -272,7 +295,15 @@ func (i *Inspector) LocalDiff(
 		return domain.WorkspaceDiff{}, fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, commitRef)
 	}
 
-	res := pag.result()
+	if pag.hasMore && currentFP == "" {
+		var fpErr error
+		currentFP, fpErr = i.computeDiffFingerprint(ctx, targets, mode, baseRef)
+		if fpErr != nil {
+			return domain.WorkspaceDiff{}, fpErr
+		}
+	}
+
+	res := pag.result(currentFP)
 	res.Mode = mode
 	if hasMeta {
 		res.BaseRef = topMeta.baseRef
@@ -336,16 +367,140 @@ func (i *Inspector) isDefinitelyCleanRepo(ctx context.Context, p domain.ProjectR
 	return counts.staged == 0 && counts.unstaged == 0 && len(counts.untracked) == 0
 }
 
-func parseDiffCursor(cursor string) (int, error) {
+const diffCursorFingerprintHexLen = 16
+
+func parseDiffCursor(cursor string) (int, string, error) {
 	trimmed := strings.TrimSpace(cursor)
 	if trimmed == "" {
-		return 0, nil
+		return 0, "", nil
 	}
-	n, err := strconv.Atoi(trimmed)
+	offsetStr, fp, hasFP := strings.Cut(trimmed, ".")
+	n, err := strconv.Atoi(offsetStr)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
 	}
-	return n, nil
+	if !hasFP {
+		return n, "", nil
+	}
+	if len(fp) != diffCursorFingerprintHexLen {
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+	}
+	if _, err := hex.DecodeString(fp); err != nil {
+		return 0, "", fmt.Errorf("%w: invalid diff cursor", domain.ErrBadRequest)
+	}
+	return n, strings.ToLower(fp), nil
+}
+
+func commitDiffFingerprint(commitRef, projectName, leftTree, rightTree string) string {
+	h := sha256.New()
+	for _, part := range []string{string(domain.DiffModeCommit), commitRef, projectName, leftTree, rightTree} {
+		_, _ = io.WriteString(h, part)
+		_, _ = h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (i *Inspector) runWorkingStatusForFingerprint(ctx context.Context, vp *verifiedProject) (gitRunResult, error) {
+	statusArgs := i.appendProtectedExcludePathspec(
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"},
+		vp.canonicalPath,
+	)
+	res, err := i.runGit(ctx, vp, i.maxDiffBytes, statusArgs...)
+	if err != nil {
+		return gitRunResult{}, wrapGitError("git status", res, err)
+	}
+	return res, nil
+}
+
+// computeDiffFingerprint hashes the ordered target set and each repository's
+// relevant revisions (plus working-tree status for working/branch modes) so
+// paginated continuation fails with ErrConflict if any repo shifts between pages.
+func (i *Inspector) computeDiffFingerprint(
+	ctx context.Context,
+	targets []domain.ProjectRef,
+	mode domain.DiffMode,
+	explicitBase string,
+) (string, error) {
+	h := sha256.New()
+	writePart := func(s string) {
+		_, _ = io.WriteString(h, s)
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(string(mode))
+	writePart(explicitBase)
+	writePart(strconv.Itoa(len(targets)))
+
+	for _, p := range targets {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		vp, err := verifyProjectDir(p)
+		if err != nil {
+			return "", err
+		}
+		writePart(p.Name)
+		writePart(string(vp.kind))
+		writePart(vp.canonicalPath)
+		if vp.kind == domain.ProjectKindDir {
+			vp.close()
+			continue
+		}
+		switch mode {
+		case domain.DiffModeCommits:
+			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			vp.close()
+			if metaErr != nil {
+				return "", metaErr
+			}
+			if meta.mergeBaseErr != nil {
+				return "", meta.mergeBaseErr
+			}
+			writePart(meta.headSHA)
+			writePart(meta.mergeBaseSHA)
+		case domain.DiffModeBranch:
+			meta, metaErr := i.resolveBranchMeta(ctx, vp, explicitBase)
+			if metaErr != nil {
+				vp.close()
+				return "", metaErr
+			}
+			if meta.mergeBaseErr != nil {
+				vp.close()
+				return "", meta.mergeBaseErr
+			}
+			statusRes, statusErr := i.runWorkingStatusForFingerprint(ctx, vp)
+			vp.close()
+			if statusErr != nil {
+				return "", statusErr
+			}
+			writePart(meta.headSHA)
+			writePart(meta.mergeBaseSHA)
+			if statusRes.truncated {
+				writePart("truncated")
+			}
+			_, _ = h.Write(statusRes.stdout)
+			_, _ = h.Write([]byte{0})
+		default:
+			headSHA, _, headErr := i.resolveCommitSHA(ctx, vp, "HEAD")
+			if headErr != nil {
+				vp.close()
+				return "", headErr
+			}
+			statusRes, statusErr := i.runWorkingStatusForFingerprint(ctx, vp)
+			vp.close()
+			if statusErr != nil {
+				return "", statusErr
+			}
+			writePart(headSHA)
+			if statusRes.truncated {
+				writePart("truncated")
+			}
+			_, _ = h.Write(statusRes.stdout)
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8]), nil
 }
 
 func selectDiffProjects(projects []domain.ProjectRef, filter string) ([]domain.ProjectRef, error) {

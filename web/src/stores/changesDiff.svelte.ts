@@ -1,4 +1,5 @@
 import type { ProjectRef, WorkspaceDiff } from "../gen/client.js";
+import { ApiError } from "../lib/api.js";
 import {
   appendUniqueDiffFiles,
   createDiffKeySet,
@@ -690,6 +691,7 @@ export class ChangesDiffStore {
       inFlight: { id: requestId, revision: scope.revision, append },
     };
 
+    let usedCursor = false;
     try {
       const resolveRootKey = (file: WorkspaceDiff["files"][number]): string =>
         projectRootKey(this.session.projects.find((p) => p.name === file.projectName));
@@ -728,6 +730,7 @@ export class ChangesDiffStore {
       let loadedPages = basePages;
 
       for (let page = 1; page <= maxPages; page++) {
+        usedCursor = Boolean(cursor);
         const res = await this.session.getLocalDiff({
           ...(scope.project ? { project: scope.project } : {}),
           ...(scope.mode && scope.mode !== "working" ? { mode: scope.mode } : {}),
@@ -783,10 +786,15 @@ export class ChangesDiffStore {
       }
     } catch (err) {
       if (!this.isCurrentRequest(requestId, scope)) return;
+      const shifted = usedCursor && err instanceof ApiError && err.isConflict;
       this.failActiveDiff(
         append,
-        err instanceof Error ? err.message : "Failed to load git diff",
-        false,
+        shifted
+          ? CURSOR_SHIFT_ERROR
+          : err instanceof Error
+            ? err.message
+            : "Failed to load git diff",
+        shifted,
       );
     } finally {
       if (this.activeDiff?.inFlight?.id === requestId) {

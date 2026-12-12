@@ -11,7 +11,7 @@ import type {
   WorkspaceDiff,
   WSClientFrame,
 } from "../../gen/client.js";
-import type { ZavodApi } from "../../lib/api.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
   diffFileKey,
   InspectorStore,
@@ -1374,6 +1374,38 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     const view = inspector.changes.getView(scope);
     expect(view.cursorShifted).toBe(true);
     expect(view.data?.files.map((f) => f.path)).toEqual(["a1.ts", "new.ts"]);
+    inspector.destroy();
+  });
+
+  it("flags cursorShifted when server rejects a stale multi-repo cursor with 409 Conflict (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [makeDiffFile("a50.ts", { projectName: "repo-a", leftRef: "aaaa1111" })],
+            truncated: false,
+            nextCursor: "50.0123456789abcdef",
+          };
+        }
+        throw new ApiError(409, "conflict", "conflict: diff cursor shifted");
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a50.ts"]);
     inspector.destroy();
   });
 

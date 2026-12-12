@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -359,5 +360,138 @@ func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
 	}, map[string]struct{}{"github.com": {}}, nil)
 	if len(historyRefs) != 1 || historyRefs[0].Number != 40 {
 		t.Fatalf("expected history scan to extract only PR #40, got %+v", historyRefs)
+	}
+}
+
+func TestStreamingDeltaCRQInterleavedSubagentAndBufferBoundary(t *testing.T) {
+	ctx := context.Background()
+	st := &stubSinkCRQStore{}
+	fc := &stubForgeClient{
+		knownGH: map[string]struct{}{"github.com": {}},
+		byNumber: map[int]*domain.ChangeRequest{
+			40: {
+				Provider:      domain.ForgeProviderGitHub,
+				Host:          "github.com",
+				RepoPath:      "kaktusss123/zavod-next",
+				Number:        40,
+				Title:         "PR 40",
+				URL:           "https://github.com/kaktusss123/zavod-next/pull/40",
+				State:         domain.ChangeRequestStateOpen,
+				CIState:       domain.ChangeRequestCIStatePassed,
+				Source:        domain.ChangeRequestSourceEvent,
+				Authoritative: true,
+			},
+			4: {
+				Provider:      domain.ForgeProviderGitHub,
+				Host:          "github.com",
+				RepoPath:      "kaktusss123/zavod-next",
+				Number:        4,
+				Title:         "Wrong PR 4",
+				URL:           "https://github.com/kaktusss123/zavod-next/pull/4",
+				State:         domain.ChangeRequestStateClosed,
+				CIState:       domain.ChangeRequestCIStateFailed,
+				Source:        domain.ChangeRequestSourceEvent,
+				Authoritative: true,
+			},
+		},
+	}
+	eng, err := New(Config{
+		DataDir:   t.TempDir(),
+		Store:     st,
+		Workspace: stubRemoteWorkspace{},
+		Forge:     fc,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	const sid = "sess-delta-interleave"
+	rt := eng.getOrCreateRuntime(sid)
+	rt.mu.Lock()
+	rt.activeLaunchID = 1
+	rt.mu.Unlock()
+	sink := newDriverSink(eng, rt, 1)
+
+	// 1. Interleaved subagent delta between root's ".../pull/4" and "0" must NOT flush root early.
+	rootChunk1, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Opened https://github.com/kaktusss123/zavod-next/pull/4", Delta: true,
+	})
+	subChunk, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Проверяю тесты", Delta: true,
+	})
+	rootChunk2, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "0 ready", Delta: true,
+	})
+	turnDone, _ := json.Marshal(domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+	})
+
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: rootChunk1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: "sub-1", TurnID: "sub-turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: subChunk}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if items, _ := st.ListSessionChangeRequests(ctx, sid); len(items) != 0 {
+		t.Fatalf("interleaved subagent event flushed root delta early and bound wrong PR: %+v", items)
+	}
+
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: rootChunk2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: turnDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _ := st.ListSessionChangeRequests(ctx, sid)
+		if len(items) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got, _ := st.ListSessionChangeRequests(ctx, sid)
+	if len(got) == 0 {
+		t.Fatalf("expected PR #40 after interleaved subagent delta, got none")
+	}
+	for _, item := range got {
+		if item.Number != 40 {
+			t.Fatalf("expected only PR #40 after interleaved subagent delta, got %+v", got)
+		}
+	}
+
+	// 2. Truncation at the 256 KiB delta buffer boundary must drop an incomplete trailing URL
+	//    rather than extracting a truncated PR number, while preserving earlier complete URLs.
+	prefixURL := "See https://github.com/kaktusss123/zavod-next/pull/12 "
+	cutPrefix := "https://github.com/kaktusss123/zavod-next/pull/4"
+	padLen := maxCRQDeltaBufferBytes - len(prefixURL) - len(cutPrefix)
+	pad := strings.Repeat("a", padLen-1) + " "
+	exactBoundaryChunk, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: prefixURL + pad + cutPrefix, Delta: true,
+	})
+	overflowDigit, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "0 done", Delta: true,
+	})
+	midBoundaryChunk, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: prefixURL + pad + cutPrefix + "0 done", Delta: true,
+	})
+
+	knownGH := map[string]struct{}{"github.com": {}}
+	exactRefs := extractCRQRefsFromEvents([]domain.StreamEvent{
+		{StreamID: "root", TurnID: "turn-b1", Kind: domain.StreamEventKindMessage, PayloadJSON: exactBoundaryChunk},
+		{StreamID: "root", TurnID: "turn-b1", Kind: domain.StreamEventKindMessage, PayloadJSON: overflowDigit},
+	}, knownGH, nil)
+	if len(exactRefs) != 1 || exactRefs[0].Number != 12 {
+		t.Fatalf("exact-boundary overflow must keep #12 and drop cut #4, got %+v", exactRefs)
+	}
+
+	midRefs := extractCRQRefsFromEvents([]domain.StreamEvent{
+		{StreamID: "root", TurnID: "turn-b2", Kind: domain.StreamEventKindMessage, PayloadJSON: midBoundaryChunk},
+	}, knownGH, nil)
+	if len(midRefs) != 1 || midRefs[0].Number != 12 {
+		t.Fatalf("mid-chunk overflow must keep #12 and drop cut #4, got %+v", midRefs)
 	}
 }
