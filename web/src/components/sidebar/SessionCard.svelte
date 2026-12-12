@@ -340,12 +340,15 @@
       : [],
   );
 
-  function mergeFloatingStyle(style: unknown): string {
+  function mergeFloatingStyle(
+    style: unknown,
+    zIndex = "var(--zavod-z-tooltip)",
+  ): string {
     const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return "z-index: var(--zavod-z-tooltip);";
+    if (!base) return `z-index: ${zIndex};`;
     return base.endsWith(";")
-      ? `${base} z-index: var(--zavod-z-tooltip);`
-      : `${base}; z-index: var(--zavod-z-tooltip);`;
+      ? `${base} z-index: ${zIndex};`
+      : `${base}; z-index: ${zIndex};`;
   }
 </script>
 
@@ -833,11 +836,22 @@
               sideOffset={6}
               avoidCollisions={true}
               collisionPadding={12}
-              data-testid="session-snooze-menu"
               style="z-index: var(--zavod-z-popover-top);"
-              class="w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
-              {#if customSnoozeOpen}
+              {#snippet child({ wrapperProps, props })}
+                <div
+                  {...wrapperProps}
+                  style={mergeFloatingStyle(
+                    wrapperProps.style,
+                    "var(--zavod-z-popover-top)",
+                  )}
+                >
+                  <div
+                    {...props}
+                    data-testid="session-snooze-menu"
+                    class="z-[var(--zavod-z-popover-top)] w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+                  >
+                    {#if customSnoozeOpen}
                 <form
                   data-testid="session-card-snooze-custom-form"
                   class="flex flex-col gap-2 p-1.5"
@@ -967,6 +981,9 @@
                   </button>
                 </div>
               {/if}
+                  </div>
+                </div>
+              {/snippet}
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>

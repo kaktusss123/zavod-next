@@ -260,6 +260,12 @@
       }
     }
   }
+  function mergePaletteTooltipStyle(style: unknown): string {
+    const base = typeof style === "string" ? style.trim() : "";
+    const zRule = "z-index: calc(var(--zavod-z-modal) + 20);";
+    if (!base) return zRule;
+    return base.endsWith(";") ? `${base} ${zRule}` : `${base}; ${zRule}`;
+  }
 </script>
 
 {#snippet highlighted(text: string)}
@@ -522,9 +528,17 @@
                                       sideOffset={6}
                                       role="tooltip"
                                       style="z-index: calc(var(--zavod-z-modal) + 20);"
-                                      class="zavod-palette-snooze-tip"
                                     >
-                                      {snoozeUntilText}
+                                      {#snippet child({ wrapperProps, props })}
+                                        <div
+                                          {...wrapperProps}
+                                          style={mergePaletteTooltipStyle(wrapperProps.style)}
+                                        >
+                                          <div {...props} class="zavod-palette-snooze-tip">
+                                            {snoozeUntilText}
+                                          </div>
+                                        </div>
+                                      {/snippet}
                                     </BitsTooltip.Content>
                                   </BitsTooltip.Portal>
                                 </BitsTooltip.Root>
@@ -1128,6 +1142,7 @@
   }
 
   :global(.zavod-palette-snooze-tip) {
+    z-index: calc(var(--zavod-z-modal) + 20);
     padding: 0.3125rem 0.5rem;
     border-radius: 0.375rem;
     border: 1px solid #3c3e3b;
