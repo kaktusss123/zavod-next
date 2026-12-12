@@ -87,6 +87,7 @@ type Store struct {
 	readers           *sql.DB
 	historyReaders    *sql.DB
 	historySpoolBytes atomic.Int64
+	hasCRQs           atomic.Bool
 	clock             func() time.Time
 	intakeKeyPath     string
 }
@@ -172,6 +173,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	historyReaders.SetMaxOpenConns(2)
 	historyReaders.SetMaxIdleConns(2)
 	s.historyReaders = historyReaders
+	var hasCRQRows int
+	if err := s.readers.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_crqs)").Scan(&hasCRQRows); err == nil && hasCRQRows != 0 {
+		s.hasCRQs.Store(true)
+	}
 	return s, nil
 }
 

@@ -377,8 +377,43 @@ func TestAgyKillEdgeCasesEarlyKillDelayedKillAllAndTrailingDrain(t *testing.T) {
 			}
 		}`))
 
-		// Stale discovery loop (spawnGen=0) encounters an unlinked child from a different post-kill call -> must NOT be killed.
-		sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-other-prekill", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 0)
+		// Stale discovery loop (spawnGen=0) for tc-other-prekill must NOT claim another call's child.
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-other-prekill", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 0); claimed {
+			t.Fatalf("stale discovery loop must not claim another tool call's child %q", unlinkedAfterID)
+		}
+		// When tc-brand-new's own discovery runs at the post-kill generation (1), it starts cleanly and stays live.
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-brand-new", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 1); !claimed {
+			t.Fatalf("expected tc-brand-new discovery to claim %q", unlinkedAfterID)
+		}
+		if sess.isChildKilled(unlinkedAfterID) {
+			t.Fatalf("post-kill child %q must not be marked killed", unlinkedAfterID)
+		}
+
+		// Two pre-kill children discovered AFTER parent turn ends must BOTH settle as subagent_killed.
+		preA := "77777777-2222-3333-4444-555555555555"
+		preB := "88888888-2222-3333-4444-555555555555"
+		for _, cid := range []string{preA, preB} {
+			dir := filepath.Join(journalDir, "brain", cid, ".system_generated", "logs")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(""), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sess.turn = nil
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-a", discoveredChild{id: preB, role: "Pre B", callID: "tc-pre-b"}, 0); claimed {
+			t.Fatalf("tc-pre-a discovery must not claim tc-pre-b after turn end")
+		}
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-a", discoveredChild{id: preA, role: "Pre A", callID: "tc-pre-a"}, 0); !claimed {
+			t.Fatalf("expected tc-pre-a discovery to claim %q", preA)
+		}
+		if claimed := sess.linkAndStartDiscoveredChildWithGen(nil, "tc-pre-b", discoveredChild{id: preB, role: "Pre B", callID: "tc-pre-b"}, 0); !claimed {
+			t.Fatalf("expected tc-pre-b discovery to claim %q", preB)
+		}
+		if !sess.isChildKilled(preA) || !sess.isChildKilled(preB) {
+			t.Fatalf("expected both pre-kill children to be marked killed after turn end, got preA=%v preB=%v", sess.isChildKilled(preA), sess.isChildKilled(preB))
+		}
 
 		inlineStream := "agy-" + inlineBeforeID
 		unlinkedStream := "agy-" + unlinkedAfterID

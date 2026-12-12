@@ -369,6 +369,9 @@ func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completed
 		return true
 	}
 
+	if completedToolCallID != "" && child.callID != "" && child.callID != completedToolCallID {
+		return false
+	}
 	title := firstText(child.role, "Subagent")
 	unlinkedGen := s.currentKillAllGen()
 	if child.callID != "" && child.callID == completedToolCallID {

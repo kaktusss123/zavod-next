@@ -167,12 +167,14 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 		if err != nil {
 			return err
 		}
-		crqs, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
-		if err != nil {
-			return err
-		}
-		if len(crqs) > 0 {
-			summary.ChangeRequests = crqs
+		if s.hasCRQs.Load() {
+			crqs, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+			if err != nil {
+				return err
+			}
+			if len(crqs) > 0 {
+				summary.ChangeRequests = crqs
+			}
 		}
 		return nil
 	})

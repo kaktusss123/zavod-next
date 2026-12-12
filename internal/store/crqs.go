@@ -240,6 +240,9 @@ func (s *Store) UpsertSessionChangeRequests(
 	if err != nil {
 		return 0, false, err
 	}
+	if changed {
+		s.hasCRQs.Store(true)
+	}
 	return seq, changed, nil
 }
 
