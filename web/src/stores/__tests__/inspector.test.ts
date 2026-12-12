@@ -1337,6 +1337,46 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     inspector.destroy();
   });
 
+  it("flags cursorShifted across multi-repo pages when per-project leftRef changes despite empty top-level headSha (F5)", async () => {
+    let call = 0;
+    const api = createMockApi({
+      getLocalDiff: vi.fn<ZavodApi["getLocalDiff"]>(async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            files: [
+              makeDiffFile("a1.ts", { projectName: "repo-a", leftRef: "aaaa1111" }),
+              makeDiffFile("new.ts", { projectName: "repo-a", status: "added", leftRef: "" }),
+            ],
+            truncated: false,
+            nextCursor: "2",
+          };
+        }
+        return {
+          files: [
+            makeDiffFile("a2.ts", { projectName: "repo-a", leftRef: "bbbb2222" }),
+          ],
+          truncated: false,
+        };
+      }),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [
+      makeProject("repo-a", "/repo/a"),
+      makeProject("repo-b", "/repo/b"),
+    ]);
+
+    const scope = makeScope(session);
+    await inspector.changes.refresh(scope);
+    await inspector.changes.loadMore(scope);
+
+    const view = inspector.changes.getView(scope);
+    expect(view.cursorShifted).toBe(true);
+    expect(view.data?.files.map((f) => f.path)).toEqual(["a1.ts", "new.ts"]);
+    inspector.destroy();
+  });
+
   it("resets commit mode on project switch (F10) and retains autoSwitchedRevision in store (F11)", () => {
     const api = createMockApi();
     const session = new SessionStore(createFakeTransport(), api);

@@ -280,7 +280,11 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 		return incoming
 	}
 	// Never let a strictly older cached observation clobber fresher persisted status/CI fields.
-	if !prev.UpdatedAt.IsZero() && !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.Before(prev.UpdatedAt) {
+	// An unpolled event stub (both State and CIState unknown) has no observation yet and must
+	// still accept a cached authoritative poll result even if cached slightly earlier.
+	prevHasObservation := prev.State != domain.ChangeRequestStateUnknown ||
+		prev.CIState != domain.ChangeRequestCIStateUnknown
+	if prevHasObservation && !prev.UpdatedAt.IsZero() && !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.Before(prev.UpdatedAt) {
 		merged := prev
 		if merged.ProjectName == "" {
 			merged.ProjectName = incoming.ProjectName

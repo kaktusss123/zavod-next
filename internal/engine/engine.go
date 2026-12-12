@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,9 @@ type sessionRuntime struct {
 	sandboxRestartRequired bool
 	openDialogs            map[string]int64
 	runningSubagents       map[string]int64
+
+	crqDeltaKey string
+	crqDeltaBuf strings.Builder
 }
 
 func (rt *sessionRuntime) lockWriteState() {

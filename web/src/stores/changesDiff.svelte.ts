@@ -695,6 +695,31 @@ export class ChangesDiffStore {
         projectRootKey(this.session.projects.find((p) => p.name === file.projectName));
       const files = append && existing?.data ? [...existing.data.files] : [];
       const seen = createDiffKeySet(files, resolveRootKey);
+      const projectLeftRefs: Record<string, string> = Object.create(null);
+      const projectRightRefs: Record<string, string> = Object.create(null);
+      const recordAndCheckProjectRefs = (
+        batch: readonly WorkspaceDiff["files"][number][],
+      ): boolean => {
+        for (const f of batch) {
+          const pKey = resolveRootKey(f) || f.projectName || "";
+          if (f.leftRef) {
+            const prevLeft = projectLeftRefs[pKey];
+            if (prevLeft !== undefined && prevLeft !== f.leftRef) {
+              return false;
+            }
+            projectLeftRefs[pKey] = f.leftRef;
+          }
+          if (f.rightRef) {
+            const prevRight = projectRightRefs[pKey];
+            if (prevRight !== undefined && prevRight !== f.rightRef) {
+              return false;
+            }
+            projectRightRefs[pKey] = f.rightRef;
+          }
+        }
+        return true;
+      };
+      recordAndCheckProjectRefs(files);
       let anyTruncated = append && existing?.data ? existing.data.truncated : false;
       let cursor = append ? existing?.data?.nextCursor : undefined;
       const maxPages = append ? 1 : Math.max(1, existing?.pages ?? 1);
@@ -719,6 +744,10 @@ export class ChangesDiffStore {
           ((baseline.headSha ?? "") !== (res.headSha ?? "") ||
             (baseline.mergeBaseSha ?? "") !== (res.mergeBaseSha ?? ""))
         ) {
+          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          return;
+        }
+        if (!recordAndCheckProjectRefs(res.files)) {
           this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
           return;
         }

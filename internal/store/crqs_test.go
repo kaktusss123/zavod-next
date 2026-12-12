@@ -205,4 +205,56 @@ func TestStoreSessionChangeRequestsLifecycle(t *testing.T) {
 	if len(list) != 1 || list[0].CIState != domain.ChangeRequestCIStateFailed || list[0].CIRunID != "999" || list[0].Title != "Updated partial title" {
 		t.Fatalf("non-authoritative partial update erased CI fields: %+v", list)
 	}
+
+	// F14: An unpolled unknown event stub with a newer timestamp must still accept
+	// a cached authoritative poll result whose UpdatedAt is slightly older.
+	stubTime := tNew.Add(2 * time.Minute)
+	cachedPollTime := stubTime.Add(-30 * time.Second)
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        99,
+			URL:           "https://github.com/kaktusss123/zavod-next/pull/99",
+			State:         domain.ChangeRequestStateUnknown,
+			CIState:       domain.ChangeRequestCIStateUnknown,
+			Source:        domain.ChangeRequestSourceEvent,
+			UpdatedAt:     stubTime,
+			Authoritative: false,
+		},
+	}); err != nil {
+		t.Fatalf("upsert unknown event stub #99: %v", err)
+	}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        99,
+			Title:         "Cached PR #99",
+			URL:           "https://github.com/kaktusss123/zavod-next/pull/99",
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStatePassed,
+			Source:        domain.ChangeRequestSourceEvent,
+			UpdatedAt:     cachedPollTime,
+			Authoritative: true,
+		},
+	}); err != nil {
+		t.Fatalf("upsert cached authoritative #99: %v", err)
+	}
+	list, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil {
+		t.Fatalf("ListSessionChangeRequests for #99: %v", err)
+	}
+	var got99 *domain.ChangeRequest
+	for i := range list {
+		if list[i].Number == 99 {
+			got99 = &list[i]
+			break
+		}
+	}
+	if got99 == nil || got99.State != domain.ChangeRequestStateOpen || got99.CIState != domain.ChangeRequestCIStatePassed {
+		t.Fatalf("expected cached authoritative result to populate unknown stub #99, got %+v", got99)
+	}
 }

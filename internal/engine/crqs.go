@@ -317,6 +317,54 @@ func hasActiveChangeRequest(items []domain.ChangeRequest) bool {
 	return false
 }
 
+const maxCRQDeltaBufferBytes = 256 << 10
+
+func (rt *sessionRuntime) appendCRQDelta(streamID, turnID, text string) string {
+	key := streamID + "\x00" + turnID
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var flushed string
+	if rt.crqDeltaKey != "" && rt.crqDeltaKey != key {
+		flushed = rt.crqDeltaBuf.String()
+		rt.crqDeltaBuf.Reset()
+	}
+	rt.crqDeltaKey = key
+	if text != "" && rt.crqDeltaBuf.Len() < maxCRQDeltaBufferBytes {
+		rem := maxCRQDeltaBufferBytes - rt.crqDeltaBuf.Len()
+		if len(text) > rem {
+			text = text[:rem]
+		}
+		rt.crqDeltaBuf.WriteString(text)
+	}
+	return flushed
+}
+
+func (rt *sessionRuntime) flushCRQDelta(streamID, turnID string) string {
+	key := streamID + "\x00" + turnID
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.crqDeltaKey != key || rt.crqDeltaBuf.Len() == 0 {
+		if rt.crqDeltaKey == key {
+			rt.crqDeltaKey = ""
+		}
+		return ""
+	}
+	out := rt.crqDeltaBuf.String()
+	rt.crqDeltaBuf.Reset()
+	rt.crqDeltaKey = ""
+	return out
+}
+
+func (rt *sessionRuntime) clearCRQDelta(streamID, turnID string) {
+	key := streamID + "\x00" + turnID
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.crqDeltaKey == key {
+		rt.crqDeltaBuf.Reset()
+		rt.crqDeltaKey = ""
+	}
+}
+
 func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 	if e.crqs == nil || e.forge == nil || len(events) == 0 {
 		return
@@ -330,15 +378,16 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 		toolTexts []string
 		msgTexts  []string
 	)
+
 	for _, ev := range events {
 		if ev.SessionID == "" || len(ev.PayloadJSON) == 0 {
 			continue
 		}
-		if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
-			continue
-		}
 		switch ev.Kind {
 		case domain.StreamEventKindToolCall:
+			if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
+				continue
+			}
 			var p domain.ToolCallEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
 				for _, s := range []string{p.RawArguments, p.Output, p.Summary} {
@@ -351,8 +400,28 @@ func (e *Engine) scheduleEventChangeRequestScan(events []domain.StreamEvent) {
 		case domain.StreamEventKindMessage:
 			var p domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
-				if strings.Contains(p.Text, "http://") || strings.Contains(p.Text, "https://") {
-					msgTexts = append(msgTexts, p.Text)
+				rt := e.getOrCreateRuntime(ev.SessionID)
+				if p.Delta {
+					if flushed := rt.appendCRQDelta(ev.StreamID, ev.TurnID, p.Text); strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
+						msgTexts = append(msgTexts, flushed)
+						sessionID = ev.SessionID
+					}
+					continue
+				}
+				if strings.TrimSpace(p.Text) != "" {
+					rt.clearCRQDelta(ev.StreamID, ev.TurnID)
+					if strings.Contains(p.Text, "http://") || strings.Contains(p.Text, "https://") {
+						msgTexts = append(msgTexts, p.Text)
+						sessionID = ev.SessionID
+					}
+				}
+			}
+		case domain.StreamEventKindTurn:
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isTerminalTurnStatus(p.Status) {
+				rt := e.getOrCreateRuntime(ev.SessionID)
+				if flushed := rt.flushCRQDelta(ev.StreamID, ev.TurnID); strings.Contains(flushed, "http://") || strings.Contains(flushed, "https://") {
+					msgTexts = append(msgTexts, flushed)
 					sessionID = ev.SessionID
 				}
 			}
@@ -837,15 +906,24 @@ func extractCRQRefsFromEventsFiltered(
 			}
 		}
 	}
+	type deltaMsgKey struct {
+		streamID string
+		turnID   string
+		role     string
+	}
+	deltaBufs := make(map[deltaMsgKey]*strings.Builder)
+	var deltaOrder []deltaMsgKey
+	hasFinalMsg := make(map[deltaMsgKey]bool)
+
 	for _, ev := range events {
 		if len(ev.PayloadJSON) == 0 {
 			continue
 		}
-		if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
-			continue
-		}
 		switch ev.Kind {
 		case domain.StreamEventKindToolCall:
+			if !bytes.Contains(ev.PayloadJSON, []byte("http://")) && !bytes.Contains(ev.PayloadJSON, []byte("https://")) {
+				continue
+			}
 			var p domain.ToolCallEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil && isChangeRequestRelevantTool(p) {
 				add(p.RawArguments, false)
@@ -855,8 +933,39 @@ func extractCRQRefsFromEventsFiltered(
 		case domain.StreamEventKindMessage:
 			var p domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
-				add(p.Text, true)
+				dk := deltaMsgKey{streamID: ev.StreamID, turnID: ev.TurnID, role: p.Role}
+				if p.Delta {
+					buf, ok := deltaBufs[dk]
+					if !ok {
+						buf = &strings.Builder{}
+						deltaBufs[dk] = buf
+						deltaOrder = append(deltaOrder, dk)
+					}
+					if buf.Len() < maxCRQDeltaBufferBytes {
+						text := p.Text
+						rem := maxCRQDeltaBufferBytes - buf.Len()
+						if len(text) > rem {
+							text = text[:rem]
+						}
+						buf.WriteString(text)
+					}
+					continue
+				}
+				if strings.TrimSpace(p.Text) != "" {
+					hasFinalMsg[dk] = true
+					if strings.Contains(p.Text, "http://") || strings.Contains(p.Text, "https://") {
+						add(p.Text, true)
+					}
+				}
 			}
+		}
+	}
+	for _, dk := range deltaOrder {
+		if hasFinalMsg[dk] {
+			continue
+		}
+		if text := deltaBufs[dk].String(); strings.Contains(text, "http://") || strings.Contains(text, "https://") {
+			add(text, true)
 		}
 	}
 	return out

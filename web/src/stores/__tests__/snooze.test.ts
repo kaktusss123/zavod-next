@@ -787,11 +787,46 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
       ]),
     );
     // Confirmed timed snooze stays active and is removed from localStorage;
-    // failed forever snooze remains backed up in localStorage for reload retry.
+    // failed forever snooze remains backed up in localStorage even after an unrelated
+    // shell.delta and another session's snooze write.
     expect(store.get("local", "sess-timed", now)).toEqual({ kind: "timed", untilMs });
+    store.syncNodeDelta(
+      "local",
+      "ep-1",
+      12,
+      [{ id: "sess-forever", nodeId: "local", status: "running" }],
+      [],
+      now + 1000,
+    );
+    store.snoozeForever("local", "sess-other", { silent: true });
     const storedAfter = JSON.parse(localStorage.getItem("zavod:snoozed:v1") ?? "{}");
     expect(storedAfter["local\u0000sess-timed"]).toBeUndefined();
     expect(storedAfter["local\u0000sess-forever"]).toEqual({ kind: "forever" });
+    store.destroy();
+  });
+
+  it("clears matching localStorage bootstrap entry immediately on snapshot so unsnooze on another device does not resurrect it", () => {
+    const now = Date.now();
+    localStorage.clear();
+    localStorage.setItem(
+      "zavod:snoozed:v1",
+      JSON.stringify({
+        "local\u0000sess-same": { kind: "forever" },
+      }),
+    );
+    const store = new SnoozeStore({
+      supportsServerSnooze: () => true,
+      persistSnooze: async () => ({ seq: 1, nodeEpoch: "ep-1" }),
+    });
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      10,
+      [{ id: "sess-same", nodeId: "local", status: "idle", snoozeIndefinite: true }],
+      now,
+    );
+    const storedAfter = JSON.parse(localStorage.getItem("zavod:snoozed:v1") ?? "{}");
+    expect(storedAfter["local\u0000sess-same"]).toBeUndefined();
     store.destroy();
   });
 });

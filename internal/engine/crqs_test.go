@@ -259,3 +259,105 @@ func TestDriverSinkOnEventAutoDetectsCRQLinks(t *testing.T) {
 	got, _ := st.ListSessionChangeRequests(ctx, sid)
 	t.Fatalf("expected driverSink.OnEvent to auto-detect PR #40, got %+v", got)
 }
+
+func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
+	ctx := context.Background()
+	st := &stubSinkCRQStore{}
+	fc := &stubForgeClient{
+		knownGH: map[string]struct{}{"github.com": {}},
+		byNumber: map[int]*domain.ChangeRequest{
+			40: {
+				Provider:      domain.ForgeProviderGitHub,
+				Host:          "github.com",
+				RepoPath:      "kaktusss123/zavod-next",
+				Number:        40,
+				Title:         "PR 40",
+				URL:           "https://github.com/kaktusss123/zavod-next/pull/40",
+				State:         domain.ChangeRequestStateOpen,
+				CIState:       domain.ChangeRequestCIStatePassed,
+				Source:        domain.ChangeRequestSourceEvent,
+				Authoritative: true,
+			},
+			4: {
+				Provider:      domain.ForgeProviderGitHub,
+				Host:          "github.com",
+				RepoPath:      "kaktusss123/zavod-next",
+				Number:        4,
+				Title:         "Wrong PR 4",
+				URL:           "https://github.com/kaktusss123/zavod-next/pull/4",
+				State:         domain.ChangeRequestStateClosed,
+				CIState:       domain.ChangeRequestCIStateFailed,
+				Source:        domain.ChangeRequestSourceEvent,
+				Authoritative: true,
+			},
+		},
+	}
+	eng, err := New(Config{
+		DataDir:   t.TempDir(),
+		Store:     st,
+		Workspace: stubRemoteWorkspace{},
+		Forge:     fc,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	sid := "sess-delta-crq"
+	rt := eng.getOrCreateRuntime(sid)
+	rt.mu.Lock()
+	rt.activeLaunchID = 1
+	rt.mu.Unlock()
+	sink := newDriverSink(eng, rt, 1)
+
+	chunk1, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Delta: true,
+		Text: "Opened https://github.com/kaktusss123/zavod-next/pull/4",
+	})
+	chunk2, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Delta: true,
+		Text: "0 for review",
+	})
+	turnDone, _ := json.Marshal(domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+	})
+
+	for _, ev := range []domain.NewStreamEvent{
+		{StreamID: "root", TurnID: "turn-d1", Kind: domain.StreamEventKindMessage, PayloadJSON: chunk1},
+		{StreamID: "root", TurnID: "turn-d1", Kind: domain.StreamEventKindMessage, PayloadJSON: chunk2},
+		{StreamID: "root", TurnID: "turn-d1", Kind: domain.StreamEventKindTurn, PayloadJSON: turnDone},
+	} {
+		if err := sink.OnEvent(ctx, ev); err != nil {
+			t.Fatalf("OnEvent: %v", err)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := st.ListSessionChangeRequests(ctx, sid)
+		if len(got) > 0 {
+			for _, item := range got {
+				if item.Number == 4 {
+					t.Fatalf("must not bind truncated PR #4 from split delta, got %+v", got)
+				}
+			}
+			if got[0].Number == 40 {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got, _ := st.ListSessionChangeRequests(ctx, sid)
+	if len(got) == 0 || got[0].Number != 40 {
+		t.Fatalf("expected PR #40 from reassembled deltas, got %+v", got)
+	}
+
+	// History rescan helper must also reassemble split deltas without emitting PR #4.
+	historyRefs := extractCRQRefsFromEvents([]domain.StreamEvent{
+		{StreamID: "root", TurnID: "turn-d1", Kind: domain.StreamEventKindMessage, PayloadJSON: chunk1},
+		{StreamID: "root", TurnID: "turn-d1", Kind: domain.StreamEventKindMessage, PayloadJSON: chunk2},
+	}, map[string]struct{}{"github.com": {}}, nil)
+	if len(historyRefs) != 1 || historyRefs[0].Number != 40 {
+		t.Fatalf("expected history scan to extract only PR #40, got %+v", historyRefs)
+	}
+}

@@ -891,6 +891,7 @@ export class SnoozeStore {
     const seenKeys: Record<string, true> = Object.create(null);
     let next: Record<string, SnoozeEntry> | null = null;
     let nextWoken: Record<string, number> | null = null;
+    let bootstrapChanged = false;
     const ensureMutable = (): Record<string, SnoozeEntry> => {
       if (next === null) {
         next = { ...this.entries };
@@ -913,27 +914,31 @@ export class SnoozeStore {
         continue;
       }
       const prevEntry = this.entries[key];
-      if (Object.hasOwn(this.localBootstrapEntries, key)) {
+      const bootstrapEntry = this.localBootstrapEntries[key];
+      if (bootstrapEntry !== undefined) {
         const shouldMigrate =
           serverEntry === null &&
           !session.archivedAt &&
-          prevEntry !== undefined &&
-          (prevEntry.kind === "forever" ||
-            (prevEntry.kind === "timed" &&
-              isValidSnoozeTimestamp(prevEntry.untilMs) &&
-              prevEntry.untilMs > nowMs));
+          (bootstrapEntry.kind === "forever" ||
+            (bootstrapEntry.kind === "timed" &&
+              isValidSnoozeTimestamp(bootstrapEntry.untilMs) &&
+              bootstrapEntry.untilMs > nowMs));
         if (shouldMigrate) {
+          if (!sameSnoozeEntry(prevEntry, bootstrapEntry)) {
+            ensureMutable()[key] = bootstrapEntry;
+          }
           this.dispatchServerPatch(
             nodeId,
             session.id,
-            prevEntry.kind === "forever"
+            bootstrapEntry.kind === "forever"
               ? { mode: "forever" }
-              : { mode: "timed", until: formatIsoMs(prevEntry.untilMs) },
+              : { mode: "timed", until: formatIsoMs(bootstrapEntry.untilMs) },
             null,
           );
           continue;
         }
         delete this.localBootstrapEntries[key];
+        bootstrapChanged = true;
       }
       if (!sameSnoozeEntry(prevEntry, serverEntry)) {
         const mutable = ensureMutable();
@@ -974,8 +979,17 @@ export class SnoozeStore {
       if (this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
         continue;
       }
-      delete this.localBootstrapEntries[key];
+      if (Object.hasOwn(this.localBootstrapEntries, key)) {
+        delete this.localBootstrapEntries[key];
+        bootstrapChanged = true;
+      }
       delete ensureMutable()[key];
+    }
+    for (const key of Object.keys(this.localBootstrapEntries)) {
+      if (key.startsWith(prefix) && !Object.hasOwn(seenKeys, key) && !this.hasPendingLocalMutation(key)) {
+        delete this.localBootstrapEntries[key];
+        bootstrapChanged = true;
+      }
     }
     for (const key of Object.keys(this.wokenEntries)) {
       if (key.startsWith(prefix) && !Object.hasOwn(seenKeys, key)) {
@@ -989,6 +1003,8 @@ export class SnoozeStore {
         this.saveLocalOnlyEntries();
       }
       this.scheduleNextExpiry();
+    } else if (bootstrapChanged && this.supportsServerSnoozeFn) {
+      this.saveLocalOnlyEntries();
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
@@ -1023,6 +1039,7 @@ export class SnoozeStore {
 
     let next: Record<string, SnoozeEntry> | null = null;
     let nextWoken: Record<string, number> | null = null;
+    let bootstrapChanged = false;
     const ensureMutable = (): Record<string, SnoozeEntry> => {
       if (next === null) {
         next = { ...this.entries };
@@ -1044,6 +1061,10 @@ export class SnoozeStore {
         this.deletedWhileInFlight[key] = true;
         delete this.desiredMutationByKey[key];
       }
+      if (Object.hasOwn(this.localBootstrapEntries, key)) {
+        delete this.localBootstrapEntries[key];
+        bootstrapChanged = true;
+      }
       if (Object.hasOwn(this.entries, key)) {
         delete ensureMutable()[key];
       }
@@ -1060,27 +1081,18 @@ export class SnoozeStore {
         continue;
       }
       const prevEntry = this.entries[key];
-      if (Object.hasOwn(this.localBootstrapEntries, key)) {
-        const shouldMigrate =
-          serverEntry === null &&
-          !session.archivedAt &&
-          prevEntry !== undefined &&
-          (prevEntry.kind === "forever" ||
-            (prevEntry.kind === "timed" &&
-              isValidSnoozeTimestamp(prevEntry.untilMs) &&
-              prevEntry.untilMs > nowMs));
-        if (shouldMigrate) {
-          this.dispatchServerPatch(
-            nodeId,
-            session.id,
-            prevEntry.kind === "forever"
-              ? { mode: "forever" }
-              : { mode: "timed", until: formatIsoMs(prevEntry.untilMs) },
-            null,
-          );
-          continue;
+      const bootstrapEntry = this.localBootstrapEntries[key];
+      if (bootstrapEntry !== undefined) {
+        // Only clear an unconfirmed bootstrap backup from a delta when the server
+        // confirms a non-null snooze, the session is archived, or the timed entry expired.
+        // Do NOT wipe a backup whose migration failed just because an unrelated delta arrived.
+        const expiredBootstrap =
+          bootstrapEntry.kind === "timed" &&
+          (!isValidSnoozeTimestamp(bootstrapEntry.untilMs) || bootstrapEntry.untilMs <= nowMs);
+        if (serverEntry !== null || session.archivedAt || expiredBootstrap) {
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
         }
-        delete this.localBootstrapEntries[key];
       }
       if (!sameSnoozeEntry(prevEntry, serverEntry)) {
         const mutable = ensureMutable();
@@ -1105,7 +1117,12 @@ export class SnoozeStore {
 
     if (next !== null) {
       this.entries = next;
+      if (bootstrapChanged && this.supportsServerSnoozeFn) {
+        this.saveLocalOnlyEntries();
+      }
       this.scheduleNextExpiry();
+    } else if (bootstrapChanged && this.supportsServerSnoozeFn) {
+      this.saveLocalOnlyEntries();
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
