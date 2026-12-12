@@ -172,6 +172,7 @@
   let validationError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
   let activeMenu = $state<ComposerMenu | null>(null);
+  let actionMenuOpen = $state(false);
   let previewTarget = $state<AttachmentPreviewTarget | null>(null);
   let previewTriggerEl: HTMLElement | null = null;
   let applyRestartSnapshot = $state<SavedSessionSettingsSnapshot | null>(null);
@@ -885,6 +886,7 @@
   export function hasOpenOverlay(): boolean {
     return (
       activeMenu !== null ||
+      actionMenuOpen ||
       activePopupOpen ||
       previewTarget !== null ||
       applyRestartSnapshot !== null ||
@@ -1610,6 +1612,7 @@
           />
 
           <ComposerActionControl
+            bind:menuOpen={actionMenuOpen}
             actions={actionsState}
             targetKey={actionTargetKey}
             editVersion={actionRunner.draftEditVersion}

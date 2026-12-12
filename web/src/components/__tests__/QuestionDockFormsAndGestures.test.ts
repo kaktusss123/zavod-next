@@ -167,6 +167,52 @@ describe("QuestionDock forms, gesture guards, draft recovery, and secret blockin
     }
   });
 
+  it("keeps the action menu on arrival and blocks a second tap on the restored composer", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockImplementation(() => new Promise(() => {}));
+    const stores = createTestStores({ respondDialog });
+    activateSession(stores, [], { status: "waiting_input" });
+    stores.composer.setDraftText("node-local", "sess-1", "Not sent yet");
+    stores.preferences.busySubmitMode = "queue";
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+    try {
+      await flushAll();
+      const send = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      send.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      const action = document.querySelector<HTMLButtonElement>('[data-testid="composer-action-item"]:not(:disabled)')!;
+      action.focus();
+      stores.session.dialogs = [makeQuestionDialog({
+        payloadJson: { questions: [{ id: "q", question: "Как продолжить?", options: [{ label: "Да" }] }] },
+      })];
+      await flushAll();
+      expect(send.closest("[hidden]")).toBeNull();
+      expect(document.activeElement).toBe(action);
+      pressKey(action, "keydown", "Escape");
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="question-restore-btn"]')!.click();
+      await flushAll();
+      const now = vi.spyOn(Date, "now").mockReturnValue(30_000);
+      const point = { detail: 1, clientX: 277, clientY: 644 };
+      clickAt(host.querySelector("[data-question-option]")!, point);
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(send.closest("[hidden]")).toBeNull();
+      const onTap = vi.fn();
+      send.addEventListener("click", onTap);
+      now.mockReturnValue(30_100);
+      clickAt(send, point);
+      expect(onTap).not.toHaveBeenCalled();
+      now.mockReturnValue(30_600);
+      clickAt(send, point);
+      expect(onTap).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("blocks dblclick, touch double-tap, held Enter, stale Space, and stale pointerdown across ready questions while allowing deliberate clicks", async () => {
     const respondDialog = vi
       .fn<ZavodApi["respondDialog"]>()
@@ -1055,6 +1101,15 @@ describe("QuestionDock forms, gesture guards, draft recovery, and secret blockin
       expect(host.querySelectorAll('[data-testid="question-closed-notice"]')).toHaveLength(2);
       expect(host.querySelector('[data-testid="question-notices-jump-btn"]')?.textContent).toContain("(2)");
       expect([dock().dataset.dialogId, region.scrollTop, document.activeElement]).toEqual(["q-nav-4", 0, dock()]);
+
+      // A permission prompt only owns Escape when focus is in that prompt.
+      const q4Field = findTextareaByLabel(host, "Вопрос 4");
+      q4Field.focus();
+      pressKey(q4Field, "keydown", "Escape", {});
+      await flushAll();
+      expect(host.querySelector('[data-testid="question-restore-btn"]')?.textContent).toContain("Вопрос 4");
+      expect(denyBtn.isConnected).toBe(true);
+      expect(composer().closest("[hidden]")).toBeNull();
     } finally {
       unmount(component);
     }

@@ -542,7 +542,7 @@
     );
   }
 
-  function hasBlockingOverlayOrSurface(): boolean {
+  function hasBlockingOverlayOrSurface(includePermissions = true): boolean {
     if (typeof document === "undefined") return false;
     const blockingSelectors = [
       '[data-popover-content]',
@@ -550,8 +550,7 @@
       '[role="alertdialog"]',
       'dialog[open]',
       '[role="menu"]',
-      '[data-testid="permission-dock"]',
-      '[data-testid="permission-gate-bar"]',
+      ...(includePermissions ? ['[data-testid="permission-dock"]', '[data-testid="permission-gate-bar"]'] : []),
     ].join(", ");
     for (const el of document.querySelectorAll(blockingSelectors)) {
       if (
@@ -567,12 +566,15 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && dockEl && !event.defaultPrevented &&
-        !event.isComposing && event.keyCode !== 229 && !event.repeat &&
-        (dockEl.contains(document.activeElement) || document.activeElement === document.body) &&
-        !hasBlockingOverlayOrSurface()) {
-      event.preventDefault();
-      void foldQuestion();
+    if (event.key === "Escape") {
+      if (!dockEl || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      const focused = dockEl.contains(document.activeElement);
+      if (!focused && document.activeElement !== document.body) return;
+      // A neighboring permission prompt only takes precedence over global shortcuts.
+      if (!hasBlockingOverlayOrSurface(!focused)) {
+        event.preventDefault();
+        void foldQuestion();
+      }
       return;
     }
     if (
@@ -672,6 +674,7 @@
           tabindex="-1"
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
+          data-question-form
           data-dialog-id={activeDialog.requestId}
           class="zavod-request-card rounded-[1.375rem] border border-[#e4bf82]/45 bg-[#181816] px-2 pt-2 pb-2 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] focus-within:border-[#e4bf82]/65 focus:outline-none"
         >

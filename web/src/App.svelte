@@ -43,7 +43,7 @@
     hasVisibleDialogSurface,
     isDialogReadyForDecision,
   } from "./lib/dialogReconciliation.js";
-  import { isAddressedQuestionDialog } from "./lib/dialogAnswers.js";
+  import { isAddressedQuestionDialog, isRepeatedQuestionTap } from "./lib/dialogAnswers.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
   import type { FirstSendHandoff } from "./lib/firstSendState.js";
   import {
@@ -1146,6 +1146,26 @@
     !app.dialogs.isDeferred(app.session.activeNodeId, app.session.session.id),
   );
 
+  // After an answer the send or stop button can appear directly under the pointer.
+  let lastQuestionTap: { x: number; y: number; at: number; session: string | null } | null = null;
+
+  function rememberQuestionTap(event: MouseEvent): void {
+    if (!event.detail || !(event.target instanceof Element)) return;
+    if (!event.target.closest("[data-question-form] button")) return;
+    lastQuestionTap = {
+      x: event.clientX, y: event.clientY, at: Date.now(), session: app.session.snapshotAddressKey,
+    };
+  }
+
+  function guardRestoredComposer(event: MouseEvent): void {
+    if (!event.detail || !lastQuestionTap || questionOpen) return;
+    if (lastQuestionTap.session !== app.session.snapshotAddressKey) return;
+    if (isRepeatedQuestionTap(lastQuestionTap, { x: event.clientX, y: event.clientY }, Date.now())) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
   // Only the start of a series can defer itself. Reopening a question must always win.
   const hasReadyQuestions = $derived(readyQuestions.length > 0);
   $effect.pre(() => {
@@ -2163,6 +2183,7 @@
     {#if isSessionRoute && app.session.activeNodeId && app.session.session && hasDialogSurface}
       <div
         data-testid="dialogs-region"
+        onclickcapture={rememberQuestionTap}
         data-dialogs-scroll-region
         class="dialogs-region shrink-0 overflow-y-auto overscroll-contain {hasVisiblePermission
           ? 'pb-3 max-h-[min(72dvh,calc(100%-140px))]'
@@ -2232,6 +2253,7 @@
     <!-- Single persistent composer region: physical textarea never unmounts across draft, snapshot wait, or session switches -->
     <div
       bind:this={composerRegionEl}
+      onclickcapture={guardRestoredComposer}
       data-testid="composer-region"
       data-gliding={composerGliding ? "true" : "false"}
       hidden={isSessionRoute && subscriptionError === "not_found"}
