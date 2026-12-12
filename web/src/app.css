@@ -107,32 +107,6 @@ body { font-size: 0.875rem; }
   }
 }
 
-/* Running composer curved top-edge glow clock */
-@keyframes zavod-runline-clock {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.zavod-composer-runline {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.zavod-composer-runline-bar {
-  position: absolute;
-  inset: 0;
-  width: 0;
-  height: 0;
-  background: none;
-  animation: zavod-runline-clock 3s linear infinite alternate;
-}
-
 /* Action tick wave animation (keeps neutral grey/agent tick colors and waves opacity) */
 @property --wave {
   syntax: "<number>";
@@ -155,10 +129,6 @@ body { font-size: 0.875rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zavod-composer-runline-bar {
-    animation: none;
-    display: none;
-  }
   .zavod-tick-active {
     animation: none;
   }

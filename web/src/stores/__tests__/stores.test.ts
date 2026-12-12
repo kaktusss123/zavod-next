@@ -876,6 +876,35 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     expect(session.queue[0].state).toBe("queued");
   });
 
+  it("keeps a preview scoped to the current subscription and rejects mixed sessions", () => {
+    let nextSub = 0;
+    const session = new SessionStore(createFakeTransport(), undefined, () => `sub-${++nextSub}`);
+    const nodeId = "work-mac";
+    const header = (sessionId: string) => ({
+      type: "session.history" as const, nodeId, sessionId, nodeEpoch: "epoch", baseSeq: 0, seq: 9,
+      index: 0, done: false, subId: session.open(nodeId, sessionId), session: makeSession(sessionId),
+    });
+    const recent: StreamEvent = {
+      sessionId: "first", streamId: "root", seq: 7, createdAt: "2026-01-01T00:00:00Z",
+      payload: { kind: "message", role: "assistant", text: "Recent" },
+    };
+    const first = { ...header("first"), previewEvents: [recent] };
+    session.handleFrame(first);
+    expect(session.historyPreview).toEqual([recent]);
+    const second = header("second");
+    expect(session.historyPreview).toBeUndefined();
+    session.handleFrame(first);
+    expect(session.historyPreview).toBeUndefined();
+    session.handleFrame({
+      ...second,
+      previewEvents: [{ ...recent, sessionId: "second", seq: 6 }, recent],
+    });
+    expect(session.historyPreview).toBeUndefined();
+    expect(session.getCursor(nodeId, "first")).toBeUndefined();
+    expect(session.getCursor(nodeId, "second")).toBeUndefined();
+    expect(session.subscriptionError).toBeNull();
+  });
+
   it("discards interrupted and out-of-order pages without advancing the cursor", () => {
     const transport = createFakeTransport();
     let nextSub = 0;
@@ -2030,6 +2059,13 @@ describe("Pilot session recovery", () => {
       afterSeq: 10,
     });
 
+    const delta: StreamEvent = {
+      seq: 12,
+      sessionId: "sess-A",
+      streamId: "sess-A:root",
+      createdAt: "2026-12-11T10:01:00Z",
+      payload: { kind: "message", role: "assistant", text: "delta msg" },
+    };
     session.handleFrame({
       type: "session.history",
       subId: subA2,
@@ -2041,7 +2077,11 @@ describe("Pilot session recovery", () => {
       index: 0,
       done: false,
       session: makeSession("sess-A"),
+      previewEvents: [delta],
     });
+    expect(session.loadingHistory).toBe(true);
+    expect(session.historyPreview).toEqual([delta]);
+    expect(session.getCursor("home", "sess-A")?.seq).toBe(10);
     session.handleFrame({
       type: "session.history",
       subId: subA2,
@@ -2052,17 +2092,11 @@ describe("Pilot session recovery", () => {
       seq: 12,
       index: 1,
       done: true,
-      events: [
-        {
-          seq: 12,
-          sessionId: "sess-A",
-          streamId: "sess-A:root",
-          createdAt: "2026-12-11T10:01:00Z",
-          payload: { kind: "message", role: "assistant", text: "delta msg" },
-        },
-      ],
+      events: [delta],
     });
 
+    expect(session.loadingHistory).toBe(false);
+    expect(session.historyPreview).toBeUndefined();
     expect(session.loading).toBe(false);
     expect(session.session?.id).toBe("sess-A");
     expect(session.events.map((e) => e.seq)).toEqual([10, 12]);

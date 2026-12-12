@@ -1517,7 +1517,8 @@ function resolveToolRawInput(tool: XRayToolCall): string {
 
 export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory {
   if (tool.category !== "bash") return tool.category;
-  const parsed = parseShellCommand(resolveToolRawInput(tool), tool.output, tool.exitCode);
+  // Collapsed groups need the program name, never test results from stdout.
+  const parsed = parseShellCommand(resolveToolRawInput(tool));
   if (parsed.parsed) {
     if (SHELL_SEARCH_PROGS.has(parsed.firstProg)) {
       return "search";

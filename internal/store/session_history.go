@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -91,6 +92,12 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
 		return header, 0, err
 	}
+	if tip > afterSeq {
+		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, afterSeq, tip)
+		if err != nil {
+			return header, 0, err
+		}
+	}
 
 	encoder := gob.NewEncoder(spool)
 	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
@@ -118,6 +125,38 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		return header, 0, err
 	}
 	return header, tip, tx.Commit()
+}
+
+// A continuous suffix keeps boundaries between adjacent streaming messages.
+// Skip small replays. The regular page loop still delivers every event.
+func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, afterSeq, tip int64) ([]domain.StreamEvent, error) {
+	const previewRows = 64
+	const previewBytes = 256 << 10
+	const query = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+		FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq > ?3 AND seq <= ?4
+		AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 AND seq > ?3 LIMIT 1 OFFSET ?5)
+		ORDER BY seq DESC LIMIT ?5`
+	rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), afterSeq, tip, previewRows)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var recent []domain.StreamEvent
+	size := 0
+	for rows.Next() {
+		event, err := scanHistoryEvent(rows, secrets)
+		if err != nil {
+			return nil, err
+		}
+		eventSize := estimateStreamEventBytes(event)
+		if size+eventSize > previewBytes {
+			break
+		}
+		size += eventSize
+		recent = append(recent, event)
+	}
+	slices.Reverse(recent)
+	return recent, rows.Err()
 }
 
 func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send func(domain.SessionHistoryPage) error) error {

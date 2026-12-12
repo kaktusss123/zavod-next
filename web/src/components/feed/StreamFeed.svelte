@@ -845,11 +845,13 @@
 </script>
 
 {#if feedRows.length === 0}
-  <div class="zavod-column-track py-8">
-    <div class="zavod-column-shell text-center text-xs text-text-muted">
-      В этом потоке пока нет событий.
+  {#if !loading}
+    <div class="zavod-column-track py-8">
+      <div class="zavod-column-shell text-center text-xs text-text-muted">
+        В этом потоке пока нет событий.
+      </div>
     </div>
-  </div>
+  {/if}
 {:else if nested}
   <div class="space-y-1">
     {#each turns as turn, index (turn.id)}
