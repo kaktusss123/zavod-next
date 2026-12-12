@@ -1,17 +1,14 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import { formatUserInputAnswerSummary } from "../../lib/dialogAnswers.js";
   import { makeDialogKey } from "../../lib/dialogReconciliation.js";
   import {
-    buildDefaultRawDialogAnswer,
     buildUserInputAnswer,
-    extractDialogPrompt,
     getOwnRecordValue,
     hasSecretUserInputQuestion,
     inspectUserInputDialog,
     isUserInputSecretBlocked,
-    parseRawDialogAnswer,
     resolveUserInputQuestionValue,
     SECRET_INPUT_BLOCKED_MESSAGE,
     validateUserInputAnswers,
@@ -28,10 +25,8 @@
     type ClickCoords,
   } from "../../lib/questionGestureGuard.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
-  import { formatJsonSafe } from "../../lib/xray.js";
   import type { DialogStore } from "../../stores/dialogs.svelte.js";
   import Badge from "../ui/Badge.svelte";
-  import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import QuestionFieldForm from "./QuestionFieldForm.svelte";
 
@@ -39,6 +34,7 @@
     nodeId: string;
     sessionId: string;
     readyQuestions: readonly Dialog[];
+    messageInput: HTMLTextAreaElement | null;
     dialogStore: DialogStore;
     canWrite: boolean;
     writeDisabledReason: string | null;
@@ -51,6 +47,7 @@
     nodeId,
     sessionId,
     readyQuestions,
+    messageInput,
     dialogStore,
     canWrite,
     writeDisabledReason,
@@ -111,14 +108,6 @@
       ? dialogStore.getEdit(nodeId, sessionId, activeDialog.requestId)
       : undefined,
   );
-  const activeIsJsonMode = $derived(
-    Boolean(
-      activeDialog &&
-        activeSpec &&
-        !activeSpec.secretBlocked &&
-        (activeSpec.questions.length === 0 || activeEdit?.rawMode),
-    ),
-  );
   const effectiveStep = $derived(
     activeSpec && activeSpec.questions.length > 0
       ? Math.min(activeStep, activeSpec.questions.length - 1)
@@ -130,17 +119,16 @@
       : null,
   );
   const nextStepLabel = $derived.by(() => {
-    if (!activeSpec || activeSpec.questions.length <= 1) return "Отправить";
+    if (!activeSpec || activeSpec.questions.length <= 1) return "Ответить";
     const draft = activeEdit?.userInputDraft ?? {};
     return findNextUnansweredStep(activeSpec.questions, draft, effectiveStep) >= 0
       ? "Далее"
-      : "Отправить";
+      : "Ответить";
   });
   const activeSkipKind = $derived.by<"cancel" | "next_step" | null>(() => {
     if (!activeSpec || activeSpec.secretBlocked) return null;
     if (activeSpec.answerFormat === "mcp_elicitation") return "cancel";
     if (
-      !activeIsJsonMode &&
       activeSpec.questions.length > 1 &&
       effectiveStep < activeSpec.questions.length - 1
     ) {
@@ -150,7 +138,7 @@
   });
   const activeAddressKey = $derived(
     activeDialog && !deferred
-      ? `${makeDialogKey(nodeId, sessionId, activeDialog.requestId)}:${activeIsJsonMode ? "json" : `form:${effectiveStep}`}`
+      ? addressFor(activeDialog.requestId, effectiveStep)
       : null,
   );
 
@@ -216,22 +204,46 @@
       ? "h-11 w-11 min-h-[44px] min-w-[44px]"
       : "h-6 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
   );
-  const payloadSummaryClass = $derived(
-    isPhone
-      ? "min-h-[44px] py-3 leading-5"
-      : "min-h-[24px] py-1 leading-4 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:py-3 [@media(pointer:coarse)]:leading-5",
-  );
-
   function dialogKey(requestId: string): string {
     return makeDialogKey(nodeId, sessionId, requestId);
   }
 
-  function addressFor(requestId: string, jsonMode: boolean, step = 0): string {
-    return `${dialogKey(requestId)}:${jsonMode ? "json" : `form:${step}`}`;
+  function addressFor(requestId: string, step: number): string {
+    return `${dialogKey(requestId)}:form:${step}`;
   }
 
-  function guardStepId(requestId: string, jsonMode: boolean, step = 0): string {
-    return `${requestId}:${jsonMode ? "json" : step}`;
+  function guardStepId(requestId: string, step: number): string {
+    return `${requestId}:${step}`;
+  }
+
+  let savedSelection: { address: string; start: number; end: number } | null = null;
+
+  async function foldQuestion(): Promise<void> {
+    const key = sessionKey;
+    const field = dockEl?.querySelector("textarea");
+    savedSelection = field && activeAddressKey
+      ? { address: activeAddressKey, start: field.selectionStart, end: field.selectionEnd }
+      : null;
+    gestureGuard.invalidateActiveGestures();
+    dialogStore.setDeferred(nodeId, sessionId, true);
+    await tick();
+    if (key === sessionKey && !isPhone && messageInput?.isConnected && !messageInput.closest("[hidden]")) {
+      restoreFocusWithoutTooltip(messageInput);
+    }
+  }
+
+  async function reopenQuestion(): Promise<void> {
+    const key = activeDialogKey;
+    dialogStore.setDeferred(nodeId, sessionId, false);
+    await tick();
+    if (key !== activeDialogKey || !dockEl) return;
+    const field = dockEl.querySelector("textarea");
+    if (field && savedSelection?.address === activeAddressKey) {
+      field.setSelectionRange(savedSelection.start, savedSelection.end);
+    }
+    const resume = field && !field.disabled && (!activeQuestion?.options.length || field.value);
+    restoreFocusWithoutTooltip(resume && !isPhone ? field : dockEl);
+    dockEl.scrollIntoView?.({ block: "nearest" });
   }
 
   function isQuestionAnswered(
@@ -272,17 +284,6 @@
     );
   }
 
-  function buildInitialRawJson(dialog: Dialog, spec: UserInputDialogSpec): string {
-    if (spec.questions.length > 0) {
-      const draft =
-        dialogStore.getEdit(nodeId, sessionId, dialog.requestId).userInputDraft ?? {};
-      return formatJsonSafe(
-        buildUserInputAnswer(spec.questions, draft, spec.answerFormat ?? "user_input"),
-      );
-    }
-    return formatJsonSafe(buildDefaultRawDialogAnswer(dialog));
-  }
-
   function updateDraft(
     dialog: Dialog,
     questions: readonly UserInputQuestion[],
@@ -298,15 +299,6 @@
       questionId,
       patch,
     );
-    setFormError(dialog.requestId, null);
-  }
-
-  function toggleJsonMode(dialog: Dialog, secretBlocked: boolean): void {
-    if (secretBlocked || isUserInputSecretBlocked(dialog)) return;
-    const current = Boolean(
-      dialogStore.getEdit(nodeId, sessionId, dialog.requestId).rawMode,
-    );
-    dialogStore.setRawMode(nodeId, sessionId, dialog.requestId, !current, false);
     setFormError(dialog.requestId, null);
   }
 
@@ -350,9 +342,9 @@
     event?: MouseEvent,
   ): void {
     if (!canWrite || question.isSecret || isUserInputSecretBlocked(dialog)) return;
-    const fromGuardId = guardStepId(dialog.requestId, false, step);
+    const fromGuardId = guardStepId(dialog.requestId, step);
     const guard = gestureGuard.authorizeSubmit(
-      addressFor(dialog.requestId, false, step),
+      addressFor(dialog.requestId, step),
       fromGuardId,
       sessionKey,
       event,
@@ -400,9 +392,9 @@
     event?: MouseEvent,
   ): void {
     if (!canWrite || question.isSecret || isUserInputSecretBlocked(dialog)) return;
-    const fromGuardId = guardStepId(dialog.requestId, false, step);
+    const fromGuardId = guardStepId(dialog.requestId, step);
     const guard = gestureGuard.authorizeSubmit(
-      addressFor(dialog.requestId, false, step),
+      addressFor(dialog.requestId, step),
       fromGuardId,
       sessionKey,
       event,
@@ -455,9 +447,9 @@
     event?: MouseEvent,
   ): void {
     if (!canWrite) return;
-    const fromGuardId = guardStepId(dialog.requestId, false, step);
+    const fromGuardId = guardStepId(dialog.requestId, step);
     const guard = gestureGuard.authorizeSubmit(
-      addressFor(dialog.requestId, false, step),
+      addressFor(dialog.requestId, step),
       fromGuardId,
       sessionKey,
       event,
@@ -510,41 +502,15 @@
     commitAnswer(dialog, answer, summaryText, guard.coords, fromGuardId);
   }
 
-  function submitRawAnswer(
-    dialog: Dialog,
-    spec: UserInputDialogSpec,
-    event: MouseEvent,
-  ): void {
-    if (!canWrite || isUserInputSecretBlocked(dialog)) return;
-    const fromGuardId = guardStepId(dialog.requestId, true);
-    const guard = gestureGuard.authorizeSubmit(
-      addressFor(dialog.requestId, true),
-      fromGuardId,
-      sessionKey,
-      event,
-    );
-    if (!guard.allowed) return;
-    const raw =
-      dialogStore.getEdit(nodeId, sessionId, dialog.requestId).rawText ??
-      buildInitialRawJson(dialog, spec);
-    const parsed = parseRawDialogAnswer(raw);
-    if (!parsed.ok) {
-      setFormError(dialog.requestId, parsed.error);
-      return;
-    }
-    commitAnswer(dialog, parsed.value, raw, guard.coords, fromGuardId);
-  }
-
   function submitElicitationCancel(
     dialog: Dialog,
-    isJsonMode: boolean,
     step: number,
     event: MouseEvent,
   ): void {
     if (!canWrite) return;
-    const fromGuardId = guardStepId(dialog.requestId, isJsonMode, step);
+    const fromGuardId = guardStepId(dialog.requestId, step);
     const guard = gestureGuard.authorizeSubmit(
-      addressFor(dialog.requestId, isJsonMode, step),
+      addressFor(dialog.requestId, step),
       fromGuardId,
       sessionKey,
       event,
@@ -576,7 +542,7 @@
     );
   }
 
-  function hasBlockingOverlayOrSurface(): boolean {
+  function hasBlockingOverlayOrSurface(includePermissions = true): boolean {
     if (typeof document === "undefined") return false;
     const blockingSelectors = [
       '[data-popover-content]',
@@ -584,8 +550,7 @@
       '[role="alertdialog"]',
       'dialog[open]',
       '[role="menu"]',
-      '[data-testid="permission-dock"]',
-      '[data-testid="permission-gate-bar"]',
+      ...(includePermissions ? ['[data-testid="permission-dock"]', '[data-testid="permission-gate-bar"]'] : []),
     ].join(", ");
     for (const el of document.querySelectorAll(blockingSelectors)) {
       if (
@@ -601,13 +566,23 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      if (!dockEl || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      const focused = dockEl.contains(document.activeElement);
+      if (!focused && document.activeElement !== document.body) return;
+      // A neighboring permission prompt only takes precedence over global shortcuts.
+      if (!hasBlockingOverlayOrSurface(!focused)) {
+        event.preventDefault();
+        void foldQuestion();
+      }
+      return;
+    }
     if (
       deferred ||
       !canWrite ||
       !activeDialog ||
       !activeSpec ||
       activeSpec.secretBlocked ||
-      activeIsJsonMode ||
       !activeQuestion ||
       activeQuestion.options.length === 0
     ) {
@@ -663,110 +638,130 @@
 />
 
 {#if readyQuestions.length > 0}
-  <div class="zavod-column-track pt-1.5">
+  <div class="zavod-column-track pt-1.5" class:question-folded={deferred}>
     <div class="zavod-column-shell">
       {#if deferred}
-        <div
-          data-testid="question-deferred-bar"
-          class="mb-[0.4375rem] flex flex-wrap items-center justify-between gap-2 rounded-[0.875rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-2.5 text-[0.8125rem]"
-        >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <Icon name="circle-help" size={14} class="shrink-0 text-[#e4bf82]/80" />
-            <span class="font-medium text-[#e4bf82]">
-              {readyQuestions.length > 1
-                ? `Отложенные вопросы (${readyQuestions.length})`
-                : "Отложенный вопрос"}
-            </span>
-            {#if activeDialog}
-              <span class="min-w-0 truncate text-[#c6c4ba] max-[360px]:hidden">
-                {extractDialogPrompt(activeDialog)}
-              </span>
-            {/if}
-          </div>
-          <Button
-            variant="secondary"
-            size="xs"
+        <div data-testid="question-deferred-bar">
+          <button
+            type="button"
             data-testid="question-restore-btn"
-            class="shrink-0 !rounded-full !border-[#3a3b36] !bg-[#21221f] !px-3 !text-[#ecebe6] hover:!bg-[#2b2c28] hover:!text-white {touchBtnClass}"
-            onclick={() => dialogStore.setDeferred(nodeId, sessionId, false)}
+            aria-expanded="false"
+            onclick={reopenQuestion}
+            class="question-restore flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-[1.375rem] border border-[#e4bf82]/45 bg-[#181816] px-4 py-2 text-left text-sm font-medium text-text-primary hover:bg-[#232320] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#eabd78]"
           >
-            Вернуться к вопросу
-          </Button>
+            <Icon name="circle-help" size={17} class="text-[#e4bf82]" />
+            <span class="sr-only">Развернуть вопрос</span>
+            <span class="min-w-0 flex-1 truncate">
+              {activeSpec?.secretBlocked ? "Требуется защищённый ввод" : activeQuestion?.question || "Вопрос агента"}
+            </span>
+            {#if readyQuestions.length > 1}
+              <span class="text-xs tabular-nums text-text-secondary">{activeIndex + 1} из {readyQuestions.length}</span>
+            {/if}
+            <Icon name="chevron-up" size={18} class="text-[#e4bf82]" />
+          </button>
         </div>
       {:else if activeDialog && activeSpec}
         {@const activeKey = dialogKey(activeDialog.requestId)}
         {@const op = dialogStore.getOperation(nodeId, sessionId, activeDialog.requestId)}
         {@const spec = activeSpec}
         {@const questions = spec.questions}
-        {@const showStepNav = !activeIsJsonMode && !spec.secretBlocked && questions.length > 1}
+        {@const showStepNav = !spec.secretBlocked && questions.length > 1}
         {@const showDialogNav = readyQuestions.length > 1}
         {@const inlineError =
           formErrorByKey[activeKey] ?? (op?.kind === "failed" ? op.message : null)}
-        {@const hasPayload =
-          !spec.secretBlocked &&
-          typeof activeDialog.payloadJson === "object" &&
-          activeDialog.payloadJson !== null &&
-          Object.keys(activeDialog.payloadJson).length > 0}
         <section
           bind:this={dockEl}
           tabindex="-1"
           aria-label="Вопрос исполнителя"
           data-testid="question-dock"
+          data-question-form
           data-dialog-id={activeDialog.requestId}
-          class="zavod-request-card mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78] focus-visible:outline-offset-1"
+          class="zavod-request-card rounded-[1.375rem] border border-[#e4bf82]/45 bg-[#181816] px-2 pt-2 pb-2 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] focus-within:border-[#e4bf82]/65 focus:outline-none"
         >
-          <div
-            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2.5 text-[0.8125rem] text-[#9e9e97]"
-          >
-            <div class="flex min-w-0 items-center gap-2">
-              <Icon name="circle-help" size={15} class="shrink-0 text-[#e4bf82]/80" />
-              <span class="font-medium text-[#b8b7b0]">Вопрос</span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-1">
-              {#if noticeCount > 0 && onJumpToNotices}
-                <button
-                  type="button"
-                  data-testid="question-notices-jump-btn"
-                  aria-label={`Перейти к уведомлениям (${noticeCount})`}
-                  onclick={onJumpToNotices}
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[0.75rem] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
-                >
-                  <Icon name="triangle-alert" size={12} class="shrink-0" />
-                  <span>Уведомления</span>
-                  <span class="tabular-nums">({noticeCount})</span>
-                </button>
-              {/if}
-
-              {#if showStepNav}
-                <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
-                  <button
-                    type="button"
-                    data-testid="question-step-prev"
-                    aria-label={showDialogNav ? "Предыдущий шаг" : "Предыдущий вопрос"}
-                    onclick={() => stepWithinDialog(-1, questions.length)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
-                  >
-                    <Icon name="chevron-left" size={14} />
-                  </button>
-                  <span
-                    data-testid="question-series-counter"
-                    class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
-                  >
-                    {effectiveStep + 1} из {questions.length}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="question-step-next"
-                    aria-label={showDialogNav ? "Следующий шаг" : "Следующий вопрос"}
-                    onclick={() => stepWithinDialog(1, questions.length)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
-                  >
-                    <Icon name="chevron-right" size={14} />
-                  </button>
+          <div data-testid="question-dock-body">
+            <div class="relative flex min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 pr-12 pl-2.5 pb-1">
+              <div class="flex min-w-0 flex-1 basis-[12rem] items-start gap-3 py-1.5">
+                <Icon name="circle-help" size={18} class="mx-0.5 mt-0.5 text-[#e4bf82]/85" />
+                <div class="min-w-0 flex-1 [overflow-wrap:anywhere]" aria-live="polite">
+                  {#if !spec.secretBlocked && activeQuestion?.header && activeQuestion.header !== activeQuestion.question}
+                    <p class="text-xs font-medium text-[#e4bf82]">{activeQuestion.header}</p>
+                  {/if}
+                  <p class="text-base leading-snug font-semibold text-[#f2f1ec]">
+                    {spec.secretBlocked ? "Вопрос агента" : activeQuestion?.question || "Вопрос агента"}
+                  </p>
                 </div>
-                {#if showDialogNav}
-                  <div class="inline-flex shrink-0 items-center gap-0.5 border-l border-[#343531] pl-1.5">
+              </div>
+
+              <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+                {#if noticeCount > 0 && onJumpToNotices}
+                  <button
+                    type="button"
+                    data-testid="question-notices-jump-btn"
+                    aria-label={`Перейти к уведомлениям (${noticeCount})`}
+                    onclick={onJumpToNotices}
+                    class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[0.75rem] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
+                  >
+                    <Icon name="triangle-alert" size={12} class="shrink-0" />
+                    <span>Уведомления</span>
+                    <span class="tabular-nums">({noticeCount})</span>
+                  </button>
+                {/if}
+
+                {#if showStepNav}
+                  <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
+                    <button
+                      type="button"
+                      data-testid="question-step-prev"
+                      aria-label={showDialogNav ? "Предыдущий шаг" : "Предыдущий вопрос"}
+                      onclick={() => stepWithinDialog(-1, questions.length)}
+                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                    >
+                      <Icon name="chevron-left" size={14} />
+                    </button>
+                    <span
+                      data-testid="question-series-counter"
+                      class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
+                    >
+                      {effectiveStep + 1} из {questions.length}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="question-step-next"
+                      aria-label={showDialogNav ? "Следующий шаг" : "Следующий вопрос"}
+                      onclick={() => stepWithinDialog(1, questions.length)}
+                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                    >
+                      <Icon name="chevron-right" size={14} />
+                    </button>
+                  </div>
+                  {#if showDialogNav}
+                    <div class="inline-flex shrink-0 items-center gap-0.5 border-l border-[#343531] pl-1.5">
+                      <button
+                        type="button"
+                        aria-label="Предыдущий вопрос"
+                        onclick={() => stepDialog(-1)}
+                        class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      >
+                        <Icon name="chevron-left" size={14} />
+                      </button>
+                      <span
+                        data-testid="question-dialog-counter"
+                        class="whitespace-nowrap px-0.5 text-[0.6875rem] tabular-nums text-[#9e9e97]"
+                      >
+                        Запрос {activeIndex + 1}/{readyQuestions.length}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Следующий вопрос"
+                        onclick={() => stepDialog(1)}
+                        class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      >
+                        <Icon name="chevron-right" size={14} />
+                      </button>
+                    </div>
+                  {/if}
+                {:else if showDialogNav}
+                  <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
                     <button
                       type="button"
                       aria-label="Предыдущий вопрос"
@@ -776,10 +771,10 @@
                       <Icon name="chevron-left" size={14} />
                     </button>
                     <span
-                      data-testid="question-dialog-counter"
-                      class="whitespace-nowrap px-0.5 text-[0.6875rem] tabular-nums text-[#9e9e97]"
+                      data-testid="question-series-counter"
+                      class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
                     >
-                      Запрос {activeIndex + 1}/{readyQuestions.length}
+                      {activeIndex + 1} из {readyQuestions.length}
                     </span>
                     <button
                       type="button"
@@ -791,48 +786,22 @@
                     </button>
                   </div>
                 {/if}
-              {:else if showDialogNav}
-                <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
-                  <button
-                    type="button"
-                    aria-label="Предыдущий вопрос"
-                    onclick={() => stepDialog(-1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
-                  >
-                    <Icon name="chevron-left" size={14} />
-                  </button>
-                  <span
-                    data-testid="question-series-counter"
-                    class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
-                  >
-                    {activeIndex + 1} из {readyQuestions.length}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Следующий вопрос"
-                    onclick={() => stepDialog(1)}
-                    class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
-                  >
-                    <Icon name="chevron-right" size={14} />
-                  </button>
-                </div>
-              {/if}
 
-              <button
-                type="button"
-                data-testid="question-defer-btn"
-                aria-label="Отложить вопрос"
-                onclick={() => dialogStore.setDeferred(nodeId, sessionId, true)}
-                class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {isPhone
-                  ? 'h-11 w-11 min-h-[44px] min-w-[44px]'
-                  : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
-              >
-                <Icon name="x" size={15} />
-              </button>
+                <button
+                  type="button"
+                  data-testid="question-defer-btn"
+                  aria-label="Свернуть вопрос"
+                  aria-expanded="true"
+                  aria-keyshortcuts="Escape"
+                  onclick={foldQuestion}
+                  class="absolute top-0 right-0 inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {isPhone
+                    ? 'h-11 w-11 min-h-[44px] min-w-[44px]'
+                    : 'h-10 w-10 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
+                >
+                  <Icon name="chevron-down" size={18} />
+                </button>
+              </div>
             </div>
-          </div>
-
-          <div data-testid="question-dock-body">
             {#if spec.secretBlocked}
               <div
                 role="alert"
@@ -866,37 +835,6 @@
                   </ul>
                 {/if}
               </div>
-            {:else if activeIsJsonMode}
-              {#key activeAddressKey}
-                <div class="space-y-2">
-                  <p class="text-[0.8125rem] text-text-primary">
-                    {extractDialogPrompt(activeDialog)}
-                  </p>
-                  {#if questions.length > 0}
-                    <p class="text-[0.6875rem] text-text-secondary">
-                      Режим JSON — будет отправлен этот объект вместо формы.
-                    </p>
-                  {/if}
-                  <textarea
-                    autocomplete="off"
-                    rows={questions.length > 0 ? 3 : 2}
-                    aria-label="JSON-ответ"
-                    value={activeEdit?.rawText ?? buildInitialRawJson(activeDialog, spec)}
-                    oninput={(e) => {
-                      dialogStore.setRawDraft(
-                        nodeId,
-                        sessionId,
-                        activeDialog.requestId,
-                        e.currentTarget.value,
-                        spec.secretBlocked,
-                      );
-                      setFormError(activeDialog.requestId, null);
-                    }}
-                    disabled={!canWrite}
-                    class="w-full rounded-[0.5rem] border border-[#3a3c36] bg-[#1d1e1a] p-[0.5rem] font-mono text-xs text-[#ecebe6] focus:border-[#8c7240] focus:outline-none focus-visible:outline-2 focus-visible:outline-[#eabd78]"
-                  ></textarea>
-                </div>
-              {/key}
             {:else if activeQuestion}
               {#key activeAddressKey}
                 <QuestionFieldForm
@@ -918,13 +856,26 @@
                     advanceOrSubmitStep(activeDialog, spec, effectiveStep, e)}
                   onSkip={(e) => {
                     if (activeSkipKind === "cancel") {
-                      submitElicitationCancel(activeDialog, activeIsJsonMode, effectiveStep, e);
+                      submitElicitationCancel(activeDialog, effectiveStep, e);
                     } else if (activeSkipKind === "next_step") {
                       stepWithinDialog(1, questions.length);
                     }
                   }}
                 />
               {/key}
+            {:else}
+              <p role="alert" class="px-2.5 py-2 text-sm text-text-secondary">
+                Агент не передал поля для ответа. Сверните вопрос, чтобы вернуться к сообщению.
+              </p>
+              {#if spec.answerFormat === "mcp_elicitation"}
+                <button
+                  type="button"
+                  data-testid="question-cancel-btn"
+                  disabled={!canWrite}
+                  onclick={(e) => submitElicitationCancel(activeDialog, effectiveStep, e)}
+                  class="rounded-full border border-border-default px-3 py-2 text-sm {touchBtnClass}"
+                >Пропустить</button>
+              {/if}
             {/if}
 
             {#if inlineError}
@@ -950,76 +901,16 @@
               </p>
             {/if}
 
-            {#if !spec.secretBlocked && activeIsJsonMode}
-              {#key activeAddressKey}
-                <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
-                  {#if spec.answerFormat === "mcp_elicitation"}
-                    <button
-                      type="button"
-                      data-testid="question-cancel-btn"
-                      disabled={!canWrite}
-                      onclick={(e) =>
-                        submitElicitationCancel(activeDialog, activeIsJsonMode, effectiveStep, e)}
-                      class="rounded-full border border-[#3a3b36] bg-[#21221f] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#2b2c28] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {touchBtnClass}"
-                    >
-                      Пропустить
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    data-testid="question-submit-btn"
-                    class="rounded-full bg-[#e6e5da] px-4 py-1.5 text-[0.8125rem] font-medium text-[#171715] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:bg-[#52524d] disabled:text-[#1a1a18] disabled:opacity-70 cursor-pointer {touchBtnClass}"
-                    disabled={!canWrite}
-                    onclick={(e) => submitRawAnswer(activeDialog, spec, e)}
-                  >
-                    {questions.length > 0 ? "Отправить JSON" : nextStepLabel}
-                  </button>
-                </div>
-              {/key}
-            {/if}
-
-            {#if !spec.secretBlocked && (hasPayload || questions.length > 0)}
-              {#key activeKey}
-                <details
-                  data-testid="question-payload-details"
-                  open={activeIsJsonMode}
-                  class={isPhone ? "mt-2" : "mt-2.5"}
-                >
-                  <summary
-                    class="cursor-pointer select-none rounded text-[0.6875rem] text-[#7e7f79] hover:text-[#b8b7b0] focus-visible:outline-2 focus-visible:outline-[#eabd78] {payloadSummaryClass}"
-                  >
-                    Исходные данные
-                  </summary>
-                  <div class="mt-1.5 space-y-1.5">
-                    {#if questions.length > 0}
-                      <div>
-                        <button
-                          type="button"
-                          data-testid="question-mode-toggle-btn"
-                          aria-pressed={activeIsJsonMode}
-                          aria-label={activeIsJsonMode
-                            ? "Вернуться к форме ответа"
-                            : "Переключиться на ответ в JSON"}
-                          onclick={() => toggleJsonMode(activeDialog, spec.secretBlocked)}
-                          class="rounded-[0.4375rem] border border-[#343531] px-2 py-0.5 font-mono text-[0.6875rem] text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
-                        >
-                          {activeIsJsonMode ? "Форма" : "JSON"}
-                        </button>
-                      </div>
-                    {/if}
-                    {#if hasPayload}
-                      <pre
-                        data-testid="question-payload-json"
-                        class="max-h-36 overflow-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[0.5625rem] font-mono text-[0.6875rem] leading-relaxed text-[#c6c4ba]"
-                      >{formatJsonSafe(activeDialog.payloadJson)}</pre>
-                    {/if}
-                  </div>
-                </details>
-              {/key}
-            {/if}
           </div>
         </section>
       {/if}
     </div>
   </div>
 {/if}
+
+<style>
+  .zavod-request-card:focus-visible {
+    outline: 2px solid #eabd78;
+    outline-offset: -2px;
+  }
+</style>

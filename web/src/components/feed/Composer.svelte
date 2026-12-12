@@ -113,6 +113,7 @@
     stopDisabledReason?: string | null;
     wsConnected: boolean;
     centered?: boolean;
+    questionOpen?: boolean;
     animateFirstSendGlide?: boolean;
     isPhone?: boolean;
     textareaEl?: HTMLTextAreaElement | null;
@@ -147,6 +148,7 @@
     stopDisabledReason,
     wsConnected,
     centered = false,
+    questionOpen = false,
     animateFirstSendGlide = false,
     isPhone = false,
     textareaEl = $bindable(null),
@@ -170,6 +172,7 @@
   let validationError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
   let activeMenu = $state<ComposerMenu | null>(null);
+  let actionMenuOpen = $state(false);
   let previewTarget = $state<AttachmentPreviewTarget | null>(null);
   let previewTriggerEl: HTMLElement | null = null;
   let applyRestartSnapshot = $state<SavedSessionSettingsSnapshot | null>(null);
@@ -883,6 +886,7 @@
   export function hasOpenOverlay(): boolean {
     return (
       activeMenu !== null ||
+      actionMenuOpen ||
       activePopupOpen ||
       previewTarget !== null ||
       applyRestartSnapshot !== null ||
@@ -1184,6 +1188,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (questionOpen) return;
     if (editingPreview || event.isComposing || isComposing || event.keyCode === 229) return;
     if (handlePopupNavigationKey(event, true)) return;
     actionRunner.handleEnterKeydown(event, isPhone, getActionContext());
@@ -1249,7 +1254,7 @@
         canRestartProcess={processRestartAvailability.allowed}
         restartProcessDisabledReason={processRestartAvailability.reason ?? null}
         restartingProcess={sessionStore.restarting}
-        {showSteerFallbackOffer}
+        showSteerFallbackOffer={!questionOpen && showSteerFallbackOffer}
         steerUnavailableReason={steerAvailability.ok ? null : steerAvailability.reason}
         {isPhone}
         onDismissCommandNotice={() => (commandNotice = null)}
@@ -1295,7 +1300,7 @@
       </SessionSubmissionAlerts>
 
       <SessionSecretFilesPanel
-        open={secretPanelOpen}
+        open={!questionOpen && secretPanelOpen}
         items={sessionSecrets?.items ?? []}
         selectedIds={sessionDraft.selectedSecretFileIds}
         loading={sessionSecrets?.loading ?? false}
@@ -1347,6 +1352,8 @@
 
     <div
       bind:this={fieldBoxEl}
+      hidden={questionOpen}
+      inert={questionOpen}
       role="group"
       aria-label="Поле ввода сообщения"
       data-testid="composer-field-box"
@@ -1605,6 +1612,7 @@
           />
 
           <ComposerActionControl
+            bind:menuOpen={actionMenuOpen}
             actions={actionsState}
             targetKey={actionTargetKey}
             editVersion={actionRunner.draftEditVersion}
@@ -1748,10 +1756,20 @@
   }
 
   .composer-field-box {
+    border-top-left-radius: var(--message-top-radius, var(--zavod-composer-radius));
+    border-top-right-radius: var(--message-top-radius, var(--zavod-composer-radius));
     background: #101010;
     box-shadow: inset 0 0 0 1px #303030;
     overflow: clip;
     overflow-clip-margin: 0;
+  }
+
+  .composer-field-box[hidden] {
+    display: none;
+  }
+
+  .composer-footer-docked {
+    padding-top: var(--question-gap, 0.5rem);
   }
 
   .composer-field-box:focus-within {
@@ -1790,7 +1808,7 @@
 
   @container zavod-permission-pane (max-height: 480px) {
     .composer-footer-docked {
-      padding-top: 0.375rem;
+      padding-top: var(--question-gap, 0.375rem);
       padding-bottom: 0.5rem;
     }
 

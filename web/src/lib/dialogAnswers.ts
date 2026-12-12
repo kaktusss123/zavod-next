@@ -458,6 +458,14 @@ export function shouldGuardQuestionClick(
   if (detail <= 0) {
     return false;
   }
+  return isRepeatedQuestionTap(lastAdvance, coords, now);
+}
+
+export function isRepeatedQuestionTap(
+  lastAdvance: Pick<QuestionAdvanceGuard, "at" | "x" | "y">,
+  coords: { readonly x: number | null; readonly y: number | null },
+  now: number,
+): boolean {
   const elapsed = now - lastAdvance.at;
   if (elapsed < 0 || elapsed > QUESTION_ADVANCE_GUARD_MS) {
     return false;

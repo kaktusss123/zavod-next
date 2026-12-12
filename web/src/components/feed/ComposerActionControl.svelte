@@ -15,6 +15,7 @@
     actions: ComposerActionsState;
     targetKey: string;
     editVersion?: number;
+    menuOpen?: boolean;
     isPhone?: boolean;
     onExecute: (kind: ComposerActionKind) => void;
   }
@@ -44,6 +45,7 @@
     actions,
     targetKey,
     editVersion = 0,
+    menuOpen = $bindable(false),
     isPhone = false,
     onExecute,
   }: Props = $props();
@@ -52,7 +54,6 @@
   const MOVE_CANCEL_PX = 10;
   const ACTION_CHANGE_GUARD_MS = 400;
 
-  let menuOpen = $state(false);
   let sendBtnEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
   let pointerMediaVersion = $state(0);
