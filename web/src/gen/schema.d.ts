@@ -684,7 +684,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read an authorized file strictly within sessionDir or session_projects */
+        /** Read an authorized workspace file or session visualization */
         get: operations["readSessionFile"];
         put?: never;
         post?: never;
@@ -3851,7 +3851,7 @@ export interface operations {
     readSessionFile: {
         parameters: {
             query: {
-                /** @description Relative or canonical path authorized by session_projects or sessionDir */
+                /** @description Workspace path or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref. */
                 path: string;
                 /** @description Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project */
                 ref?: string;

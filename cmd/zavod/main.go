@@ -14,6 +14,7 @@ import (
 
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
 const (
@@ -60,6 +61,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return nil
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
+	case "mcp":
+		if len(args) != 3 || args[1] != "--session-dir" || !filepath.IsAbs(args[2]) {
+			return errors.New("usage: zavod mcp --session-dir <absolute directory>")
+		}
+		return zavodmcp.Serve(ctx, args[2])
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "peer":
@@ -80,6 +86,7 @@ Usage:
 
 Commands:
   version       Print executable build metadata
+  mcp           Serve session visualization tools over stdio (started by Zavod)
   serve         Start the HTTP/WS server, embedded UI, and optional peer tunnel
   peer invite   Create a one-time pairing invite for a remote node
   peer join     Pair this node with a Hub and save credentials to peer.json
