@@ -335,6 +335,10 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       await flushFake();
       const menu = document.body.querySelector<HTMLElement>('[data-testid="session-snooze-menu"]')!;
       expect(isPhone ? ["top", "bottom"] : ["left", "right"]).toContain(menu.dataset.side);
+      const floatingWrapper = menu.closest<HTMLElement>("[data-bits-floating-content-wrapper]");
+      expect(floatingWrapper).not.toBeNull();
+      expect(floatingWrapper?.style.zIndex).toBe("var(--zavod-z-popover-top)");
+      expect(menu.classList.contains("z-[var(--zavod-z-popover-top)]")).toBe(true);
       menu.querySelector<HTMLButtonElement>('[data-testid="session-card-snooze-custom-btn"]')!.click();
       await flushFake();
       const input = menu.querySelector<HTMLInputElement>('[data-testid="session-card-snooze-custom-input"]')!;
@@ -542,6 +546,21 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(badge.textContent?.trim()).toBe("1 ч 15 мин");
       expect(badge.dataset.snoozeUntil).toMatch(/^До /);
       expect(badge.querySelector("svg")).not.toBeNull();
+
+      // Hovering the timed-snooze badge opens its tooltip above the CommandPalette modal layer
+      badge.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10 }),
+      );
+      vi.advanceTimersByTime(350);
+      await flushFake();
+      const paletteTip = document.body.querySelector<HTMLElement>(".zavod-palette-snooze-tip");
+      expect(paletteTip).not.toBeNull();
+      expect(paletteTip?.textContent?.trim()).toBe(badge.dataset.snoozeUntil);
+      const paletteTipWrapper = paletteTip?.closest<HTMLElement>(
+        "[data-bits-floating-content-wrapper]",
+      );
+      expect(paletteTipWrapper).not.toBeNull();
+      expect(paletteTipWrapper?.style.zIndex).toBe("calc(var(--zavod-z-modal) + 20)");
 
       // Non-snoozed live session retains its colored running signal
       expect(liveRow.dataset.st).toBe("running");
