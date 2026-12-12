@@ -403,6 +403,23 @@ describe("Feed delivery rendering and steer placement", () => {
     }
   });
 
+  it.each([true, false])("only reports an empty feed after loading finishes (loading: %s)", async (loading) => {
+    const events: StreamEvent[] = [{
+      seq: 10, sessionId: "sess-1", streamId: "stream-root", createdAt: "2026-06-01T10:15:00Z",
+      payload: { kind: "queue", action: "resumed", queuePaused: false },
+    }];
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { streamId: "stream-root", events, streams: [], loading },
+    });
+    try {
+      flushSync();
+      expect(host.textContent?.includes("В этом потоке пока нет событий.")).toBe(!loading);
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it.each([true, false])("keeps a local draft before history commits (preview: %s)", async (withPreview) => {
     geometry = installReadingGeometryMock();
     const stores = createConnectedTestStores();
