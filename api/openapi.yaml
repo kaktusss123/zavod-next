@@ -1828,6 +1828,10 @@ components:
       properties:
         harness:
           type: string
+        availability:
+          type: string
+          description: Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
+          enum: [ready, missing, auth_required, unavailable, unverified]
         supportsSteer:
           type: boolean
         supportsThinking:

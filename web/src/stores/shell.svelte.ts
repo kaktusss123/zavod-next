@@ -94,7 +94,10 @@ export class ShellStore {
       const nextNodes: Record<string, NodeInfo> = {};
       const nextCatalogNodes: Record<string, true> = {};
       for (const node of res.nodes) {
-        nextNodes[node.nodeId] = node;
+        nextNodes[node.nodeId] = {
+          ...node,
+          capabilities: node.capabilities.filter((cap) => cap.availability !== "missing"),
+        };
         nextCatalogNodes[node.nodeId] = true;
       }
       // REST supplies catalog metadata, while observed WS frames own liveness and epoch.

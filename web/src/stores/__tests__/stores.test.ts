@@ -634,6 +634,27 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
   });
 
+  it("hides only missing harnesses and restores them on a fresh catalog", async () => {
+    const cap: Schemas["Capabilities"] = {
+      harness: "pi", supportsSteer: false, supportsThinking: false, supportsNativeResume: true,
+      supportsSubagents: false, dialogAnswerMode: "protocol_acked", models: [], permissionModes: [],
+    };
+    const catalog: Schemas["ListNodesResponse"] = {
+      localNodeId: "mac",
+      nodes: [{ nodeId: "mac", name: "Mac", role: "local", state: "online", capabilities: [
+        { ...cap, availability: "missing" },
+        { ...cap, harness: "codex", availability: "auth_required" },
+        { ...cap, harness: "agy" },
+      ] }],
+    };
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes: async () => catalog }));
+    await shell.loadNodes();
+    expect(shell.getNodeCapabilities("mac").map(c => c.harness)).toEqual(["codex", "agy"]);
+    catalog.nodes[0].capabilities[0].availability = "ready";
+    await shell.loadNodes();
+    expect(shell.getHarnessCapabilities("mac", "pi")?.availability).toBe("ready");
+  });
+
   it("tracks per-node summary reconciliation independently across reconnect, voluntary subscribe, REST catalog, deltas, tunnel drop, and epoch change", async () => {
     const transport = createFakeTransport();
     const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({

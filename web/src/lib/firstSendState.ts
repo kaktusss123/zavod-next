@@ -4,6 +4,7 @@ import type {
   NodeInfo,
   Schemas,
 } from "../gen/client.js";
+import { launchProblem } from "./harnessAvailability.js";
 import type { ApiErrorCode } from "./api.js";
 import {
   canCarryOverPermissionMode,
@@ -485,6 +486,11 @@ function pickPreferredOrDefaultPermissionMode(
   return pickDefaultPermissionMode(cap);
 }
 
+function defaultHarness(capabilities: readonly Capabilities[]): Capabilities {
+  return capabilities.find((cap) => cap.availability === "ready") ??
+    capabilities.find((cap) => !launchProblem(cap)) ?? capabilities[0];
+}
+
 /**
  * Reconciles launch parameters against advertised node capabilities using
  * metadata only (no harness-name branching) and never defaults to elevated or
@@ -506,7 +512,8 @@ export function reconcileDraftWithCapabilities(
     };
   }
   const cap =
-    capabilities.find((entry) => entry.harness === draft.harness) ?? capabilities[0];
+    capabilities.find((entry) => entry.harness === draft.harness) ??
+    defaultHarness(capabilities);
   const model =
     cap.models.find((entry) => entry.id === draft.modelId) ??
     pickDefaultModel(cap);
@@ -543,7 +550,7 @@ export function populateMissingDraftCapabilities(
   preferredPermissionModes?: Readonly<Record<string, string>>,
 ): FirstSendDraft {
   if (capabilities.length === 0) return draft;
-  const harness = draft.harness ?? capabilities[0].harness;
+  const harness = draft.harness ?? defaultHarness(capabilities).harness;
   const cap = capabilities.find((entry) => entry.harness === harness);
   if (!cap) return draft;
 
@@ -680,6 +687,9 @@ export function validateLaunchDraft(
   if (!cap) {
     return { ok: false, reason: "Выбранная среда запуска больше недоступна на этой машине." };
   }
+
+  const problem = launchProblem(cap);
+  if (problem) return { ok: false, reason: cap.harness + " — " + problem };
 
   let selectedModel: Capabilities["models"][number] | null = null;
   if (draft.modelId !== null) {

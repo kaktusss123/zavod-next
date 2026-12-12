@@ -809,6 +809,11 @@ export interface components {
         PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "plan";
         Capabilities: {
             harness: string;
+            /**
+             * @description Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
+             * @enum {string}
+             */
+            availability?: "ready" | "missing" | "auth_required" | "unavailable" | "unverified";
             supportsSteer: boolean;
             supportsThinking: boolean;
             supportsNativeResume: boolean;

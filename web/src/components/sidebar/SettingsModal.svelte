@@ -40,6 +40,7 @@
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
   import Devices from "./Devices.svelte";
+  import { harnessNotice } from "../../lib/harnessAvailability.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
@@ -2670,6 +2671,9 @@
                                 <span class="pillM monoM">
                                   <ExecutorIcon harness={cap.harness} size={16} />
                                   <span>{cap.harness}</span>
+                                  {#if harnessNotice(cap)}
+                                    <span class="text-[#efb17e]">{harnessNotice(cap)}</span>
+                                  {/if}
                                 </span>
                               {/each}
                             </div>

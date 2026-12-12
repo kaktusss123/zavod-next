@@ -57,6 +57,22 @@ const CAP_CODEX: Capabilities = {
 };
 
 describe("firstSendTarget helpers", () => {
+  it("prefers ready harnesses and keeps an explicit selection through probe failures", () => {
+    const node = makeNode("office", "Office");
+    const draft = { ...createEmptyFirstSendDraft(), nodeId: node.nodeId, text: "hello" };
+    const preferred = { ...CAP_CODEX, availability: "ready" as const };
+    node.capabilities = [{ ...CAP_CODEX, harness: "pi", availability: "unverified" }, preferred];
+    expect(populateMissingDraftCapabilities(draft, node.capabilities).harness).toBe("codex");
+    const chosen = reconcileDraftWithCapabilities(draft, node.capabilities);
+    for (const availability of ["unverified", "ready", undefined, "auth_required", "unavailable"] as const) {
+      node.capabilities = [{ ...CAP_CODEX, availability }];
+      expect(populateMissingDraftCapabilities(chosen, node.capabilities).harness).toBe("codex");
+      expect(validateLaunchDraft(chosen, node, []).ok).toBe(
+        availability !== "auth_required" && availability !== "unavailable",
+      );
+    }
+  });
+
   it("picks initial node only from a confirmed catalog with localNodeId, preferring online local then online remote then sole offline", () => {
     const localOffline = makeNode("n-local", "Mac", "offline");
     const localOnline = makeNode("n-local", "Mac", "online");
