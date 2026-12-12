@@ -119,13 +119,17 @@ func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks wtA: %v", err)
 	}
+	ensureArgs, _ := json.Marshal(map[string]string{
+		"CommandLine": `agent-kit task ensure '{"repo":"` + repoRef.CanonicalPath + `","branch":"feat/WEB-47"}'`,
+	})
 	tcPayload, _ := json.Marshal(domain.ToolCallEventPayload{
-		Kind:       domain.StreamEventKindToolCall,
-		ToolCallID: "tc-ensure",
-		Name:       "run_command",
-		Category:   domain.ToolCallCategoryBash,
-		Status:     domain.ToolCallStatusCompleted,
-		Output:     `{"status":"created","worktree":"` + canonicalWTA + `","branch":"feat/WEB-47"}`,
+		Kind:         domain.StreamEventKindToolCall,
+		ToolCallID:   "tc-ensure",
+		Name:         "run_command",
+		Category:     domain.ToolCallCategoryBash,
+		Status:       domain.ToolCallStatusCompleted,
+		RawArguments: string(ensureArgs),
+		Output:       `{"status":"created","worktree":"` + canonicalWTA + `","branch":"feat/WEB-47"}`,
 	})
 	if _, err := st.AppendEvents(ctx, sessA.Session.ID, []domain.NewStreamEvent{{
 		StreamID:    "root",
