@@ -117,7 +117,7 @@ func (i *Inspector) publishTracking(ctx context.Context, vp *verifiedProject, re
 		old = strings.Repeat("0", len(sha))
 	}
 	if _, err := i.runGit(ctx, vp, maxGitFileBytes, "update-ref", "--no-deref", ref.name, sha, old); err != nil {
-		return preparationError(vp, "changed", ref.name)
+		return preparationFailure(vp, err, "changed", ref.name)
 	}
 	return nil
 }

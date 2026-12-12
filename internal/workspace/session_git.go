@@ -7,12 +7,22 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 func preparationError(vp *verifiedProject, reason, ref string) *domain.ProjectPreparationError {
 	return &domain.ProjectPreparationError{Path: vp.canonicalPath, Reason: reason, Ref: ref, Message: "Git preparation failed: " + reason}
+}
+
+// Keep interrupted probes distinguishable until sessionPlanError has
+// considered completed results from all repositories.
+func preparationFailure(vp *verifiedProject, err error, reason, ref string) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return preparationError(vp, reason, ref)
 }
 
 type sessionPlan struct {
@@ -66,7 +76,9 @@ func (i *Inspector) PrepareSessionProjects(ctx context.Context, sessionDir strin
 				return nil, nil, ctx.Err()
 			}
 			var e *domain.ProjectPreparationError
-			if !errors.As(err, &e) {
+			if errors.Is(err, context.DeadlineExceeded) {
+				e = preparationTimeout(proj)
+			} else if !errors.As(err, &e) {
 				// The checkout may have moved or been replaced after planning.
 				e = &domain.ProjectPreparationError{Path: proj.CanonicalPath, Reason: "changed", Message: "Project changed during preparation"}
 			}
@@ -110,6 +122,9 @@ func (i *Inspector) planSession(ctx context.Context, projects []domain.ProjectRe
 		wg.Go(func() {
 			defer func() { <-sem }()
 			plans[idx], errs[idx] = i.planRepo(ctx, p, branch, ref, opts.SyncRepos)
+			if errs[idx] == nil {
+				errs[idx] = ctx.Err()
+			}
 		})
 	}
 	wg.Wait()
@@ -119,7 +134,7 @@ func (i *Inspector) planSession(ctx context.Context, projects []domain.ProjectRe
 	return plans, nil
 }
 
-func preparationTimeout(p domain.ProjectRef) error {
+func preparationTimeout(p domain.ProjectRef) *domain.ProjectPreparationError {
 	return &domain.ProjectPreparationError{Path: p.CanonicalPath, Reason: "update_failed", Message: "Git preparation timed out"}
 }
 
@@ -159,7 +174,7 @@ func (i *Inspector) launchConfig(ctx context.Context, vp *verifiedProject) (stri
 	}
 	res, err := i.runGit(ctx, vp, 256<<10, "config", "--no-includes", "--file", ".git/config", "--null", "--list")
 	if err != nil || res.truncated {
-		return "", preparationError(vp, "update_failed", "")
+		return "", preparationFailure(vp, err, "update_failed", "")
 	}
 	for line := range strings.SplitSeq(string(res.stdout), "\x00") {
 		key, _, _ := strings.Cut(line, "\n")
@@ -236,7 +251,7 @@ func (i *Inspector) planRepo(ctx context.Context, p domain.ProjectRef, task, ref
 	if auto && !refresh {
 		sha, ok, err := i.resolveCommitSHA(ctx, vp, "HEAD")
 		if err != nil || !ok {
-			return nil, preparationError(vp, "base_missing", "HEAD")
+			return nil, preparationFailure(vp, err, "base_missing", "HEAD")
 		}
 		plan.base = branchInfo{name: "HEAD", sha: sha}
 		return plan, nil
@@ -253,7 +268,7 @@ func (i *Inspector) planRepo(ctx context.Context, p domain.ProjectRef, task, ref
 	}
 	plan.base, err = i.branchInfo(ctx, vp, ref)
 	if err != nil {
-		return nil, preparationError(vp, "base_missing", ref)
+		return nil, preparationFailure(vp, err, "base_missing", ref)
 	}
 	if task == "" {
 		if err := i.cleanCheckout(ctx, vp); err != nil {
@@ -280,6 +295,9 @@ func (i *Inspector) planRepo(ctx context.Context, p domain.ProjectRef, task, ref
 	}
 	if auto && plan.head.sha != plan.base.sha {
 		res, err := i.runGit(ctx, vp, maxGitFileBytes, "merge-base", plan.head.sha, plan.base.sha)
+		if err != nil && res.exitCode != 1 {
+			return nil, preparationFailure(vp, err, "update_failed", ref)
+		}
 		ancestor := strings.TrimSpace(string(res.stdout))
 		if err != nil || ancestor != plan.head.sha {
 			if ancestor == plan.base.sha {
@@ -314,6 +332,9 @@ func (i *Inspector) refreshSessionBase(ctx context.Context, vp *verifiedProject,
 	}
 	sha, taskSHA, err := i.fetchSessionRefs(ctx, vp, url, head, base, task)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return preparationError(vp, "fetch_failed", plan.base.name)
 	}
 	if err := i.checkPlan(ctx, vp, plan); err != nil {
@@ -341,24 +362,24 @@ func (i *Inspector) checkPlan(ctx context.Context, vp *verifiedProject, plan *se
 	}
 	cfg, err := i.launchConfig(ctx, vp)
 	if err != nil || cfg != plan.config {
-		return preparationError(vp, "changed", plan.base.name)
+		return preparationFailure(vp, err, "changed", plan.base.name)
 	}
 	if plan.head.name != "" {
 		head, err := i.currentBranch(ctx, vp)
 		if err != nil || head != plan.head {
-			return preparationError(vp, "changed", plan.head.name)
+			return preparationFailure(vp, err, "changed", plan.head.name)
 		}
 	}
 	if plan.base.name == "HEAD" {
 		sha, ok, err := i.resolveCommitSHA(ctx, vp, "HEAD")
 		if err != nil || !ok || sha != plan.base.sha {
-			return preparationError(vp, "changed", "HEAD")
+			return preparationFailure(vp, err, "changed", "HEAD")
 		}
 		return nil
 	}
 	base, err := i.branchInfo(ctx, vp, plan.base.name)
 	if err != nil || base != plan.base {
-		return preparationError(vp, "changed", plan.base.name)
+		return preparationFailure(vp, err, "changed", plan.base.name)
 	}
 	return nil
 }
@@ -370,7 +391,10 @@ func (i *Inspector) cleanCheckout(ctx context.Context, vp *verifiedProject) erro
 		}
 	}
 	status, err := i.runGit(ctx, vp, maxGitFileBytes, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none")
-	if err != nil || status.truncated || len(status.stdout) > 0 {
+	if err != nil {
+		return preparationFailure(vp, err, "update_failed", "")
+	}
+	if status.truncated || len(status.stdout) > 0 {
 		return preparationError(vp, "dirty", "")
 	}
 	return nil
@@ -389,12 +413,19 @@ func (i *Inspector) fastForward(ctx context.Context, p domain.ProjectRef, plan *
 		return false, err
 	}
 	if head, err := i.currentBranch(ctx, vp); err != nil || head != plan.head {
-		return false, preparationError(vp, "changed", plan.head.name)
+		return false, preparationFailure(vp, err, "changed", plan.head.name)
 	}
 	_, mergeErr := i.runGitWithTimeout(ctx, vp, worktreeCreateGitTimeout, maxGitFileBytes,
 		"merge", "--quiet", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", "--no-squash", "--no-verify-signatures", "--no-gpg-sign", "--", plan.base.sha)
-	head, err := i.currentBranch(ctx, vp)
+	// A merge may have advanced HEAD even as the preparation deadline
+	// expired. Only the read-back gets an independent, bounded lifetime.
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	head, err := i.currentBranch(verifyCtx, vp)
 	applied := err == nil && head.name == plan.head.name && head.sha == plan.base.sha
+	if ctx.Err() != nil {
+		return applied, ctx.Err()
+	}
 	if !applied || mergeErr != nil {
 		return applied, preparationError(vp, "update_failed", plan.base.name)
 	}

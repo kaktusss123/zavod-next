@@ -79,7 +79,7 @@ func emptyTreeForSHA(sha string) string {
 func (i *Inspector) resolveCommitSHA(ctx context.Context, vp *verifiedProject, ref string) (string, bool, error) {
 	res, err := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
-		if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil {
+		if errors.Is(err, domain.ErrForbidden) || ctx.Err() != nil || (vp.sessionGit && errors.Is(err, context.DeadlineExceeded)) {
 			return "", false, err
 		}
 		return "", false, nil

@@ -393,6 +393,59 @@ exec git "$@"
 	}
 }
 
+// Expire the request on its first context check after the real merge,
+// independently of how long the machine takes to run the Git commands.
+type mergeDeadline struct {
+	context.Context
+	marker string
+	stop   context.CancelFunc
+}
+
+func (c mergeDeadline) Err() error {
+	if _, err := os.Stat(c.marker); err == nil {
+		c.stop()
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func TestSessionGitDeadlineAfterMerge(t *testing.T) {
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "git-wrapper")
+	marker := filepath.Join(dir, "merged")
+	script := `#!/bin/sh
+git "$@" || exit $?
+case " $* " in
+  *' merge '*) touch '` + marker + `' ;;
+esac
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ins := workspace.New(t.TempDir(), workspace.WithGitBin(wrapper))
+	first, remote := sessionRepo(t, ins)
+	secondPath := filepath.Join(dir, "second")
+	runGitCmd(t, dir, "clone", first.CanonicalPath, secondPath)
+	runGitCmd(t, secondPath, "remote", "set-url", "origin", "git@example.invalid:repo.git")
+	second, err := ins.CanonicalizeProject(secondPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := runGitCmd(t, secondPath, "rev-parse", "HEAD")
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := mergeDeadline{parent, marker, cancel}
+	_, _, err = ins.PrepareSessionProjects(ctx, "", []domain.ProjectRef{first, second}, "", domain.SessionGitOptions{SyncRepos: true})
+	var failure *domain.ProjectPreparationError
+	if !errors.As(err, &failure) || failure.Path != first.CanonicalPath || failure.Reason != "update_failed" || !slices.Equal(failure.Updated, []string{first.CanonicalPath}) {
+		t.Fatalf("missing completed fast-forward at deadline: %#v", err)
+	}
+	if runGitCmd(t, first.CanonicalPath, "rev-parse", "HEAD") != runGitCmd(t, remote, "rev-parse", "HEAD") ||
+		runGitCmd(t, secondPath, "rev-parse", "HEAD") != before {
+		t.Fatal("only the first project should have advanced")
+	}
+}
+
 func TestSessionGitPlanningDeadline(t *testing.T) {
 	ins := workspace.New(t.TempDir())
 	p, _ := sessionRepo(t, ins)
