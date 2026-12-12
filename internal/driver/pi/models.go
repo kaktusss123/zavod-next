@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 type modelWire struct {
@@ -54,6 +55,7 @@ type stateWire struct {
 }
 
 type catalogResult struct {
+	availability         string
 	models               []domain.ModelInfo
 	defaultModelID       string
 	defaultThinkingLevel string
@@ -61,6 +63,7 @@ type catalogResult struct {
 
 func (c catalogResult) clone() catalogResult {
 	return catalogResult{
+		availability:         c.availability,
 		models:               cloneModels(c.models),
 		defaultModelID:       c.defaultModelID,
 		defaultThinkingLevel: c.defaultThinkingLevel,
@@ -94,7 +97,7 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 
 func (d *Driver) resolveCatalog(ctx context.Context) catalogResult {
 	if d.cfg.Models != nil {
-		return catalogResult{models: cloneModels(d.cfg.Models)}
+		return catalogResult{models: cloneModels(d.cfg.Models), availability: domain.HarnessUnverified}
 	}
 	for {
 		d.catalog.mu.Lock()
@@ -135,7 +138,7 @@ func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 	failed := err != nil || len(fetched.models) == 0
 	ttl := d.cfg.ModelListCacheTTL
 	if err != nil {
-		slog.Warn("Pi model discovery failed", "binary", binary, "error", err)
+		slog.Warn("Pi model discovery failed", "binary", binary, "status", transport.ProbeFailure(err))
 	}
 	if failed {
 		ttl = d.cfg.ModelListFailureCooldown
@@ -145,6 +148,12 @@ func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 	if d.catalog.generation == fetchGen {
 		if !failed || len(d.catalog.result.models) == 0 {
 			d.catalog.result = fetched
+		}
+		// The RPC catalog is filtered by configured providers. It does not
+		// authenticate a request against any of those providers.
+		d.catalog.result.availability = domain.HarnessUnverified
+		if failed {
+			d.catalog.result.availability = transport.ProbeFailure(err)
 		}
 		d.catalog.expires = time.Now().Add(ttl)
 	}

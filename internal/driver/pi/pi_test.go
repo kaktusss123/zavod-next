@@ -173,7 +173,7 @@ func TestCapabilitiesCatalogTTLAndConcurrentProbe(t *testing.T) {
 	wg.Wait()
 	close(results)
 	for got := range results {
-		if got.Harness != HarnessName || !got.SupportsNativeResume || !got.SupportsSteer || !got.SupportsThinking ||
+		if got.Availability != domain.HarnessUnverified || got.Harness != HarnessName || !got.SupportsNativeResume || !got.SupportsSteer || !got.SupportsThinking ||
 			got.SupportsSubagents || len(got.PermissionModes) != 0 || got.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
 			t.Fatalf("unexpected capabilities %+v", got)
 		}
@@ -238,7 +238,7 @@ func TestCapabilitiesFallbackAndFailureCooldown(t *testing.T) {
 
 	missing := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), ModelListTimeout: time.Second})
 	got, err := missing.Capabilities(t.Context())
-	if err != nil || got.Harness != HarnessName || len(got.Models) != 0 {
+	if err != nil || got.Availability != domain.HarnessMissing || got.Harness != HarnessName || len(got.Models) != 0 {
 		t.Fatalf("missing CLI should leave capabilities usable: got %+v %v", got, err)
 	}
 }
@@ -489,7 +489,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
+	if caps2.Availability != domain.HarnessUnavailable || len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
 		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
@@ -501,7 +501,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(caps3.Models) != 4 || caps3.DefaultModelID != "example/mapped" {
+	if caps3.Availability != domain.HarnessUnavailable || len(caps3.Models) != 4 || caps3.DefaultModelID != "example/mapped" {
 		t.Fatalf("expected preserved models during cooldown, got %+v", caps3)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {

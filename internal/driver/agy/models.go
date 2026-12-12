@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 type optionValue struct {
@@ -115,6 +117,7 @@ func sortEfforts(efforts []string) []string {
 }
 
 type catalog struct {
+	availability          string
 	models                []domain.ModelInfo
 	modes                 []string
 	defaultModelID        string
@@ -290,6 +293,7 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 	if d.cfg.Models != nil {
 		catalog := fallbackCatalog()
 		catalog.models = d.cfg.Models
+		catalog.availability = domain.HarnessUnverified
 		return catalog.clone()
 	}
 
@@ -331,21 +335,23 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 	cache.mu.Unlock()
 
 	result, err := d.fetchCatalog(ctx)
-	failed := err != nil || len(result.models) == 0
 	ttl := d.cfg.ModelListCacheTTL
-	if failed {
-		result = fallbackCatalog()
+	cache.mu.Lock()
+	if err != nil {
 		ttl = d.cfg.ModelListFailureCooldown
+		result = fallbackCatalog()
+		if cache.generation == fetchGen && len(cache.result.models) > 0 {
+			result = cache.result
+		}
+		result.availability = transport.ProbeFailure(err)
+		var rpcErr *transport.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
+			result.availability = domain.HarnessAuthRequired
+		}
 	} else if len(result.modes) == 0 {
 		result.modes = fallbackCatalog().modes
 	}
-	cache.mu.Lock()
-	if failed && cache.generation == fetchGen && len(cache.result.models) > 0 {
-		result = cache.result
-		if ctx.Err() == nil {
-			cache.expires = time.Now().Add(ttl)
-		}
-	} else if ctx.Err() == nil && cache.generation == fetchGen {
+	if ctx.Err() == nil && cache.generation == fetchGen {
 		cache.result, cache.expires = result, time.Now().Add(ttl)
 	}
 	if cache.inflight == fetch {
@@ -357,7 +363,7 @@ func (d *Driver) resolveCatalog(ctx context.Context) catalog {
 	return result.clone()
 }
 
-func (d *Driver) fetchCatalog(ctx context.Context) (catalog, error) {
+func (d *Driver) fetchCatalog(ctx context.Context) (_ catalog, err error) {
 	probeCtx, cancel := context.WithTimeout(ctx, d.cfg.ModelListTimeout)
 	defer cancel()
 
@@ -369,13 +375,29 @@ func (d *Driver) fetchCatalog(ctx context.Context) (catalog, error) {
 
 	tr, err := d.startTransport(probeCtx, cwd, cwd, nil, nil, nil)
 	if tr != nil {
-		defer func() { _ = d.closeTransport(tr) }()
+		defer func() { err = errors.Join(err, d.closeTransport(tr), tr.ProcessStartError()) }()
 	}
 	if err != nil {
 		return catalog{}, err
 	}
-	if err := initialize(probeCtx, tr); err != nil {
+	supportsAuthStatus, err := initialize(probeCtx, tr)
+	if err != nil {
 		return catalog{}, err
+	}
+	availability := domain.HarnessUnverified
+	if supportsAuthStatus {
+		var status struct {
+			State string `json:"state"`
+		}
+		if err := call(probeCtx, tr, "auth/status", struct{}{}, &status); err != nil {
+			return catalog{}, err
+		}
+		switch status.State {
+		case "unauthenticated":
+			return catalog{}, transport.ErrAuthRequired
+		case "authenticated", "not_required":
+			availability = domain.HarnessReady
+		}
 	}
 	var opened sessionMetadata
 	if err := call(probeCtx, tr, "session/new", newSessionParams(cwd, ""), &opened); err != nil {
@@ -388,6 +410,7 @@ func (d *Driver) fetchCatalog(ctx context.Context) (catalog, error) {
 	defer cancelClose()
 	_ = call(closeCtx, tr, "session/close", sessionRef{opened.SessionID}, nil)
 	result := opened.catalog()
+	result.availability = availability
 	if len(result.models) == 0 {
 		return catalog{}, fmt.Errorf("agy session/new returned no models")
 	}

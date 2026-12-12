@@ -200,7 +200,18 @@ const (
 	PermissionModeKindPlan               PermissionModeKind = "plan"
 )
 
+// Availability describes the latest driver probe, independently of cached models.
+// An empty value means a legacy node did not report probe status.
+const (
+	HarnessReady        = "ready"
+	HarnessMissing      = "missing"
+	HarnessAuthRequired = "auth_required"
+	HarnessUnavailable  = "unavailable"
+	HarnessUnverified   = "unverified"
+)
+
 type Capabilities struct {
+	Availability          string `json:"Availability,omitempty"`
 	Harness               string
 	SupportsSteer         bool
 	SupportsThinking      bool

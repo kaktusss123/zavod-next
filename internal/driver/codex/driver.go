@@ -87,7 +87,11 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 	cat := d.resolveCatalog(ctx)
 	modes := DefaultPermissionModes()
 	defaultModelID, defaultThinkingLevel, defaultPermissionMode := resolveCapabilityDefaults(cat, d.readUserConfig(), modes)
+	if ctx.Err() != nil {
+		cat.availability = domain.HarnessUnavailable
+	}
 	return domain.Capabilities{
+		Availability:          cat.availability,
 		Harness:               HarnessName,
 		SupportsSteer:         true,
 		SupportsThinking:      true,

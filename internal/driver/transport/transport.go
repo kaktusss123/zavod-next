@@ -299,13 +299,30 @@ func (t *Stdio) RecentStderr() string {
 	return strings.TrimSpace(t.stderrBuf.String())
 }
 
+var errMissingExecutable = errors.New("start CLI: executable not found")
+
+// ErrAuthRequired identifies an explicit sign-in requirement from a driver probe.
+var ErrAuthRequired = errors.New("authentication required")
+
+// ProbeFailure keeps arbitrary CLI messages out of the capabilities payload.
+func ProbeFailure(err error) string {
+	switch {
+	case errors.Is(err, errMissingExecutable):
+		return domain.HarnessMissing
+	case errors.Is(err, ErrAuthRequired):
+		return domain.HarnessAuthRequired
+	default:
+		return domain.HarnessUnavailable
+	}
+}
+
 // ProcessStartError reports an exec failure from the watchdog after it exits.
 func (t *Stdio) ProcessStartError() error {
 	t.stateMu.RLock()
 	defer t.stateMu.RUnlock()
 
 	var exitErr *exec.ExitError
-	if !errors.As(t.exitErr, &exitErr) || exitErr.ExitCode() != watchdogStartFailed {
+	if !errors.As(t.exitErr, &exitErr) || (exitErr.ExitCode() != watchdogStartFailed && exitErr.ExitCode() != watchdogBinaryMissing) {
 		return nil
 	}
 	line := strings.TrimSpace(t.stderrBuf.String())
@@ -316,6 +333,9 @@ func (t *Stdio) ProcessStartError() error {
 	message, err := strconv.Unquote(quoted)
 	if err != nil {
 		return nil
+	}
+	if exitErr.ExitCode() == watchdogBinaryMissing {
+		return fmt.Errorf("%w: %s", errMissingExecutable, message)
 	}
 	return fmt.Errorf("start CLI: %s", message)
 }

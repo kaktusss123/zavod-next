@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 const (
 	watchdogStartFailed      = 127
+	watchdogBinaryMissing    = 126
 	watchdogStartErrorPrefix = "zavod watchdog launch: "
 
 	// WatchdogModeEnv activates the parent-death watchdog supervisor when set to "1".
@@ -172,6 +174,9 @@ func MaybeRunWatchdog() {
 
 	if startErr != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "%s%q\n", watchdogStartErrorPrefix, startErr.Error())
+		if missingExecutable(child.Path, startErr) {
+			os.Exit(watchdogBinaryMissing)
+		}
 		os.Exit(watchdogStartFailed)
 	}
 	if shouldTerm {
@@ -197,6 +202,24 @@ func MaybeRunWatchdog() {
 		}
 	}
 	os.Exit(1)
+}
+
+// Inspect the actual launch environment. A broken interpreter or a file
+// without execute permission needs attention, even if exec reports ENOENT.
+func missingExecutable(binary string, err error) bool {
+	if errors.Is(err, exec.ErrNotFound) {
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			if _, statErr := os.Stat(filepath.Join(dir, binary)); !errors.Is(statErr, os.ErrNotExist) {
+				return false
+			}
+		}
+		return true
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		_, statErr := os.Stat(binary)
+		return errors.Is(statErr, os.ErrNotExist)
+	}
+	return false
 }
 
 func parseWatchdogArgs(args []string) (string, []string, bool) {
