@@ -84,9 +84,11 @@ func TestLateReleasePreservesArchiveAndNotifiesOpenWorkspace(t *testing.T) {
 			st := &observedReleaseStore{db, make(chan domain.RuntimeFinalization, 4)}
 			drv := newScriptedDriver("codex")
 			drv.onClose = func(*scriptedSession, context.Context) error { return context.DeadlineExceeded }
-			var timeout time.Duration
-			if !archiving {
-				timeout = 80 * time.Millisecond
+			timeout := 80 * time.Millisecond
+			if archiving {
+				// Allow a sweep to retry a transient summary read failure. Expiry
+				// itself must remain beyond the assertion deadline.
+				timeout = 6 * time.Second
 			}
 			eng, err := engine.New(engine.Config{Store: st, Workspace: workspace.New(dir), Drivers: map[string]domain.HarnessDriver{"codex": drv}, HarnessIdleTimeout: timeout})
 			if err != nil {

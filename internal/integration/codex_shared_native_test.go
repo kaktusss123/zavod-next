@@ -144,7 +144,7 @@ func TestRealCodexSharedServer(t *testing.T) {
 			return nil
 		},
 	})
-	if !wrote || !errors.Is(out.Err, domain.ErrLaunchSuperseded) {
+	if !wrote || out.State != domain.DeliveryStateNotSent || !errors.Is(out.Err, domain.ErrLaunchSuperseded) {
 		t.Fatalf("partial write: %+v", out)
 	}
 	if err = third.Close(ctx); err != nil {

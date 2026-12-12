@@ -81,6 +81,14 @@ func TestHelperSharedServer(t *testing.T) {
 			reply(map[string]any{"thread": map[string]any{"id": id}})
 		case "turn/start":
 			input := p.Input[0].Text
+			if input == "ask" {
+				writeFakeTurnNotification(emit, "turn/started", id, "turn-"+id, "inProgress")
+				emit(map[string]any{"id": "q-" + id, "method": "item/tool/requestUserInput", "params": map[string]any{
+					"threadId": id, "turnId": "turn-" + id, "itemId": "q", "questions": []any{map[string]string{"id": "q", "question": "Describe the task"}},
+				}})
+				writeFakeTurnStartResult(emit, req.ID, "turn-"+id)
+				continue
+			}
 			if input == "duplicate" {
 				emit(map[string]any{"id": "dialog-thread-1", "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": id, "turnId": "turn-" + id, "itemId": "cmd", "command": "echo duplicate"}})
 				continue
@@ -382,5 +390,40 @@ func TestSharedServerRetainsOwnershipUntilUnload(t *testing.T) {
 	}
 	if err := first.Close(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSharedServerCanceledInputCanRetryWithoutClose(t *testing.T) {
+	d, project := sharingDriver(t), t.TempDir()
+	sink := newRecordingSink()
+	a := startShared(t, d, sharedSpec(t, project, 1), sink)
+	b := startShared(t, d, sharedSpec(t, project, 2), newRecordingSink())
+	large := strings.Repeat("a", 90*1024)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := a.SendInput(ctx, domain.TurnInput{TurnID: "canceled", Text: large}, domain.DeliveryGuard{OnWriteStart: cancel})
+	if !errors.Is(out.Err, context.Canceled) || out.State != domain.DeliveryStateNotSent {
+		t.Errorf("canceled start: %+v", out)
+	}
+	if out = a.SendInput(t.Context(), domain.TurnInput{TurnID: "next", Text: "ask"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatalf("retry blocked: %+v", out)
+	}
+	sink.mu.Lock()
+	if len(sink.dialogs) != 1 {
+		sink.mu.Unlock()
+		t.Fatal("no question received")
+	}
+	id := sink.dialogs[0].RequestID
+	sink.mu.Unlock()
+	answer := []byte(`{"answers":{"q":{"answers":["` + large + `"]}}}`)
+	ctx, cancelAnswer := context.WithCancel(t.Context())
+	defer cancelAnswer()
+	out = a.RespondDialog(ctx, id, answer, domain.DeliveryGuard{OnWriteStart: cancelAnswer})
+	if !errors.Is(out.Err, context.Canceled) || out.State != domain.DeliveryStateNotSent {
+		t.Fatalf("canceled dialog: %+v", out)
+	}
+	waitUntil(t, 3*time.Second, func() bool { sink.mu.Lock(); defer sink.mu.Unlock(); return sink.exitCalled })
+	if out = b.SendInput(t.Context(), domain.TurnInput{TurnID: "sibling", Text: "alive"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatal(out.Err)
 	}
 }

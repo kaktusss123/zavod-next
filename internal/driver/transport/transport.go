@@ -32,6 +32,10 @@ const (
 // ErrTransportClosed indicates the transport has closed or the child process has exited.
 var ErrTransportClosed = errors.New("stdio transport closed")
 
+// ErrFrameDiscarded marks a partial write that was explicitly invalidated.
+// Written remains true for byte accounting, but the RPC cannot be executed.
+var ErrFrameDiscarded = errors.New("partial frame discarded")
+
 // Config configures an NDJSON child process and optional JSON-RPC callbacks.
 type Config struct {
 	Binary             string
@@ -468,7 +472,10 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 		}
 	}
 	if attemptErr != nil {
-		if totalWritten > 0 && !t.abortWrite(payload[:totalWritten]) {
+		if totalWritten > 0 {
+			if t.abortWrite(payload[:totalWritten]) {
+				return true, fmt.Errorf("%w: %w", ErrFrameDiscarded, attemptErr)
+			}
 			// A later frame would be appended to an incomplete NDJSON record.
 			t.closing.Store(true)
 			t.startClose(false, false)

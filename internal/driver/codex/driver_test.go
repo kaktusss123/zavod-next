@@ -151,8 +151,8 @@ func TestEffectiveCodexCwd(t *testing.T) {
 func TestDiscardCodexFrameAtEveryByteBoundary(t *testing.T) {
 	frame := []byte("{\"id\":17,\"text\":\"a\u00f1\u0800\u754c\U00010000\U0001f600\U0010ffff\"}")
 	for n := 1; n <= len(frame); n++ {
-		prefix := frame[:n:n]
-		line := append(prefix, discardCodexFrame(prefix)...)
+		line := frame[:n:n]
+		line = append(line, discardCodexFrame(line)...)
 		if !utf8.Valid(line) || line[len(line)-1] != '\n' || json.Valid(line) {
 			t.Fatalf("invalid abort marker at byte %d: %q", n, line)
 		}

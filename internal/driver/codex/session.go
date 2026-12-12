@@ -398,6 +398,12 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	}
 	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, s.liveGuard(guard))
 	if err != nil {
+		if errors.Is(err, transport.ErrFrameDiscarded) {
+			// Failed answers are terminal in the engine. Retire just this
+			// thread so the native dialog cannot wait forever for an answer.
+			s.triggerBackgroundClose(err)
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: classifyWriteErrCode(err), Err: err}
+		}
 		if !written {
 			code := classifyWriteErrCode(err)
 			if errors.Is(err, domain.ErrNotFound) {
@@ -676,7 +682,7 @@ func (s *Session) sendTurnInterrupt(ctx context.Context, tr *transport.JsonRpcSt
 }
 
 func classifyCallFailure(res transport.CallResult) domain.DeliveryOutcome {
-	if !res.Written {
+	if !res.Written || errors.Is(res.Err, transport.ErrFrameDiscarded) {
 		return domain.DeliveryOutcome{
 			State:     domain.DeliveryStateNotSent,
 			ErrorCode: classifyWriteErrCode(res.Err),
