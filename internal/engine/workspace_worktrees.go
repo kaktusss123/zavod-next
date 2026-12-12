@@ -24,6 +24,10 @@ type sessionWorktreeCreator interface {
 	CreateSessionWorktrees(ctx context.Context, sessionDir string, projects []domain.ProjectRef, branch string) ([]domain.ProjectRef, func(), error)
 }
 
+type sessionProjectPreparer interface {
+	PrepareSessionProjects(context.Context, string, []domain.ProjectRef, string, domain.SessionGitOptions) ([]domain.ProjectRef, func(), error)
+}
+
 type resolvedWorktree struct {
 	ref    domain.ProjectRef
 	parent domain.ProjectRef

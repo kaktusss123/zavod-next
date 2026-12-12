@@ -182,6 +182,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		var payload struct {
 			Title, Harness, ModelID, ThinkingLevel, PermissionMode, WorktreeBranch string
 			ProjectPaths                                                           []string
+			domain.SessionGitOptions
 		}
 		if err := decodeIntakeObject(r.Body, &payload); err != nil {
 			return err
@@ -190,7 +191,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			Intake: identity, CommandID: identity.Address.CommandID, Title: payload.Title,
 			Harness: payload.Harness, ModelID: payload.ModelID, ThinkingLevel: payload.ThinkingLevel,
 			PermissionMode: payload.PermissionMode, ProjectPaths: payload.ProjectPaths,
-			WorktreeBranch: payload.WorktreeBranch,
+			WorktreeBranch: payload.WorktreeBranch, SessionGitOptions: payload.SessionGitOptions,
 		})
 		return err
 	case domain.IntakePatch:

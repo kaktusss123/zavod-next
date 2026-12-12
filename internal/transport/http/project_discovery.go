@@ -18,6 +18,41 @@ type projectClonePeerRouter interface {
 	CloneProject(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error)
 }
 
+type projectBranchPeerRouter interface {
+	ProjectBranches(ctx context.Context, nodeID, path string) (domain.ProjectBranches, error)
+}
+
+func (s *Server) GetProjectBranches(ctx context.Context, req api.GetProjectBranchesRequestObject) (api.GetProjectBranchesResponseObject, error) {
+	local, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+	var result domain.ProjectBranches
+	if local {
+		reader, ok := s.engine.(domain.ProjectBranchReader)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		result, err = reader.ProjectBranches(ctx, req.Params.Path)
+	} else {
+		if s.peers == nil {
+			return nil, domain.ErrNodeOffline
+		}
+		peers, ok := s.peers.(projectBranchPeerRouter)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		result, err = peers.ProjectBranches(ctx, req.NodeId, req.Params.Path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.GetProjectBranches200JSONResponse{
+		Current: result.Current, Upstream: result.Upstream, Kind: api.ProjectKind(result.Kind),
+		Branches: result.Branches, Truncated: result.Truncated,
+	}, nil
+}
+
 func (s *Server) GetProjectCatalog(
 	ctx context.Context,
 	req api.GetProjectCatalogRequestObject,

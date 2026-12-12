@@ -1,5 +1,7 @@
 package domain
 
+import "context"
+
 // ProjectBranches describes the local view of a project's Git refs.
 type ProjectBranches struct {
 	Current   string      `json:"current"`
@@ -9,10 +11,18 @@ type ProjectBranches struct {
 	Truncated bool        `json:"truncated"`
 }
 
+type ProjectBranchReader interface {
+	ProjectBranches(ctx context.Context, path string) (ProjectBranches, error)
+}
+
 // SessionGitOptions applies only while preparing a new session.
 type SessionGitOptions struct {
 	SyncRepos     bool              `json:"syncRepos,omitempty"`
 	BaseByProject map[string]string `json:"baseByProject,omitempty"`
+}
+
+func (o SessionGitOptions) RequiresGitPreparation() bool {
+	return o.SyncRepos || len(o.BaseByProject) > 0
 }
 
 // ProjectPreparationError identifies a project that needs attention before launch.

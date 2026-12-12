@@ -28,10 +28,18 @@ func MapError(err error) (int, api.ErrorResponse) {
 			Message: msg,
 		}
 	case errors.Is(err, domain.ErrBadRequest), errors.Is(err, domain.ErrUnsupportedCapability):
-		return http.StatusBadRequest, api.ErrorResponse{
+		resp := api.ErrorResponse{
 			Code:    api.ErrorCodeBadRequest,
 			Message: msg,
 		}
+		var failure *domain.ProjectPreparationError
+		if errors.As(err, &failure) {
+			resp.Preparation = &api.ProjectPreparationError{
+				Path: failure.Path, Reason: failure.Reason, Ref: strPtr(failure.Ref),
+				Message: failure.Message, Updated: failure.Updated,
+			}
+		}
+		return http.StatusBadRequest, resp
 	case errors.Is(err, domain.ErrUnauthorized):
 		return http.StatusUnauthorized, api.ErrorResponse{
 			Code:    api.ErrorCodeUnauthorized,

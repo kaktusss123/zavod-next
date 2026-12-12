@@ -17,6 +17,18 @@ func (e *Engine) supportsProjectDiscovery() bool {
 	return ok
 }
 
+func (e *Engine) ProjectBranches(ctx context.Context, path string) (domain.ProjectBranches, error) {
+	reader, ok := e.workspace.(domain.ProjectBranchReader)
+	if !ok {
+		return domain.ProjectBranches{}, domain.ErrUnsupportedCapability
+	}
+	branches, err := reader.ProjectBranches(ctx, path)
+	if branches.Branches == nil {
+		branches.Branches = []string{}
+	}
+	return branches, err
+}
+
 // GetProjectCatalog returns recent projects ordered by recency plus bounded depth-1
 // discovered projects and quick filesystem roots on the local node.
 func (e *Engine) GetProjectCatalog(ctx context.Context) (domain.ProjectCatalog, error) {

@@ -144,6 +144,10 @@ func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequest
 		PermissionMode: derefStr(req.Body.PermissionMode),
 		ProjectPaths:   req.Body.ProjectPaths,
 		WorktreeBranch: derefStr(req.Body.WorktreeBranch),
+		SessionGitOptions: domain.SessionGitOptions{
+			SyncRepos:     req.Body.SyncRepos != nil && *req.Body.SyncRepos,
+			BaseByProject: req.Body.BaseByProject,
+		},
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
