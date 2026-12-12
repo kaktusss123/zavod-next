@@ -2059,6 +2059,13 @@ describe("Pilot session recovery", () => {
       afterSeq: 10,
     });
 
+    const delta: StreamEvent = {
+      seq: 12,
+      sessionId: "sess-A",
+      streamId: "sess-A:root",
+      createdAt: "2026-12-11T10:01:00Z",
+      payload: { kind: "message", role: "assistant", text: "delta msg" },
+    };
     session.handleFrame({
       type: "session.history",
       subId: subA2,
@@ -2070,7 +2077,11 @@ describe("Pilot session recovery", () => {
       index: 0,
       done: false,
       session: makeSession("sess-A"),
+      previewEvents: [delta],
     });
+    expect(session.loadingHistory).toBe(true);
+    expect(session.historyPreview).toEqual([delta]);
+    expect(session.getCursor("home", "sess-A")?.seq).toBe(10);
     session.handleFrame({
       type: "session.history",
       subId: subA2,
@@ -2081,17 +2092,11 @@ describe("Pilot session recovery", () => {
       seq: 12,
       index: 1,
       done: true,
-      events: [
-        {
-          seq: 12,
-          sessionId: "sess-A",
-          streamId: "sess-A:root",
-          createdAt: "2026-12-11T10:01:00Z",
-          payload: { kind: "message", role: "assistant", text: "delta msg" },
-        },
-      ],
+      events: [delta],
     });
 
+    expect(session.loadingHistory).toBe(false);
+    expect(session.historyPreview).toBeUndefined();
     expect(session.loading).toBe(false);
     expect(session.session?.id).toBe("sess-A");
     expect(session.events.map((e) => e.seq)).toEqual([10, 12]);

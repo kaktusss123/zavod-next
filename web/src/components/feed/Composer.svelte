@@ -475,7 +475,7 @@
         : sessionDraft.text,
   );
   const editingPreview = $derived(
-    mode === "session" && wsConnected && Boolean(nodeId && activeSessionId && sessionStore.historyPreview),
+    mode === "session" && wsConnected && Boolean(nodeId && activeSessionId && sessionStore.loadingHistory),
   );
   const textareaReadonly = $derived(
     mode === "draft" ? firstSend.isTextLocked : !sessionReady && !editingPreview,

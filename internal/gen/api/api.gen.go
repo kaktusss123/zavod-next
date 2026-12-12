@@ -2514,7 +2514,7 @@ type SessionHistoryFrame struct {
 	NodeEpoch string        `json:"nodeEpoch"`
 	NodeId    string        `json:"nodeId"`
 
-	// PreviewEvents Optional recent root activity on the first page of a full load. Display only. These events are repeated in the ordered history and never advance the cursor.
+	// PreviewEvents Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor.
 	PreviewEvents []StreamEvent   `json:"previewEvents,omitempty"`
 	Projects      []ProjectRef    `json:"projects,omitempty"`
 	Queue         []QueuedMessage `json:"queue,omitempty"`

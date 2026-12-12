@@ -403,7 +403,7 @@ describe("Feed delivery rendering and steer placement", () => {
     }
   });
 
-  it("shows recent history and keeps a local draft without committing a partial cursor", async () => {
+  it.each([true, false])("keeps a local draft before history commits (preview: %s)", async (withPreview) => {
     geometry = installReadingGeometryMock();
     const stores = createConnectedTestStores();
     const address = { nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1" };
@@ -420,11 +420,15 @@ describe("Feed delivery rendering and steer placement", () => {
       stores.session.handleFrame({
         ...page, index: 0, done: false,
         session: makeSession({ id: address.sessionId }),
-        previewEvents: events.slice(-3),
+        previewEvents: withPreview ? events.slice(-3) : undefined,
       });
       await settleFrames();
-      expect(host.querySelector('[data-testid="session-history-preview"]')?.textContent)
-        .toContain("Assistant reply for turn 2.");
+      const preview = host.querySelector('[data-testid="session-history-preview"]');
+      if (withPreview) {
+        expect(preview?.textContent).toContain("Assistant reply for turn 2.");
+      } else {
+        expect(preview).toBeNull();
+      }
       expect(stores.session.session).toBeNull();
       expect(stores.session.getCursor(address.nodeId, address.sessionId)).toBeUndefined();
       const input = host.querySelector<HTMLTextAreaElement>(".composer-textarea")!;

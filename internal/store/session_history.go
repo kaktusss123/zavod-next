@@ -92,8 +92,8 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
 		return header, 0, err
 	}
-	if afterSeq == 0 && tip > 0 {
-		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, tip)
+	if tip > afterSeq {
+		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, afterSeq, tip)
 		if err != nil {
 			return header, 0, err
 		}
@@ -127,21 +127,16 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	return header, tip, tx.Commit()
 }
 
-// Read recent conversation and the latest actions at the same cut as the
-// header. Use positions in the root stream since global sequence numbers can
-// have arbitrarily large gaps. Bound the scan even for a long tool run.
-// The regular page loop must still deliver every event in sequence.
-func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, tip int64) ([]domain.StreamEvent, error) {
+// A continuous suffix keeps boundaries between adjacent streaming messages.
+// Skip small replays. The regular page loop still delivers every event.
+func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, afterSeq, tip int64) ([]domain.StreamEvent, error) {
+	const previewRows = 64
 	const previewBytes = 256 << 10
 	const query = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-		FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq <= ?3
-		AND seq >= COALESCE((SELECT seq FROM stream_events WHERE stream_id = ?2 AND seq <= ?3
-			ORDER BY seq DESC LIMIT 1 OFFSET 1023), 0)
-		AND (kind IN ('message', 'turn') OR (kind IN ('thinking', 'tool_call') AND seq IN (
-			SELECT seq FROM stream_events WHERE stream_id = ?2 AND seq <= ?3 ORDER BY seq DESC LIMIT 16)))
-		AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 LIMIT 1 OFFSET 128)
-		ORDER BY seq DESC LIMIT 32`
-	rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), tip)
+		FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq > ?3 AND seq <= ?4
+		AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 AND seq > ?3 LIMIT 1 OFFSET ?5)
+		ORDER BY seq DESC LIMIT ?5`
+	rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), afterSeq, tip, previewRows)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +150,7 @@ func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectio
 		}
 		eventSize := estimateStreamEventBytes(event)
 		if size+eventSize > previewBytes {
-			continue
+			break
 		}
 		size += eventSize
 		recent = append(recent, event)

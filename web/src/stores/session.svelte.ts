@@ -56,9 +56,9 @@ type SessionHistoryFrame = Schemas["SessionHistoryFrame"];
 
 function historyPreviewEvents(frame: SessionHistoryFrame): readonly StreamEvent[] | undefined {
   const events = frame.previewEvents;
-  if (frame.baseSeq !== 0 || !events?.length) return;
+  if (!events?.length) return;
   const streamId = events[0]?.streamId;
-  let seq = 0;
+  let seq = frame.baseSeq;
   for (const event of events) {
     if (!streamId || event.streamId !== streamId || event.sessionId !== frame.sessionId ||
         event.seq <= seq || event.seq > frame.seq) return;
@@ -269,9 +269,13 @@ export class SessionStore {
     return this.generation;
   }
 
+  get loadingHistory(): boolean {
+    return this.session === null && this.loading && this.history !== null;
+  }
+
   // Never publish partial history as live state or use it for cursor recovery.
   get historyPreview(): readonly StreamEvent[] | undefined {
-    return this.session === null && this.loading ? this.history?.previewEvents : undefined;
+    return this.loadingHistory ? this.history?.previewEvents : undefined;
   }
 
   open(nodeId: string, sessionId: string): string {

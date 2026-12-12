@@ -26,6 +26,11 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 			PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","text":"reply"}`),
 		}
 	}
+	// Dropping this action would merge otherwise separate streaming replies.
+	rows[len(rows)-18] = domain.NewStreamEvent{
+		Kind:        domain.StreamEventKindToolCall,
+		PayloadJSON: json.RawMessage(`{"kind":"tool_call","toolCallId":"boundary","name":"read","status":"completed"}`),
+	}
 	committed, err := s.AppendEvents(ctx, id, rows)
 	if err != nil {
 		t.Fatal(err)
@@ -35,11 +40,11 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 	err = s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
 		if page.Session != nil {
 			epoch = page.NodeEpoch
-			if len(page.PreviewEvents) != 32 || len(page.Events) != 0 {
+			if len(page.PreviewEvents) != 64 || len(page.Events) != 0 {
 				t.Fatalf("header has %d preview and %d replay events", len(page.PreviewEvents), len(page.Events))
 			}
 			for i, event := range page.PreviewEvents {
-				if event.Seq != committed[len(committed)-32+i].Seq {
+				if event.Seq != committed[len(committed)-64+i].Seq {
 					t.Fatalf("unexpected preview sequence at %d: %d", i, event.Seq)
 				}
 			}
@@ -51,12 +56,28 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || replayed != len(rows) {
+	if err != nil || replayed != len(rows)-1 {
 		t.Fatalf("replayed %d messages: %v", replayed, err)
 	}
-	err = s.ReadSessionHistory(ctx, id, epoch, committed[0].Seq, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-2].Seq, func(page domain.SessionHistoryPage) error {
 		if len(page.PreviewEvents) > 0 {
-			t.Fatal("incremental resume included a preview")
+			t.Fatal("short incremental resume included a preview")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A long resume also gets a preview, but never skip across an oversized event.
+	rows[len(rows)-2].PayloadJSON = json.RawMessage(`{"kind":"message","role":"assistant","text":"` + strings.Repeat("x", 256<<10) + `"}`)
+	more, err := s.AppendEvents(ctx, id, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-1].Seq, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil && (len(page.PreviewEvents) != 1 || page.PreviewEvents[0].Seq != more[len(more)-1].Seq) {
+			t.Fatalf("expected only the event after the oversized message, got %d events", len(page.PreviewEvents))
 		}
 		return nil
 	})
