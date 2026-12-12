@@ -79,6 +79,9 @@ const (
 	MethodSearchSessionFiles         = "search_session_files"
 	MethodSearchProjectFiles         = "search_project_files"
 	MethodListHarnessCommands        = "list_harness_commands"
+	MethodSearchSessions             = "search_sessions"
+	MethodGetNodeSettings            = "get_node_settings"
+	MethodUpdateNodeSettings         = "update_node_settings"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.

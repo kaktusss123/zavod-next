@@ -741,6 +741,87 @@ func (e NodeRole) Valid() bool {
 	}
 }
 
+// Defines values for NodeSettingsActionGroupDefault.
+const (
+	NodeSettingsActionGroupDefaultCollapsed NodeSettingsActionGroupDefault = "collapsed"
+	NodeSettingsActionGroupDefaultExpanded  NodeSettingsActionGroupDefault = "expanded"
+)
+
+// Valid indicates whether the value is a known member of the NodeSettingsActionGroupDefault enum.
+func (e NodeSettingsActionGroupDefault) Valid() bool {
+	switch e {
+	case NodeSettingsActionGroupDefaultCollapsed:
+		return true
+	case NodeSettingsActionGroupDefaultExpanded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeSettingsBusySubmitMode.
+const (
+	NodeSettingsBusySubmitModeQueue NodeSettingsBusySubmitMode = "queue"
+	NodeSettingsBusySubmitModeSteer NodeSettingsBusySubmitMode = "steer"
+)
+
+// Valid indicates whether the value is a known member of the NodeSettingsBusySubmitMode enum.
+func (e NodeSettingsBusySubmitMode) Valid() bool {
+	switch e {
+	case NodeSettingsBusySubmitModeQueue:
+		return true
+	case NodeSettingsBusySubmitModeSteer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeSettingsFeedColumnWidth.
+const (
+	NodeSettingsFeedColumnWidthFull   NodeSettingsFeedColumnWidth = "full"
+	NodeSettingsFeedColumnWidthNarrow NodeSettingsFeedColumnWidth = "narrow"
+	NodeSettingsFeedColumnWidthNormal NodeSettingsFeedColumnWidth = "normal"
+	NodeSettingsFeedColumnWidthWide   NodeSettingsFeedColumnWidth = "wide"
+)
+
+// Valid indicates whether the value is a known member of the NodeSettingsFeedColumnWidth enum.
+func (e NodeSettingsFeedColumnWidth) Valid() bool {
+	switch e {
+	case NodeSettingsFeedColumnWidthFull:
+		return true
+	case NodeSettingsFeedColumnWidthNarrow:
+		return true
+	case NodeSettingsFeedColumnWidthNormal:
+		return true
+	case NodeSettingsFeedColumnWidthWide:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeSettingsReadingFont.
+const (
+	NodeSettingsReadingFontMono   NodeSettingsReadingFont = "mono"
+	NodeSettingsReadingFontSans   NodeSettingsReadingFont = "sans"
+	NodeSettingsReadingFontSystem NodeSettingsReadingFont = "system"
+)
+
+// Valid indicates whether the value is a known member of the NodeSettingsReadingFont enum.
+func (e NodeSettingsReadingFont) Valid() bool {
+	switch e {
+	case NodeSettingsReadingFontMono:
+		return true
+	case NodeSettingsReadingFontSans:
+		return true
+	case NodeSettingsReadingFontSystem:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeState.
 const (
 	NodeStateOffline NodeState = "offline"
@@ -2317,6 +2398,12 @@ type HarnessLaunchSpec struct {
 	Env map[string]string `json:"env,omitempty"`
 }
 
+// HarnessPermissionRules defines model for HarnessPermissionRules.
+type HarnessPermissionRules struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
 // InputMode defines model for InputMode.
 type InputMode string
 
@@ -2429,8 +2516,14 @@ type NodeInfo struct {
 	// SupportsGuardedResume Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
 	SupportsGuardedResume *bool `json:"supportsGuardedResume,omitempty"`
 
+	// SupportsNodeSettings Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
+	SupportsNodeSettings *bool `json:"supportsNodeSettings,omitempty"`
+
 	// SupportsProjectDiscovery Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
 	SupportsProjectDiscovery *bool `json:"supportsProjectDiscovery,omitempty"`
+
+	// SupportsServerSearch Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`.
+	SupportsServerSearch *bool `json:"supportsServerSearch,omitempty"`
 
 	// SupportsServerSnooze Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
 	SupportsServerSnooze *bool `json:"supportsServerSnooze,omitempty"`
@@ -2438,6 +2531,37 @@ type NodeInfo struct {
 
 // NodeRole defines model for NodeRole.
 type NodeRole string
+
+// NodeSettings defines model for NodeSettings.
+type NodeSettings struct {
+	ActionGroupDefault   *NodeSettingsActionGroupDefault   `json:"actionGroupDefault,omitempty"`
+	BusySubmitMode       *NodeSettingsBusySubmitMode       `json:"busySubmitMode,omitempty"`
+	FeedColumnWidth      *NodeSettingsFeedColumnWidth      `json:"feedColumnWidth,omitempty"`
+	HarnessDefaultModes  map[string]string                 `json:"harnessDefaultModes,omitempty"`
+	NotificationsEnabled *bool                             `json:"notificationsEnabled,omitempty"`
+	NotificationsSound   *bool                             `json:"notificationsSound,omitempty"`
+	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
+	ReadingFont          *NodeSettingsReadingFont          `json:"readingFont,omitempty"`
+}
+
+// NodeSettingsActionGroupDefault defines model for NodeSettings.ActionGroupDefault.
+type NodeSettingsActionGroupDefault string
+
+// NodeSettingsBusySubmitMode defines model for NodeSettings.BusySubmitMode.
+type NodeSettingsBusySubmitMode string
+
+// NodeSettingsFeedColumnWidth defines model for NodeSettings.FeedColumnWidth.
+type NodeSettingsFeedColumnWidth string
+
+// NodeSettingsReadingFont defines model for NodeSettings.ReadingFont.
+type NodeSettingsReadingFont string
+
+// NodeSettingsResponse defines model for NodeSettingsResponse.
+type NodeSettingsResponse struct {
+	Settings  NodeSettings `json:"settings"`
+	UpdatedAt *time.Time   `json:"updatedAt,omitempty"`
+	Version   int64        `json:"version"`
+}
 
 // NodeState defines model for NodeState.
 type NodeState string
@@ -2925,6 +3049,27 @@ type SessionResyncRequiredFrame struct {
 // SessionResyncRequiredFrameType defines model for SessionResyncRequiredFrame.Type.
 type SessionResyncRequiredFrameType string
 
+// SessionSearchHit defines model for SessionSearchHit.
+type SessionSearchHit struct {
+	Archived  bool          `json:"archived"`
+	Harness   string        `json:"harness"`
+	NodeId    string        `json:"nodeId"`
+	Role      string        `json:"role"`
+	Seq       int64         `json:"seq"`
+	SessionId string        `json:"sessionId"`
+	Snippet   string        `json:"snippet"`
+	Status    SessionStatus `json:"status"`
+	Title     string        `json:"title"`
+	TurnId    *string       `json:"turnId,omitempty"`
+	UpdatedAt time.Time     `json:"updatedAt"`
+}
+
+// SessionSearchResponse defines model for SessionSearchResponse.
+type SessionSearchResponse struct {
+	Hits  []SessionSearchHit `json:"hits"`
+	Query string             `json:"query"`
+}
+
 // SessionSnapshotFrame defines model for SessionSnapshotFrame.
 type SessionSnapshotFrame struct {
 	NodeEpoch string `json:"nodeEpoch"`
@@ -3310,6 +3455,12 @@ type UpdateHarnessLaunchConfigRequest struct {
 	Harnesses map[string]HarnessLaunchSpec `json:"harnesses"`
 }
 
+// UpdateNodeSettingsRequest defines model for UpdateNodeSettingsRequest.
+type UpdateNodeSettingsRequest struct {
+	ExpectedVersion int64        `json:"expectedVersion"`
+	Settings        NodeSettings `json:"settings"`
+}
+
 // UpdateQueuedMessageRequest defines model for UpdateQueuedMessageRequest.
 type UpdateQueuedMessageRequest struct {
 	Text string `json:"text"`
@@ -3511,6 +3662,18 @@ type SearchProjectFilesParams struct {
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// SearchNodeSessionsParams defines parameters for SearchNodeSessions.
+type SearchNodeSessionsParams struct {
+	// Q Search query string.
+	Q string `form:"q" json:"q"`
+
+	// Limit Maximum number of unique session hits to return (1-50, default 20).
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// IncludeArchived Include archived sessions when true (default true).
+	IncludeArchived *bool `form:"includeArchived,omitempty" json:"includeArchived,omitempty"`
+}
+
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
 	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
@@ -3643,6 +3806,9 @@ type UploadSessionFileMultipartRequestBody UploadSessionFileMultipartBody
 
 // PutSessionUploadMultipartRequestBody defines body for PutSessionUpload for multipart/form-data ContentType.
 type PutSessionUploadMultipartRequestBody PutSessionUploadMultipartBody
+
+// UpdateNodeSettingsJSONRequestBody defines body for UpdateNodeSettings for application/json ContentType.
+type UpdateNodeSettingsJSONRequestBody = UpdateNodeSettingsRequest
 
 // AsCreateSessionCommand returns the union data inside the CommandRequest as a CreateSessionCommand
 func (t CommandRequest) AsCreateSessionCommand() (CreateSessionCommand, error) {
@@ -5289,6 +5455,9 @@ type ServerInterface interface {
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams)
+	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
+	// (GET /api/nodes/{nodeId}/search)
+	SearchNodeSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchNodeSessionsParams)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams)
@@ -5367,6 +5536,12 @@ type ServerInterface interface {
 	// InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 	// (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 	InspectWorkspace(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// GetNodeSettings Read versioned server-side settings and harness permission rules for the owning node
+	// (GET /api/nodes/{nodeId}/settings)
+	GetNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// UpdateNodeSettings Update versioned server-side settings and harness permission rules for the owning node
+	// (PUT /api/nodes/{nodeId}/settings)
+	UpdateNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 }
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
@@ -5471,6 +5646,12 @@ func (_ Unimplemented) CloneProject(w http.ResponseWriter, r *http.Request, node
 // SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 // (GET /api/nodes/{nodeId}/projects/files)
 func (_ Unimplemented) SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
+// (GET /api/nodes/{nodeId}/search)
+func (_ Unimplemented) SearchNodeSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchNodeSessionsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5627,6 +5808,18 @@ func (_ Unimplemented) PutSessionUpload(w http.ResponseWriter, r *http.Request, 
 // InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 // (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 func (_ Unimplemented) InspectWorkspace(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetNodeSettings Read versioned server-side settings and harness permission rules for the owning node
+// (GET /api/nodes/{nodeId}/settings)
+func (_ Unimplemented) GetNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateNodeSettings Update versioned server-side settings and harness permission rules for the owning node
+// (PUT /api/nodes/{nodeId}/settings)
+func (_ Unimplemented) UpdateNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6270,6 +6463,74 @@ func (siw *ServerInterfaceWrapper) SearchProjectFiles(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SearchProjectFiles(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SearchNodeSessions operation middleware
+func (siw *ServerInterfaceWrapper) SearchNodeSessions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SearchNodeSessionsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "includeArchived" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "includeArchived", r.URL.Query(), &params.IncludeArchived, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "includeArchived"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "includeArchived", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SearchNodeSessions(w, r, nodeId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7537,6 +7798,58 @@ func (siw *ServerInterfaceWrapper) InspectWorkspace(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// GetNodeSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetNodeSettings(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetNodeSettings(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateNodeSettings operation middleware
+func (siw *ServerInterfaceWrapper) UpdateNodeSettings(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateNodeSettings(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -7671,6 +7984,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/fs/dirs", wrapper.ListNodeDirectories)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/search", wrapper.SearchNodeSessions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/settings", wrapper.GetNodeSettings)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/settings", wrapper.UpdateNodeSettings)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/projects/clone", wrapper.CloneProject)
@@ -9341,6 +9663,101 @@ func (response SearchProjectFiles502JSONResponse) VisitSearchProjectFilesRespons
 type SearchProjectFiles503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response SearchProjectFiles503JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessionsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params SearchNodeSessionsParams
+}
+
+type SearchNodeSessionsResponseObject interface {
+	VisitSearchNodeSessionsResponse(w http.ResponseWriter) error
+}
+
+type SearchNodeSessions200JSONResponse SessionSearchResponse
+
+func (response SearchNodeSessions200JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessions400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SearchNodeSessions400JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessions401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SearchNodeSessions401JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessions404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SearchNodeSessions404JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessions502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SearchNodeSessions502JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SearchNodeSessions503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SearchNodeSessions503JSONResponse) VisitSearchNodeSessionsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -12130,6 +12547,209 @@ func (response InspectWorkspace503JSONResponse) VisitInspectWorkspaceResponse(w 
 	return err
 }
 
+type GetNodeSettingsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type GetNodeSettingsResponseObject interface {
+	VisitGetNodeSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetNodeSettings200JSONResponse NodeSettingsResponse
+
+func (response GetNodeSettings200JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeSettings400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetNodeSettings400JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeSettings401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetNodeSettings401JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeSettings404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetNodeSettings404JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeSettings502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetNodeSettings502JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeSettings503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetNodeSettings503JSONResponse) VisitGetNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettingsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *UpdateNodeSettingsJSONRequestBody
+}
+
+type UpdateNodeSettingsResponseObject interface {
+	VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error
+}
+
+type UpdateNodeSettings200JSONResponse NodeSettingsResponse
+
+func (response UpdateNodeSettings200JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateNodeSettings400JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateNodeSettings401JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateNodeSettings404JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpdateNodeSettings409JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response UpdateNodeSettings502JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateNodeSettings503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response UpdateNodeSettings503JSONResponse) VisitUpdateNodeSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListNodes List local node and known peer nodes
@@ -12183,6 +12803,9 @@ type StrictServerInterface interface {
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(ctx context.Context, request SearchProjectFilesRequestObject) (SearchProjectFilesResponseObject, error)
+	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
+	// (GET /api/nodes/{nodeId}/search)
+	SearchNodeSessions(ctx context.Context, request SearchNodeSessionsRequestObject) (SearchNodeSessionsResponseObject, error)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(ctx context.Context, request CreateSessionRequestObject) (CreateSessionResponseObject, error)
@@ -12261,6 +12884,12 @@ type StrictServerInterface interface {
 	// InspectWorkspace Inspect attached projects, branches, agent-kit state, and sandbox restart flag
 	// (GET /api/nodes/{nodeId}/sessions/{id}/workspace)
 	InspectWorkspace(ctx context.Context, request InspectWorkspaceRequestObject) (InspectWorkspaceResponseObject, error)
+	// GetNodeSettings Read versioned server-side settings and harness permission rules for the owning node
+	// (GET /api/nodes/{nodeId}/settings)
+	GetNodeSettings(ctx context.Context, request GetNodeSettingsRequestObject) (GetNodeSettingsResponseObject, error)
+	// UpdateNodeSettings Update versioned server-side settings and harness permission rules for the owning node
+	// (PUT /api/nodes/{nodeId}/settings)
+	UpdateNodeSettings(ctx context.Context, request UpdateNodeSettingsRequestObject) (UpdateNodeSettingsResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -12800,6 +13429,33 @@ func (sh *strictHandler) SearchProjectFiles(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SearchProjectFilesResponseObject); ok {
 		if err := validResponse.VisitSearchProjectFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SearchNodeSessions operation middleware
+func (sh *strictHandler) SearchNodeSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchNodeSessionsParams) {
+	var request SearchNodeSessionsRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SearchNodeSessions(ctx, request.(SearchNodeSessionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SearchNodeSessions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SearchNodeSessionsResponseObject); ok {
+		if err := validResponse.VisitSearchNodeSessionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -13596,6 +14252,65 @@ func (sh *strictHandler) InspectWorkspace(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(InspectWorkspaceResponseObject); ok {
 		if err := validResponse.VisitInspectWorkspaceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetNodeSettings operation middleware
+func (sh *strictHandler) GetNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request GetNodeSettingsRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetNodeSettings(ctx, request.(GetNodeSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetNodeSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetNodeSettingsResponseObject); ok {
+		if err := validResponse.VisitGetNodeSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateNodeSettings operation middleware
+func (sh *strictHandler) UpdateNodeSettings(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request UpdateNodeSettingsRequestObject
+
+	request.NodeId = nodeId
+
+	var body UpdateNodeSettingsJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateNodeSettings(ctx, request.(UpdateNodeSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateNodeSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateNodeSettingsResponseObject); ok {
+		if err := validResponse.VisitUpdateNodeSettingsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

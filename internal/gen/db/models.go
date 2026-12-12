@@ -96,6 +96,13 @@ type NodeMetum struct {
 	CreatedAt string
 }
 
+type NodeSetting struct {
+	ID           int64
+	Version      int64
+	SettingsJson string
+	UpdatedAt    string
+}
+
 type Peer struct {
 	PeerID         string
 	Name           string
@@ -211,6 +218,15 @@ type SessionResultProjection struct {
 	ResultTurnID       string
 	ResultStatus       string
 	ResultText         string
+}
+
+type SessionSearchFt struct {
+	SessionID string
+	StreamID  string
+	Seq       string
+	TurnID    string
+	Role      string
+	Content   string
 }
 
 type SessionSnooze struct {

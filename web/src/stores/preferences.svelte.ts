@@ -1,9 +1,26 @@
-import type { NodeInfo } from "../gen/client.js";
+import type { NodeInfo, Schemas } from "../gen/client.js";
+import { ApiError } from "../lib/api.js";
 import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
 
 export type BusySubmitPreference = "steer" | "queue";
 export type ActionGroupDefaultPreference = "collapsed" | "expanded";
 export type ReadingFontPreference = "system" | "sans" | "mono";
+export type FeedColumnWidthPreference = "narrow" | "normal" | "wide" | "full";
+
+export interface HarnessPermissionRules {
+  readonly allow: readonly string[];
+  readonly deny: readonly string[];
+}
+
+export interface NodeSettingsSyncApi {
+  readonly getNodeSettings?: (
+    nodeId: string,
+  ) => Promise<Schemas["NodeSettingsResponse"]>;
+  readonly updateNodeSettings?: (
+    nodeId: string,
+    body: Schemas["UpdateNodeSettingsRequest"],
+  ) => Promise<Schemas["NodeSettingsResponse"]>;
+}
 
 export const BUSY_SUBMIT_PREFERENCE_STORAGE_KEY = "zavod.busySubmitPreference.v1";
 export const DEFAULT_BUSY_SUBMIT_PREFERENCE: BusySubmitPreference = "steer";
@@ -13,6 +30,13 @@ export const DEFAULT_ACTION_GROUP_PREFERENCE: ActionGroupDefaultPreference = "co
 
 export const READING_FONT_STORAGE_KEY = "zavod:reading-font";
 export const DEFAULT_READING_FONT_PREFERENCE: ReadingFontPreference = "system";
+
+export const FEED_COLUMN_WIDTH_STORAGE_KEY = "zavod:feed-column-width";
+export const DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE: FeedColumnWidthPreference = "normal";
+
+export const NOTIFICATIONS_ENABLED_STORAGE_KEY = "zavod:notifications-enabled";
+export const NOTIFICATIONS_SOUND_STORAGE_KEY = "zavod:notifications-sound";
+export const PERMISSION_RULES_STORAGE_KEY = "zavod:permission-rules:v1";
 
 export const DEFAULT_ACCESS_MODES_STORAGE_KEY = "zavod:default-access-modes";
 export const NODE_ALIASES_STORAGE_KEY = "zavod:node-aliases:v1";
@@ -57,6 +81,21 @@ export type SinglePreferenceUndoSpec =
       readonly field: "readingFont";
       readonly previousValue: ReadingFontPreference;
       readonly expectedValue: ReadingFontPreference;
+    }
+  | {
+      readonly field: "feedColumnWidth";
+      readonly previousValue: FeedColumnWidthPreference;
+      readonly expectedValue: FeedColumnWidthPreference;
+    }
+  | {
+      readonly field: "notificationsEnabled";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "notificationsSound";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
     }
   | {
       readonly field: "harnessDefaultMode";
@@ -113,6 +152,99 @@ export function parseReadingFont(
     return raw;
   }
   return DEFAULT_READING_FONT_PREFERENCE;
+}
+
+export function parseFeedColumnWidth(
+  raw: string | null | undefined,
+): FeedColumnWidthPreference {
+  if (raw === "narrow" || raw === "normal" || raw === "wide" || raw === "full") {
+    return raw;
+  }
+  return DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE;
+}
+
+export function parseBooleanPreference(
+  raw: string | null | undefined,
+  fallback = false,
+): boolean {
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  return fallback;
+}
+
+function normalizeRulePatterns(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen: Record<string, true> = Object.create(null);
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen[trimmed]) continue;
+    seen[trimmed] = true;
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function normalizePermissionRulesRecord(
+  raw: Readonly<Record<string, { readonly allow?: readonly string[]; readonly deny?: readonly string[] }>> | null | undefined,
+): Record<string, HarnessPermissionRules> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, HarnessPermissionRules> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim().toLowerCase();
+    if (!key || !v || typeof v !== "object") continue;
+    const allow = normalizeRulePatterns(v.allow);
+    const deny = normalizeRulePatterns(v.deny);
+    if (allow.length === 0 && deny.length === 0) continue;
+    out[key] = { allow, deny };
+  }
+  return out;
+}
+
+export function parsePermissionRules(
+  raw: string | null | undefined,
+): Record<string, HarnessPermissionRules> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    return normalizePermissionRulesRecord(
+      parsed as Record<string, { allow?: string[]; deny?: string[] }>,
+    );
+  } catch {
+    return {};
+  }
+}
+
+export function serializePermissionRules(
+  record: Readonly<Record<string, HarnessPermissionRules>>,
+): string {
+  const normalized = normalizePermissionRulesRecord(record);
+  const keys = Object.keys(normalized).sort();
+  if (keys.length === 0) return "{}";
+  const ordered: Record<string, HarnessPermissionRules> = {};
+  for (const key of keys) {
+    ordered[key] = normalized[key]!;
+  }
+  return JSON.stringify(ordered);
+}
+
+export function applyFeedColumnWidthToDocument(
+  width: FeedColumnWidthPreference,
+): void {
+  if (typeof document === "undefined") return;
+  const value =
+    width === "narrow"
+      ? "40rem"
+      : width === "wide"
+        ? "58rem"
+        : width === "full"
+          ? "100%"
+          : "46.25rem";
+  document.documentElement.style.setProperty("--zavod-column-max", value);
 }
 
 export function parseStringRecord(
@@ -216,6 +348,23 @@ export function formatLocalPreferenceValue(
     if (value === "mono") return "Моноширинный";
     return "Системный";
   }
+  if (field === "feedColumnWidth") {
+    if (value === "narrow") return "Узкая";
+    if (value === "wide") return "Широкая";
+    if (value === "full") return "Во всю ширину";
+    return "Обычная";
+  }
+  if (field === "notificationsEnabled" || field === "notificationsSound") {
+    return value === "true" ? "Включены" : "Выключены";
+  }
+  if (field === "permissionRules") {
+    const parsed = parsePermissionRules(value);
+    const total = Object.values(parsed).reduce(
+      (sum, entry) => sum + entry.allow.length + entry.deny.length,
+      0,
+    );
+    return total === 0 ? "Нет правил" : `Правил: ${total}`;
+  }
   if (field === "harnessDefaultModes") {
     const parsed = parseStringRecord(value);
     const entries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));
@@ -237,12 +386,30 @@ export class PreferencesStore {
     DEFAULT_ACTION_GROUP_PREFERENCE,
   );
   readingFont = $state<ReadingFontPreference>(DEFAULT_READING_FONT_PREFERENCE);
+  feedColumnWidth = $state<FeedColumnWidthPreference>(
+    DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
+  );
+  notificationsEnabled = $state<boolean>(false);
+  notificationsSound = $state<boolean>(false);
   harnessDefaultModes = $state<Record<string, string>>({});
+  permissionRules = $state<Record<string, HarnessPermissionRules>>({});
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
+  serverSyncNodeId = $state<string | null>(null);
+  serverSyncVersion = $state<number>(0);
+  serverSyncLoaded = $state<boolean>(false);
+  serverSyncBusy = $state<boolean>(false);
+  serverSyncError = $state<string | null>(null);
+  serverSyncConflict = $state<boolean>(false);
+
   private readonly storage: PreferencesStorage | null;
   private readonly usesWindowStorage: boolean;
+  private serverSyncApi: NodeSettingsSyncApi | null = null;
+  private serverSaveInFlight = false;
+  private serverSavePending = false;
+  private suppressServerSave = false;
+  private serverLoadSeq = 0;
 
   private readonly handleStorageEvent = (event: StorageEvent): void => {
     if (!event.key) {
@@ -256,8 +423,17 @@ export class PreferencesStore {
     } else if (event.key === READING_FONT_STORAGE_KEY) {
       this.readingFont = parseReadingFont(event.newValue);
       applyReadingFontToDocument(this.readingFont);
+    } else if (event.key === FEED_COLUMN_WIDTH_STORAGE_KEY) {
+      this.feedColumnWidth = parseFeedColumnWidth(event.newValue);
+      applyFeedColumnWidthToDocument(this.feedColumnWidth);
+    } else if (event.key === NOTIFICATIONS_ENABLED_STORAGE_KEY) {
+      this.notificationsEnabled = parseBooleanPreference(event.newValue, false);
+    } else if (event.key === NOTIFICATIONS_SOUND_STORAGE_KEY) {
+      this.notificationsSound = parseBooleanPreference(event.newValue, false);
     } else if (event.key === DEFAULT_ACCESS_MODES_STORAGE_KEY) {
       this.harnessDefaultModes = parseStringRecord(event.newValue);
+    } else if (event.key === PERMISSION_RULES_STORAGE_KEY) {
+      this.permissionRules = parsePermissionRules(event.newValue);
     } else if (event.key === NODE_ALIASES_STORAGE_KEY) {
       this.nodeAliases = parseStringRecord(event.newValue);
     }
@@ -292,9 +468,39 @@ export class PreferencesStore {
       : this.readingFont;
     applyReadingFontToDocument(this.readingFont);
 
+    const widthRead = safeReadKey(this.storage, FEED_COLUMN_WIDTH_STORAGE_KEY);
+    this.feedColumnWidth = widthRead.ok
+      ? parseFeedColumnWidth(widthRead.raw)
+      : this.feedColumnWidth;
+    applyFeedColumnWidthToDocument(this.feedColumnWidth);
+
+    const notifEnabledRead = safeReadKey(
+      this.storage,
+      NOTIFICATIONS_ENABLED_STORAGE_KEY,
+    );
+    if (notifEnabledRead.ok) {
+      this.notificationsEnabled = parseBooleanPreference(
+        notifEnabledRead.raw,
+        false,
+      );
+    }
+
+    const notifSoundRead = safeReadKey(
+      this.storage,
+      NOTIFICATIONS_SOUND_STORAGE_KEY,
+    );
+    if (notifSoundRead.ok) {
+      this.notificationsSound = parseBooleanPreference(notifSoundRead.raw, false);
+    }
+
     const modesRead = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
     if (modesRead.ok) {
       this.harnessDefaultModes = parseStringRecord(modesRead.raw);
+    }
+
+    const rulesRead = safeReadKey(this.storage, PERMISSION_RULES_STORAGE_KEY);
+    if (rulesRead.ok) {
+      this.permissionRules = parsePermissionRules(rulesRead.raw);
     }
 
     const aliasesRead = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
@@ -303,16 +509,169 @@ export class PreferencesStore {
     }
   }
 
+  async loadNodeSettings(
+    nodeId: string,
+    api: NodeSettingsSyncApi,
+  ): Promise<boolean> {
+    if (!api.getNodeSettings) return false;
+    const seq = ++this.serverLoadSeq;
+    this.serverSyncApi = api;
+    this.serverSyncNodeId = nodeId;
+    this.serverSyncBusy = true;
+    this.serverSyncError = null;
+    try {
+      const res = await api.getNodeSettings(nodeId);
+      if (seq !== this.serverLoadSeq) return false;
+      this.serverSyncVersion = res.version;
+      this.serverSyncLoaded = true;
+      this.serverSyncConflict = false;
+      this.serverSyncError = null;
+      if (res.version > 0) {
+        this.applyServerSettingsSnapshot(res.settings);
+      }
+      return true;
+    } catch (err) {
+      if (seq !== this.serverLoadSeq) return false;
+      this.serverSyncError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось загрузить настройки узла.";
+      return false;
+    } finally {
+      if (seq === this.serverLoadSeq) {
+        this.serverSyncBusy = false;
+      }
+    }
+  }
+
+  async reloadNodeSettings(): Promise<boolean> {
+    if (!this.serverSyncNodeId || !this.serverSyncApi) return false;
+    return this.loadNodeSettings(this.serverSyncNodeId, this.serverSyncApi);
+  }
+
+  private buildServerSettingsPayload(): Schemas["NodeSettings"] {
+    const permissionRules: Record<string, { allow: string[]; deny: string[] }> = {};
+    for (const [harness, entry] of Object.entries(this.permissionRules)) {
+      if (entry.allow.length === 0 && entry.deny.length === 0) continue;
+      permissionRules[harness] = {
+        allow: [...entry.allow],
+        deny: [...entry.deny],
+      };
+    }
+    return {
+      busySubmitMode: this.busySubmitMode,
+      actionGroupDefault: this.actionGroupDefault,
+      readingFont: this.readingFont,
+      feedColumnWidth: this.feedColumnWidth,
+      notificationsEnabled: this.notificationsEnabled,
+      notificationsSound: this.notificationsSound,
+      harnessDefaultModes: { ...this.harnessDefaultModes },
+      permissionRules,
+    };
+  }
+
+  private applyServerSettingsSnapshot(settings: Schemas["NodeSettings"]): void {
+    this.suppressServerSave = true;
+    try {
+      if (settings.busySubmitMode) {
+        this.setBusySubmitMode(parseBusySubmitPreference(settings.busySubmitMode));
+      }
+      if (settings.actionGroupDefault) {
+        this.setActionGroupDefault(
+          parseActionGroupDefault(settings.actionGroupDefault),
+        );
+      }
+      if (settings.readingFont) {
+        this.setReadingFont(parseReadingFont(settings.readingFont));
+      }
+      if (settings.feedColumnWidth) {
+        this.setFeedColumnWidth(parseFeedColumnWidth(settings.feedColumnWidth));
+      }
+      this.setNotificationsEnabled(Boolean(settings.notificationsEnabled));
+      this.setNotificationsSound(Boolean(settings.notificationsSound));
+      this.setHarnessDefaultModes(settings.harnessDefaultModes ?? {});
+      this.setPermissionRules(
+        normalizePermissionRulesRecord(settings.permissionRules),
+      );
+    } finally {
+      this.suppressServerSave = false;
+    }
+  }
+
+  private scheduleServerSave(): void {
+    if (
+      this.suppressServerSave ||
+      !this.serverSyncLoaded ||
+      !this.serverSyncNodeId ||
+      !this.serverSyncApi?.updateNodeSettings ||
+      this.serverSyncConflict
+    ) {
+      return;
+    }
+    if (this.serverSaveInFlight) {
+      this.serverSavePending = true;
+      return;
+    }
+    void this.flushServerSave();
+  }
+
+  private async flushServerSave(): Promise<void> {
+    if (
+      !this.serverSyncNodeId ||
+      !this.serverSyncApi?.updateNodeSettings ||
+      this.serverSyncConflict
+    ) {
+      return;
+    }
+    this.serverSaveInFlight = true;
+    this.serverSyncBusy = true;
+    try {
+      do {
+        this.serverSavePending = false;
+        const nodeId: string | null = this.serverSyncNodeId;
+        if (!nodeId) break;
+        const expectedVersion = this.serverSyncVersion;
+        const settings = this.buildServerSettingsPayload();
+        const res = await this.serverSyncApi.updateNodeSettings(nodeId, {
+          expectedVersion,
+          settings,
+        });
+        if (this.serverSyncNodeId !== nodeId) {
+          break;
+        }
+        this.serverSyncVersion = res.version;
+        this.serverSyncConflict = false;
+        this.serverSyncError = null;
+      } while (this.serverSavePending && !this.serverSyncConflict);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        this.serverSyncConflict = true;
+        this.serverSyncError =
+          "Настройки на узле изменены в другом браузере. Обновите их с узла, чтобы продолжить синхронизацию.";
+      } else {
+        this.serverSyncError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось синхронизировать настройки с узлом.";
+      }
+    } finally {
+      this.serverSaveInFlight = false;
+      this.serverSyncBusy = false;
+    }
+  }
+
   setBusySubmitMode(next: BusySubmitPreference): void {
     const validated = parseBusySubmitPreference(next);
     this.busySubmitMode = validated;
     this.persistValue(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY, validated);
+    this.scheduleServerSave();
   }
 
   setActionGroupDefault(next: ActionGroupDefaultPreference): void {
     const validated = parseActionGroupDefault(next);
     this.actionGroupDefault = validated;
     this.persistValue(ACTION_GROUP_DEFAULT_STORAGE_KEY, validated);
+    this.scheduleServerSave();
   }
 
   setReadingFont(next: ReadingFontPreference): void {
@@ -320,6 +679,35 @@ export class PreferencesStore {
     this.readingFont = validated;
     applyReadingFontToDocument(validated);
     this.persistValue(READING_FONT_STORAGE_KEY, validated);
+    this.scheduleServerSave();
+  }
+
+  setFeedColumnWidth(next: FeedColumnWidthPreference): void {
+    const validated = parseFeedColumnWidth(next);
+    this.feedColumnWidth = validated;
+    applyFeedColumnWidthToDocument(validated);
+    this.persistValue(FEED_COLUMN_WIDTH_STORAGE_KEY, validated);
+    this.scheduleServerSave();
+  }
+
+  setNotificationsEnabled(next: boolean): void {
+    const normalized = Boolean(next);
+    this.notificationsEnabled = normalized;
+    this.persistValue(
+      NOTIFICATIONS_ENABLED_STORAGE_KEY,
+      normalized ? "true" : "false",
+    );
+    this.scheduleServerSave();
+  }
+
+  setNotificationsSound(next: boolean): void {
+    const normalized = Boolean(next);
+    this.notificationsSound = normalized;
+    this.persistValue(
+      NOTIFICATIONS_SOUND_STORAGE_KEY,
+      normalized ? "true" : "false",
+    );
+    this.scheduleServerSave();
   }
 
   setHarnessDefaultMode(harness: string, mode: string): void {
@@ -343,6 +731,70 @@ export class PreferencesStore {
     }
     this.harnessDefaultModes = cleaned;
     this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, serializeStringRecord(cleaned));
+    this.scheduleServerSave();
+  }
+
+  setPermissionRules(
+    nextRules: Readonly<Record<string, HarnessPermissionRules>>,
+  ): void {
+    const normalized = normalizePermissionRulesRecord(nextRules);
+    this.permissionRules = normalized;
+    this.persistValue(
+      PERMISSION_RULES_STORAGE_KEY,
+      serializePermissionRules(normalized),
+    );
+    this.scheduleServerSave();
+  }
+
+  addPermissionRule(
+    harness: string,
+    kind: "allow" | "deny",
+    pattern: string,
+  ): boolean {
+    const key = harness.trim().toLowerCase();
+    const trimmed = pattern.trim();
+    if (!key || !trimmed) return false;
+    const current = this.permissionRules[key] ?? { allow: [], deny: [] };
+    const list = kind === "allow" ? current.allow : current.deny;
+    if (list.includes(trimmed)) return false;
+    const updated: HarnessPermissionRules =
+      kind === "allow"
+        ? { allow: [...current.allow, trimmed], deny: [...current.deny] }
+        : { allow: [...current.allow], deny: [...current.deny, trimmed] };
+    this.setPermissionRules({ ...this.permissionRules, [key]: updated });
+    return true;
+  }
+
+  removePermissionRule(
+    harness: string,
+    kind: "allow" | "deny",
+    pattern: string,
+  ): boolean {
+    const key = harness.trim().toLowerCase();
+    const current = this.permissionRules[key];
+    if (!current) return false;
+    const nextAllow =
+      kind === "allow"
+        ? current.allow.filter((item) => item !== pattern)
+        : [...current.allow];
+    const nextDeny =
+      kind === "deny"
+        ? current.deny.filter((item) => item !== pattern)
+        : [...current.deny];
+    if (
+      nextAllow.length === current.allow.length &&
+      nextDeny.length === current.deny.length
+    ) {
+      return false;
+    }
+    const next = { ...this.permissionRules };
+    if (nextAllow.length === 0 && nextDeny.length === 0) {
+      delete next[key];
+    } else {
+      next[key] = { allow: nextAllow, deny: nextDeny };
+    }
+    this.setPermissionRules(next);
+    return true;
   }
 
   getNodeDisplayName(node: Pick<NodeInfo, "nodeId" | "name">): string {
@@ -367,30 +819,51 @@ export class PreferencesStore {
   ): readonly LocalFieldChange[] {
     let changes: LocalFieldChange[];
     if (sectionId === "delivery") {
-      changes =
-        this.busySubmitMode === DEFAULT_BUSY_SUBMIT_PREFERENCE
-          ? []
-          : [
-              {
-                field: "busySubmitMode",
-                label: "Отправка во время работы",
-                previousValue: this.busySubmitMode,
-                nextValue: DEFAULT_BUSY_SUBMIT_PREFERENCE,
-              },
-            ];
+      changes = [];
+      if (this.busySubmitMode !== DEFAULT_BUSY_SUBMIT_PREFERENCE) {
+        changes.push({
+          field: "busySubmitMode",
+          label: "Отправка во время работы",
+          previousValue: this.busySubmitMode,
+          nextValue: DEFAULT_BUSY_SUBMIT_PREFERENCE,
+        });
+      }
+      if (this.notificationsEnabled) {
+        changes.push({
+          field: "notificationsEnabled",
+          label: "Уведомления в фоне",
+          previousValue: "true",
+          nextValue: "false",
+        });
+      }
+      if (this.notificationsSound) {
+        changes.push({
+          field: "notificationsSound",
+          label: "Тихий звук уведомлений",
+          previousValue: "true",
+          nextValue: "false",
+        });
+      }
     } else if (sectionId === "session") {
+      changes = [];
       const currentSerialized = serializeStringRecord(this.harnessDefaultModes);
-      changes =
-        currentSerialized === "{}"
-          ? []
-          : [
-              {
-                field: "harnessDefaultModes",
-                label: "Режимы доступа для новых сессий",
-                previousValue: currentSerialized,
-                nextValue: "{}",
-              },
-            ];
+      if (currentSerialized !== "{}") {
+        changes.push({
+          field: "harnessDefaultModes",
+          label: "Режимы доступа для новых сессий",
+          previousValue: currentSerialized,
+          nextValue: "{}",
+        });
+      }
+      const currentRulesSerialized = serializePermissionRules(this.permissionRules);
+      if (currentRulesSerialized !== "{}") {
+        changes.push({
+          field: "permissionRules",
+          label: "Правила разрешений (allow / deny)",
+          previousValue: currentRulesSerialized,
+          nextValue: "{}",
+        });
+      }
     } else {
       changes = [];
       if (this.readingFont !== DEFAULT_READING_FONT_PREFERENCE) {
@@ -399,6 +872,14 @@ export class PreferencesStore {
           label: "Шрифт ответов",
           previousValue: this.readingFont,
           nextValue: DEFAULT_READING_FONT_PREFERENCE,
+        });
+      }
+      if (this.feedColumnWidth !== DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE) {
+        changes.push({
+          field: "feedColumnWidth",
+          label: "Ширина колонки ленты",
+          previousValue: this.feedColumnWidth,
+          nextValue: DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
         });
       }
       if (this.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE) {
@@ -427,8 +908,16 @@ export class PreferencesStore {
         this.setActionGroupDefault(DEFAULT_ACTION_GROUP_PREFERENCE);
       } else if (change.field === "readingFont") {
         this.setReadingFont(DEFAULT_READING_FONT_PREFERENCE);
+      } else if (change.field === "feedColumnWidth") {
+        this.setFeedColumnWidth(DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE);
+      } else if (change.field === "notificationsEnabled") {
+        this.setNotificationsEnabled(false);
+      } else if (change.field === "notificationsSound") {
+        this.setNotificationsSound(false);
       } else if (change.field === "harnessDefaultModes") {
         this.setHarnessDefaultModes({});
+      } else if (change.field === "permissionRules") {
+        this.setPermissionRules({});
       }
     }
     return { sectionId, changes };
@@ -457,6 +946,33 @@ export class PreferencesStore {
     }
     if (spec.field === "readingFont") {
       const ok = this.tryRestoreReadingFont(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "feedColumnWidth") {
+      const ok = this.tryRestoreFeedColumnWidth(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "notificationsEnabled") {
+      const ok = this.tryRestoreBooleanPreference(
+        NOTIFICATIONS_ENABLED_STORAGE_KEY,
+        () => this.notificationsEnabled,
+        (v) => this.setNotificationsEnabled(v),
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "notificationsSound") {
+      const ok = this.tryRestoreBooleanPreference(
+        NOTIFICATIONS_SOUND_STORAGE_KEY,
+        () => this.notificationsSound,
+        (v) => this.setNotificationsSound(v),
         spec.expectedValue,
         spec.previousValue,
       );
@@ -562,6 +1078,67 @@ export class PreferencesStore {
         } else {
           skippedConcurrent.push(change.field);
         }
+      } else if (change.field === "feedColumnWidth") {
+        if (
+          this.tryRestoreFeedColumnWidth(
+            parseFeedColumnWidth(change.nextValue),
+            parseFeedColumnWidth(change.previousValue),
+          )
+        ) {
+          restored.push(change.field);
+        } else {
+          skippedConcurrent.push(change.field);
+        }
+      } else if (change.field === "notificationsEnabled") {
+        if (
+          this.tryRestoreBooleanPreference(
+            NOTIFICATIONS_ENABLED_STORAGE_KEY,
+            () => this.notificationsEnabled,
+            (v) => this.setNotificationsEnabled(v),
+            parseBooleanPreference(change.nextValue, false),
+            parseBooleanPreference(change.previousValue, false),
+          )
+        ) {
+          restored.push(change.field);
+        } else {
+          skippedConcurrent.push(change.field);
+        }
+      } else if (change.field === "notificationsSound") {
+        if (
+          this.tryRestoreBooleanPreference(
+            NOTIFICATIONS_SOUND_STORAGE_KEY,
+            () => this.notificationsSound,
+            (v) => this.setNotificationsSound(v),
+            parseBooleanPreference(change.nextValue, false),
+            parseBooleanPreference(change.previousValue, false),
+          )
+        ) {
+          restored.push(change.field);
+        } else {
+          skippedConcurrent.push(change.field);
+        }
+      } else if (change.field === "permissionRules") {
+        const persisted = safeReadKey(this.storage, PERMISSION_RULES_STORAGE_KEY);
+        const livePersisted = persisted.ok
+          ? parsePermissionRules(persisted.raw)
+          : this.permissionRules;
+        const liveMemorySerialized = serializePermissionRules(this.permissionRules);
+        const livePersistedSerialized = serializePermissionRules(livePersisted);
+        const expectedSerialized = serializePermissionRules(
+          parsePermissionRules(change.nextValue),
+        );
+        if (
+          liveMemorySerialized !== expectedSerialized ||
+          livePersistedSerialized !== expectedSerialized
+        ) {
+          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
+            this.permissionRules = livePersisted;
+          }
+          skippedConcurrent.push(change.field);
+          continue;
+        }
+        this.setPermissionRules(parsePermissionRules(change.previousValue));
+        restored.push(change.field);
       } else if (change.field === "harnessDefaultModes") {
         const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
         const livePersisted = persisted.ok
@@ -645,6 +1222,50 @@ export class PreferencesStore {
       return false;
     }
     this.setReadingFont(previousValue);
+    return true;
+  }
+
+  private tryRestoreFeedColumnWidth(
+    expectedValue: FeedColumnWidthPreference,
+    previousValue: FeedColumnWidthPreference,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, FEED_COLUMN_WIDTH_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseFeedColumnWidth(persisted.raw)
+      : this.feedColumnWidth;
+    if (
+      this.feedColumnWidth !== expectedValue ||
+      livePersisted !== expectedValue
+    ) {
+      if (persisted.ok && livePersisted !== this.feedColumnWidth) {
+        this.feedColumnWidth = livePersisted;
+        applyFeedColumnWidthToDocument(livePersisted);
+      }
+      return false;
+    }
+    this.setFeedColumnWidth(previousValue);
+    return true;
+  }
+
+  private tryRestoreBooleanPreference(
+    key: string,
+    getCurrent: () => boolean,
+    applyValue: (next: boolean) => void,
+    expectedValue: boolean,
+    previousValue: boolean,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, key);
+    const current = getCurrent();
+    const livePersisted = persisted.ok
+      ? parseBooleanPreference(persisted.raw, false)
+      : current;
+    if (current !== expectedValue || livePersisted !== expectedValue) {
+      if (persisted.ok && livePersisted !== current) {
+        applyValue(livePersisted);
+      }
+      return false;
+    }
+    applyValue(previousValue);
     return true;
   }
 

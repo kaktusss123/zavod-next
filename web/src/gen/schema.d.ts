@@ -132,6 +132,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Full-text search across session titles and finalized messages on the owning node */
+        get: operations["searchNodeSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read versioned server-side settings and harness permission rules for the owning node */
+        get: operations["getNodeSettings"];
+        /** Update versioned server-side settings and harness permission rules for the owning node */
+        put: operations["updateNodeSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/projects/clone": {
         parameters: {
             query?: never;
@@ -812,6 +847,10 @@ export interface components {
             supportsProjectDiscovery?: boolean;
             /** @description Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze. */
             supportsServerSnooze?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`. */
+            supportsServerSearch?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`. */
+            supportsNodeSettings?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -850,6 +889,59 @@ export interface components {
         };
         CloneProjectResponse: {
             project: components["schemas"]["ProjectCatalogEntry"];
+        };
+        SessionSearchHit: {
+            nodeId: string;
+            sessionId: string;
+            title: string;
+            harness: string;
+            status: components["schemas"]["SessionStatus"];
+            archived: boolean;
+            /** Format: int64 */
+            seq: number;
+            turnId?: string;
+            role: string;
+            snippet: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        SessionSearchResponse: {
+            query: string;
+            hits: components["schemas"]["SessionSearchHit"][];
+        };
+        HarnessPermissionRules: {
+            allow: string[];
+            deny: string[];
+        };
+        NodeSettings: {
+            /** @enum {string} */
+            feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
+            /** @enum {string} */
+            readingFont?: "system" | "sans" | "mono";
+            /** @enum {string} */
+            busySubmitMode?: "steer" | "queue";
+            /** @enum {string} */
+            actionGroupDefault?: "collapsed" | "expanded";
+            harnessDefaultModes?: {
+                [key: string]: string;
+            };
+            notificationsEnabled?: boolean;
+            notificationsSound?: boolean;
+            permissionRules?: {
+                [key: string]: components["schemas"]["HarnessPermissionRules"];
+            };
+        };
+        NodeSettingsResponse: {
+            /** Format: int64 */
+            version: number;
+            settings: components["schemas"]["NodeSettings"];
+            /** Format: date-time */
+            updatedAt?: string;
+        };
+        UpdateNodeSettingsRequest: {
+            /** Format: int64 */
+            expectedVersion: number;
+            settings: components["schemas"]["NodeSettings"];
         };
         DirectoryEntry: {
             path: string;
@@ -2501,6 +2593,102 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    searchNodeSessions: {
+        parameters: {
+            query: {
+                /** @description Search query string. */
+                q: string;
+                /** @description Maximum number of unique session hits to return (1-50, default 20). */
+                limit?: number;
+                /** @description Include archived sessions when true (default true). */
+                includeArchived?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full-text search results from the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getNodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current versioned settings for the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateNodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateNodeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated versioned settings for the owning node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

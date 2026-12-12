@@ -348,8 +348,8 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     expect(headerRow?.className).toContain("h-[var(--zavod-header-height)]");
     expect(headerRow?.className).not.toContain("h-[48px]");
 
-    // Cost omits leading ~ even when costEstimated is true.
-    expect(host.querySelector('[data-testid="work-footer-cost"]')?.textContent?.trim()).toBe("$0.42");
+    // Cost displays ~ prefix when costEstimated is true (Stage 5 pricing honesty).
+    expect(host.querySelector('[data-testid="work-footer-cost"]')?.textContent?.trim()).toBe("~$0.42");
 
     // Plan step button fires onJumpToPlanEntry even without toolCallId.
     const stepBtn = host.querySelector<HTMLButtonElement>('[data-testid="work-plan-step-btn"]');

@@ -8,6 +8,7 @@ import ArrowRight from "lucide-svelte/icons/arrow-right";
 import ArrowUp from "lucide-svelte/icons/arrow-up";
 import ArrowUpRight from "lucide-svelte/icons/arrow-up-right";
 import Ban from "lucide-svelte/icons/ban";
+import Bell from "lucide-svelte/icons/bell";
 import Check from "lucide-svelte/icons/check";
 import ChevronDown from "lucide-svelte/icons/chevron-down";
 import ChevronLeft from "lucide-svelte/icons/chevron-left";
@@ -96,6 +97,7 @@ export const ICON_REGISTRY = {
   "arrow-up": ArrowUp,
   "arrow-up-right": ArrowUpRight,
   ban: Ban,
+  bell: Bell,
   check: Check,
   "chevron-down": ChevronDown,
   "chevron-left": ChevronLeft,

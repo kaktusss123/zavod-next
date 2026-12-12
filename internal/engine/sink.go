@@ -318,6 +318,7 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	if shouldWait {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusWaitingInput)
 	}
+	s.engine.maybeAutoRespondPermissionDialog(s.sessionID, dialog)
 	return nil
 }
 

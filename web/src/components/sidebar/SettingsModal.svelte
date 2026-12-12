@@ -3,6 +3,10 @@
   import { onDestroy, tick, untrack } from "svelte";
   import type { NodeInfo, Schemas, Session } from "../../gen/client.js";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
+  import {
+    getBrowserNotificationPermission,
+    requestBrowserNotificationPermission,
+  } from "../../lib/backgroundNotifications.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     formatLaunchCommand,
@@ -23,9 +27,11 @@
     formatLocalPreferenceValue,
     parseActionGroupDefault,
     parseBusySubmitPreference,
+    parseFeedColumnWidth,
     parseReadingFont,
     type ActionGroupDefaultPreference,
     type BusySubmitPreference,
+    type FeedColumnWidthPreference,
     type LocalFieldChange,
     type PreferencesStore,
     type ReadingFontPreference,
@@ -247,9 +253,57 @@
   });
 
   const readingFont = $derived(preferences.readingFont);
+  const feedColumnWidth = $derived(preferences.feedColumnWidth);
+  const notificationsEnabled = $derived(preferences.notificationsEnabled);
+  const notificationsSound = $derived(preferences.notificationsSound);
   const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
+  const permissionRules = $derived(preferences.permissionRules);
+  let browserNotifPermission = $state<NotificationPermission | "unsupported">(
+    getBrowserNotificationPermission(),
+  );
+  let notifRequestBusy = $state(false);
+  let permRuleHarness = $state<string>("codex");
+  let permRuleKind = $state<"allow" | "deny">("allow");
+  let permRuleDraft = $state<string>("");
   let nodeRefreshing = $state(false);
   let nodeNameDrafts = $state<Record<string, string>>({});
+
+  const PERMISSION_RULE_HARNESSES = $derived.by(() => {
+    const out = ["codex", "agy", "pi", "claude"];
+    const seen: Record<string, true> = Object.create(null);
+    for (const h of out) seen[h] = true;
+    for (const cap of accessNode?.capabilities ?? []) {
+      const h = cap.harness?.toLowerCase();
+      if (h && !seen[h]) {
+        seen[h] = true;
+        out.push(h);
+      }
+    }
+    for (const key of Object.keys(permissionRules)) {
+      if (key && !seen[key]) {
+        seen[key] = true;
+        out.push(key);
+      }
+    }
+    return out;
+  });
+
+  const activeHarnessRules = $derived(
+    permissionRules[permRuleHarness] ?? { allow: [], deny: [] },
+  );
+
+  $effect(() => {
+    if (!open) return;
+    browserNotifPermission = getBrowserNotificationPermission();
+    if (session?.harness) {
+      const h = session.harness.toLowerCase();
+      if (PERMISSION_RULE_HARNESSES.includes(h)) {
+        untrack(() => {
+          permRuleHarness = h;
+        });
+      }
+    }
+  });
 
   let launchConfigNodeId = $state<string | null>(null);
   let launchEntries = $state<HarnessLaunchEntry[]>([]);
@@ -404,6 +458,80 @@
     }
   }
 
+  function setFeedColumnWidth(next: FeedColumnWidthPreference): void {
+    const validated = parseFeedColumnWidth(next);
+    const prev = preferences.feedColumnWidth;
+    preferences.setFeedColumnWidth(validated);
+    confirmingResetSection = null;
+    if (validated !== prev) {
+      openSingleUndoToast({
+        field: "feedColumnWidth",
+        previousValue: prev,
+        expectedValue: validated,
+      });
+    }
+  }
+
+  async function handleToggleNotificationsEnabled(next: boolean): Promise<void> {
+    const prev = preferences.notificationsEnabled;
+    if (next && browserNotifPermission === "default") {
+      notifRequestBusy = true;
+      try {
+        browserNotifPermission = await requestBrowserNotificationPermission();
+      } finally {
+        notifRequestBusy = false;
+      }
+    }
+    preferences.setNotificationsEnabled(next);
+    confirmingResetSection = null;
+    if (next !== prev) {
+      openSingleUndoToast({
+        field: "notificationsEnabled",
+        previousValue: prev,
+        expectedValue: next,
+      });
+    }
+  }
+
+  function handleToggleNotificationsSound(next: boolean): void {
+    const prev = preferences.notificationsSound;
+    preferences.setNotificationsSound(next);
+    confirmingResetSection = null;
+    if (next !== prev) {
+      openSingleUndoToast({
+        field: "notificationsSound",
+        previousValue: prev,
+        expectedValue: next,
+      });
+    }
+  }
+
+  async function handleRequestBrowserNotifPermission(): Promise<void> {
+    notifRequestBusy = true;
+    try {
+      browserNotifPermission = await requestBrowserNotificationPermission();
+    } finally {
+      notifRequestBusy = false;
+    }
+  }
+
+  function handleAddPermissionRule(): void {
+    const pattern = permRuleDraft.trim();
+    if (!pattern) return;
+    if (preferences.addPermissionRule(permRuleHarness, permRuleKind, pattern)) {
+      permRuleDraft = "";
+      confirmingResetSection = null;
+    }
+  }
+
+  function handleRemovePermissionRule(
+    kind: "allow" | "deny",
+    pattern: string,
+  ): void {
+    preferences.removePermissionRule(permRuleHarness, kind, pattern);
+    confirmingResetSection = null;
+  }
+
   function setHarnessDefaultMode(harness: string, mode: string): void {
     const prevValue = preferences.harnessDefaultModes[harness] ?? "";
     preferences.setHarnessDefaultMode(harness, mode);
@@ -481,13 +609,16 @@
   );
 
   const deliveryModifiedFields = $derived(
-    preferences.getModifiedFieldsForSection("delivery"),
+    preferences.getModifiedFieldsForSection("delivery", ["busySubmitMode"]),
   );
   const feedModifiedFields = $derived(
     preferences.getModifiedFieldsForSection("display", ["actionGroupDefault"]),
   );
   const readingFontModifiedFields = $derived(
-    preferences.getModifiedFieldsForSection("display", ["readingFont"]),
+    preferences.getModifiedFieldsForSection("display", [
+      "readingFont",
+      "feedColumnWidth",
+    ]),
   );
   const sessionModifiedFields = $derived(
     preferences.getModifiedFieldsForSection("session"),
@@ -891,8 +1022,13 @@
       confirmingResetSection === "feed"
         ? preferences.resetSection("display", ["actionGroupDefault"])
         : confirmingResetSection === "readingFont"
-          ? preferences.resetSection("display", ["readingFont"])
-          : preferences.resetSection(confirmingResetSection);
+          ? preferences.resetSection("display", [
+              "readingFont",
+              "feedColumnWidth",
+            ])
+          : confirmingResetSection === "delivery"
+            ? preferences.resetSection("delivery", ["busySubmitMode"])
+            : preferences.resetSection(confirmingResetSection);
     confirmingResetSection = null;
     pendingLeaveAction = null;
     if (batch) {
@@ -1431,6 +1567,25 @@
                 </div>
               {/if}
 
+              {#if preferences.serverSyncConflict || preferences.serverSyncError}
+                <div
+                  role="alert"
+                  data-testid="settings-server-sync-banner"
+                  class="noteM {preferences.serverSyncConflict ? 'badNoteM' : 'warnNoteM'}"
+                >
+                  <p>{preferences.serverSyncError}</p>
+                  <button
+                    type="button"
+                    data-testid="settings-server-sync-reload-btn"
+                    class="noM"
+                    disabled={preferences.serverSyncBusy}
+                    onclick={() => void preferences.reloadNodeSettings()}
+                  >
+                    {preferences.serverSyncBusy ? "Обновление…" : "Обновить с узла"}
+                  </button>
+                </div>
+              {/if}
+
               {#if undoConflictNotice}
                 <div
                   role="alert"
@@ -1519,6 +1674,111 @@
                 </section>
 
                 {@render feedActionsCard("settings-reset-display-btn")}
+
+                {@const notifHighlighted =
+                  highlightedFieldId === "notificationsEnabled"}
+                <section
+                  class="secM"
+                  data-testid="settings-notifications-section"
+                  aria-labelledby="settings-notifications-heading"
+                >
+                  <div class="secHeadM">
+                    <h3 id="settings-notifications-heading">Уведомления в фоне</h3>
+                  </div>
+
+                  <div class="boxM">
+                    <div
+                      data-setting-field="notificationsEnabled"
+                      class="rowM {notifHighlighted ? 'hitM' : ''}"
+                    >
+                      <div class="txtM">
+                        <div class="ttlM">Уведомления браузера</div>
+                        <p class="hintM">
+                          Показывать уведомление в свёрнутой вкладке, когда агент ждёт ответа/разрешения или завершился с ошибкой.
+                        </p>
+                      </div>
+                      <div class="ctlM">
+                        <div class="selM">
+                          <select
+                            aria-label="Уведомления браузера в фоне"
+                            data-testid="settings-notifications-enabled"
+                            value={notificationsEnabled ? "on" : "off"}
+                            disabled={notifRequestBusy}
+                            onchange={(e) =>
+                              void handleToggleNotificationsEnabled(
+                                e.currentTarget.value === "on",
+                              )}
+                          >
+                            <option value="off">Выключены</option>
+                            <option value="on">Включены</option>
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="rowM">
+                      <div class="txtM">
+                        <div class="ttlM">Тихий звуковой сигнал</div>
+                        <p class="hintM">
+                          Короткий негромкий сигнал при появлении янтарного или красного статуса в фоне.
+                        </p>
+                      </div>
+                      <div class="ctlM">
+                        <div class="selM">
+                          <select
+                            aria-label="Тихий звуковой сигнал уведомлений"
+                            data-testid="settings-notifications-sound"
+                            value={notificationsSound ? "on" : "off"}
+                            onchange={(e) =>
+                              handleToggleNotificationsSound(
+                                e.currentTarget.value === "on",
+                              )}
+                          >
+                            <option value="off">Без звука</option>
+                            <option value="on">Включён</option>
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {#if notificationsEnabled && browserNotifPermission !== "granted"}
+                      <div class="rowM">
+                        <div class="txtM">
+                          <div class="ttlM">Доступ браузера</div>
+                          <p class="hintM">
+                            {#if browserNotifPermission === "denied"}
+                              Уведомления заблокированы в настройках браузера — разрешите их для этого сайта.
+                            {:else if browserNotifPermission === "unsupported"}
+                              Этот браузер не поддерживает системные уведомления.
+                            {:else}
+                              Разрешите браузеру показывать системные уведомления.
+                            {/if}
+                          </p>
+                        </div>
+                        {#if browserNotifPermission === "default"}
+                          <div class="ctlM">
+                            <button
+                              type="button"
+                              data-testid="settings-notifications-request-btn"
+                              class="noM"
+                              disabled={notifRequestBusy}
+                              onclick={() =>
+                                void handleRequestBrowserNotifPermission()}
+                            >
+                              {notifRequestBusy ? "Запрос…" : "Разрешить"}
+                            </button>
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                </section>
               {:else if activeSection === "display"}
                 {@const fontHighlighted = highlightedFieldId === "readingFont"}
                 <section
@@ -1565,6 +1825,41 @@
                             <option value="system">Системный</option>
                             <option value="sans">Avenir Next</option>
                             <option value="mono">Моноширинный</option>
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      data-testid="pref-feed-column-width-row"
+                      data-setting-field="feedColumnWidth"
+                      class="rowM {highlightedFieldId === 'feedColumnWidth'
+                        ? 'hitM'
+                        : ''}"
+                    >
+                      <div class="txtM">
+                        <div class="ttlM">Ширина колонки ленты</div>
+                        <div class="hintM">
+                          Максимальная ширина центральной ленты диалога и панели ввода.
+                        </div>
+                      </div>
+                      <div class="ctlM">
+                        <div class="selM">
+                          <select
+                            aria-label="Ширина колонки ленты"
+                            data-testid="settings-feed-column-width"
+                            value={feedColumnWidth}
+                            onchange={(e) =>
+                              setFeedColumnWidth(
+                                e.currentTarget.value as FeedColumnWidthPreference,
+                              )}
+                          >
+                            <option value="narrow">Узкая</option>
+                            <option value="normal">Обычная</option>
+                            <option value="wide">Широкая</option>
+                            <option value="full">Во всю ширину</option>
                           </select>
                           <span class="selChevM" aria-hidden="true">
                             <Icon name="chevron-down" size={16} />
@@ -1838,6 +2133,163 @@
                     {/if}
                   </section>
                 {/if}
+
+                {@const rulesHighlighted =
+                  highlightedFieldId === "permissionRules"}
+                <section
+                  class="secM"
+                  data-testid="settings-permission-rules"
+                  aria-labelledby="settings-permission-rules-heading"
+                >
+                  <div class="secHeadM">
+                    <h3 id="settings-permission-rules-heading">
+                      Правила разрешений (allow / deny)
+                    </h3>
+                  </div>
+                  <div
+                    data-setting-field="permissionRules"
+                    class="boxM {rulesHighlighted ? 'hitM' : ''}"
+                  >
+                    <div class="permIntroM">
+                      <p class="hintM">
+                        Шаблоны со звёздочкой <code class="monoInlineM">*</code> автоматически одобряют или отклоняют запросы разрешений выбранной среды на узле. Правила <strong class="permDenyTextM">deny</strong> всегда имеют приоритет над <strong class="permAllowTextM">allow</strong>.
+                      </p>
+                      <div class="permTabsM" role="tablist" aria-label="Среда для правил разрешений">
+                        {#each PERMISSION_RULE_HARNESSES as harness (harness)}
+                          {@const hRules = permissionRules[harness]}
+                          {@const hCount =
+                            (hRules?.allow.length ?? 0) +
+                            (hRules?.deny.length ?? 0)}
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={permRuleHarness === harness}
+                            data-testid="settings-perm-harness-{harness}"
+                            class="permTabM {permRuleHarness === harness
+                              ? 'isActive'
+                              : ''}"
+                            onclick={() => (permRuleHarness = harness)}
+                          >
+                            <ExecutorIcon {harness} size={14} />
+                            <span>{harness}</span>
+                            {#if hCount > 0}
+                              <span class="permTabCountM">{hCount}</span>
+                            {/if}
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+
+                    <div class="permBodyM">
+                      <form
+                        class="permFormM"
+                        onsubmit={(e) => {
+                          e.preventDefault();
+                          handleAddPermissionRule();
+                        }}
+                      >
+                        <div class="selM permKindSelM">
+                          <select
+                            aria-label="Тип правила"
+                            data-testid="settings-permission-rule-kind"
+                            value={permRuleKind}
+                            onchange={(e) =>
+                              (permRuleKind =
+                                e.currentTarget.value === "deny"
+                                  ? "deny"
+                                  : "allow")}
+                          >
+                            <option value="allow">Allow</option>
+                            <option value="deny">Deny</option>
+                          </select>
+                          <span class="selChevM" aria-hidden="true">
+                            <Icon name="chevron-down" size={16} />
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          aria-label="Шаблон правила разрешений"
+                          data-testid="settings-permission-rule-input"
+                          value={permRuleDraft}
+                          oninput={(e) =>
+                            (permRuleDraft = e.currentTarget.value)}
+                          placeholder="Например: git status* или rm -rf*"
+                          class="inM permInputM monoM"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="settings-permission-rule-add-btn"
+                          class="goM"
+                          disabled={permRuleDraft.trim().length === 0}
+                        >
+                          Добавить
+                        </button>
+                      </form>
+
+                      {#if activeHarnessRules.allow.length === 0 && activeHarnessRules.deny.length === 0}
+                        <p class="permEmptyM">
+                          Для <code>{permRuleHarness}</code> пока нет правил — все запросы подтверждаются вручную.
+                        </p>
+                      {:else}
+                        <div class="permListsM">
+                          {#if activeHarnessRules.deny.length > 0}
+                            <div class="permGroupM">
+                              <span class="permGroupLabelM permDenyTextM">
+                                Deny (запретить)
+                              </span>
+                              <div class="permChipsM">
+                                {#each activeHarnessRules.deny as pattern (pattern)}
+                                  <span
+                                    class="permChipM permChipDenyM"
+                                    data-testid="settings-perm-rule-deny"
+                                  >
+                                    <code class="monoM">{pattern}</code>
+                                    <button
+                                      type="button"
+                                      aria-label="Удалить правило deny: {pattern}"
+                                      class="permChipRemoveM"
+                                      onclick={() =>
+                                        handleRemovePermissionRule("deny", pattern)}
+                                    >
+                                      <Icon name="x" size={12} />
+                                    </button>
+                                  </span>
+                                {/each}
+                              </div>
+                            </div>
+                          {/if}
+
+                          {#if activeHarnessRules.allow.length > 0}
+                            <div class="permGroupM">
+                              <span class="permGroupLabelM permAllowTextM">
+                                Allow (разрешить)
+                              </span>
+                              <div class="permChipsM">
+                                {#each activeHarnessRules.allow as pattern (pattern)}
+                                  <span
+                                    class="permChipM permChipAllowM"
+                                    data-testid="settings-perm-rule-allow"
+                                  >
+                                    <code class="monoM">{pattern}</code>
+                                    <button
+                                      type="button"
+                                      aria-label="Удалить правило allow: {pattern}"
+                                      class="permChipRemoveM"
+                                      onclick={() =>
+                                        handleRemovePermissionRule("allow", pattern)}
+                                    >
+                                      <Icon name="x" size={12} />
+                                    </button>
+                                  </span>
+                                {/each}
+                              </div>
+                            </div>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
+                </section>
               {:else}
                 <section class="secM" aria-labelledby="settings-nodes-heading">
                   <div class="secHeadM">
@@ -3818,6 +4270,201 @@
     .itM {
       min-height: 44px;
     }
+  }
+
+  .monoInlineM {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78125rem;
+    padding: 0.0625rem 0.3125rem;
+    border-radius: 0.25rem;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--chalk);
+  }
+
+  .permIntroM {
+    padding: 0.875rem 1.25rem;
+    border-bottom: 1px solid var(--seam2);
+    background: var(--well);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .permIntroM .hintM {
+    margin: 0;
+  }
+
+  .permTabsM {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+
+  .permTabM {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.375rem 0.6875rem;
+    border-radius: 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.02);
+    color: var(--ash);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .permTabM:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--chalk);
+  }
+
+  .permTabM.isActive {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.22);
+    color: var(--chalk);
+  }
+
+  .permTabCountM {
+    font-size: 0.6875rem;
+    padding: 0 0.3125rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--chalk);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .permBodyM {
+    padding: 1rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+  }
+
+  .permFormM {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .permKindSelM {
+    flex: none;
+    width: 6.5rem;
+  }
+
+  .permKindSelM select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .permInputM {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+
+  .permEmptyM {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--ash);
+  }
+
+  .permEmptyM code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--chalk);
+  }
+
+  .permListsM {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .permGroupM {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+
+  .permGroupLabelM {
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+
+  .permAllowTextM {
+    color: #9ed4b4;
+    font-weight: 500;
+  }
+
+  .permDenyTextM {
+    color: #f3a195;
+    font-weight: 500;
+  }
+
+  .permChipsM {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+
+  .permChipM {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    max-width: 100%;
+    padding: 0.25rem 0.375rem 0.25rem 0.5625rem;
+    border-radius: 0.5rem;
+    font-size: 0.78125rem;
+    line-height: 1.3;
+  }
+
+  .permChipM code {
+    overflow-wrap: anywhere;
+  }
+
+  .permChipAllowM {
+    border: 1px solid rgba(118, 183, 146, 0.3);
+    background: rgba(118, 183, 146, 0.1);
+    color: #b7e4c7;
+  }
+
+  .permChipDenyM {
+    border: 1px solid rgba(255, 134, 118, 0.3);
+    background: rgba(255, 134, 118, 0.1);
+    color: #f7b6ad;
+  }
+
+  .permChipRemoveM {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.375rem;
+    height: 1.375rem;
+    border-radius: 0.375rem;
+    color: inherit;
+    opacity: 0.75;
+    flex: none;
+  }
+
+  .permChipRemoveM:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .permIntroM,
+  :global(.zavod-settings-dialog.is-phone) .permBodyM {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .permTabM,
+  :global(.zavod-settings-dialog.is-phone) .permChipRemoveM {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  :global(.zavod-settings-dialog.is-phone) .permKindSelM {
+    width: 100%;
   }
 
   :global(.zavod-settings-dialog.is-phone) .clearFindM {

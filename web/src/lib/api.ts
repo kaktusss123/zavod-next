@@ -143,6 +143,20 @@ export interface ZavodApi {
     body: Schemas["CloneProjectRequest"],
     options?: { readonly signal?: AbortSignal },
   ): Promise<Schemas["CloneProjectResponse"]>;
+  searchNodeSessions?(
+    nodeId: string,
+    options: {
+      readonly q: string;
+      readonly limit?: number;
+      readonly includeArchived?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<Schemas["SessionSearchResponse"]>;
+  getNodeSettings?(nodeId: string): Promise<Schemas["NodeSettingsResponse"]>;
+  updateNodeSettings?(
+    nodeId: string,
+    body: Schemas["UpdateNodeSettingsRequest"],
+  ): Promise<Schemas["NodeSettingsResponse"]>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -559,6 +573,47 @@ export function createZavodApi(
             params: { path: { nodeId } },
             body,
             ...(options?.signal ? { signal: options.signal } : {}),
+          }),
+        ),
+      );
+    },
+
+    searchNodeSessions(nodeId, options) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/search", {
+            params: {
+              path: { nodeId },
+              query: {
+                q: options.q,
+                ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                ...(options.includeArchived !== undefined
+                  ? { includeArchived: options.includeArchived }
+                  : {}),
+              },
+            },
+            ...(options.signal ? { signal: options.signal } : {}),
+          }),
+        ),
+      );
+    },
+
+    getNodeSettings(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/settings", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    updateNodeSettings(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/settings", {
+            params: { path: { nodeId } },
+            body,
           }),
         ),
       );

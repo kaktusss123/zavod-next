@@ -8,7 +8,11 @@ export type LocalPreferenceFieldId =
   | "busySubmitMode"
   | "actionGroupDefault"
   | "readingFont"
-  | "harnessDefaultModes";
+  | "feedColumnWidth"
+  | "notificationsEnabled"
+  | "notificationsSound"
+  | "harnessDefaultModes"
+  | "permissionRules";
 
 export interface SettingCatalogField {
   readonly id: string;
@@ -111,6 +115,29 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     localField: "actionGroupDefault",
   },
   {
+    id: "notificationsEnabled",
+    sectionId: "delivery",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
+    icon: "bell",
+    label: "Уведомления в фоне",
+    description:
+      "Системные уведомления браузера и тихий звук, когда в свёрнутой вкладке агент ждёт ответа или возникла ошибка.",
+    keywords: [
+      "уведомления",
+      "нотификации",
+      "звук",
+      "фон",
+      "вкладка",
+      "alert",
+      "bell",
+      "notifications",
+      "sound",
+      "общие",
+    ],
+    localField: "notificationsEnabled",
+  },
+  {
     id: "readingFont",
     sectionId: "display",
     scope: "browser",
@@ -139,6 +166,30 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     localField: "readingFont",
   },
   {
+    id: "feedColumnWidth",
+    sectionId: "display",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
+    icon: "sliders-horizontal",
+    label: "Ширина колонки ленты",
+    description:
+      "Максимальная ширина центральной колонки диалога: Узкая, Обычная, Широкая или Во всю ширину.",
+    keywords: [
+      "ширина",
+      "колонка",
+      "лента",
+      "макет",
+      "width",
+      "column",
+      "narrow",
+      "normal",
+      "wide",
+      "full",
+      "оформление",
+    ],
+    localField: "feedColumnWidth",
+  },
+  {
     id: "harnessDefaultModes",
     sectionId: "session",
     scope: "browser",
@@ -163,6 +214,31 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "сессии",
     ],
     localField: "harnessDefaultModes",
+  },
+  {
+    id: "permissionRules",
+    sectionId: "session",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
+    icon: "shield-check",
+    label: "Правила разрешений (allow / deny)",
+    description:
+      "Шаблоны автоматического одобрения и запрета запросов разрешений по средам на узле (deny имеет приоритет).",
+    keywords: [
+      "правила",
+      "allow",
+      "deny",
+      "разрешения",
+      "запреты",
+      "permissions",
+      "rules",
+      "доступ",
+      "codex",
+      "agy",
+      "pi",
+      "claude",
+    ],
+    localField: "permissionRules",
   },
   {
     id: "session.modelId",

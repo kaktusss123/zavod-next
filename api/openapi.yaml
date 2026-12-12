@@ -203,6 +203,104 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/search:
+    get:
+      operationId: searchNodeSessions
+      summary: Full-text search across session titles and finalized messages on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: q
+          in: query
+          required: true
+          description: Search query string.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of unique session hits to return (1-50, default 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+        - name: includeArchived
+          in: query
+          required: false
+          description: Include archived sessions when true (default true).
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Full-text search results from the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/settings:
+    get:
+      operationId: getNodeSettings
+      summary: Read versioned server-side settings and harness permission rules for the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Current versioned settings for the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    put:
+      operationId: updateNodeSettings
+      summary: Update versioned server-side settings and harness permission rules for the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateNodeSettingsRequest'
+      responses:
+        '200':
+          description: Updated versioned settings for the owning node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/projects/clone:
     post:
       operationId: cloneProject
@@ -1800,6 +1898,12 @@ components:
         supportsServerSnooze:
           type: boolean
           description: Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
+        supportsServerSearch:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`.
+        supportsNodeSettings:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
         capabilities:
           type: array
           items:
@@ -1890,6 +1994,110 @@ components:
       properties:
         project:
           $ref: '#/components/schemas/ProjectCatalogEntry'
+
+    SessionSearchHit:
+      type: object
+      required: [nodeId, sessionId, title, harness, status, archived, seq, role, snippet, updatedAt]
+      properties:
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        title:
+          type: string
+        harness:
+          type: string
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        archived:
+          type: boolean
+        seq:
+          type: integer
+          format: int64
+        turnId:
+          type: string
+        role:
+          type: string
+        snippet:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+
+    SessionSearchResponse:
+      type: object
+      required: [query, hits]
+      properties:
+        query:
+          type: string
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSearchHit'
+
+    HarnessPermissionRules:
+      type: object
+      required: [allow, deny]
+      properties:
+        allow:
+          type: array
+          items:
+            type: string
+        deny:
+          type: array
+          items:
+            type: string
+
+    NodeSettings:
+      type: object
+      properties:
+        feedColumnWidth:
+          type: string
+          enum: [narrow, normal, wide, full]
+        readingFont:
+          type: string
+          enum: [system, sans, mono]
+        busySubmitMode:
+          type: string
+          enum: [steer, queue]
+        actionGroupDefault:
+          type: string
+          enum: [collapsed, expanded]
+        harnessDefaultModes:
+          type: object
+          additionalProperties:
+            type: string
+        notificationsEnabled:
+          type: boolean
+        notificationsSound:
+          type: boolean
+        permissionRules:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/HarnessPermissionRules'
+
+    NodeSettingsResponse:
+      type: object
+      required: [version, settings]
+      properties:
+        version:
+          type: integer
+          format: int64
+        settings:
+          $ref: '#/components/schemas/NodeSettings'
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateNodeSettingsRequest:
+      type: object
+      required: [expectedVersion, settings]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+        settings:
+          $ref: '#/components/schemas/NodeSettings'
 
     DirectoryEntry:
       type: object

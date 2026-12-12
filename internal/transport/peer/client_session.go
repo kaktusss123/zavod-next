@@ -228,6 +228,39 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.CloneProject(ctx, req)
 
+	case MethodSearchSessions:
+		svc, ok := eng.(domain.SessionSearchService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req searchSessionsReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.SearchSessions(ctx, req.Query, req.Limit, req.IncludeArchived)
+
+	case MethodGetNodeSettings:
+		svc, ok := eng.(domain.NodeSettingsService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.GetNodeSettings(ctx)
+
+	case MethodUpdateNodeSettings:
+		svc, ok := eng.(domain.NodeSettingsService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.UpdateNodeSettingsRequest
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.UpdateNodeSettings(ctx, req)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {

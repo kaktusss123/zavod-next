@@ -234,6 +234,8 @@ type NodeInfo struct {
 	SupportsGuardedResume     bool `json:",omitempty"`
 	SupportsProjectDiscovery  bool `json:",omitempty"`
 	SupportsServerSnooze      bool `json:",omitempty"`
+	SupportsServerSearch      bool `json:",omitempty"`
+	SupportsNodeSettings      bool `json:",omitempty"`
 	Capabilities              []Capabilities
 }
 

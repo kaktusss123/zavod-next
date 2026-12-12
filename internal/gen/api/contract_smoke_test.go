@@ -86,6 +86,27 @@ func (s *stubTransportServer) CloneProject(context.Context, api.CloneProjectRequ
 	}, nil
 }
 
+func (s *stubTransportServer) SearchNodeSessions(_ context.Context, req api.SearchNodeSessionsRequestObject) (api.SearchNodeSessionsResponseObject, error) {
+	return api.SearchNodeSessions200JSONResponse{
+		Query: req.Params.Q,
+		Hits:  []api.SessionSearchHit{},
+	}, nil
+}
+
+func (s *stubTransportServer) GetNodeSettings(context.Context, api.GetNodeSettingsRequestObject) (api.GetNodeSettingsResponseObject, error) {
+	return api.GetNodeSettings200JSONResponse{
+		Version:  0,
+		Settings: api.NodeSettings{},
+	}, nil
+}
+
+func (s *stubTransportServer) UpdateNodeSettings(_ context.Context, req api.UpdateNodeSettingsRequestObject) (api.UpdateNodeSettingsResponseObject, error) {
+	return api.UpdateNodeSettings200JSONResponse{
+		Version:  req.Body.ExpectedVersion + 1,
+		Settings: req.Body.Settings,
+	}, nil
+}
+
 func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
 	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }

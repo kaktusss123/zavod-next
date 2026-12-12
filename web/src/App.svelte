@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import type { AttachmentRef, SessionSummary } from "./gen/client.js";
+  import type { AttachmentRef, Schemas, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
@@ -32,6 +32,10 @@
     buildSentAttachmentPreviewTarget,
     type AttachmentPreviewTarget,
   } from "./lib/attachmentPreview.js";
+  import {
+    BackgroundNotificationTracker,
+    dispatchBrowserNotification,
+  } from "./lib/backgroundNotifications.js";
   import {
     hasActiveDialogPopup,
     hasActivePermissionSurface,
@@ -123,6 +127,10 @@
   let paletteSelectedIndex = $state(0);
   let paletteScrollTop = $state(0);
   let paletteSelectQueryOnOpen = $state(false);
+  let paletteServerHits = $state<readonly Schemas["SessionSearchHit"][]>([]);
+  let paletteServerSearchLoading = $state(false);
+  let syncedSettingsNodeId = $state<string | null>(null);
+  const backgroundNotificationTracker = new BackgroundNotificationTracker();
   let recentSessionKeys = $state<string[]>([]);
 
   let localSearchOpen = $state(false);
@@ -1321,7 +1329,14 @@
       localSearchActiveMatchIndex = nextIdx;
     }
     if (nextKey !== localSearchActiveMatchKey) {
+      const wasDeferredJump =
+        localSearchOpen &&
+        (localSearchActiveMatchKey === null || localSearchActiveMatchKey === "") &&
+        nextKey !== null;
       localSearchActiveMatchKey = nextKey;
+      if (wasDeferredJump) {
+        localSearchJumpSeq += 1;
+      }
     }
   });
 
@@ -1348,6 +1363,107 @@
     applyNodeAliasesToList(app.shell.nodeList, app.preferences.nodeAliases),
   );
 
+  // Sync versioned node settings from the local node once it confirms capability.
+  $effect(() => {
+    const localId = app.shell.localNodeId;
+    if (!localId || syncedSettingsNodeId === localId) return;
+    const localNode = app.shell.nodeList.find((n) => n.nodeId === localId);
+    if (
+      !localNode ||
+      localNode.state !== "online" ||
+      localNode.supportsNodeSettings !== true ||
+      !app.api.getNodeSettings
+    ) {
+      return;
+    }
+    untrack(() => {
+      syncedSettingsNodeId = localId;
+      void app.preferences.loadNodeSettings(localId, app.api);
+    });
+  });
+
+  // Dispatch background browser notifications and subtle sound when a session
+  // enters attention/error while the tab is hidden.
+  $effect(() => {
+    const byNode = app.shell.sessionsByNode;
+    const enabled = app.preferences.notificationsEnabled;
+    const sound = app.preferences.notificationsSound;
+    const allSessions: SessionSummary[] = [];
+    for (const sessions of Object.values(byNode)) {
+      for (const s of sessions) {
+        allSessions.push(s);
+      }
+    }
+    untrack(() => {
+      const events = backgroundNotificationTracker.evaluate(allSessions, {
+        isDocumentHidden: typeof document !== "undefined" ? document.hidden : false,
+        enabled,
+        isSnoozed: (nodeId, sessionId) =>
+          app.snooze.get(nodeId, sessionId) !== null,
+      });
+      for (const event of events) {
+        dispatchBrowserNotification(event, {
+          sound,
+          onActivate: (nodeId, sessionId) => handleSelectSession(nodeId, sessionId),
+        });
+      }
+    });
+  });
+
+  // Debounced server-side FTS5 full-text search across online capable nodes.
+  $effect(() => {
+    const open = paletteOpen;
+    const trimmed = paletteQuery.trim();
+    const filter = paletteNodeFilter;
+    const searchFn = app.api.searchNodeSessions;
+    const targetNodes = app.shell.nodeList.filter(
+      (n) =>
+        n.state === "online" &&
+        n.supportsServerSearch === true &&
+        (filter === "all" || n.nodeId === filter),
+    );
+    if (!open || trimmed.length < 2 || !searchFn || targetNodes.length === 0) {
+      paletteServerHits = [];
+      paletteServerSearchLoading = false;
+      return;
+    }
+
+    const controller = new AbortController();
+    paletteServerSearchLoading = true;
+    const timer = setTimeout(() => {
+      void Promise.allSettled(
+        targetNodes.map((node) =>
+          searchFn(node.nodeId, {
+            q: trimmed,
+            limit: 15,
+            includeArchived: true,
+            signal: controller.signal,
+          }),
+        ),
+      ).then((results) => {
+        if (controller.signal.aborted) return;
+        const merged: Schemas["SessionSearchHit"][] = [];
+        const seen: Record<string, true> = Object.create(null);
+        for (const res of results) {
+          if (res.status !== "fulfilled") continue;
+          for (const hit of res.value.hits ?? []) {
+            const key = `${hit.nodeId}:${hit.sessionId}`;
+            if (seen[key]) continue;
+            seen[key] = true;
+            merged.push(hit);
+          }
+        }
+        paletteServerHits = merged;
+        paletteServerSearchLoading = false;
+      });
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
   const paletteResult = $derived.by<SearchPaletteResult>(() => {
     if (!paletteOpen) return EMPTY_PALETTE_RESULT;
     return buildSearchPaletteResults({
@@ -1359,6 +1475,8 @@
       nodeSummarySynced: app.shell.nodeSummarySynced,
       recentSessionKeys,
       getSnooze: (nodeId, sessionId) => app.snooze.get(nodeId, sessionId),
+      serverHits: paletteServerHits,
+      serverSearchLoading: paletteServerSearchLoading,
       activeSession:
         hasActiveSession && app.session.activeNodeId && app.session.activeSessionId
           ? {

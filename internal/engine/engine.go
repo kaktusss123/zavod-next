@@ -94,6 +94,8 @@ type Engine struct {
 	secretStorage      domain.SecretFileStorage
 	crqs               changeRequestStore
 	snoozeWake         snoozeWakeStore
+	searchStore        domain.SessionSearchStore
+	nodeSettingsStore  domain.NodeSettingsStore
 	snoozeNotifyCh     chan struct{}
 	forge              domain.ForgeClient
 	crqSem             chan struct{}
@@ -134,6 +136,9 @@ type Engine struct {
 	harnessConfigMu  sync.Mutex
 	harnessLaunchCfg domain.NodeHarnessLaunchConfig
 
+	nodeSettingsMu sync.RWMutex
+	nodeSettings   domain.NodeSettings
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -166,6 +171,8 @@ func New(cfg Config) (*Engine, error) {
 	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
 	crqStore, _ := cfg.Store.(changeRequestStore)
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
+	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
+	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
@@ -180,6 +187,9 @@ func New(cfg Config) (*Engine, error) {
 		secretStorage:      secretStorage,
 		crqs:               crqStore,
 		snoozeWake:         snoozeWake,
+		searchStore:        searchStore,
+		nodeSettingsStore:  nodeSettingsStore,
+		nodeSettings:       domain.DefaultNodeSettings(),
 		snoozeNotifyCh:     make(chan struct{}, 1),
 		forge:              cfg.Forge,
 		crqSem:             make(chan struct{}, 3),
@@ -212,6 +222,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.metaMu.Unlock()
 
 	if err := e.loadHarnessLaunchConfigOnStart(); err != nil {
+		return err
+	}
+	if err := e.loadNodeSettingsOnStart(ctx); err != nil {
 		return err
 	}
 
@@ -446,6 +459,8 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsGuardedResume:     true,
 		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
 		SupportsServerSnooze:      e.snoozeWake != nil,
+		SupportsServerSearch:      e.searchStore != nil,
+		SupportsNodeSettings:      e.nodeSettingsStore != nil,
 		Capabilities:              caps,
 	}, nil
 }
