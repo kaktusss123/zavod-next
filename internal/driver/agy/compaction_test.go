@@ -377,7 +377,22 @@ func TestAgyKillEdgeCasesEarlyKillDelayedKillAllAndTrailingDrain(t *testing.T) {
 			}
 		}`))
 
-		// Stale discovery loop (spawnGen=0) for tc-other-prekill must NOT claim another call's child.
+		// Stale discovery loop (spawnGen=0) for tc-other-prekill must NOT claim another call's child,
+		// even when an unlinked pre-kill tool call in turn.tools shares the same role.
+		sess.handleNotification("session/update", json.RawMessage(`{
+			"sessionId": "native-parent",
+			"update": {
+				"sessionUpdate": "tool_call",
+				"toolCallId": "tc-other-prekill",
+				"name": "invoke_subagent",
+				"status": "in_progress",
+				"rawInput": {"Role": "Unlinked Post-Kill", "Prompt": "old"}
+			}
+		}`))
+		sess.turn.tools["tc-other-prekill"] = func(t toolSnapshot) toolSnapshot {
+			t.spawnGen = 0
+			return t
+		}(sess.turn.tools["tc-other-prekill"])
 		if claimed := sess.linkAndStartDiscoveredChildWithGen(sess.turn, "tc-other-prekill", discoveredChild{id: unlinkedAfterID, role: "Unlinked Post-Kill", callID: "tc-brand-new"}, 0); claimed {
 			t.Fatalf("stale discovery loop must not claim another tool call's child %q", unlinkedAfterID)
 		}

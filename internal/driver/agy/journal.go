@@ -395,6 +395,7 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 		if t, ok := tools[child.callID]; ok && isCandidate(t) {
 			return child.callID, t
 		}
+		return "", toolSnapshot{}
 	}
 
 	var candidates []string
