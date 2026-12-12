@@ -101,7 +101,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		hub:              cfg.Hub,
 		peerName:         strings.TrimSpace(cfg.PeerName),
 		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
-		httpClient:       cfg.HTTPClient,
+		httpClient:       WithoutRedirects(cfg.HTTPClient),
 		baseBackoff:      baseBackoff,
 		maxBackoff:       maxBackoff,
 		dialTimeout:      dialTimeout,
@@ -414,6 +414,9 @@ func resolvePeerConnectURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid hub URL: %w", domain.ErrBadRequest, err)
+	}
+	if err := validatePeerURL(u); err != nil {
+		return "", err
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http":

@@ -2,6 +2,7 @@ import type {
   AttachmentRef,
   Schemas,
   Session,
+  Stream,
   StreamEvent,
   ToolCallEventPayload,
 } from "../gen/client.js";
@@ -362,6 +363,52 @@ export function isTurnActiveInFeed(
   return sessionStatus === "running";
 }
 
+// Codex can report a child stream without a matching spawn tool call. Index
+// the whole scoped history first so a delayed receipt wins over the fallback.
+function childLaunches(events: readonly StreamEvent[], parentId: string) {
+  const children = new Map<string, { seq: number; stream: Stream }>();
+  const tools = new Set<string>();
+  const linkedChildren = new Set<string>();
+  for (const { seq, streamId, payload } of events) {
+    if (payload.kind === "tool_call" && streamId === parentId) {
+      tools.add(payload.toolCallId);
+      if (payload.childStreamId) linkedChildren.add(payload.childStreamId);
+    } else if (payload.kind === "stream") {
+      const { stream } = payload;
+      if (
+        stream.role === "subagent" && stream.id === streamId &&
+        stream.parentStreamId === parentId && stream.parentToolCallId &&
+        !children.has(stream.id)
+      ) {
+        children.set(stream.id, { seq, stream });
+      }
+    }
+  }
+
+  const launches = new Map<number, ToolCallEventPayload>();
+  const childByTool = new Map<string, string>();
+  for (const { seq, stream } of children.values()) {
+    const toolCallId = stream.parentToolCallId!;
+    if (linkedChildren.has(stream.id)) continue;
+    if (tools.has(toolCallId)) {
+      childByTool.set(toolCallId, stream.id);
+      continue;
+    }
+    // The launch succeeded. The card reads the child's current status separately.
+    launches.set(seq, {
+      kind: "tool_call",
+      toolCallId,
+      category: "subagent",
+      name: "spawnAgent",
+      childStreamId: stream.id,
+      summary: stream.title,
+      status: "completed",
+      startedAt: stream.startedAt,
+    });
+  }
+  return { launches, childByTool };
+}
+
 export function projectStreamTurns(
   events: readonly StreamEvent[],
   streamId: string,
@@ -536,12 +583,14 @@ export function projectStreamTurns(
     entry.emitted = true;
   };
 
+  const { launches, childByTool } = childLaunches(scopedEvents, streamId);
   for (const ev of scopedEvents) {
-    const payload = ev.payload;
-    if (ev.streamId !== streamId && !deliveries.registeredAtSeq.has(ev.seq)) {
+    const launch = ev.payload.kind === "stream" ? launches.get(ev.seq) : undefined;
+    if (!launch && ev.streamId !== streamId && !deliveries.registeredAtSeq.has(ev.seq)) {
       continue;
     }
 
+    const payload = launch ?? ev.payload;
     switch (payload.kind) {
       case "message": {
         if (payload.role === "user") {
@@ -849,7 +898,8 @@ export function projectStreamTurns(
       }
 
       case "tool_call": {
-        const turn = resolveTurn(ev);
+        // A lifecycle event belongs to the child, never use its turn ID for the parent.
+        const turn = resolveTurn(launch ? { ...ev, turnId: undefined } : ev);
         const turnTools = getTurnTools(turn);
         const existing = turnTools.get(payload.toolCallId);
         const category = payload.category ?? inferToolCategory(payload.name);
@@ -910,7 +960,7 @@ export function projectStreamTurns(
             output: payload.output,
             outputTruncated: Boolean(payload.outputTruncated),
             error: payload.error,
-            childStreamId: payload.childStreamId,
+            childStreamId: payload.childStreamId ?? childByTool.get(payload.toolCallId),
             ...(payload.childOutcomes
               ? { childOutcomes: [...payload.childOutcomes] }
               : {}),

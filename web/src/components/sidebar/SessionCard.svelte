@@ -25,12 +25,14 @@
     formatSyncAge,
     formatTooltipProjects,
     getNodeSummaryFreshness,
+    sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
   import {
     buildSnoozePresets,
     formatSnoozeUntil,
+    formatSnoozeWoken,
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
@@ -101,6 +103,8 @@
   let customSnoozeDraft = $state("");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
+  const tone = $derived(classifySessionTone(item));
+  const isRunningTone = $derived(tone === "running");
   const snoozeEntry = $derived(
     snooze ? snooze.get(item.nodeId, item.id) : null,
   );
@@ -109,6 +113,27 @@
       ? formatSnoozeUntil(snoozeEntry.untilMs)
       : null,
   );
+  const snoozeWokenLabel = $derived.by(() => {
+    if (
+      Boolean(item.archivedAt) ||
+      isRunningTone ||
+      snoozeEntry !== null ||
+      !snooze ||
+      typeof snooze.getWokenAt !== "function"
+    ) {
+      return null;
+    }
+    const wokenAt = snooze.getWokenAt(item.nodeId, item.id);
+    return wokenAt !== null ? formatSnoozeWoken(wokenAt) : null;
+  });
+  const isSnoozeWoken = $derived(snoozeWokenLabel !== null);
+
+  $effect(() => {
+    if (isRunningTone && snoozeMenuOpen) {
+      snoozeMenuOpen = false;
+      customSnoozeOpen = false;
+    }
+  });
   const snoozePresets = $derived(
     buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
   );
@@ -211,7 +236,6 @@
     getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
   );
   const stale = $derived(freshness !== "fresh");
-  const tone = $derived(classifySessionTone(item));
   const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
   const tooltipProjects = $derived(
@@ -272,42 +296,27 @@
     crqSummary ? (crqSummary.count > 9 ? 46 : crqSummary.count > 1 ? 38 : 28) : 0,
   );
 
-  function sanitizeResultPreview(raw: string): string {
-    return raw
-      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
-      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  function sanitizeTooltipPreview(raw: string): string {
-    return raw
-      .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()]*\))*\)/g, "$1")
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-      .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
-      .replace(/[ \t]+/g, " ")
-      .trim();
-  }
-
   const sanitizedPreview = $derived(
-    item.result?.text ? sanitizeResultPreview(item.result.text) : "",
+    item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
   );
   const sanitizedTooltipPreview = $derived(
-    item.result?.text ? sanitizeTooltipPreview(item.result.text) : "",
+    item.result?.text
+      ? sanitizeSessionPreview(item.result.text, { preserveNewlines: true })
+      : "",
   );
 
   const showPreview = $derived(
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
   );
   const previewVisible = $derived(showPreview && !snoozeEntry);
+  const showSnoozeAction = $derived(
+    !isArchived && Boolean(snooze) && (snoozeEntry !== null || !isRunningTone),
+  );
+  const showArchiveAction = $derived(
+    !snoozeEntry && (isArchived || !isRunningTone),
+  );
   const actionCount = $derived(
-    (!isArchived && Boolean(snooze) ? 1 : 0) + (!snoozeEntry ? 1 : 0),
+    (showSnoozeAction ? 1 : 0) + (showArchiveAction ? 1 : 0),
   );
 
   const archiveBlock = $derived(
@@ -401,6 +410,15 @@
       </span>
     {/if}
   </div>
+  {#if snoozeWokenLabel}
+    <div
+      data-testid={pinned ? undefined : "session-card-tooltip-woken"}
+      class="zavod-card-tooltip-woken"
+    >
+      <Icon name="alarm-clock" size={13} class="shrink-0" />
+      <span>{snoozeWokenLabel}</span>
+    </div>
+  {/if}
   {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
     <div
       data-testid={pinned ? undefined : "session-card-tooltip-projects"}
@@ -479,6 +497,7 @@
   data-freshness={freshness}
   data-archived={isArchived ? "true" : "false"}
   data-snoozed={snoozeEntry ? "true" : "false"}
+  data-snooze-woken={isSnoozeWoken ? "true" : undefined}
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
   data-snooze-menu-open={snoozeMenuOpen ? "true" : undefined}
@@ -494,39 +513,26 @@
             type="button"
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
-            onclick={() => onSelect(item.nodeId, item.id)}
+            onclick={() => {
+              if (isSnoozeWoken && snooze && typeof snooze.clearWoken === "function") {
+                snooze.clearWoken(item.nodeId, item.id);
+              }
+              onSelect(item.nodeId, item.id);
+            }}
             class="zavod-session-select-btn"
           >
-            <!-- Line 1: status-colored executor mark + title (1-line with preview, up to 2 lines without preview) -->
-            <div class="zavod-card-title-row" data-action-count={actionCount}>
-              <span class="zavod-card-icon-wrap">
-                <ExecutorIcon harness={item.harness} size={15} variant="status" />
-              </span>
-              <span
-                class="zavod-card-title"
-                data-multiline={previewVisible ? "false" : "true"}
-              >
-                {item.title || item.id}
-              </span>
-              <span class="sr-only">{stateLabel}</span>
-            </div>
-
-            <!-- Line 2: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
-            {#if previewVisible}
-              <p class="zavod-card-preview">
-                {sanitizedPreview}
-              </p>
-            {/if}
-
-            <!-- Line 3: machine, offline, project, queue/uncertain/dialogs, proven activity bars -->
+            <!-- Line 1: eyebrow meta (status-colored executor mark, node, project, indicators, activity bars) -->
             <div
-              class="zavod-card-meta"
-              data-has-preview={previewVisible ? "true" : "false"}
+              class="zavod-card-meta-row"
+              data-action-count={actionCount}
             >
               <div
                 class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
                 style={metaCrqPaddingPx > 0 ? `padding-right: ${metaCrqPaddingPx}px;` : undefined}
               >
+                <span class="zavod-card-icon-wrap">
+                  <ExecutorIcon harness={item.harness} size={14} variant="status" />
+                </span>
                 <span
                   class="inline-flex shrink-0 {freshness === 'offline'
                     ? 'zavod-card-offline'
@@ -534,7 +540,7 @@
                 >
                   <Icon
                     name={isLocalNode ? "laptop" : "server"}
-                    size={13}
+                    size={12}
                   />
                 </span>
 
@@ -624,10 +630,31 @@
               {/if}
             </div>
 
+            <!-- Line 2: full-width title (1 line with preview, up to 2 lines without preview; never clipped by top-right actions) -->
+            <div class="zavod-card-title-row">
+              <span
+                class="zavod-card-title"
+                data-multiline={previewVisible ? "false" : "true"}
+              >
+                {item.title || item.id}
+              </span>
+              <span class="sr-only">
+                {snoozeWokenLabel ? `${stateLabel}. ${snoozeWokenLabel}` : stateLabel}
+              </span>
+            </div>
+
+            <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
+            {#if previewVisible}
+              <p class="zavod-card-preview">
+                {sanitizedPreview}
+              </p>
+            {/if}
+
+            <!-- Optional bottom row: snooze schedule (external task/CRQ links also render below preview when present) -->
             {#if snoozeUntilLabel}
               <div
                 data-testid="card-snooze-until"
-                class="mt-1 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
+                class="mt-1.5 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
               >
                 {snoozeUntilLabel}
               </div>
@@ -718,67 +745,80 @@
   {/if}
 
   <!-- Hover/focus/touch Snooze + Archive/Restore actions -->
-  <div
-    class="zavod-card-action {isPhone
-      ? 'zavod-card-action-phone'
-      : 'zavod-card-action-desktop'} {snoozeMenuOpen ? 'opacity-100! pointer-events-auto!' : ''}"
-  >
-    {#if !isArchived && snooze}
-      {#if snoozeEntry}
-        <Tooltip text="Вернуть в список" placement="top">
-          <button
-            type="button"
-            data-testid="session-unsnooze-btn-{item.nodeId}-{item.id}"
-            aria-label="Вернуть в список: {item.title || item.id}"
-            onclick={(e) => {
-              e.stopPropagation();
-              snooze.unsnooze(item.nodeId, item.id);
+  {#if actionCount > 0}
+    <div
+      class="zavod-card-action {isPhone
+        ? 'zavod-card-action-phone'
+        : 'zavod-card-action-desktop'} {snoozeMenuOpen || isSnoozeWoken
+        ? 'opacity-100! pointer-events-auto!'
+        : ''}"
+    >
+      {#if showSnoozeAction && snooze}
+        {#if snoozeEntry}
+          <Tooltip text="Вернуть в список" placement="top">
+            <button
+              type="button"
+              data-testid="session-unsnooze-btn-{item.nodeId}-{item.id}"
+              aria-label="Вернуть в список: {item.title || item.id}"
+              onclick={(e) => {
+                e.stopPropagation();
+                snooze.unsnooze(item.nodeId, item.id);
+              }}
+              class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
+            >
+              <Icon name="undo-2" size={14} />
+            </button>
+          </Tooltip>
+        {:else}
+          <Popover.Root
+            bind:open={snoozeMenuOpen}
+            onOpenChange={(next) => {
+              if (next) {
+                cardTooltipOpen = false;
+                snoozeMenuNowMs = Date.now();
+                customSnoozeOpen = false;
+                customSnoozeDraft = "";
+              } else {
+                customSnoozeOpen = false;
+                customSnoozeDraft = "";
+              }
             }}
-            class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
           >
-            <Icon name="undo-2" size={14} />
-          </button>
-        </Tooltip>
-      {:else}
-        <Popover.Root
-          bind:open={snoozeMenuOpen}
-          onOpenChange={(next) => {
-            if (next) {
-              cardTooltipOpen = false;
-              snoozeMenuNowMs = Date.now();
-              customSnoozeOpen = false;
-              customSnoozeDraft = "";
-            } else {
-              customSnoozeOpen = false;
-              customSnoozeDraft = "";
-            }
-          }}
-        >
-          <Popover.Trigger>
-            {#snippet child({ props })}
-              <button
-                {...props}
-                type="button"
-                data-testid="session-snooze-btn-{item.nodeId}-{item.id}"
-                aria-label="Отложить: {item.title || item.id}"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  cardTooltipOpen = false;
-                  const nextOpen = !snoozeMenuOpen;
-                  if (nextOpen) {
-                    snoozeMenuNowMs = Date.now();
-                    customSnoozeOpen = false;
-                    customSnoozeDraft = "";
-                  } else {
-                    customSnoozeOpen = false;
-                    customSnoozeDraft = "";
-                  }
-                  snoozeMenuOpen = nextOpen;
-                }}
-                class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
-              >
-                <Icon name="alarm-clock" size={14} />
-              </button>
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <Tooltip
+                  text={snoozeWokenLabel ?? ""}
+                  placement="top"
+                  tone="amber"
+                  disabled={snoozeMenuOpen || cardTooltipOpen || !snoozeWokenLabel}
+                >
+                <button
+                  {...props}
+                  type="button"
+                  data-testid="session-snooze-btn-{item.nodeId}-{item.id}"
+                  data-snooze-woken={isSnoozeWoken ? "true" : undefined}
+                  aria-label="Отложить: {item.title || item.id}"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    cardTooltipOpen = false;
+                    const nextOpen = !snoozeMenuOpen;
+                    if (nextOpen) {
+                      snoozeMenuNowMs = Date.now();
+                      customSnoozeOpen = false;
+                      customSnoozeDraft = "";
+                    } else {
+                      customSnoozeOpen = false;
+                      customSnoozeDraft = "";
+                    }
+                    snoozeMenuOpen = nextOpen;
+                  }}
+                  class="zavod-card-action-btn {isSnoozeWoken
+                    ? 'zavod-card-action-btn-woken'
+                    : ''} {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
+                >
+                  <Icon name="alarm-clock" size={14} />
+                </button>
+              </Tooltip>
             {/snippet}
           </Popover.Trigger>
           <Popover.Portal>
@@ -790,7 +830,7 @@
               collisionPadding={12}
               data-testid="session-snooze-menu"
               style="z-index: var(--zavod-z-popover-top);"
-              class="w-[min(15.75rem,calc(100vw-24px))] rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
+              class="w-[min(15.75rem,calc(100vw-16px))] max-h-[var(--bits-popover-content-available-height,calc(100dvh-16px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-[#42433f] bg-[#171817] p-[0.3125rem] text-[0.875rem] text-[#eeeeee] shadow-[0_10px_30px_rgba(0,0,0,0.42)] focus:outline-none"
             >
               {#if customSnoozeOpen}
                 <form
@@ -928,7 +968,7 @@
       {/if}
     {/if}
 
-    {#if !snoozeEntry}
+    {#if showArchiveAction}
       <Tooltip text={actionTooltipText} placement="top">
         <button
           type="button"
@@ -951,7 +991,8 @@
         </button>
       </Tooltip>
     {/if}
-  </div>
+    </div>
+  {/if}
 
   {#if error}
     <ArchiveErrorAlert
@@ -970,7 +1011,6 @@
     --sig: #999992;
     --sub: #8c8b85;
     position: relative;
-    min-height: 4.875rem;
     border: 0;
     border-radius: 0.5rem;
     background: transparent;
@@ -1054,14 +1094,11 @@
   }
 
   .zavod-session-select-btn {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
+    display: block;
     width: 100%;
-    min-height: 4.875rem;
     border: 0;
     border-radius: 0.5rem;
-    padding: 0.625rem 0.625rem 0.5625rem;
+    padding: 0.5rem 0.625rem 0.5625rem;
     background: transparent;
     color: inherit;
     font-family: var(--sans, system-ui, sans-serif);
@@ -1069,15 +1106,23 @@
     cursor: pointer;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="2"] {
+  .zavod-session-card[data-phone="true"]:has(.zavod-card-meta-row:not([data-action-count="0"])) .zavod-session-select-btn {
+    padding-top: 0.25rem;
+  }
+
+  .zavod-session-card[data-phone="true"] .zavod-card-meta-row:not([data-action-count="0"]) {
+    min-height: 2.5rem;
+  }
+
+  .zavod-session-card[data-phone="true"] .zavod-card-meta-row[data-action-count="2"] {
     padding-right: 5.875rem;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="1"] {
+  .zavod-session-card[data-phone="true"] .zavod-card-meta-row[data-action-count="1"] {
     padding-right: 3.125rem;
   }
 
-  .zavod-session-card[data-phone="true"] .zavod-card-title-row[data-action-count="0"] {
+  .zavod-session-card[data-phone="true"] .zavod-card-meta-row[data-action-count="0"] {
     padding-right: 0;
   }
 
@@ -1090,20 +1135,37 @@
     outline-offset: -2px;
   }
 
-  .zavod-card-title-row {
+  .zavod-card-meta-row {
     display: flex;
-    align-items: flex-start;
-    gap: 0.4375rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+    min-height: 1.25rem;
     min-width: 0;
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1rem;
+    color: #aaaeaa;
+  }
+
+  .zavod-session-card[data-archived="true"] .zavod-card-meta-row {
+    color: #abaead;
   }
 
   .zavod-card-icon-wrap {
     display: inline-flex;
     flex: none;
-    height: 1.1875rem;
+    height: 1rem;
     align-items: center;
     justify-content: center;
     color: var(--sig);
+  }
+
+  .zavod-card-title-row {
+    display: flex;
+    align-items: flex-start;
+    margin-top: 0.25rem;
+    min-width: 0;
   }
 
   .zavod-card-title {
@@ -1115,8 +1177,8 @@
     text-overflow: ellipsis;
     font-family: var(--sans, system-ui, sans-serif);
     font-size: 0.875rem;
-    font-weight: 440;
-    line-height: 1.1875rem;
+    font-weight: 460;
+    line-height: 1.25rem;
     color: var(--chalk, #ecebe6);
   }
 
@@ -1140,7 +1202,7 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    margin: 0.3125rem 0 0;
+    margin: 0.25rem 0 0;
     font-size: 0.8125rem;
     font-weight: 400;
     line-height: 1.1875rem;
@@ -1149,26 +1211,6 @@
   }
 
   .zavod-session-card[data-archived="true"] .zavod-card-preview {
-    color: #abaead;
-  }
-
-  .zavod-card-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    margin-top: 0.3125rem;
-    font-size: 0.75rem;
-    font-weight: 400;
-    line-height: 1rem;
-    color: #aaaeaa;
-  }
-
-  .zavod-card-meta[data-has-preview="true"] {
-    margin-top: 0.375rem;
-  }
-
-  .zavod-session-card[data-archived="true"] .zavod-card-meta {
     color: #abaead;
   }
 
@@ -1206,6 +1248,7 @@
     flex: none;
     align-items: center;
     gap: 2.5px;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .zavod-card-pip {
@@ -1288,14 +1331,14 @@
   }
 
   .zavod-card-action-phone {
-    top: 2px;
-    right: 2px;
+    top: 0.125rem;
+    right: 0.125rem;
     opacity: 1;
     pointer-events: auto;
   }
 
   .zavod-card-action-desktop {
-    top: 0.375rem;
+    top: 0.3125rem;
     right: 0.375rem;
     opacity: 0;
     pointer-events: none;
@@ -1318,6 +1361,15 @@
   .zavod-card-action-btn:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
+  }
+
+  .zavod-card-action-btn-woken {
+    color: #ffc658;
+  }
+
+  .zavod-card-action-btn-woken:hover:not(:disabled) {
+    background: rgba(255, 198, 88, 0.14);
+    color: #ffd57e;
   }
 
   .zavod-card-action-btn:disabled {
@@ -1368,6 +1420,16 @@
   .zavod-card-tooltip-sync {
     font-size: 0.75rem;
     color: #b0b4ae;
+  }
+
+  .zavod-card-tooltip-woken {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-top: 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: #ffc658;
   }
 
   .zavod-card-tooltip-agents {
@@ -1449,6 +1511,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .zavod-session-card,
+    .zavod-card-pips,
     .zavod-card-action,
     .zavod-card-action-btn {
       transition: none;
@@ -1466,25 +1529,40 @@
     pointer-events: auto;
   }
 
-  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="2"] {
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="2"] {
     padding-right: 3.5rem;
   }
 
-  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="1"] {
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="1"] {
     padding-right: 1.75rem;
   }
 
-  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-title-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-title-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-title-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-title-row[data-action-count="0"] {
+  .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="0"] {
     padding-right: 0;
+  }
+
+  /* Swap desktop activity pips cleanly for transient top-right quick actions */
+  @media (hover: hover) {
+    .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips {
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+    }
   }
 
   @media (hover: none) {
@@ -1492,13 +1570,13 @@
       opacity: 1;
       pointer-events: auto;
     }
-    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="2"] {
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-meta-row[data-action-count="2"] {
       padding-right: 3.5rem;
     }
-    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="1"] {
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-meta-row[data-action-count="1"] {
       padding-right: 1.75rem;
     }
-    .zavod-session-card:not([data-phone="true"]) .zavod-card-title-row[data-action-count="0"] {
+    .zavod-session-card:not([data-phone="true"]) .zavod-card-meta-row[data-action-count="0"] {
       padding-right: 0;
     }
   }

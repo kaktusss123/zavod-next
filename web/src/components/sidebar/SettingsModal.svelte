@@ -39,6 +39,7 @@
     type SinglePreferenceUndoSpec,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
+  import Devices from "./Devices.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
@@ -1092,7 +1093,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
+        "узлы узел машины подключения устройства браузеры телефон QR-код peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
       ]
         .join(" ")
         .toLowerCase();
@@ -2584,6 +2585,12 @@
                         </div>
                       </div>
                     </div>
+
+                    {#if open && selectedNode.state === "online"}
+                      {#key selectedNode.nodeId}
+                        <Devices nodeId={selectedNode.nodeId} />
+                      {/key}
+                    {/if}
 
                     <h3 class="mt-2 mb-2 text-[0.8125rem] font-medium text-[#aaa9a2]">Узел</h3>
                     <div

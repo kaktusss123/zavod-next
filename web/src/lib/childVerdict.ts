@@ -1,6 +1,10 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
-import { formatActiveActionCaption } from "./toolPresentation.js";
+import { sanitizeSessionPreview } from "./sessionList.js";
+import {
+  formatActiveActionCaption,
+  formatActiveThinkingCaption,
+} from "./toolPresentation.js";
 import {
   projectStreamTurns,
   type ChildOutcome,
@@ -47,6 +51,7 @@ export interface ChildTurnOutcome {
   readonly turnIndex: number;
   readonly state: ChildOutcomeState;
   readonly label: string;
+  readonly shortLabel: string;
   readonly reason?: string;
   readonly verdict: ChildVerdict | null;
   readonly verdictDetail?: string;
@@ -63,6 +68,7 @@ export interface ChildRunSummary {
   readonly turns: readonly XRayTurn[];
   readonly turnOutcomes: readonly ChildTurnOutcome[];
   readonly latestOutcome: ChildTurnOutcome;
+  readonly activeActionId?: string;
   readonly activeActionLabel?: string;
   readonly isConfirmedActive: boolean;
 }
@@ -139,7 +145,8 @@ function buildSnippet(rawText?: string | null, verdict?: ExtractedVerdict | null
     ? [verdict.detail, verdict.remainder].filter(Boolean).join(" — ")
     : rawText?.trim();
   if (!source) return undefined;
-  const singleLine = source.replace(/\s+/g, " ").trim();
+  const singleLine = sanitizeSessionPreview(source);
+  if (!singleLine) return undefined;
   if (singleLine.length <= 180) return singleLine;
   return `${singleLine.slice(0, 179)}…`;
 }
@@ -173,6 +180,27 @@ function stateLabel(state: ChildOutcomeState, isStale: boolean): string {
       return "Выполнено частично";
     case "unavailable":
       return "Журнал недоступен";
+  }
+}
+
+export function compactStateLabel(state: ChildOutcomeState, isStale: boolean): string {
+  switch (state) {
+    case "running":
+      return isStale ? "выполнялся" : "в работе";
+    case "completed":
+      return "готово";
+    case "failed":
+      return "ошибка";
+    case "interrupted":
+      return "прервано";
+    case "uncertain":
+      return "неясно";
+    case "observed":
+      return "по журналу";
+    case "partial":
+      return "частично";
+    case "unavailable":
+      return "недоступен";
   }
 }
 
@@ -262,6 +290,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: reasonState,
       label: stateLabel(reasonState, input.isStale),
+      shortLabel: compactStateLabel(reasonState, input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -280,6 +309,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "failed",
       label: stateLabel("failed", input.isStale),
+      shortLabel: compactStateLabel("failed", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -298,6 +328,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "interrupted",
       label: stateLabel("interrupted", input.isStale),
+      shortLabel: compactStateLabel("interrupted", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -312,6 +343,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "uncertain",
       label: stateLabel("uncertain", input.isStale),
+      shortLabel: compactStateLabel("uncertain", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -330,6 +362,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "running",
       label: stateLabel("running", input.isStale),
+      shortLabel: compactStateLabel("running", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -347,6 +380,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "observed",
       label: stateLabel("observed", input.isStale),
+      shortLabel: compactStateLabel("observed", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -366,6 +400,7 @@ function evaluateOutcome(input: {
       turnIndex: input.turnIndex,
       state: "uncertain",
       label: stateLabel("uncertain", input.isStale),
+      shortLabel: compactStateLabel("uncertain", input.isStale),
       reason,
       verdict: null,
       fullReport,
@@ -382,6 +417,7 @@ function evaluateOutcome(input: {
     turnIndex: input.turnIndex,
     state: "completed",
     label: stateLabel("completed", input.isStale),
+    shortLabel: compactStateLabel("completed", input.isStale),
     reason,
     verdict: extracted?.verdict ?? null,
     ...(extracted?.detail ? { verdictDetail: extracted.detail } : {}),
@@ -477,17 +513,30 @@ export function resolveChildRunSummary(
           isStale,
         });
 
+  let activeActionId: string | undefined;
   let activeActionLabel: string | undefined;
   if (!isStale && stream.status === "running" && turns.length > 0) {
     const lastTurn = turns[turns.length - 1];
     for (let i = lastTurn.actions.length - 1; i >= 0; i -= 1) {
       const act = lastTurn.actions[i];
       if (act.kind === "tool_call" && act.status === "running") {
+        activeActionId = act.id;
         const caption = formatActiveActionCaption(act);
         activeActionLabel = caption.detail
           ? `${caption.verb} ${caption.detail}`
           : caption.verb;
         break;
+      }
+    }
+    if (!activeActionLabel && lastTurn.actions.length > 0) {
+      const lastAct = lastTurn.actions[lastTurn.actions.length - 1];
+      activeActionId = lastAct.id;
+      if (lastAct.kind === "thinking") {
+        const cap = formatActiveThinkingCaption(lastAct);
+        activeActionLabel = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
+      } else {
+        const cap = formatActiveActionCaption(lastAct);
+        activeActionLabel = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
       }
     }
   }
@@ -500,6 +549,7 @@ export function resolveChildRunSummary(
     turns,
     turnOutcomes,
     latestOutcome,
+    ...(activeActionId ? { activeActionId } : {}),
     ...(activeActionLabel ? { activeActionLabel } : {}),
     isConfirmedActive: !isStale && stream.status === "running",
   };

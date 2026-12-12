@@ -877,7 +877,7 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     // 2. Switching to a fresh v0 node or failed GET must never leak old node rules.
     const putCalls: Array<{ nodeId: string; body: Schemas["UpdateNodeSettingsRequest"] }> = [];
     const api: NodeSettingsSyncApi = {
-      getNodeSettings: vi.fn(async (nodeId) => {
+      getNodeSettings: vi.fn(async (nodeId: string): Promise<Schemas["NodeSettingsResponse"]> => {
         if (nodeId === "node-a") {
           return {
             version: 2,

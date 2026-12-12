@@ -2,7 +2,7 @@ import DOMPurify, {
   type Config as DOMPurifyConfig,
   type DOMPurify as DOMPurifyInstance,
 } from "dompurify";
-import { Marked, type Tokens } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import type { ProjectRef } from "../gen/client.js";
 
 export type ParsedMarkdownHref =
@@ -422,6 +422,24 @@ function highlightCodeHtml(source: string, lang: string): string {
   return out;
 }
 
+// Local agent URIs are never browser URLs. Send only the absolute path through
+// the same validation and session-root resolution as plain workspace links.
+function agentFilePath(href: string): string | undefined {
+  return /^(?:sandbox:|file:\/\/)(\/(?!\/).*)$/i.exec(href)?.[1];
+}
+
+// A local image inside a link contributes its label, never a nested anchor.
+function linkLabelToken(token: Token): Token {
+  if (token.type === "image") {
+    const path = agentFilePath(token.href);
+    return path ? { type: "text", raw: token.raw, text: token.text || path } : token;
+  }
+  if ("tokens" in token && token.tokens) {
+    return { ...token, tokens: token.tokens.map(linkLabelToken) };
+  }
+  return token;
+}
+
 const markdownParser = new Marked({
   gfm: true,
   breaks: true,
@@ -433,8 +451,19 @@ const markdownParser = new Marked({
       const head = `<div class="zavod-code-head"><span class="zavod-code-lang">${escapeHtml(safeLang)}</span><button type="button" class="zavod-code-copy" data-zavod-code-copy="true">Copy</button></div>`;
       return `<div class="zavod-code-block">${head}<pre><code${langClass}>${highlightCodeHtml(text, safeLang)}</code></pre></div>`;
     },
-    link(this, { href, title, tokens }: Tokens.Link): string {
-      const label = this.parser.parseInline(tokens);
+    image(this, image: Tokens.Image) {
+      const path = agentFilePath(image.href);
+      if (!path) return false;
+      const text = image.text || path;
+      return this.link({
+        ...image,
+        type: "link",
+        tokens: [{ type: "text", raw: text, text }],
+      });
+    },
+    link(this, { href: destination, title, tokens }: Tokens.Link): string {
+      const href = agentFilePath(destination) ?? destination;
+      const label = this.parser.parseInline(tokens.map(linkLabelToken));
       if (!href) return label;
       const classified = classifyMarkdownHref(href);
       if (classified.kind === "unsafe") {

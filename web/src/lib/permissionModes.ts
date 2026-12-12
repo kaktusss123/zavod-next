@@ -61,6 +61,14 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
     elevated: false,
     warmAccent: false,
   },
+  accept_edits: {
+    label: "Автоправки",
+    description: "Правки файлов в проекте без запроса, команды с запросом",
+    icon: "pencil-line",
+    defaultEligible: false,
+    elevated: false,
+    warmAccent: false,
+  },
   automatic: {
     label: "Авто",
     description: "Часть операций разрешается сама",

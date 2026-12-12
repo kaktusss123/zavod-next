@@ -436,9 +436,10 @@ func TestNodeInfoAndInputReceiptConversion(t *testing.T) {
 func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 	converted := convert.CapabilitiesToAPI(domain.Capabilities{
 		Harness:         "agy",
-		PermissionModes: []string{"auto", "full-readonly", "default", "plan"},
+		PermissionModes: []string{"auto", "accept-edits", "full-readonly", "default", "plan"},
 		PermissionModeKinds: map[string]domain.PermissionModeKind{
 			"default":       domain.PermissionModeKindManual,
+			"accept-edits":  domain.PermissionModeKindAcceptEdits,
 			"auto":          domain.PermissionModeKindAutomatic,
 			"plan":          domain.PermissionModeKindPlan,
 			"full-readonly": domain.PermissionModeKind("invented"),
@@ -447,8 +448,9 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 		},
 	})
 	got := converted.PermissionModeKinds
-	if len(got) != 3 ||
+	if len(got) != 4 ||
 		got["default"] != api.PermissionModeKindManual ||
+		got["accept-edits"] != api.PermissionModeKindAcceptEdits ||
 		got["auto"] != api.PermissionModeKindAutomatic ||
 		got["plan"] != api.PermissionModeKindPlan {
 		t.Fatalf("unexpected converted permissionModeKinds: %+v", got)

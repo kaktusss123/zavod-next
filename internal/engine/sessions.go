@@ -21,6 +21,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ThinkingLevel  string
 			PermissionMode string
 			ProjectPaths   []string
+			WorktreeBranch string `json:",omitempty"`
 		}{
 			Title:          cmd.Title,
 			Harness:        cmd.Harness,
@@ -28,6 +29,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ThinkingLevel:  cmd.ThinkingLevel,
 			PermissionMode: cmd.PermissionMode,
 			ProjectPaths:   cmd.ProjectPaths,
+			WorktreeBranch: strings.TrimSpace(cmd.WorktreeBranch),
 		})
 	}
 	// Create command IDs are scoped to the node. Inputs always have a
@@ -79,10 +81,27 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.WorkspaceDir = dir
 	}
 
+	var rollbackWorktrees func()
+	if branch := strings.TrimSpace(cmd.WorktreeBranch); branch != "" {
+		creator, ok := e.workspace.(sessionWorktreeCreator)
+		if !ok {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: workspace does not support session worktrees", domain.ErrBadRequest)
+		}
+		wtProjects, rollback, err := creator.CreateSessionWorktrees(ctx, cmd.WorkspaceDir, cmd.Projects, branch)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
+		}
+		cmd.Projects = wtProjects
+		rollbackWorktrees = rollback
+	}
+
 	e.commitPublishMu.Lock()
 	res, err := e.store.CreateSession(ctx, cmd)
 	if err != nil {
 		e.commitPublishMu.Unlock()
+		if rollbackWorktrees != nil {
+			rollbackWorktrees()
+		}
 		return domain.CreateSessionResult{}, err
 	}
 
@@ -100,6 +119,10 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		}
 	}
 	e.commitPublishMu.Unlock()
+
+	if !res.Created && rollbackWorktrees != nil {
+		rollbackWorktrees()
+	}
 
 	finishIntake()
 	e.syncAgentManifest(res.Session.ID)
@@ -165,16 +188,17 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 		return domain.Session{}, err
 	}
 	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
 
 	if cmd.IsArchiveHide() {
 		if reason, blocked := e.liveArchiveBlockReasonLocked(cmd.SessionID); blocked {
+			e.commitPublishMu.Unlock()
 			return domain.Session{}, fmt.Errorf("%w: session cannot be archived while %s", domain.ErrConflict, reason)
 		}
 	}
 
 	sess, ev, err := e.store.PatchSession(ctx, cmd)
 	if err != nil {
+		e.commitPublishMu.Unlock()
 		return domain.Session{}, err
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
@@ -182,7 +206,64 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
 		e.notifySnoozeSchedule()
 	}
+
+	var (
+		liveRT *sessionRuntime
+		liveDS domain.DriverSession
+	)
+	if cmd.PermissionMode != nil && strings.TrimSpace(*cmd.PermissionMode) != "" {
+		e.sessionsMu.Lock()
+		if rt := e.sessions[cmd.SessionID]; rt != nil {
+			rt.mu.Lock()
+			if !rt.deleted && !rt.stopping && rt.driverSession != nil {
+				if _, ok := rt.driverSession.(domain.LivePermissionModeSession); ok {
+					liveRT = rt
+					liveDS = rt.driverSession
+				}
+			}
+			rt.mu.Unlock()
+		}
+		e.sessionsMu.Unlock()
+	}
+	e.commitPublishMu.Unlock()
+
+	if liveRT != nil && liveDS != nil {
+		e.syncLivePermissionMode(ctx, liveRT, liveDS)
+	}
 	return sess, nil
+}
+
+// syncLivePermissionMode pushes the latest persisted permission mode to a live
+// driver session that supports in-place mode switching. Caller must not hold
+// commitPublishMu, sessionsMu, or rt.mu.
+func (e *Engine) syncLivePermissionMode(ctx context.Context, rt *sessionRuntime, ds domain.DriverSession) {
+	setter, ok := ds.(domain.LivePermissionModeSession)
+	if !ok {
+		return
+	}
+	rt.modeSyncMu.Lock()
+	defer rt.modeSyncMu.Unlock()
+
+	latest, err := e.store.GetSession(ctx, rt.sessionID)
+	if err != nil {
+		return
+	}
+	mode := strings.TrimSpace(latest.PermissionMode)
+	if mode == "" {
+		return
+	}
+
+	rt.mu.Lock()
+	active := !rt.deleted && !rt.stopping && rt.driverSession == ds
+	rt.mu.Unlock()
+	if !active {
+		return
+	}
+
+	if err := setter.SetPermissionMode(ctx, mode); err != nil {
+		e.cfg.Logger.Warn("live permission mode update failed; new mode will apply on restart",
+			"sessionId", rt.sessionID, "mode", mode, "err", err)
+	}
 }
 
 // liveArchiveBlockReasonLocked inspects in-memory session runtime state for live work
@@ -318,6 +399,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Unlock()
+	e.forgetWorktreeScanCache(sessionID)
 	e.unlinkSessionSecretFiles(res.SecretStorageNames)
 	return nil
 }

@@ -18,7 +18,6 @@ export type RespondDialogResponse = Schemas["RespondDialogResponse"];
 
 export type DialogDeliveryTone =
   | "neutral"
-  | "online"
   | "running"
   | "warning"
   | "uncertain"
@@ -28,14 +27,6 @@ export interface DialogDeliveryStatusView {
   readonly label: string;
   readonly tone: DialogDeliveryTone;
   readonly isProblem: boolean;
-  readonly note?: string;
-}
-
-export interface DialogDeliveryStatusOptions {
-  /** Current harness capability ceiling; never upgrades historical entries to protocol_acked. */
-  readonly currentCapabilityMode?: DialogAckMode;
-  /** Explicit ack mode recorded on the historical dialog itself, if available. */
-  readonly recordedAckMode?: DialogAckMode;
 }
 
 export interface DialogEventEvidence {
@@ -265,33 +256,10 @@ export function indexDialogEvents(
 
 export function formatDialogDeliveryStatus(
   state: DialogState,
-  options?: DialogDeliveryStatusOptions,
-): DialogDeliveryStatusView {
+): DialogDeliveryStatusView | null {
   switch (state) {
     case "answered":
-      if (options?.recordedAckMode === "protocol_acked") {
-        return {
-          label: "Подтверждено исполнителем",
-          tone: "online",
-          isProblem: false,
-        };
-      }
-      if (
-        options?.recordedAckMode === "written_to_stdin" ||
-        options?.currentCapabilityMode === "written_to_stdin"
-      ) {
-        return {
-          label: "Записано в процесс",
-          tone: "neutral",
-          isProblem: false,
-        };
-      }
-      return {
-        label: "Ответ передан",
-        tone: "neutral",
-        isProblem: false,
-        note: "Способ подтверждения не зафиксирован в истории",
-      };
+      return null;
     case "answering":
       return {
         label: "Отправляется…",

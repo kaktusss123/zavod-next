@@ -558,11 +558,15 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 		return nil
 	}
 
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	sessionWTs, _ := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, _ := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	allProjects := appendProjectRefs(projects, sessionWTs.allRefs)
 	knownGH, knownGL := e.forge.KnownHosts()
 
@@ -738,11 +742,15 @@ func (e *Engine) mapSessionRemotesToProjects(ctx context.Context, sessionID stri
 	if !ok {
 		return out
 	}
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return out
+	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
 		return out
 	}
-	sessionWTs, _ := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, _ := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	for _, p := range appendProjectRefs(projects, sessionWTs.allRefs) {
 		if p.Kind == domain.ProjectKindDir {
 			continue

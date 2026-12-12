@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -127,6 +128,9 @@ func NewOutboundManager(cfg OutboundManagerConfig) (*OutboundManager, error) {
 	var override *OutboundPeerConfig
 	if cfg.CLIOverride != nil && strings.TrimSpace(cfg.CLIOverride.HubURL) != "" && strings.TrimSpace(cfg.CLIOverride.Credential) != "" {
 		cp := normalizeOutboundConfig(*cfg.CLIOverride)
+		if _, err := resolvePeerConnectURL(cp.HubURL); err != nil {
+			return nil, fmt.Errorf("invalid --hub: %w", err)
+		}
 		ensureOutboundConfigID(&cp)
 		override = &cp
 	}
@@ -206,15 +210,22 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 	for _, p := range peers {
 		entry, err := m.newEntry(p.runtimeCfg, p.persistedCfg, p.ephemeral)
 		if err != nil {
-			m.logger.Warn("skipping invalid outbound peer config", "hubUrl", p.runtimeCfg.HubURL, "error", err)
-			continue
+			m.logger.Warn("outbound peer disabled until re-paired", "peerId", p.runtimeCfg.ID)
+			// Keep saved peers visible and removable, including pre-TLS addresses.
+			// Otherwise persisting a different peer would silently discard them.
+			if p.ephemeral || !errors.Is(err, errInsecurePeerURL) {
+				continue
+			}
+			entry = &outboundEntry{cfg: p.runtimeCfg, persistedCfg: p.persistedCfg}
 		}
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
 			return nil
 		}
-		m.launchEntryLocked(entry)
+		if entry.client != nil {
+			m.launchEntryLocked(entry)
+		}
 		m.entries = append(m.entries, entry)
 		m.mu.Unlock()
 	}
@@ -229,7 +240,7 @@ func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name strin
 }
 
 func (m *OutboundManager) ConnectCommand(ctx context.Context, hubURL, token, name, commandID string) (OutboundPeerStatus, error) {
-	cleanHub, err := validateHubHTTPURL(hubURL)
+	cleanHub, err := ValidateHubHTTPURL(hubURL)
 	if err != nil {
 		return OutboundPeerStatus{}, err
 	}
@@ -697,7 +708,7 @@ func (m *OutboundManager) joinRemoteHub(ctx context.Context, cleanHub string, re
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := WithoutRedirects(httpClient).Do(req)
 	if err != nil {
 		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("%w: reach hub %s: %w", domain.ErrBadRequest, cleanHub, err)}
 	}
@@ -772,8 +783,16 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 	if legacy.HubURL == "" || legacy.Credential == "" {
 		return out, nil
 	}
-	for _, existing := range out {
+	for i, existing := range out {
 		if configsMatchRemote(existing, legacy) {
+			// A new CLI join writes peer.json; a disabled pre-TLS entry in
+			// peers.json must not hide a successful migration of the same node.
+			if _, err := resolvePeerConnectURL(existing.HubURL); err != nil {
+				if _, err := resolvePeerConnectURL(legacy.HubURL); err == nil {
+					ensureOutboundConfigID(&legacy)
+					out[i] = legacy
+				}
+			}
 			return out, nil
 		}
 	}
@@ -851,7 +870,9 @@ func saveOutboundPeersFile(dataDir string, peers []OutboundPeerConfig) error {
 func statusForEntry(cfg OutboundPeerConfig, client *Client) OutboundPeerStatus {
 	online := client != nil && client.IsConnected()
 	lastErr := ""
-	if !online && client != nil {
+	if client == nil {
+		lastErr = "Invalid peer address. Reconnect using HTTPS."
+	} else if !online {
 		lastErr = client.LastError()
 	}
 	hubNodeID := cfg.HubNodeID
@@ -966,7 +987,31 @@ func normalizeHubURL(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "/")
 }
 
-func validateHubHTTPURL(raw string) (string, error) {
+// WithoutRedirects prevents credential-bearing requests from following redirects
+// to another endpoint or a different transport.
+func WithoutRedirects(base *http.Client) *http.Client {
+	if base == nil {
+		base = http.DefaultClient
+	}
+	clone := *base
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &clone
+}
+
+var errInsecurePeerURL = fmt.Errorf("%w: remote peers require HTTPS or WSS", domain.ErrBadRequest)
+
+func validatePeerURL(u *url.URL) error {
+	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("%w: peer URL requires a host and must not include userinfo, query or fragment", domain.ErrBadRequest)
+	}
+	if (u.Scheme == "http" || u.Scheme == "ws") && !net.ParseIP(u.Hostname()).IsLoopback() {
+		return errInsecurePeerURL
+	}
+	return nil
+}
+
+// ValidateHubHTTPURL validates a base URL before a join or a CLI request.
+func ValidateHubHTTPURL(raw string) (string, error) {
 	cleaned := normalizeHubURL(raw)
 	if cleaned == "" {
 		return "", fmt.Errorf("%w: hubUrl is required", domain.ErrBadRequest)
@@ -979,14 +1024,11 @@ func validateHubHTTPURL(raw string) (string, error) {
 	if (scheme != "http" && scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%w: hubUrl must be an http:// or https:// URL with a host", domain.ErrBadRequest)
 	}
-	if u.User != nil {
-		return "", fmt.Errorf("%w: hubUrl must not include userinfo", domain.ErrBadRequest)
-	}
-	if u.RawQuery != "" || u.ForceQuery {
-		return "", fmt.Errorf("%w: hubUrl must not include query parameters", domain.ErrBadRequest)
-	}
-	if u.Fragment != "" || strings.Contains(cleaned, "#") {
+	if strings.Contains(cleaned, "#") {
 		return "", fmt.Errorf("%w: hubUrl must not include a URL fragment", domain.ErrBadRequest)
+	}
+	if err := validatePeerURL(u); err != nil {
+		return "", err
 	}
 	return cleaned, nil
 }

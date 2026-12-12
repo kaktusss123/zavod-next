@@ -926,6 +926,7 @@ func (e PermissionActionKind) Valid() bool {
 
 // Defines values for PermissionModeKind.
 const (
+	PermissionModeKindAcceptEdits        PermissionModeKind = "accept_edits"
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
 	PermissionModeKindManual             PermissionModeKind = "manual"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
@@ -937,6 +938,8 @@ const (
 // Valid indicates whether the value is a known member of the PermissionModeKind enum.
 func (e PermissionModeKind) Valid() bool {
 	switch e {
+	case PermissionModeKindAcceptEdits:
+		return true
 	case PermissionModeKindAutomatic:
 		return true
 	case PermissionModeKindManual:
@@ -2058,6 +2061,9 @@ type CreateSessionRequest struct {
 	ProjectPaths   []string `json:"projectPaths,omitempty"`
 	ThinkingLevel  *string  `json:"thinkingLevel,omitempty"`
 	Title          *string  `json:"title,omitempty"`
+
+	// WorktreeBranch Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
+	WorktreeBranch *string `json:"worktreeBranch,omitempty"`
 }
 
 // CreateSessionResponse defines model for CreateSessionResponse.
@@ -3022,16 +3028,19 @@ type SessionHistoryAckFrameType string
 
 // SessionHistoryFrame Ordered initial session data. The first page carries session metadata. Commit the cursor after the terminal page and acknowledge each accepted page.
 type SessionHistoryFrame struct {
-	BaseSeq   int64           `json:"baseSeq"`
-	Dialogs   []Dialog        `json:"dialogs,omitempty"`
-	Done      bool            `json:"done"`
-	Events    []StreamEvent   `json:"events,omitempty"`
-	Index     int64           `json:"index"`
-	NodeEpoch string          `json:"nodeEpoch"`
-	NodeId    string          `json:"nodeId"`
-	Projects  []ProjectRef    `json:"projects,omitempty"`
-	Queue     []QueuedMessage `json:"queue,omitempty"`
-	Seq       int64           `json:"seq"`
+	BaseSeq   int64         `json:"baseSeq"`
+	Dialogs   []Dialog      `json:"dialogs,omitempty"`
+	Done      bool          `json:"done"`
+	Events    []StreamEvent `json:"events,omitempty"`
+	Index     int64         `json:"index"`
+	NodeEpoch string        `json:"nodeEpoch"`
+	NodeId    string        `json:"nodeId"`
+
+	// PreviewEvents Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor.
+	PreviewEvents []StreamEvent   `json:"previewEvents,omitempty"`
+	Projects      []ProjectRef    `json:"projects,omitempty"`
+	Queue         []QueuedMessage `json:"queue,omitempty"`
+	Seq           int64           `json:"seq"`
 
 	// ServerTime Server UTC wall-clock timestamp when this history frame was encoded.
 	ServerTime *time.Time              `json:"serverTime,omitempty"`

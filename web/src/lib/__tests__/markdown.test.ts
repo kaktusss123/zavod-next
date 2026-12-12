@@ -75,6 +75,49 @@ describe("renderMarkdown", () => {
     expect(links[1].getAttribute("rel")).toBe("noopener noreferrer");
   });
 
+  it("retains local file and sandbox links and image labels without exposing local URI schemes", () => {
+    const html = renderMarkdown([
+      "**[Demo](sandbox:/tmp/session/demo.html)** · [Source](file:///work/src/a%20b.ts#L42)",
+      "![Preview](sandbox:/tmp/session/preview.png)",
+      "![Sample](file:///work/sample.png)",
+    ].join("\n\n"));
+    const frag = parseHtml(html);
+    const links = Array.from(frag.querySelectorAll("a"));
+    expect(links.map((a) => [a.textContent, a.getAttribute("data-zavod-file-href")])).toEqual([
+      ["Demo", "/tmp/session/demo.html"],
+      ["Source", "/work/src/a%20b.ts#L42"],
+      ["Preview", "/tmp/session/preview.png"],
+      ["Sample", "/work/sample.png"],
+    ]);
+    expect(html).not.toMatch(/sandbox:|file:\/\//i);
+    expect(frag.querySelector("img")).toBeNull();
+  });
+
+  it("keeps the enclosing destination when a local image labels a link", () => {
+    const frag = parseHtml(renderMarkdown([
+      "[![Preview](sandbox:/tmp/session/image.png)](https://example.com)",
+      "[**![Demo & <span>](file:///work/image.png)**](sandbox:/tmp/session/demo.html)",
+    ].join("\n\n")));
+    const links = frag.querySelectorAll("a");
+    expect(links).toHaveLength(2);
+    expect(links[0].textContent).toBe("Preview");
+    expect(links[0].getAttribute("href")).toBe("https://example.com");
+    expect(links[1].querySelector("strong")?.textContent).toBe("Demo & <span>");
+    expect(links[1].getAttribute("data-zavod-file-href")).toBe("/tmp/session/demo.html");
+    expect(frag.querySelector("img, span")).toBeNull();
+  });
+
+  it("rejects remote authorities and unsafe paths in agent file links", () => {
+    const html = renderMarkdown([
+      "[Remote](file://host/a.txt)",
+      "[Remote](sandbox://host/a.txt)",
+      "[Traversal](file:///work/%2e%2e/a.txt)",
+      "[Traversal](sandbox:/work/%252e%252e/a.txt)",
+      "[Network](sandbox:/%2fhost/a.txt)",
+    ].join("\n"));
+    expect(parseHtml(html).querySelector("a")).toBeNull();
+  });
+
   it("enforces safe external link attributes on raw HTML anchor tags too", () => {
     const html = renderMarkdown(
       '<a href="https://example.com/raw" onclick="alert(1)">Raw link</a>',

@@ -18,6 +18,7 @@ import {
   type FirstSendAttempt,
   type FirstSendDraft,
   type FirstSendFile,
+  type FirstSendHandoff,
   type TextSelection,
 } from "../lib/firstSendState.js";
 import {
@@ -54,6 +55,7 @@ export interface FirstSendStoreOptions {
 
 const VALID_PERMISSION_MODE_KINDS = new Set<PermissionModeKind>([
   "manual",
+  "accept_edits",
   "automatic",
   "plan",
   "workspace_on_request",
@@ -128,6 +130,8 @@ function loadPersistedDraft(
       selection,
       nodeId: readOptionalString(rawDraft.nodeId),
       projectPaths,
+      worktreeBranch:
+        typeof rawDraft.worktreeBranch === "string" ? rawDraft.worktreeBranch : "",
       harness: readOptionalString(rawDraft.harness),
       modelId: readOptionalString(rawDraft.modelId),
       thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
@@ -169,6 +173,7 @@ export class FirstSendStore {
   activity = $state<"idle" | "submitting">("idle");
   onHomeView = $state(true);
   lastCompletedSession = $state<CompletedSessionNotice | null>(null);
+  lastCompletedHandoff = $state.raw<FirstSendHandoff | null>(null);
   recoveryNotice = $state<string | null>(null);
   readonly knownProjects: KnownProjectsCatalog;
 
@@ -271,11 +276,17 @@ export class FirstSendStore {
       this.draft.text.length === 0 &&
       this.draft.title.length === 0 &&
       this.draft.projectPaths.length === 0 &&
+      this.draft.worktreeBranch.length === 0 &&
       this.files.length === 0 &&
       this.pendingAttachmentNames.length === 0;
     this.knownProjects.cancel(this.draft.nodeId);
     const node = nodeId ? this.getNode(nodeId) : undefined;
-    const base: FirstSendDraft = { ...this.draft, nodeId, projectPaths: [] };
+    const base: FirstSendDraft = {
+      ...this.draft,
+      nodeId,
+      projectPaths: [],
+      worktreeBranch: "",
+    };
     this.draft = node
       ? reconcileDraftWithCapabilities(
           base,
@@ -304,7 +315,19 @@ export class FirstSendStore {
 
   setProjectPaths(paths: readonly string[]): void {
     if (!this.isLaunchLocked) {
-      this.draft = { ...this.draft, projectPaths: deduplicatePaths(paths) };
+      const nextPaths = deduplicatePaths(paths);
+      this.draft = {
+        ...this.draft,
+        projectPaths: nextPaths,
+        worktreeBranch: nextPaths.length === 0 ? "" : this.draft.worktreeBranch,
+      };
+      this.persistDraft();
+    }
+  }
+
+  setWorktreeBranch(branch: string): void {
+    if (!this.isLaunchLocked) {
+      this.draft = { ...this.draft, worktreeBranch: branch };
       this.persistDraft();
     }
   }
@@ -813,6 +836,16 @@ export class FirstSendStore {
 
     if (deliveryState === "delivered" || deliveryState === "dispatching") {
       const shouldNavigate = this.onHomeView;
+      const attachments = this.acceptedAttachments.map((att) => ({ ...att }));
+      this.lastCompletedHandoff = {
+        text: confirmedText,
+        attachments,
+        harness: cur?.createRequest.harness ?? this.draft.harness,
+        projectPaths: [
+          ...(cur?.createRequest.projectPaths ?? this.draft.projectPaths),
+        ],
+        uploadedCount: attachments.length,
+      };
       this.resetAttemptState(true, nodeId);
       this.clearPersistedDraft();
       if (!shouldNavigate) {

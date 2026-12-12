@@ -5,6 +5,7 @@ import {
   formatToolStation,
   groupExpandedActions,
   parseCleanPath,
+  parseDefineSubagentArgs,
   parseShellCommand,
 } from "../toolPresentation.js";
 import type { XRayActionItem, XRayToolCall } from "../xray.js";
@@ -225,6 +226,55 @@ describe("toolPresentation", () => {
     );
     expect(bareSubStation.subjectParts.map((p) => p.text).join("")).toBe("Субагент");
     expect(bareSubStation.fullTooltip).toBe("");
+
+    // define_subagent formats name, description, and capability chips cleanly instead of raw "TOOL Run define_subagent"
+    const defStation = formatToolStation(
+      makeTool({
+        category: "other",
+        name: "define_subagent",
+        summary: "Run define_subagent",
+        rawArguments: JSON.stringify({
+          Name: "visual-approver",
+          Description: "Boots an isolated zavod server and checks UI",
+          EnableWriteTools: true,
+          SystemPrompt: "You are an independent Visual & UX Approver.",
+        }),
+      }),
+    );
+    expect(defStation.verb).toBe("AGENT");
+    expect(defStation.subjectParts.map((p) => p.text).join("")).toBe(
+      "visual-approver · Boots an isolated zavod server and checks UI",
+    );
+    expect(defStation.chips.map((c) => c.text)).toContain("write");
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "other",
+          name: "define_subagent",
+          summary: "Run define_subagent",
+          rawArguments: JSON.stringify({ Name: "visual-approver" }),
+        }),
+      ),
+    ).toEqual({ verb: "Настраиваю", detail: "visual-approver" });
+
+    // Secret redaction applies to define_subagent description and systemPrompt
+    const secretArgs = JSON.stringify({
+      Name: "auditor",
+      Description: "Use Bearer ghp_123456789012345678901234567890123456",
+      SystemPrompt: "Authorization: Bearer sk-secret-value-1234567890",
+    });
+    const redactedDef = formatToolStation(
+      makeTool({
+        category: "other",
+        name: "define_subagent",
+        summary: "Run define_subagent",
+        rawArguments: secretArgs,
+      }),
+    );
+    expect(redactedDef.subjectParts.map((p) => p.text).join("")).not.toContain("ghp_1234567890");
+    const parsedDef = parseDefineSubagentArgs(secretArgs);
+    expect(parsedDef?.description).not.toContain("ghp_1234567890");
+    expect(parsedDef?.systemPrompt).not.toContain("sk-secret-value-1234567890");
   });
 
   it("groups consecutive completed read calls while preserving failed, running, and non-read items", () => {

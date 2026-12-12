@@ -5,7 +5,6 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
-  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeTurnSettingsTransition,
     type TurnSettingsTransition,
@@ -43,10 +42,12 @@
     type FeedQueueRowEntry,
     type FeedQueueView,
   } from "./FeedQueueSection.svelte";
+  import StartupChecklist from "./StartupChecklist.svelte";
   import TurnCard from "./TurnCard.svelte";
   import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
   import type { PendingSubmission } from "../../lib/sessionSubmission.js";
+  import type { StartupStep } from "../../lib/startupChecklist.js";
 
   type FeedRow =
     | {
@@ -55,6 +56,11 @@
         readonly turn: XRayTurn;
         readonly turnIndex: number;
         readonly settingsTransition?: TurnSettingsTransition;
+      }
+    | {
+        readonly kind: "startup_checklist";
+        readonly id: string;
+        readonly steps: readonly StartupStep[];
       }
     | {
         readonly kind: "optimistic_pending";
@@ -79,9 +85,9 @@
     events: readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
-    dialogAnswerMode?: DialogAckMode;
     queueFeed?: FeedQueueView | null;
     optimisticPending?: PendingSubmission | null;
+    startupSteps?: readonly StartupStep[] | null;
     nested?: boolean;
     compact?: boolean;
     hidePlanStrip?: boolean;
@@ -113,9 +119,9 @@
     events,
     streams,
     sessionStatus,
-    dialogAnswerMode,
     queueFeed = null,
     optimisticPending = null,
+    startupSteps = null,
     nested = false,
     compact = false,
     hidePlanStrip = false,
@@ -217,6 +223,13 @@
       turnIndex,
       settingsTransition: transitions[turnIndex],
     }));
+    if (!nested && startupSteps && startupSteps.length > 0) {
+      rows.push({
+        kind: "startup_checklist",
+        id: "startup-checklist",
+        steps: startupSteps,
+      });
+    }
     if (
       !nested &&
       optimisticPending &&
@@ -253,6 +266,7 @@
   function estimateRowSize(index: number): number {
     const row = feedRows[index];
     if (!row || row.kind === "turn") return 140;
+    if (row.kind === "startup_checklist") return 112;
     if (row.kind === "optimistic_pending") return 72;
     if (row.kind === "queue_header") return 34;
     if (row.kind === "queue_resume") return 56;
@@ -848,11 +862,13 @@
 </script>
 
 {#if feedRows.length === 0}
-  <div class="zavod-column-track py-8">
-    <div class="zavod-column-shell text-center text-xs text-text-muted">
-      В этом потоке пока нет событий.
+  {#if !loading}
+    <div class="zavod-column-track py-8">
+      <div class="zavod-column-shell text-center text-xs text-text-muted">
+        В этом потоке пока нет событий.
+      </div>
     </div>
-  </div>
+  {/if}
 {:else if nested}
   <div class="space-y-1">
     {#each turns as turn, index (turn.id)}
@@ -865,7 +881,6 @@
         {isOffline}
         serverTimeOffsetMs={serverTimeOffsetMs}
         ancestorStreamIds={effectiveAncestorStreamIds}
-        {dialogAnswerMode}
         {readingState}
         {streamAddress}
         {defaultActionGroupExpanded}
@@ -969,7 +984,6 @@
                 {isOffline}
                 serverTimeOffsetMs={serverTimeOffsetMs}
                 ancestorStreamIds={effectiveAncestorStreamIds}
-                {dialogAnswerMode}
                 {readingState}
                 {streamAddress}
                 {defaultActionGroupExpanded}
@@ -986,6 +1000,10 @@
                 {resolveAttachmentUrl}
                 {onPreviewAttachment}
               />
+            </div>
+          {:else if entry.kind === "startup_checklist"}
+            <div class="pb-2">
+              <StartupChecklist steps={entry.steps} />
             </div>
           {:else if entry.kind === "optimistic_pending"}
             <div class="pt-[0.75rem] pb-[0.75rem]">

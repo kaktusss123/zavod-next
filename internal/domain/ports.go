@@ -88,6 +88,8 @@ type AuthPeerStore interface {
 	CreateAuthLink(ctx context.Context, label, pendingHash string, ttl time.Duration) (AuthSession, error)
 	RedeemAuthLink(ctx context.Context, sessionID, pendingHash, newTokenHash string) (*AuthSession, error)
 	TouchAuthSession(ctx context.Context, tokenHash string, at time.Time) (*AuthSession, error)
+	ListAuthSessions(ctx context.Context) ([]AuthSession, error)
+	AuthSessionActive(ctx context.Context, sessionID string) (bool, error)
 	RevokeAuthSession(ctx context.Context, sessionID string) error
 }
 
@@ -198,6 +200,12 @@ type DriverSession interface {
 	RespondDialog(ctx context.Context, requestID string, answer []byte, guard DeliveryGuard) DeliveryOutcome
 	StopTurn(ctx context.Context) error // must never block on SendInput
 	Close(ctx context.Context) error    // SIGTERM -> grace -> SIGKILL by PGID, idempotent
+}
+
+// LivePermissionModeSession is optionally implemented by DriverSessions that
+// can switch permission mode on a running process without restarting it.
+type LivePermissionModeSession interface {
+	SetPermissionMode(ctx context.Context, mode string) error
 }
 
 // HarnessDriver is the deep harness adapter port implemented by internal/driver.

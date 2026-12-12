@@ -26,6 +26,7 @@
     extractToolEditDiff,
     formatToolOutputText,
     formatToolStation,
+    parseDefineSubagentArgs,
     parsePlanToolSteps,
     type StationChip,
   } from "../../lib/toolPresentation.js";
@@ -120,6 +121,11 @@
   let planSteps = $derived(
     tool.category === "plan" ? parsePlanToolSteps(tool.rawArguments) : null,
   );
+  let defineSubagentSpec = $derived(
+    tool.name.toLowerCase() === "define_subagent"
+      ? parseDefineSubagentArgs(tool.rawArguments)
+      : null,
+  );
   let editDiff = $derived(extractToolEditDiff(tool));
   let diffExpandedFull = $state(false);
   const COMPACT_DIFF_LINE_LIMIT = 24;
@@ -143,6 +149,7 @@
       showRawFormattedOutput ||
         editDiff ||
         planSteps ||
+        defineSubagentSpec ||
         tool.error ||
         tool.rawArguments ||
         station.scriptLines.length > 0 ||
@@ -169,11 +176,11 @@
 </script>
 
 <div
-  class="zavod-station min-w-0"
+  class="zavod-station min-w-0 [overflow-wrap:anywhere]"
   data-tool-call-id={tool.id}
   data-error={tool.status === "failed" ? "true" : undefined}
 >
-  <div class="zavod-st-head flex min-w-0 items-center gap-2 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
+  <div class="zavod-st-head flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
     <!-- Calm 7px lamp dot matching design system -->
     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
       {#if isLiveRunning}
@@ -200,7 +207,7 @@
       text={station.fullTooltip}
       disabled={!station.fullTooltip}
       placement="top"
-      class="min-w-0 flex-1"
+      class="min-w-0 flex-[1_1_6rem]"
     >
       <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[0.75rem] leading-[1.45]">
         {#each station.subjectParts as part, idx (idx)}
@@ -216,7 +223,7 @@
     </Tooltip>
 
     <!-- Quiet right-side context chips & underlined more toggle -->
-    <div class="ml-auto flex shrink-0 items-center gap-1.5">
+    <div class="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
       {#if elapsedLabel}
         <span
           data-testid="tool-elapsed-clock"
@@ -228,7 +235,7 @@
 
       {#each station.chips as chip (chip.text)}
         {#if chip.title}
-          <Tooltip text={chip.title} placement="top">
+          <Tooltip text={chip.title} placement="top" class="min-w-0 max-w-full">
             <span
               class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
             >
@@ -245,7 +252,7 @@
       {/each}
 
       {#if tool.secretFile}
-        <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top">
+        <Tooltip text="Закрытый файл задачи: {tool.secretFile.name}" placement="top" class="min-w-0 max-w-full">
           <span
             data-testid="tool-secret-file-chip"
             data-secret-id={tool.secretFile.id}
@@ -308,7 +315,7 @@
               {#if line.envPrefix}
                 <span class="shrink truncate text-[#8b8b85]">{line.envPrefix}</span>
               {/if}
-              <span class="shrink-0 font-medium text-[#e5e4de]">{line.prog}</span>
+              <span class="max-w-full truncate font-medium text-[#e5e4de]">{line.prog}</span>
               <span class="min-w-0 truncate">
                 {#each line.args as arg, argIdx (argIdx)}
                   <span class={arg.dim ? "text-[#8b8b85]" : "text-[#c4c3bc]"}>{arg.text}</span>
@@ -327,6 +334,30 @@
       {#if tool.error}
         <div class="rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.71875rem] text-[#ef6b60]">
           {tool.error}
+        </div>
+      {/if}
+
+      {#if defineSubagentSpec}
+        <div
+          data-testid="tool-define-subagent"
+          class="space-y-1.5 rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2 text-[0.75rem] leading-[1.45]"
+        >
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-mono font-medium text-[#ecebe6]">
+              {defineSubagentSpec.name}
+            </span>
+            {#each defineSubagentSpec.capabilities as cap (cap)}
+              <span class="rounded-[0.25rem] border border-[#ffffff18] bg-[#ffffff08] px-1.5 py-[1px] font-mono text-[0.65625rem] text-[#b4b2aa]">
+                {cap}
+              </span>
+            {/each}
+          </div>
+          {#if defineSubagentSpec.description}
+            <p class="text-[#bdbeb8]">{defineSubagentSpec.description}</p>
+          {/if}
+          {#if defineSubagentSpec.systemPrompt}
+            <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-[0.25rem] bg-[#141413] px-2 py-1.5 font-mono text-[0.6875rem] leading-[1.5] text-[#9a9992]">{defineSubagentSpec.systemPrompt}</pre>
+          {/if}
         </div>
       {/if}
 

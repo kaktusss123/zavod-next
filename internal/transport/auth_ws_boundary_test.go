@@ -94,6 +94,26 @@ func TestAuthLinkHTTPAndWSRevocationBoundary(t *testing.T) {
 	}
 	defer func() { _ = wsConn.Close(websocket.StatusNormalClosure, "") }()
 
+	second, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + cookies[0].Value}},
+	})
+	if err != nil {
+		t.Fatalf("WS dial with bearer: %v", err)
+	}
+	defer func() { _ = second.CloseNow() }()
+
+	_, otherToken, err := srv.Auth.CreateAuthSession(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + otherToken}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.CloseNow() }()
+
 	// 4. Revoke session by the same issued ID.
 	if err := srv.Auth.RevokeAuthSession(ctx, link.ID); err != nil {
 		t.Fatalf("RevokeAuthSession: %v", err)
@@ -121,20 +141,64 @@ func TestAuthLinkHTTPAndWSRevocationBoundary(t *testing.T) {
 		t.Fatalf("new WS dial after revoke: resp=%v err=%v", wsResp2, err)
 	}
 
-	// 6. Documented boundary: already-open /api/ws stays open and accepts read-only subscribe.shell.
-	// node.status may arrive before shell.snapshot, so read until shell.snapshot under a bounded context.
+	// 6. Both connections must close, while a distinct session stays live.
 	subCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if err := wsConn.Write(subCtx, websocket.MessageText, []byte(`{"type":"subscribe.shell","cursors":{}}`)); err != nil {
-		t.Fatalf("write subscribe.shell on already-open WS: %v", err)
+	for _, conn := range []*websocket.Conn{wsConn, second} {
+		_, _, err := conn.Read(subCtx)
+		if websocket.CloseStatus(err) != 4001 {
+			t.Fatalf("revoked socket: want close 4001, got %v", err)
+		}
+	}
+	if err := other.Write(subCtx, websocket.MessageText, []byte(`{"type":"subscribe.shell","cursors":{}}`)); err != nil {
+		t.Fatal(err)
 	}
 	for {
-		_, frame, err := wsConn.Read(subCtx)
+		_, frame, err := other.Read(subCtx)
 		if err != nil {
-			t.Fatalf("read shell.snapshot on already-open WS: %v", err)
+			t.Fatal(err)
 		}
-		if strings.Contains(string(frame), `"shell.snapshot"`) {
+		if strings.Contains(string(frame), "\"shell.snapshot\"") {
 			break
 		}
+	}
+}
+
+func TestWSRevokeBetweenAuthenticationAndRegistration(t *testing.T) {
+	node := newTestNode(t, "auth-race", "Auth", domain.NodeRoleLocal)
+	srv, err := transport.NewServer(transport.Config{Engine: node.engine, AuthStore: node.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	session, token, err := srv.Auth.CreateAuthSession(ctx, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticated := srv.Auth.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := srv.Auth.RevokeAuthSession(r.Context(), session.ID); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		srv.WS.ServeHTTP(w, r)
+	}))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "10.0.0.22:1234"
+		authenticated.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	_, _, err = conn.Read(ctx)
+	if websocket.CloseStatus(err) != 4001 {
+		t.Fatalf("want close 4001, got %v", err)
 	}
 }

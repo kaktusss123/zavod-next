@@ -459,8 +459,21 @@
     return diffFileKey(file, projectRootKey(project));
   }
 
+  // Background refresh (pending_refresh / refreshing without error or cursor shift)
+  // stays inline in the fixed header so the file tree and diff cards never jump under the cursor.
+  let backgroundSyncStatus = $derived.by(() => {
+    if (!diffView.stale || diffView.error || diffView.cursorShifted) return null;
+    const reason = diffView.staleReason;
+    if (reason !== "pending_refresh" && reason !== "refreshing") return null;
+    return {
+      staleReason: reason,
+      label: "Обновляется…",
+    };
+  });
+
   let statusBanner = $derived.by(() => {
     if (diffView.stale) {
+      if (backgroundSyncStatus) return null;
       const reason = diffView.staleReason;
       return {
         testId: "changes-stale-banner",
@@ -469,20 +482,15 @@
         staleReason: reason ?? undefined,
         cursorShifted: diffView.cursorShifted ? "true" : undefined,
         headline:
-          reason === "refreshing"
-            ? "Showing previous diff while refreshing..."
-            : reason === "refresh_failed"
-              ? "Showing previous diff. Refresh failed."
-              : "Changes may be outdated — refreshing soon...",
+          reason === "refresh_failed"
+            ? "Показан прошлый diff — не удалось обновить."
+            : "Показан прошлый diff — требуется обновление.",
         detail: diffView.error,
-        actionLabel:
-          reason === "refreshing"
-            ? null
-            : diffView.cursorShifted
-              ? "Reload from start"
-              : reason === "refresh_failed"
-                ? "Retry"
-                : "Refresh now",
+        actionLabel: diffView.cursorShifted
+          ? "Reload from start"
+          : reason === "refresh_failed"
+            ? "Retry"
+            : "Refresh now",
       };
     }
     if (!diffView.error) return null;
@@ -1328,6 +1336,17 @@
         {/each}
       </select>
 
+      {#if backgroundSyncStatus}
+        <span
+          role="status"
+          data-testid="changes-stale-banner"
+          data-stale-reason={backgroundSyncStatus.staleReason}
+          class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 text-[0.6875rem] text-[#9c9b95]"
+        >
+          <span class="hidden sm:inline">{backgroundSyncStatus.label}</span>
+        </span>
+      {/if}
+
       <button
         bind:this={refreshButtonEl}
         type="button"
@@ -1340,7 +1359,7 @@
           ? 'opacity-45 cursor-not-allowed'
           : ''}"
       >
-        <RefreshCw class="h-3.5 w-3.5 {diffView.loading ? 'animate-spin' : ''}" />
+        <RefreshCw class="h-3.5 w-3.5 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}" />
       </button>
 
       {#if onClose}

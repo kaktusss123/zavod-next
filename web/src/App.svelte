@@ -6,6 +6,7 @@
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
+  import StartupChecklist from "./components/feed/StartupChecklist.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
   import UserMessageBubble from "./components/feed/UserMessageBubble.svelte";
@@ -42,6 +43,7 @@
     hasVisibleDialogSurface,
   } from "./lib/dialogReconciliation.js";
   import { buildFeedQueueView } from "./lib/feedQueueView.js";
+  import type { FirstSendHandoff } from "./lib/firstSendState.js";
   import {
     hasConfirmedNodeCatalog,
     pickInitialDraftNodeId,
@@ -76,6 +78,10 @@
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
   import type { SettingsSectionId } from "./lib/settingsCatalog.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
+  import {
+    buildDraftStartupChecklist,
+    buildLiveSessionStartupChecklist,
+  } from "./lib/startupChecklist.js";
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
@@ -172,9 +178,11 @@
   } | null>(null);
   let composerGliding = $state(false);
   let visualViewportHeight = $state<number | null>(null);
-  let justSubmittedSession = $state<{ nodeId: string; sessionId: string } | null>(
-    null,
-  );
+  let justSubmittedSession = $state<{
+    nodeId: string;
+    sessionId: string;
+    handoff?: FirstSendHandoff;
+  } | null>(null);
   let lastReconciledSnapshot = { key: "", rev: 0 };
   let leftOpenBtn = $state<HTMLButtonElement | null>(null);
   let leftCollapseBtn = $state<HTMLButtonElement | null>(null);
@@ -767,6 +775,7 @@
     if (!nodeId || !sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
     untrack(() => {
+      app.snooze.clearWoken(nodeId, sessionId);
       if (recentSessionKeys[0] === key) return;
       recentSessionKeys = [
         key,
@@ -924,6 +933,7 @@
   const rootTurns = $derived(
     app.session.rootStream
       ? projectStreamTurns(app.session.events, app.session.rootStream.id, {
+          prepared: app.session.rootPreparedHistory,
           ...(app.session.activeSessionId
             ? { sessionId: app.session.activeSessionId }
             : {}),
@@ -933,6 +943,7 @@
   const rootPlan = $derived(
     app.session.rootStream
       ? projectStreamPlan(app.session.events, app.session.rootStream.id, {
+          prepared: app.session.rootPreparedHistory,
           ...(app.session.activeSessionId
             ? { sessionId: app.session.activeSessionId }
             : {}),
@@ -1172,6 +1183,59 @@
       (app.firstSend.draft.text.trim().length > 0 ||
         app.firstSend.files.length > 0),
   );
+  const showFirstSendTransitionFeed = $derived(
+    isOptimisticFirstSend ||
+      (isJustSubmitted &&
+        isSessionRoute &&
+        !loadError &&
+        !activeNodeOffline &&
+        (!app.session.session || !hasFeedContent) &&
+        Boolean(justSubmittedSession?.handoff)),
+  );
+  const transitionStartupSteps = $derived.by(() => {
+    if (isOptimisticFirstSend) {
+      return buildDraftStartupChecklist(
+        app.firstSend.attempt,
+        app.firstSend.draft.harness,
+        app.firstSend.draft.projectPaths.length,
+        app.firstSend.files,
+      );
+    }
+    if (showFirstSendTransitionFeed && justSubmittedSession?.handoff) {
+      const h = justSubmittedSession.handoff;
+      return buildLiveSessionStartupChecklist(
+        app.session.session,
+        rootTurns,
+        app.session.projects.length,
+        app.session.openDialogs.length,
+        {
+          harness: h.harness,
+          projectCount: h.projectPaths.length,
+          uploadedCount: h.uploadedCount,
+        },
+      );
+    }
+    return null;
+  });
+  const liveSessionStartupSteps = $derived.by(() => {
+    if (!isSessionRoute || !app.session.session || activeNodeOffline || app.ws.status !== "connected") {
+      return null;
+    }
+    const h = isJustSubmitted ? justSubmittedSession?.handoff : undefined;
+    return buildLiveSessionStartupChecklist(
+      app.session.session,
+      rootTurns,
+      app.session.projects.length,
+      app.session.openDialogs.length,
+      h
+        ? {
+            harness: h.harness,
+            projectCount: h.projectPaths.length,
+            uploadedCount: h.uploadedCount,
+          }
+        : null,
+    );
+  });
   const composerAtBottom = $derived(
     isOptimisticFirstSend ||
       (isSessionRoute &&
@@ -1194,6 +1258,7 @@
   });
 
   function handleSelectSession(nodeId: string, sessionId: string): void {
+    app.snooze.clearWoken(nodeId, sessionId);
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
       layout.closeLeft();
@@ -1247,18 +1312,20 @@
     if (isFocusableElement(gate)) {
       gate.scrollIntoView?.({ block: "nearest" });
       restoreFocusWithoutTooltip(gate);
-    } else if (isFocusableElement(composerTextareaEl)) {
-      restoreFocusWithoutTooltip(composerTextareaEl);
+    } else if (!layout.isPhone) {
+      // Focusing the textarea after a tap would summon the phone keyboard.
+      restoreFocusWithoutTooltip(getIntakeFocusFallback());
     }
   }
 
   function handleFirstSendCompleted(
     target: { nodeId: string; sessionId: string },
     shouldNavigate: boolean,
+    handoff?: FirstSendHandoff,
   ): void {
     if (!shouldNavigate || isSessionRoute) return;
     const returnFocus = shouldReturnFocusToComposer();
-    justSubmittedSession = target;
+    justSubmittedSession = { ...target, handoff };
     handleSelectSession(target.nodeId, target.sessionId);
     if (!returnFocus) return;
     void tick().then(() => {
@@ -1712,6 +1779,7 @@
     }
     paletteOpen = false;
     app.inspector.closeFile();
+    app.snooze.clearWoken(item.nodeId, item.sessionId);
     if (
       app.session.activeNodeId !== item.nodeId ||
       app.session.activeSessionId !== item.sessionId
@@ -1764,20 +1832,9 @@
     const disappearedInSameSession =
       prevPermissionState.visible && !visible && sameSession;
     prevPermissionState = { visible, nodeId, sessionId, generation };
-    if (!disappearedInSameSession) return;
+    if (!disappearedInSameSession || !nodeId || !sessionId) return;
     void tick().then(() => {
-      if (
-        app.session.activeNodeId !== nodeId ||
-        app.session.activeSessionId !== sessionId ||
-        app.session.openGeneration !== generation ||
-        app.session.subscriptionError === "not_found" ||
-        hasOpenModal() ||
-        (layout.isOverlay && layout.overlayPanel !== null) ||
-        isUsableFocusTarget(document.activeElement)
-      ) {
-        return;
-      }
-      restoreFocusWithoutTooltip(getIntakeFocusFallback());
+      restorePermissionFocus(nodeId, sessionId, generation, null);
     });
   });
 </script>
@@ -1985,9 +2042,9 @@
                 events={app.session.events}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
-                dialogAnswerMode={activeCapabilities?.dialogAnswerMode}
                 queueFeed={feedQueue}
                 optimisticPending={activeOptimisticPending}
+                startupSteps={liveSessionStartupSteps}
                 hidePlanStrip={hasDialogSurface}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 isPhone={layout.isPhone}
@@ -2001,7 +2058,7 @@
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
               />
             </div>
-          {:else if composerAtBottom && !hasVisiblePermission}
+          {:else if composerAtBottom && !hasVisiblePermission && !showFirstSendTransitionFeed}
             <div class="min-h-0 flex-1"></div>
           {/if}
         {/key}
@@ -2025,7 +2082,23 @@
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
           />
         </div>
-      {:else}
+      {:else if !showFirstSendTransitionFeed && app.session.historyPreview && !activeNodeOffline && app.ws.status === "connected"}
+        {@const recent = app.session.historyPreview}
+        <div class="min-h-0 flex-1 overflow-hidden" data-testid="session-history-preview">
+          <StreamFeed
+            streamId={recent[0]!.streamId}
+            events={recent}
+            streams={[]}
+            loading={true}
+            isOffline={true}
+            isPhone={layout.isPhone}
+            reserveScrollbarGutter={layout.scrollbarWidth > 0}
+          />
+        </div>
+        <div role="status" class="zavod-column-track py-1 text-center text-xs text-text-muted">
+          Загружаем полную историю. Пока можно написать черновик.
+        </div>
+      {:else if !showFirstSendTransitionFeed}
         <div
           data-testid="session-open-state"
           class="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-text-muted"
@@ -2083,7 +2156,20 @@
       {/if}
     {/if}
 
-    {#if isOptimisticFirstSend}
+    {#if showFirstSendTransitionFeed}
+      {@const transitionText = isOptimisticFirstSend
+        ? app.firstSend.draft.text
+        : (justSubmittedSession?.handoff?.text ?? "")}
+      {@const transitionAttachments = isOptimisticFirstSend
+        ? app.firstSend.files.map((item, idx) => ({
+            id: item.ref?.id ?? `draft-file-${idx}`,
+            name: item.ref?.name ?? item.file?.name ?? `Файл ${idx + 1}`,
+            relativePath: item.ref?.relativePath ?? "",
+            mimeType: item.ref?.mimeType ?? item.file?.type ?? "application/octet-stream",
+            sizeBytes: item.ref?.sizeBytes ?? item.file?.size ?? 0,
+            createdAt: "",
+          }))
+        : [...(justSubmittedSession?.handoff?.attachments ?? [])]}
       <div
         data-testid="optimistic-first-send-feed"
         class="min-h-0 flex-1 overflow-y-auto zavod-column-track pt-[1.25rem] pb-[1.125rem]"
@@ -2096,20 +2182,16 @@
               seq: 0,
               role: "user",
               createdAt: "",
-              text: app.firstSend.draft.text,
-              attachments: app.firstSend.files.map((item, idx) => ({
-                id: item.ref?.id ?? `draft-file-${idx}`,
-                name: item.ref?.name ?? item.file?.name ?? `Файл ${idx + 1}`,
-                relativePath: item.ref?.relativePath ?? "",
-                mimeType: item.ref?.mimeType ?? item.file?.type ?? "application/octet-stream",
-                sizeBytes: item.ref?.sizeBytes ?? item.file?.size ?? 0,
-                createdAt: "",
-              })),
+              text: transitionText,
+              attachments: transitionAttachments,
               deliveryState: "dispatching",
               inputMode: "send",
               streaming: false,
             }}
           />
+          {#if transitionStartupSteps}
+            <StartupChecklist steps={transitionStartupSteps} />
+          {/if}
         </div>
       </div>
     {/if}
@@ -2171,7 +2253,7 @@
           stopDisabledReason={writeDisabledReason}
           wsConnected={app.ws.status === "connected"}
           centered={!composerAtBottom}
-          animateFirstSendGlide={isJustSubmitted}
+          animateFirstSendGlide={isOptimisticFirstSend || isJustSubmitted}
           isPhone={layout.isPhone}
           bind:textareaEl={composerTextareaEl}
           onGlideStateChange={(gliding) => (composerGliding = gliding)}

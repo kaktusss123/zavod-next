@@ -93,6 +93,7 @@ func (pc *peerConn) attachResponder(engine domain.EngineService, binaryFrames, h
 		binaryFrames,
 		historyPages && binaryFrames && hasHistory,
 	)
+	pc.responder.devices = pc.hub.localDevices
 }
 
 // acceptShellEvent advances the shell cursor for this confirmed tunnel.

@@ -21,6 +21,7 @@ type CreateSessionCmd struct {
 	ThinkingLevel  string
 	PermissionMode string
 	ProjectPaths   []string
+	WorktreeBranch string
 	Projects       []ProjectRef
 }
 

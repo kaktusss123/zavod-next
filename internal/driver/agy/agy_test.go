@@ -1134,16 +1134,22 @@ func TestPermissionModeKinds(t *testing.T) {
 		t.Fatalf("Capabilities failed: %v", err)
 	}
 	wantKinds := map[string]domain.PermissionModeKind{
-		"default": domain.PermissionModeKindManual,
-		"auto":    domain.PermissionModeKindAutomatic,
-		"plan":    domain.PermissionModeKindPlan,
+		"default":      domain.PermissionModeKindManual,
+		"accept-edits": domain.PermissionModeKindAcceptEdits,
+		"auto":         domain.PermissionModeKindAutomatic,
+		"plan":         domain.PermissionModeKindPlan,
 	}
 	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
 		!reflect.DeepEqual(caps.PermissionModeKinds, wantKinds) {
 		t.Fatalf("fallback capabilities = (%v, %v), want kinds %v", caps.PermissionModes, caps.PermissionModeKinds, wantKinds)
 	}
-	if got := permissionModeKinds([]string{"auto", "full-readonly", "default", "plan", "future"}); !reflect.DeepEqual(got, wantKinds) {
-		t.Fatalf("dynamic permissionModeKinds = %v, want %v", got, wantKinds)
+	wantDynamic := map[string]domain.PermissionModeKind{
+		"default": domain.PermissionModeKindManual,
+		"auto":    domain.PermissionModeKindAutomatic,
+		"plan":    domain.PermissionModeKindPlan,
+	}
+	if got := permissionModeKinds([]string{"auto", "full-readonly", "default", "plan", "future"}); !reflect.DeepEqual(got, wantDynamic) {
+		t.Fatalf("dynamic permissionModeKinds = %v, want %v", got, wantDynamic)
 	}
 	if got := permissionModeKinds([]string{"full-readonly", "future"}); got != nil {
 		t.Fatalf("expected nil kinds for unknown-only modes, got %v", got)

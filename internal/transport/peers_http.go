@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +71,17 @@ func (h *peerHandlers) setOutboundManager(mgr *peer.OutboundManager) {
 }
 
 func (h *peerHandlers) HandleListPeers(w http.ResponseWriter, r *http.Request) {
-	localInfo, err := h.engine.NodeInfo(r.Context())
+	var (
+		localInfo domain.NodeInfo
+		err       error
+	)
+	if identityProvider, ok := h.engine.(interface {
+		NodeIdentity(context.Context) (domain.NodeInfo, error)
+	}); ok {
+		localInfo, err = identityProvider.NodeIdentity(r.Context())
+	} else {
+		localInfo, err = h.engine.NodeInfo(r.Context())
+	}
 	if err != nil {
 		convert.WriteError(w, err)
 		return

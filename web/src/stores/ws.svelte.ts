@@ -36,6 +36,7 @@ function defaultWsUrl(): string {
 export class WSStore {
   status = $state<WSConnectionStatus>("disconnected");
   reconnectAttempt = $state(0);
+  sessionRevoked = $state(false);
   lastError = $state<string | null>(null);
 
   private readonly url: string;
@@ -159,12 +160,13 @@ export class WSStore {
       this.lastError = "WebSocket connection error";
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (this.socket !== ws) {
         return;
       }
       this.socket = null;
-      if (this.manualDisconnect) {
+      if (event?.code === 4001) this.sessionRevoked = true;
+      if (this.manualDisconnect || this.sessionRevoked) {
         this.status = "disconnected";
         return;
       }

@@ -114,6 +114,14 @@ func tokenUsageToAPI(in *domain.TokenUsage) *api.TokenUsage {
 	return &out
 }
 
+func marshalPayloadInto(out *api.StreamEventPayload, payload any) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return out.UnmarshalJSON(encoded)
+}
+
 func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage) (api.StreamEventPayload, error) {
 	var out api.StreamEventPayload
 	switch kind {
@@ -166,7 +174,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return out, err
 		}
-		err := out.FromThinkingEventPayload(api.ThinkingEventPayload{
+		err := marshalPayloadInto(&out, api.ThinkingEventPayload{
 			Kind:     api.ThinkingEventPayloadKindThinking,
 			Text:     p.Text,
 			Delta:    boolPtr(p.Delta),
@@ -208,7 +216,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			sf := SecretFileRefToAPI(*p.SecretFile)
 			secretFile = &sf
 		}
-		err := out.FromToolCallEventPayload(api.ToolCallEventPayload{
+		err := marshalPayloadInto(&out, api.ToolCallEventPayload{
 			Kind:            api.ToolCallEventPayloadKindToolCall,
 			ToolCallId:      p.ToolCallID,
 			Name:            p.Name,
@@ -249,7 +257,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if c := api.TurnOutcomeConfidence(p.OutcomeConfidence); c.Valid() {
 			outcomeConfidence = &c
 		}
-		err := out.FromTurnEventPayload(api.TurnEventPayload{
+		err := marshalPayloadInto(&out, api.TurnEventPayload{
 			Kind:              api.TurnEventPayloadKindTurn,
 			Status:            api.TurnStatus(p.Status),
 			OutcomeConfidence: outcomeConfidence,
@@ -268,7 +276,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return out, err
 		}
-		err := out.FromStreamLifecycleEventPayload(api.StreamLifecycleEventPayload{
+		err := marshalPayloadInto(&out, api.StreamLifecycleEventPayload{
 			Kind:   api.StreamLifecycleEventPayloadKindStream,
 			Stream: StreamToAPI(p.Stream),
 		})
@@ -279,7 +287,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return out, err
 		}
-		err := out.FromDialogEventPayload(api.DialogEventPayload{
+		err := marshalPayloadInto(&out, api.DialogEventPayload{
 			Kind:                api.DialogEventPayloadKindDialog,
 			Dialog:              DialogToAPI(p.Dialog),
 			CommandId:           strPtr(p.CommandID),
@@ -329,7 +337,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			pr := ProjectRefToAPI(*p.Project)
 			proj = &pr
 		}
-		err := out.FromSessionEventPayload(api.SessionEventPayload{
+		err := marshalPayloadInto(&out, api.SessionEventPayload{
 			Kind:                   api.SessionEventPayloadKindSession,
 			Action:                 api.SessionMutationAction(p.Action),
 			Session:                sess,
@@ -357,7 +365,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 				ToolCallId: strPtr(entry.ToolCallID),
 			})
 		}
-		err := out.FromPlanEventPayload(api.PlanEventPayload{
+		err := marshalPayloadInto(&out, api.PlanEventPayload{
 			Kind:        api.PlanEventPayloadKindPlan,
 			Entries:     entries,
 			Explanation: strPtr(p.Explanation),

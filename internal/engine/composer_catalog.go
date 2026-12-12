@@ -36,7 +36,8 @@ func (e *Engine) SearchSessionFiles(
 		return domain.ProjectFileSearchResult{}, domain.ErrUnsupportedCapability
 	}
 
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.ProjectFileSearchResult{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
@@ -46,7 +47,7 @@ func (e *Engine) SearchSessionFiles(
 	if len(projects) == 0 {
 		return domain.ProjectFileSearchResult{Files: []domain.ProjectFileMatch{}}, nil
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.ProjectFileSearchResult{}, err
 	}
@@ -127,14 +128,15 @@ func (e *Engine) ListHarnessCommands(
 		sid        = strings.TrimSpace(sessionID)
 	)
 	if sid != "" {
-		if _, err := e.store.GetSession(ctx, sid); err != nil {
+		sess, err := e.store.GetSession(ctx, sid)
+		if err != nil {
 			return domain.HarnessCommandCatalog{}, err
 		}
 		attached, err := e.store.ListProjects(ctx, sid)
 		if err != nil {
 			return domain.HarnessCommandCatalog{}, err
 		}
-		sessionWTs, err = e.resolveSessionWorktrees(ctx, sid, attached)
+		sessionWTs, err = e.resolveSessionWorktrees(ctx, sid, sess.CreatedAt, attached)
 		if err != nil {
 			return domain.HarnessCommandCatalog{}, err
 		}

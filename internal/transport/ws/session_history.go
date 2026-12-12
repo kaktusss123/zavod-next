@@ -74,6 +74,13 @@ func encodeSessionHistory(entry *activeSessionSub, page domain.SessionHistoryPag
 	if page.Session != nil {
 		session := convert.SessionToAPI(*page.Session)
 		frame.Session = &session
+		for _, event := range page.PreviewEvents {
+			preview, err := convert.StreamEventToAPI(event)
+			if err != nil {
+				return nil, err
+			}
+			frame.PreviewEvents = append(frame.PreviewEvents, preview)
+		}
 	}
 	return json.Marshal(frame)
 }

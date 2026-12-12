@@ -2,6 +2,9 @@ package codex
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -128,6 +131,57 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 			if ap != tc.wantAP || sb != tc.wantSB || policy == nil || policy.Type != tc.wantPolicy {
 				t.Fatalf("mode %q: got (%q, %q, %+v), want (%q, %q, %q)", tc.mode, ap, sb, policy, tc.wantAP, tc.wantSB, tc.wantPolicy)
 			}
+		}
+	})
+
+	t.Run("linked worktree includes parent common git dir in writable roots", func(t *testing.T) {
+		tmp := t.TempDir()
+		repoDir := filepath.Join(tmp, "repo")
+		wtDir := filepath.Join(tmp, "session", "worktrees", "repo")
+		if err := os.MkdirAll(repoDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit(repoDir, "init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(repoDir, "add", "README.md")
+		runGit(repoDir, "commit", "-m", "init")
+		runGit(repoDir, "worktree", "add", "-b", "feat/wt", wtDir)
+
+		canonicalWT, err := filepath.EvalSymlinks(wtDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCommonGitDir, err := filepath.EvalSymlinks(filepath.Join(repoDir, ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := domain.LaunchSpec{
+			WorkspaceDir: wsDir,
+			Projects:     []domain.ProjectRef{{CanonicalPath: canonicalWT}},
+		}
+		cwd := effectiveCodexCwd(spec)
+		_, _, policy := resolveApprovalAndSandbox("", cwd, spec.WorkspaceDir, spec.Projects)
+		wantPolicy := &sandboxPolicy{
+			Type:          "workspaceWrite",
+			WritableRoots: []string{wsDir, canonicalWT, wantCommonGitDir},
+		}
+		if !reflect.DeepEqual(policy, wantPolicy) {
+			t.Fatalf("sandboxPolicy = %+v, want %+v", policy, wantPolicy)
 		}
 	})
 }

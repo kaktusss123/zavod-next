@@ -79,10 +79,11 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 }
 
 func (s *Service) authenticateRequest(w http.ResponseWriter, r *http.Request) (Principal, bool) {
-	if IsLoopbackRequest(r) {
+	// HTTPS always requires an operator session, including from a local proxy.
+	if r.TLS == nil && IsLoopbackRequest(r) {
 		return Principal{Mode: "loopback"}, true
 	}
-	if s.trustedLAN {
+	if r.TLS == nil && s.trustedLAN {
 		return Principal{Mode: "trusted_lan"}, true
 	}
 

@@ -11,7 +11,6 @@
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { formatMessageTime } from "../../lib/deliveryPresentation.js";
-  import type { DialogAckMode } from "../../lib/dialogAnswers.js";
   import {
     computeConfirmedElapsedMs,
     formatElapsedClock,
@@ -243,7 +242,6 @@
     isOffline?: boolean;
     serverTimeOffsetMs?: number;
     ancestorStreamIds?: ReadonlySet<string>;
-    dialogAnswerMode?: DialogAckMode;
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
@@ -265,7 +263,6 @@
     isOffline = false,
     serverTimeOffsetMs = 0,
     ancestorStreamIds,
-    dialogAnswerMode,
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
@@ -682,8 +679,10 @@
     readonly ticks: readonly StripTick[];
     readonly moreCount: number;
   } {
+    const maxTicks = compact ? 10 : MAX_STRIP_TICKS;
     const all: StripTick[] = [];
     for (const act of seg.actions) {
+      if (all.length === maxTicks) break;
       if (act.kind === "thinking") {
         all.push({
           id: act.id,
@@ -706,10 +705,9 @@
         });
       }
     }
-    const maxTicks = compact ? 10 : MAX_STRIP_TICKS;
     return {
-      ticks: all.slice(0, maxTicks),
-      moreCount: Math.max(0, all.length - maxTicks),
+      ticks: all,
+      moreCount: Math.max(0, seg.actions.length - all.length),
     };
   }
 
@@ -1018,9 +1016,11 @@
             {#each collapsedSubagents as subTool (subTool.id)}
               {@const child = findStream(subTool.childStreamId)}
               {@const desc = extractSubagentDescriptor(subTool, child?.title)}
-              {@const rawRunning =
-                subTool.status === "running" || child?.status === "running"}
-              {@const subRunning = rawRunning && isActiveTurn && !isOffline}
+              {@const childRunning = child?.status === "running"}
+              {@const rawRunning = subTool.status === "running" || childRunning}
+              {@const subRunning =
+                !isOffline &&
+                (childRunning || (subTool.status === "running" && isActiveTurn))}
               {@const subFailed =
                 subTool.status === "failed" || child?.status === "failed"}
               {@const subInterrupted = child?.status === "interrupted"}
@@ -1177,7 +1177,6 @@
                       {serverTimeOffsetMs}
                       {isOffline}
                       ancestorStreamIds={nextAncestorStreamIds}
-                      {dialogAnswerMode}
                       {readingState}
                       events={allEvents}
                       {streams}
@@ -1193,7 +1192,7 @@
         {/if}
       </div>
     {:else if segment.kind === "dialog_series"}
-      <DialogHistoryCard series={segment} {dialogAnswerMode} />
+      <DialogHistoryCard series={segment} />
     {:else if segment.kind === "compaction"}
       <CompactionDivider compaction={segment} />
     {:else}

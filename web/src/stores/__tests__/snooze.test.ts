@@ -4,6 +4,7 @@ import { createAppStores } from "../app.svelte.js";
 import {
   formatSnoozeRemaining,
   formatSnoozeUntil,
+  formatSnoozeWoken,
   parseCustomSnoozeDuration,
   SnoozeStore,
 } from "../snooze.svelte.js";
@@ -126,9 +127,137 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
 
     vi.advanceTimersByTime(61_000);
     expect(store.get("n1", "ok")).toBeNull();
+    expect(store.getWokenAt("n1", "ok")).toBe(start + 60_000);
+    expect(store.getWokenAt("n1", "bad")).toBeNull();
     expect(store.entries).toEqual({});
     expect(window.localStorage.getItem("zavod:snoozed:v1")).toBe("{}");
     store.destroy();
+  });
+
+  it("formats woken reminder timestamps for today, yesterday, earlier dates, and invalid values", () => {
+    const now = new Date(2026, 11, 10, 22, 0, 0, 0).getTime();
+    const today = new Date(2026, 11, 10, 19, 30, 0, 0).getTime();
+    const yesterday = new Date(2026, 11, 9, 19, 30, 0, 0).getTime();
+    const older = new Date(2026, 11, 7, 9, 5, 0, 0).getTime();
+
+    expect(formatSnoozeWoken(today, now)).toBe("Напоминание сработало в 19:30");
+    expect(formatSnoozeWoken(yesterday, now)).toBe("Напоминание сработало вчера в 19:30");
+    expect(formatSnoozeWoken(older, now)).toMatch(/^Напоминание сработало 7 .+ в 09:05$/);
+    expect(formatSnoozeWoken(Number.MAX_VALUE, now)).toBe("Напоминание сработало");
+  });
+
+  it("persists timer-woken state across reload, promotes past-due snoozes on startup, and clears on acknowledge/archive/re-snooze", () => {
+    vi.useFakeTimers();
+    const start = new Date(2026, 11, 10, 16, 30, 0, 0).getTime();
+    const wakeAt = new Date(2026, 11, 10, 19, 30, 0, 0).getTime();
+    vi.setSystemTime(start);
+
+    // Past-due timed snooze loaded on startup promotes immediately to woken
+    window.localStorage.setItem(
+      "zavod:snoozed:v1",
+      JSON.stringify({
+        [sessionAddressKey("n1", "missed")]: { kind: "timed", untilMs: start - 5 * 60_000 },
+        [sessionAddressKey("n1", "future")]: { kind: "timed", untilMs: wakeAt },
+        [sessionAddressKey("n1", "manual")]: { kind: "timed", untilMs: wakeAt },
+      }),
+    );
+
+    const store = new SnoozeStore();
+    let reloaded: SnoozeStore | null = null;
+    try {
+      expect(store.get("n1", "missed")).toBeNull();
+      expect(store.getWokenAt("n1", "missed")).toBe(start - 5 * 60_000);
+
+      // Manual unsnooze does NOT mark woken
+      store.unsnooze("n1", "manual", { silent: true });
+      expect(store.getWokenAt("n1", "manual")).toBeNull();
+
+      // Advance across 3h timer -> "future" becomes woken and persists across reload
+      vi.advanceTimersByTime(3 * 60 * 60 * 1000 + 100);
+      expect(store.get("n1", "future")).toBeNull();
+      expect(store.getWokenAt("n1", "future")).toBe(wakeAt);
+      store.destroy();
+
+      reloaded = new SnoozeStore();
+      expect(reloaded.getWokenAt("n1", "future")).toBe(wakeAt);
+      expect(reloaded.getWokenAt("n1", "missed")).toBe(start - 5 * 60_000);
+
+      // Re-snooze clears woken, and undo restores the woken timestamp
+      reloaded.snoozeTimed("n1", "future", wakeAt + 3_600_000);
+      expect(reloaded.getWokenAt("n1", "future")).toBeNull();
+      reloaded.undoLast();
+      expect(reloaded.get("n1", "future")).toBeNull();
+      expect(reloaded.getWokenAt("n1", "future")).toBe(wakeAt);
+
+      // Acknowledging clears woken
+      reloaded.clearWoken("n1", "future");
+      expect(reloaded.getWokenAt("n1", "future")).toBeNull();
+
+      // Archiving clears both promoted woken entries and unpromoted expired timed snoozes
+      const unpromotedExpiredAt = Date.now() + 1_000;
+      reloaded.snoozeTimed("n1", "archive-race", unpromotedExpiredAt, { silent: true });
+      vi.setSystemTime(unpromotedExpiredAt + 10);
+      reloaded.syncAutoWake([
+        { nodeId: "n1", id: "missed", status: "idle", archivedAt: "2026-12-10T20:00:00Z" },
+        { nodeId: "n1", id: "archive-race", status: "idle", archivedAt: "2026-12-10T20:00:00Z" },
+      ]);
+      expect(reloaded.getWokenAt("n1", "missed")).toBeNull();
+      expect(reloaded.getWokenAt("n1", "archive-race")).toBeNull();
+      vi.advanceTimersByTime(100);
+      expect(reloaded.getWokenAt("n1", "archive-race")).toBeNull();
+
+      // Undo of a timed snooze after its timestamp has passed still schedules promotion
+      const overdueTarget = Date.now() + 2_000;
+      reloaded.snoozeTimed("n1", "undo-overdue", overdueTarget, { silent: true });
+      reloaded.unsnooze("n1", "undo-overdue");
+      vi.setSystemTime(overdueTarget + 500);
+      reloaded.undoLast();
+      vi.advanceTimersByTime(100);
+      expect(reloaded.get("n1", "undo-overdue")).toBeNull();
+      expect(reloaded.getWokenAt("n1", "undo-overdue")).toBe(overdueTarget);
+      reloaded.clearWoken("n1", "undo-overdue");
+
+      // Window focus & visibilitychange refresh promotes timed snooze after clock jump
+      const jumpTarget = Date.now() + 10 * 60_000;
+      reloaded.snoozeTimed("n1", "sleep-jump", jumpTarget, { silent: true });
+      vi.setSystemTime(jumpTarget + 5_000);
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(Object.hasOwn(reloaded.wokenEntries, sessionAddressKey("n1", "sleep-jump"))).toBe(
+        false,
+      );
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(reloaded.get("n1", "sleep-jump")).toBeNull();
+      expect(reloaded.getWokenAt("n1", "sleep-jump")).toBe(jumpTarget);
+
+      // clearForNodeSessions clears woken entries too
+      reloaded.clearForNodeSessions("n1", ["sleep-jump"]);
+      expect(reloaded.getWokenAt("n1", "sleep-jump")).toBeNull();
+    } finally {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      store.destroy();
+      reloaded?.destroy();
+    }
+  });
+
+  it("ignores corrupt or array-shaped woken storage without poisoning wokenEntries", () => {
+    window.localStorage.setItem("zavod:snooze-woken:v1", "[123456]");
+    const store = new SnoozeStore();
+    try {
+      expect(store.wokenEntries).toEqual({});
+    } finally {
+      store.destroy();
+    }
   });
 
   it("auto-wakes snoozed sessions only on real transitions into waiting_input or error and skips archived ones", () => {
@@ -164,6 +293,8 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(store.get("n1", "settled-waiting")).not.toBeNull();
     expect(store.get("n1", "live-run")).toBeNull();
     expect(store.get("n1", "forever-run")).toBeNull();
+    expect(store.getWokenAt("n1", "live-run")).toBeNull();
+    expect(store.getWokenAt("n1", "forever-run")).toBeNull();
     expect(store.get("n1", "archived-run")).not.toBeNull();
     expect(store.undoToast).toBeNull();
     store.destroy();

@@ -20,6 +20,7 @@
     shortcut?: string;
     placement?: Placement;
     disabled?: boolean;
+    tone?: "default" | "amber";
     class?: string;
     children: Snippet;
   }
@@ -30,6 +31,7 @@
     shortcut,
     placement = "bottom",
     disabled = false,
+    tone = "default",
     class: className = "",
     children,
   }: Props = $props();
@@ -335,7 +337,11 @@
             >
               <div {...props}>
                 <div class="flex min-w-0 items-center gap-2">
-                  <span class="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+                  <span
+                    class="min-w-0 [overflow-wrap:anywhere] {tone === 'amber'
+                      ? 'text-[#ffc658]'
+                      : ''}"
+                  >{text}</span>
                   {#if shortcut}
                     <kbd class="shrink-0 rounded border border-border-subtle bg-bg-panel px-1 py-0.5 font-mono text-[0.625rem] text-text-secondary">
                       {shortcut}

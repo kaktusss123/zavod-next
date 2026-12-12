@@ -27,6 +27,7 @@ const (
 
 // HubConfig configures the stateless Peer Hub tunnel router.
 type HubConfig struct {
+	PublicURL       string
 	Auth            *auth.Service
 	Engine          domain.EngineService
 	LocalNodeIDFunc func(ctx context.Context) (string, error)
@@ -42,6 +43,7 @@ type HubConfig struct {
 // and statelessly proxies RPC commands and shell/session subscriptions without
 // ever persisting remote session data into local SQLite.
 type Hub struct {
+	publicURL      string
 	auth           *auth.Service
 	engine         domain.EngineService
 	localNodeIDFn  func(ctx context.Context) (string, error)
@@ -88,6 +90,7 @@ func NewHub(cfg HubConfig) *Hub {
 		logger = slog.Default()
 	}
 	return &Hub{
+		publicURL:      cfg.PublicURL,
 		auth:           cfg.Auth,
 		engine:         cfg.Engine,
 		localNodeIDFn:  cfg.LocalNodeIDFunc,

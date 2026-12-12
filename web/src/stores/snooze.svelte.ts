@@ -5,6 +5,7 @@ import {
 } from "./undoTimer.svelte.js";
 
 const STORAGE_KEY = "zavod:snoozed:v1";
+const WOKEN_STORAGE_KEY = "zavod:snooze-woken:v1";
 const MAX_VALID_DATE_MS = 8_640_000_000_000_000;
 const MAX_CUSTOM_SNOOZE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -76,6 +77,7 @@ interface SnoozeUndoPayload {
   readonly sessionId: string;
   readonly message: string;
   readonly previous: SnoozeEntry | null;
+  readonly previousWokenAt: number | null;
 }
 
 const WEEKDAY_MAP: Readonly<Record<string, number>> = {
@@ -454,6 +456,27 @@ export function formatSnoozeUntil(untilMs: number, nowMs = Date.now()): string {
   return `До ${datePart}, ${time}`;
 }
 
+export function formatSnoozeWoken(wokenAtMs: number, nowMs = Date.now()): string {
+  if (!isValidSnoozeTimestamp(wokenAtMs) || !isValidSnoozeTimestamp(nowMs)) {
+    return "Напоминание сработало";
+  }
+  const dayDiff = Math.round(
+    (localDayStartMs(wokenAtMs) - localDayStartMs(nowMs)) / 86_400_000,
+  );
+  const time = formatClockMs(wokenAtMs);
+  if (dayDiff === 0) {
+    return `Напоминание сработало в ${time}`;
+  }
+  if (dayDiff === -1) {
+    return `Напоминание сработало вчера в ${time}`;
+  }
+  const datePart = new Intl.DateTimeFormat("ru-RU", {
+    day: "numeric",
+    month: "short",
+  }).format(wokenAtMs);
+  return `Напоминание сработало ${datePart} в ${time}`;
+}
+
 function loadEntries(): Record<string, SnoozeEntry> {
   if (typeof window === "undefined" || !window.localStorage) {
     return Object.create(null);
@@ -536,8 +559,39 @@ interface QueuedSnoozeMutation {
   readonly toastId: number | null;
 }
 
+function loadWokenEntries(): Record<string, number> {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return Object.create(null);
+  }
+  try {
+    const raw = window.localStorage.getItem(WOKEN_STORAGE_KEY);
+    if (!raw) return Object.create(null);
+    const parsed = JSON.parse(raw) as unknown;
+    const out: Record<string, number> = Object.create(null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof val === "number" && isValidSnoozeTimestamp(val)) {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+function saveWokenEntries(entries: Record<string, number>): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(WOKEN_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 export class SnoozeStore {
   entries = $state<Record<string, SnoozeEntry>>(Object.create(null));
+  wokenEntries = $state<Record<string, number>>(loadWokenEntries());
   timedOpen = $state(false);
   foreverOpen = $state(false);
   errorNotice = $state<string | null>(null);
@@ -556,6 +610,12 @@ export class SnoozeStore {
   private cursorByNode: Record<string, { readonly nodeEpoch: string; readonly seq: number }> =
     Object.create(null);
   private deletedWhileInFlight: Record<string, true> = Object.create(null);
+  private readonly handleWindowResume = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    this.refreshExpired();
+  };
 
   constructor(options?: SnoozeStoreOptions) {
     this.persistSnooze = options?.persistSnooze;
@@ -565,7 +625,14 @@ export class SnoozeStore {
     if (!this.persistSnooze || this.supportsServerSnoozeFn) {
       this.entries = loadEntries();
     }
+    this.promoteExpired(Date.now());
     this.scheduleNextExpiry();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.handleWindowResume);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", this.handleWindowResume);
+    }
   }
 
   private serverSnoozeSupport(nodeId: string): boolean | undefined {
@@ -936,6 +1003,50 @@ export class SnoozeStore {
     return entry;
   }
 
+  getWokenAt(nodeId: string, sessionId: string, nowMs?: number): number | null {
+    void this.expiryTick;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const entry = this.entries[key];
+    if (entry) {
+      if (entry.kind === "timed" && isValidSnoozeTimestamp(entry.untilMs)) {
+        const effectiveNow = nowMs ?? Date.now();
+        if (entry.untilMs <= effectiveNow) {
+          return entry.untilMs;
+        }
+      }
+      return null;
+    }
+    const wokenAt = this.wokenEntries[key];
+    return typeof wokenAt === "number" && isValidSnoozeTimestamp(wokenAt)
+      ? wokenAt
+      : null;
+  }
+
+  clearWoken(nodeId: string, sessionId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    let entriesChanged = false;
+    const activeEntry = this.entries[key];
+    if (
+      activeEntry?.kind === "timed" &&
+      (!isValidSnoozeTimestamp(activeEntry.untilMs) || activeEntry.untilMs <= Date.now())
+    ) {
+      const nextEntries: Record<string, SnoozeEntry> = { ...this.entries };
+      delete nextEntries[key];
+      this.entries = nextEntries;
+      saveEntries(nextEntries);
+      entriesChanged = true;
+    }
+    if (Object.hasOwn(this.wokenEntries, key)) {
+      const nextWoken: Record<string, number> = { ...this.wokenEntries };
+      delete nextWoken[key];
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
+    if (entriesChanged) {
+      this.scheduleNextExpiry();
+    }
+  }
+
   snoozeTimed(
     nodeId: string,
     sessionId: string,
@@ -945,7 +1056,14 @@ export class SnoozeStore {
     if (!isValidSnoozeTimestamp(untilMs)) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const previous = this.get(nodeId, sessionId);
+    const previousWokenAt = this.getWokenAt(nodeId, sessionId);
     this.applyEntryLocal(key, { kind: "timed", untilMs });
+    if (Object.hasOwn(this.wokenEntries, key)) {
+      const nextWoken: Record<string, number> = { ...this.wokenEntries };
+      delete nextWoken[key];
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
     let toastId: number | null = null;
     if (!options?.silent) {
       this.undoTimer.open(
@@ -953,6 +1071,7 @@ export class SnoozeStore {
           nodeId,
           sessionId,
           previous,
+          previousWokenAt,
           message: formatSnoozeUntil(untilMs),
         },
         UNDO_DURATION_MS,
@@ -974,7 +1093,14 @@ export class SnoozeStore {
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
     const previous = this.get(nodeId, sessionId);
+    const previousWokenAt = this.getWokenAt(nodeId, sessionId);
     this.applyEntryLocal(key, { kind: "forever" });
+    if (Object.hasOwn(this.wokenEntries, key)) {
+      const nextWoken: Record<string, number> = { ...this.wokenEntries };
+      delete nextWoken[key];
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
     let toastId: number | null = null;
     if (!options?.silent) {
       this.undoTimer.open(
@@ -982,6 +1108,7 @@ export class SnoozeStore {
           nodeId,
           sessionId,
           previous,
+          previousWokenAt,
           message: "Без срока",
         },
         UNDO_DURATION_MS,
@@ -1002,9 +1129,20 @@ export class SnoozeStore {
     options?: { readonly silent?: boolean },
   ): void {
     const key = sessionAddressKey(nodeId, sessionId);
-    if (!Object.hasOwn(this.entries, key)) return;
+    const hadEntry = Object.hasOwn(this.entries, key);
+    const hadWoken = Object.hasOwn(this.wokenEntries, key);
+    if (!hadEntry && !hadWoken) return;
     const previous = this.get(nodeId, sessionId);
-    this.applyEntryLocal(key, null);
+    const previousWokenAt = this.getWokenAt(nodeId, sessionId);
+    if (hadEntry) {
+      this.applyEntryLocal(key, null);
+    }
+    if (hadWoken) {
+      const nextWoken: Record<string, number> = { ...this.wokenEntries };
+      delete nextWoken[key];
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
     let toastId: number | null = null;
     if (!options?.silent && previous) {
       this.undoTimer.open(
@@ -1012,6 +1150,7 @@ export class SnoozeStore {
           nodeId,
           sessionId,
           previous,
+          previousWokenAt,
           message: "Возвращена",
         },
         UNDO_DURATION_MS,
@@ -1029,16 +1168,34 @@ export class SnoozeStore {
   undoLast(): void {
     const current = this.undoTimer.entry;
     if (!current) return;
-    const { nodeId, sessionId, previous } = current.payload;
+    const { nodeId, sessionId, previous, previousWokenAt } = current.payload;
     this.undoTimer.dismiss(current.id);
     if (previous === null) {
       this.unsnooze(nodeId, sessionId, { silent: true });
+      if (previousWokenAt !== null && isValidSnoozeTimestamp(previousWokenAt)) {
+        const key = sessionAddressKey(nodeId, sessionId);
+        const nextWoken: Record<string, number> = {
+          ...this.wokenEntries,
+          [key]: previousWokenAt,
+        };
+        this.wokenEntries = nextWoken;
+        saveWokenEntries(nextWoken);
+      }
     } else if (previous.kind === "forever") {
       this.snoozeForever(nodeId, sessionId, { silent: true });
     } else if (previous.untilMs > Date.now()) {
       this.snoozeTimed(nodeId, sessionId, previous.untilMs, { silent: true });
+    } else if (!this.isServerBacked(nodeId)) {
+      this.snoozeTimed(nodeId, sessionId, previous.untilMs, { silent: true });
     } else {
       this.unsnooze(nodeId, sessionId, { silent: true });
+      const key = sessionAddressKey(nodeId, sessionId);
+      const nextWoken: Record<string, number> = {
+        ...this.wokenEntries,
+        [key]: previous.untilMs,
+      };
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
     }
   }
 
@@ -1069,6 +1226,9 @@ export class SnoozeStore {
       const hadPrev = Object.hasOwn(this.lastKnownWakeState, key);
       const prevWake = hadPrev ? this.lastKnownWakeState[key] : undefined;
       this.lastKnownWakeState[key] = wakeNow;
+      if (session.archivedAt && this.getWokenAt(session.nodeId, session.id) !== null) {
+        this.clearWoken(session.nodeId, session.id);
+      }
       if (
         prevWake === false &&
         wakeNow &&
@@ -1089,22 +1249,41 @@ export class SnoozeStore {
   }
 
   clearForNodeSessions(nodeId: string, sessionIds: readonly string[]): void {
-    let changed = false;
+    let entriesChanged = false;
+    let wokenChanged = false;
     const next: Record<string, SnoozeEntry> = { ...this.entries };
+    const nextWoken: Record<string, number> = { ...this.wokenEntries };
     for (const id of sessionIds) {
       const key = sessionAddressKey(nodeId, id);
       if (Object.hasOwn(next, key)) {
         delete next[key];
-        changed = true;
+        entriesChanged = true;
+      }
+      if (Object.hasOwn(nextWoken, key)) {
+        delete nextWoken[key];
+        wokenChanged = true;
       }
     }
-    if (changed) {
+    if (entriesChanged) {
       this.entries = next;
       if (!this.persistSnooze || this.supportsServerSnoozeFn) {
         this.saveLocalOnlyEntries();
       }
       this.scheduleNextExpiry();
     }
+    if (wokenChanged) {
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
+  }
+
+  refreshExpired(now = Date.now()): void {
+    const expired = this.promoteExpired(now);
+    const hasWoken = Object.keys(this.wokenEntries).length > 0;
+    if (expired || hasWoken) {
+      this.expiryTick += 1;
+    }
+    this.scheduleNextExpiry();
   }
 
   destroy(): void {
@@ -1116,28 +1295,50 @@ export class SnoozeStore {
       clearTimeout(this.errorTimer);
       this.errorTimer = null;
     }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.handleWindowResume);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", this.handleWindowResume);
+    }
     this.undoTimer.destroy();
   }
 
-  private pruneExpired(now: number): void {
-    let changed = false;
+  private promoteExpired(now: number): boolean {
+    let entriesChanged = false;
+    let wokenChanged = false;
     const next: Record<string, SnoozeEntry> = Object.create(null);
+    const nextWoken: Record<string, number> = { ...this.wokenEntries };
     for (const [key, entry] of Object.entries(this.entries)) {
-      if (
-        entry.kind === "timed" &&
-        (!isValidSnoozeTimestamp(entry.untilMs) || entry.untilMs <= now)
-      ) {
-        changed = true;
-        continue;
+      if (entry.kind === "timed") {
+        if (!isValidSnoozeTimestamp(entry.untilMs)) {
+          entriesChanged = true;
+          continue;
+        }
+        if (entry.untilMs <= now) {
+          entriesChanged = true;
+          nextWoken[key] = entry.untilMs;
+          wokenChanged = true;
+          continue;
+        }
       }
       next[key] = entry;
+      if (Object.hasOwn(nextWoken, key)) {
+        delete nextWoken[key];
+        wokenChanged = true;
+      }
     }
-    if (changed) {
+    if (entriesChanged) {
       this.entries = next;
       if (!this.persistSnooze || this.supportsServerSnoozeFn) {
         this.saveLocalOnlyEntries();
       }
     }
+    if (wokenChanged) {
+      this.wokenEntries = nextWoken;
+      saveWokenEntries(nextWoken);
+    }
+    return entriesChanged;
   }
 
   private scheduleNextExpiry(): void {
@@ -1152,7 +1353,6 @@ export class SnoozeStore {
       if (
         entry.kind === "timed" &&
         isValidSnoozeTimestamp(entry.untilMs) &&
-        entry.untilMs > now &&
         entry.untilMs < earliest
       ) {
         earliest = entry.untilMs;
@@ -1162,7 +1362,7 @@ export class SnoozeStore {
     const delay = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliest - now + 50));
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = null;
-      this.pruneExpired(Date.now());
+      this.promoteExpired(Date.now());
       this.expiryTick += 1;
       this.scheduleNextExpiry();
     }, delay);

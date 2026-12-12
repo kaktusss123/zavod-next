@@ -479,10 +479,96 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
     expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
 
+    // Sequential tool completion gap: all tools complete and thinking arrives 1s later ->
+    // caption MUST stay held on "npm test" for the full 5s window (never vanishing/flickering),
+    // then switch smoothly at t=10000ms.
+    vi.advanceTimersByTime(1000);
+    store.events = [
+      ...store.events,
+      makeEvent(5, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "read first.ts" }, { streamId: sub.id, turnId: "ct-1" }),
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", name: "edit", category: "edit", status: "completed", summary: "edit second.ts" }, { streamId: sub.id, turnId: "ct-1" }),
+      makeEvent(7, { kind: "tool_call", toolCallId: "tc-3", name: "bash", category: "bash", status: "completed", summary: "npm test" }, { streamId: sub.id, turnId: "ct-1" }),
+      makeEvent(8, { kind: "thinking", text: "Verifying test output", finished: true }, { streamId: sub.id, turnId: "ct-1" }),
+    ];
+    flushSync();
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Выполняю npm · test");
+
+    vi.advanceTimersByTime(4000);
+    flushSync();
+    expect(wsTarget.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe("Думаю Verifying test output");
+    expect(subTarget.querySelector('[data-testid="subagent-running-action"]')?.textContent?.trim()).toBe("Думаю Verifying test output");
+
     unmount(wsComp);
     unmount(subComp);
     inspector.destroy();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("renders compact observed badge with full tooltip and strips markdown backticks in finished subagent rows", async () => {
+    const { store } = createMockSessionStore();
+    const root = makeStream({ id: "sess-1:root", role: "root", status: "completed" });
+    const sub = makeStream({
+      id: "sess-1:agy-12b2b20b",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      title: "Visual Approver Stage 1-2",
+      status: "completed",
+      startedAt: "2026-12-08T10:00:00.000Z",
+      finishedAt: "2026-12-08T10:02:26.000Z",
+    });
+
+    const subId = store.open("node-1", "sess-1");
+    store.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "ep-1",
+      seq: 3,
+      state: {
+        session: makeSession({ status: "idle" }),
+        streams: [root, sub],
+        events: [
+          makeEvent(1, { kind: "turn", status: "started" }, { streamId: sub.id, turnId: "ct-1" }),
+          makeEvent(
+            2,
+            {
+              kind: "message",
+              role: "assistant",
+              text: "Review completed and sent to parent (`9/10`, `PASS`).",
+            },
+            { streamId: sub.id, turnId: "ct-1" },
+          ),
+          makeEvent(
+            3,
+            { kind: "turn", status: "completed", outcomeConfidence: "observed" },
+            { streamId: sub.id, turnId: "ct-1" },
+          ),
+        ],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+
+    const comp = mount(SubagentTab, {
+      target: host,
+      props: { session: store },
+    });
+    flushSync();
+
+    const badge = host.querySelector('[data-testid="agent-row-outcome"]');
+    expect(badge).toBeNull();
+    expect(host.querySelectorAll("[title]").length).toBe(0);
+    const rowText = host.querySelector('[data-testid="agent-row"]')?.textContent ?? "";
+    expect(rowText).toContain("Visual Approver Stage 1-2");
+    expect(rowText).toContain("2m 26s");
+    expect(rowText).toContain("Review completed and sent to parent (9/10, PASS).");
+    expect(rowText).not.toContain("`9/10`");
+
+    unmount(comp);
   });
 
   it("provides scoped search inside SubagentTab excluding parent events and closing only search on Escape", async () => {

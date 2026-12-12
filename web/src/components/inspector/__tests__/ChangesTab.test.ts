@@ -218,11 +218,13 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
       const failedBanner = host.querySelector<HTMLElement>('[data-testid="changes-stale-banner"]')!;
       expect(failedBanner.dataset.staleReason).toBe("refresh_failed");
 
-      // Another rapid revision bump during failure -> still keeps rev0 visible, Retry fetches rev2 immediately.
+      // Another rapid revision bump during failure -> still keeps rev0 visible,
+      // background sync stays inline in the header (no layout-shifting banner), and Refresh fetches rev2 immediately.
       stores.session.workspaceRevision = 2;
       await flushMicrotasks();
       expect(host.textContent).toContain("src/rev0.ts");
-      host.querySelector<HTMLButtonElement>('[data-testid="changes-retry-btn"]')!.click();
+      expect(host.querySelector('[data-testid="changes-status-region"]')).toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="changes-refresh-btn"]')!.click();
       await flushMicrotasks();
       expect(getLocalDiff).toHaveBeenCalledTimes(3);
 

@@ -279,3 +279,58 @@ func TestAuthLinkRevokeBeforeAndAfterRedeem(t *testing.T) {
 		t.Fatalf("TouchAuthSession after revoke = %v, want ErrUnauthorized", err)
 	}
 }
+
+func TestListAuthSessionsOmitsCredentialsExpiredAndRevoked(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "devices.db"), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	pending, err := st.CreateAuthLink(ctx, "phone", "pending:phone", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.CreateAuthLink(ctx, "expired", "pending:expired", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	live, err := st.CreateAuthSession(ctx, "laptop", "live-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := st.CreateAuthSession(ctx, "old", "revoked-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.RevokeAuthSession(ctx, revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	sessions, err := st.ListAuthSessions(ctx)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("got %d sessions, want 2, err: %v", len(sessions), err)
+	}
+	for _, s := range sessions {
+		if s.TokenHash != "" {
+			t.Fatal("session list disclosed token hash")
+		}
+		switch s.ID {
+		case live.ID:
+			if s.Label != "laptop" || s.ExchangeExpiresAt != nil {
+				t.Fatalf("unexpected live session: %+v", s)
+			}
+		case pending.ID:
+			if s.Label != "phone" || s.ExchangeExpiresAt == nil || !s.ExchangeExpiresAt.Equal(*pending.ExchangeExpiresAt) {
+				t.Fatalf("unexpected pending session: %+v", s)
+			}
+		default:
+			t.Fatalf("unexpected session %q", s.ID)
+		}
+	}
+	for id, want := range map[string]bool{live.ID: true, pending.ID: false, revoked.ID: false, "unknown": false} {
+		if got, err := st.AuthSessionActive(ctx, id); err != nil || got != want {
+			t.Fatalf("active %s: got %t, want %t, err %v", id, got, want, err)
+		}
+	}
+}

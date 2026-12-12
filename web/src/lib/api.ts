@@ -287,6 +287,11 @@ export interface ZavodApi {
     bindingId?: string,
   ): Promise<Schemas["DetachProjectResponse"] | IntakeReceipt>;
   inspectWorkspace(nodeId: string, sessionId: string): Promise<WorkspaceView>;
+  inspectWorkspaceWithSignal?(
+    nodeId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceView>;
   getLocalDiff(
     nodeId: string,
     sessionId: string,
@@ -298,6 +303,12 @@ export interface ZavodApi {
       base?: string;
       commit?: string;
     },
+  ): Promise<WorkspaceDiff>;
+  getLocalDiffWithSignal?(
+    nodeId: string,
+    sessionId: string,
+    opts?: { project?: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
   ): Promise<WorkspaceDiff>;
   readSessionFile(
     nodeId: string,
@@ -503,8 +514,12 @@ export function createZavodApi(
     nodeId: string,
     request: IntakeRequest,
     commandId?: string,
+    options?: { readonly maxWaitMs?: number },
   ): Promise<IntakeReceipt> {
-    return intakeAdapter!.applied(await submitCommand(nodeId, request, commandId));
+    return intakeAdapter!.applied(
+      await submitCommand(nodeId, request, commandId),
+      options,
+    );
   }
 
   async function fetchSessionUpload(
@@ -698,7 +713,12 @@ export function createZavodApi(
 
     createSession(nodeId, idempotencyKey, body) {
       return run(async () => {
-        const current = await applyCommand(nodeId, { operation: "create_session", body }, idempotencyKey);
+        const current = await applyCommand(
+          nodeId,
+          { operation: "create_session", body },
+          idempotencyKey,
+          body.worktreeBranch ? { maxWaitMs: 35_000 } : undefined,
+        );
         if (!current.sessionId || current.targetDeleted) {
           throw new ApiError(404, "not_found", "Созданная задача удалена.");
         }
@@ -789,7 +809,12 @@ export function createZavodApi(
 
     restartSession(nodeId, sessionId) {
       return run(async () => {
-        await applyCommand(nodeId, { operation: "restart_session", sessionId });
+        await applyCommand(
+          nodeId,
+          { operation: "restart_session", sessionId },
+          undefined,
+          { maxWaitMs: 35_000 },
+        );
         return { ok: true };
       });
     },
@@ -846,11 +871,33 @@ export function createZavodApi(
       );
     },
 
+    inspectWorkspaceWithSignal(nodeId, sessionId, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/workspace", {
+            params: { path: { nodeId, id: sessionId } },
+            signal,
+          }),
+        ),
+      );
+    },
+
     getLocalDiff(nodeId, sessionId, opts) {
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
             params: { path: { nodeId, id: sessionId }, query: opts },
+          }),
+        ),
+      );
+    },
+
+    getLocalDiffWithSignal(nodeId, sessionId, opts, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/diff", {
+            params: { path: { nodeId, id: sessionId }, query: opts },
+            signal,
           }),
         ),
       );

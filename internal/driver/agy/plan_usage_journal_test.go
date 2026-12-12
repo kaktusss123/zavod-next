@@ -226,3 +226,220 @@ func TestAgyChildJournalConfidenceMultiTurnCancellationAndParentDiscovery(t *tes
 		t.Fatalf("unexpected journal tool events: %+v", tools)
 	}
 }
+
+func TestAgyParentDiscoveryParallelMixedToolsAndRoleLinking(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	parentDir := filepath.Join(appDir, "brain", "parent-conv", ".system_generated", "logs")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentLog := filepath.Join(parentDir, "transcript.jsonl")
+	parentContent := "" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[` +
+		`{"name":"run_command","args":{"CommandLine":"\"go test\""}},` +
+		`{"name":"invoke_subagent","args":{"Role":"\"Visual Approver Stage 1-2\"","Prompt":"\"Verify stages 1 and 2\""}},` +
+		`{"name":"invoke_subagent","args":{"Role":"Code Reviewer","Prompt":"Review backend changes"}}` +
+		`]}` + "\n" +
+		// Unrelated run_command result must NOT consume pending invoke_subagent calls.
+		`{"type":"GENERIC","content":"Command exited with code 0."}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-11\nCreated the following subagent: {\"conversationId\":\"child-visual\"}"}` + "\n" +
+		`{"type":"GENERIC","content":"Created At: 2026-12-11\nCreated the following subagent: {\"conversationId\":\"child-review\"}"}` + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := discoverParentJournalChildSpecs(appDir, "parent-conv")
+	if len(specs) != 2 {
+		t.Fatalf("discoverParentJournalChildSpecs len = %d, want 2: %+v", len(specs), specs)
+	}
+	if specs[0].id != "child-visual" || specs[0].role != "Visual Approver Stage 1-2" || specs[0].prompt != "Verify stages 1 and 2" {
+		t.Fatalf("specs[0] = %+v", specs[0])
+	}
+	if specs[1].id != "child-review" || specs[1].role != "Code Reviewer" || specs[1].prompt != "Review backend changes" {
+		t.Fatalf("specs[1] = %+v", specs[1])
+	}
+
+	// Verify linkAndStartDiscoveredChild links ChildStreamID back onto the completed
+	// invoke_subagent tool call and emits the updated parent tool_call BEFORE OnStreamUpsert.
+	childDir := filepath.Join(appDir, "brain", "child-visual", ".system_generated", "logs")
+	if err := os.MkdirAll(childDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childDir, "transcript.jsonl"), []byte(`{"type":"USER_INPUT","content":"Verify stages 1 and 2"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-link"}, sink, appDir)
+	turn := &activeTurn{
+		id: "turn-1",
+		tools: map[string]toolSnapshot{
+			"call-visual": {
+				payload: domain.ToolCallEventPayload{
+					Kind:         domain.StreamEventKindToolCall,
+					ToolCallID:   "call-visual",
+					Name:         "invoke_subagent",
+					Category:     domain.ToolCallCategorySubagent,
+					Status:       domain.ToolCallStatusCompleted,
+					Summary:      "Run invoke_subagent",
+					RawArguments: `{"Role":"Visual Approver Stage 1-2","Prompt":"Verify stages 1 and 2"}`,
+				},
+			},
+		},
+	}
+	s.turn = turn
+	s.nativeID = "parent-conv"
+
+	s.linkAndStartDiscoveredChild(turn, "call-visual", specs[0])
+	defer func() {
+		s.journalCancel()
+		s.journalWG.Wait()
+	}()
+
+	// Expect parent tool_call event updated with ChildStreamID="agy-child-visual".
+	var linkedTool domain.ToolCallEventPayload
+	ev := receive(t, sink.events)
+	if ev.StreamID != "root" || ev.Kind != domain.StreamEventKindToolCall {
+		t.Fatalf("first event = %+v, want root tool_call", ev)
+	}
+	if err := json.Unmarshal(ev.PayloadJSON, &linkedTool); err != nil {
+		t.Fatal(err)
+	}
+	if linkedTool.ToolCallID != "call-visual" || linkedTool.ChildStreamID != "agy-child-visual" {
+		t.Fatalf("linkedTool = %+v, want ChildStreamID=agy-child-visual", linkedTool)
+	}
+
+	// Expect child stream upserted with real role title and ParentToolCallID.
+	stream := receive(t, sink.streams)
+	if stream.ID != "agy-child-visual" || stream.ParentToolCallID != "call-visual" || stream.Title != "Visual Approver Stage 1-2" {
+		t.Fatalf("child stream = %+v, want Title='Visual Approver Stage 1-2' and ParentToolCallID='call-visual'", stream)
+	}
+
+	// Verify subagentTitle prefers Role over generic summary.
+	if got := subagentTitle(linkedTool); got != "Visual Approver Stage 1-2" {
+		t.Fatalf("subagentTitle = %q, want 'Visual Approver Stage 1-2'", got)
+	}
+}
+
+func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecrets(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	parentDir := filepath.Join(appDir, "brain", "parent-edge", ".system_generated", "logs")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, cid := range []string{"child-role-fb", "child-running", "child-prompt-only"} {
+		cdir := filepath.Join(appDir, "brain", cid, ".system_generated", "logs")
+		if err := os.MkdirAll(cdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cdir, "transcript.jsonl"), []byte(`{"type":"USER_INPUT","content":"ok"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Secret-marked stringified args must return empty.
+	if role, prompt := extractSubagentArgs(json.RawMessage(`"{\"Role\":\"Secret Role\",\"Prompt\":\"Secret\",\"isSecret\":true}"`)); role != "" || prompt != "" {
+		t.Fatalf("secret stringified args leaked: role=%q prompt=%q", role, prompt)
+	}
+
+	// Secret PLANNER_RESPONSE after an unconsumed pending call must clear pendingCalls so
+	// a following unmarked creation envelope is NOT misattributed to the earlier call.
+	parentLog := filepath.Join(parentDir, "transcript.jsonl")
+	parentContent := "" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Stale Unlinked"}}]}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","isSecret":true,"tool_calls":[{"name":"invoke_subagent"}]}` + "\n" +
+		`{"type":"GENERIC","content":"Created the following subagent: {\"conversationId\":\"child-secret\"}"}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[` +
+		`{"id":"call-role-fb","name":"invoke_subagent","args":{"Role":"Journal Role"}},` +
+		`{"name":"invoke_subagent","args":{"Role":"Parallel Running","Prompt":"Run parallel"}},` +
+		`{"name":"invoke_subagent","args":{"Prompt":"Prompt Only Task"}}` +
+		`]}` + "\n" +
+		`{"type":"GENERIC","call_id":"call-role-fb","content":"Created the following subagent: {\"conversationId\":\"child-role-fb\"}"}` + "\n" +
+		`{"type":"GENERIC","content":"Created the following subagent: {\"conversationId\":\"child-running\"}"}` + "\n" +
+		`{"type":"GENERIC","content":"Created the following subagent: {\"conversationId\":\"child-prompt-only\"}"}` + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := discoverParentJournalChildSpecs(appDir, "parent-edge")
+	if len(specs) != 3 {
+		t.Fatalf("discoverParentJournalChildSpecs = %+v, want 3 (secret child excluded)", specs)
+	}
+	for _, sp := range specs {
+		if sp.id == "child-secret" {
+			t.Fatalf("secret child was discovered through stale pendingCalls: %+v", specs)
+		}
+	}
+
+	sink := recordingSink()
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess-edge"}, sink, appDir)
+	turn := &activeTurn{
+		id: "turn-edge",
+		tools: map[string]toolSnapshot{
+			// Generic summary + empty RawArguments -> must inherit child.role ("Journal Role").
+			"call-role-fb": {
+				payload: domain.ToolCallEventPayload{
+					Kind:       domain.StreamEventKindToolCall,
+					ToolCallID: "call-role-fb",
+					Name:       "invoke_subagent",
+					Category:   domain.ToolCallCategorySubagent,
+					Status:     domain.ToolCallStatusCompleted,
+					Summary:    "Run invoke_subagent",
+				},
+			},
+			// Still Running when sibling completes -> must still link cleanly.
+			"call-running": {
+				payload: domain.ToolCallEventPayload{
+					Kind:         domain.StreamEventKindToolCall,
+					ToolCallID:   "call-running",
+					Name:         "invoke_subagent",
+					Category:     domain.ToolCallCategorySubagent,
+					Status:       domain.ToolCallStatusRunning,
+					Summary:      "Run invoke_subagent",
+					RawArguments: `{"Role":"Parallel Running","Prompt":"Run parallel"}`,
+				},
+			},
+			// Prompt-only invoke_subagent (no Role) -> must link by prompt match.
+			"call-prompt-only": {
+				payload: domain.ToolCallEventPayload{
+					Kind:         domain.StreamEventKindToolCall,
+					ToolCallID:   "call-prompt-only",
+					Name:         "invoke_subagent",
+					Category:     domain.ToolCallCategorySubagent,
+					Status:       domain.ToolCallStatusCompleted,
+					Summary:      "Run invoke_subagent",
+					RawArguments: `{"Prompt":"Prompt Only Task"}`,
+				},
+			},
+		},
+	}
+	s.turn = turn
+	s.nativeID = "parent-edge"
+	defer func() {
+		s.journalCancel()
+		s.journalWG.Wait()
+	}()
+
+	for _, sp := range specs {
+		if !s.linkAndStartDiscoveredChild(turn, "call-role-fb", sp) {
+			t.Fatalf("expected linkAndStartDiscoveredChild(%s) to start child", sp.id)
+		}
+	}
+
+	streamsByID := make(map[string]domain.Stream)
+	for range 3 {
+		st := receive(t, sink.streams)
+		streamsByID[st.ID] = st
+	}
+	if st := streamsByID["agy-child-role-fb"]; st.ParentToolCallID != "call-role-fb" || st.Title != "Journal Role" {
+		t.Fatalf("role fallback stream = %+v", st)
+	}
+	if st := streamsByID["agy-child-running"]; st.ParentToolCallID != "call-running" || st.Title != "Parallel Running" {
+		t.Fatalf("running parallel stream = %+v", st)
+	}
+	if st := streamsByID["agy-child-prompt-only"]; st.ParentToolCallID != "call-prompt-only" {
+		t.Fatalf("prompt-only stream = %+v", st)
+	}
+}

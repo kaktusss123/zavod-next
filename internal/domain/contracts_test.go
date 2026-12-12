@@ -163,7 +163,9 @@ func (*stubStore) RedeemAuthLink(context.Context, string, string, string) (*doma
 func (*stubStore) TouchAuthSession(context.Context, string, time.Time) (*domain.AuthSession, error) {
 	return nil, nil
 }
-func (*stubStore) RevokeAuthSession(context.Context, string) error { return nil }
+func (*stubStore) ListAuthSessions(context.Context) ([]domain.AuthSession, error) { return nil, nil }
+func (*stubStore) AuthSessionActive(context.Context, string) (bool, error)        { return false, nil }
+func (*stubStore) RevokeAuthSession(context.Context, string) error                { return nil }
 
 // Compile-time smoke checks for engine, driver, and workspace ports.
 type stubEngine struct{}
@@ -564,6 +566,7 @@ func TestConflictReasonParsingAndError(t *testing.T) {
 		{"session_busy", domain.ConflictReasonSessionBusy},
 		{"idempotency_key_conflict", domain.ConflictReasonIdempotencyKeyConflict},
 		{"restart_required", domain.ConflictReasonRestartRequired},
+		{"worktree_branch_busy", domain.ConflictReasonWorktreeBranchBusy},
 	}
 	for _, tc := range valid {
 		got, ok := domain.ParseConflictReason(tc.raw)

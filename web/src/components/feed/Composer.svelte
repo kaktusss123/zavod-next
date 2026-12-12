@@ -51,7 +51,11 @@
     resolvePopupFooterNote,
     type HarnessCatalogStatus,
   } from "./composerViewModel.js";
-  import type { FirstSendActionResult, FirstSendFile } from "../../lib/firstSendState.js";
+  import type {
+    FirstSendActionResult,
+    FirstSendFile,
+    FirstSendHandoff,
+  } from "../../lib/firstSendState.js";
   import {
     isFocusableElement,
     isUsableFocusTarget,
@@ -83,7 +87,6 @@
   import ComposerActionControl from "./ComposerActionControl.svelte";
   import ComposerModelMenu from "./ComposerModelMenu.svelte";
   import ComposerPopup from "./ComposerPopup.svelte";
-  import ComposerRunline from "./ComposerRunline.svelte";
   import DraftFilesList from "./DraftFilesList.svelte";
   import DraftLaunchBar from "./DraftLaunchBar.svelte";
   import DraftStatusPanel from "./DraftStatusPanel.svelte";
@@ -117,6 +120,7 @@
     onFirstSendCompleted?: (
       target: { nodeId: string; sessionId: string },
       shouldNavigate: boolean,
+      handoff?: FirstSendHandoff,
     ) => void;
     onOpenSession?: (nodeId: string, sessionId: string) => void;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
@@ -504,8 +508,11 @@
         ? ""
         : sessionDraft.text,
   );
+  const editingPreview = $derived(
+    mode === "session" && wsConnected && Boolean(nodeId && activeSessionId && sessionStore.loadingHistory),
+  );
   const textareaReadonly = $derived(
-    mode === "draft" ? firstSend.isTextLocked : !sessionReady,
+    mode === "draft" ? firstSend.isTextLocked : !sessionReady && !editingPreview,
   );
   const textareaBusy = $derived(
     mode === "draft" ? firstSend.busy : sessionDraft.submitting,
@@ -658,7 +665,7 @@
         ? "Загрузка команд среды…"
         : "Ничего не найдено",
   );
-  const addButtonDisabled = $derived(textareaReadonly && attachDisabled);
+  const addButtonDisabled = $derived(editingPreview || (textareaReadonly && attachDisabled));
   const popupListId = "composer-material-listbox";
 
   function requestProjectFileSearch(query: string): void {
@@ -836,8 +843,8 @@
     if (mode === "draft") {
       validationError = null;
       firstSend.setText(next);
-    } else if (nodeId && session) {
-      composer.setDraftText(nodeId, session.id, next);
+    } else if (nodeId && activeSessionId && (sessionReady || editingPreview)) {
+      composer.setDraftText(nodeId, activeSessionId, next);
     }
   }
 
@@ -954,7 +961,7 @@
   }
 
   function tryHandleExactAppCommand(): boolean {
-    if (textareaReadonly) return false;
+    if (textareaReadonly || editingPreview) return false;
     const exact = matchExactAppCommand(textareaValue, allCommandItems);
     if (!exact?.commandId) return false;
     popup.reset();
@@ -1128,7 +1135,11 @@
   function handleFirstSendResult(result: FirstSendActionResult): void {
     if (result.kind === "completed") {
       validationError = null;
-      onFirstSendCompleted?.(result.target, result.shouldNavigate);
+      onFirstSendCompleted?.(
+        result.target,
+        result.shouldNavigate,
+        firstSend.lastCompletedHandoff ?? undefined,
+      );
     } else if (result.kind === "invalid") {
       validationError = result.reason;
     }
@@ -1159,8 +1170,13 @@
     };
   }
 
+  function syncTextareaCursor(): void {
+    captureTextareaSelection();
+    popup.syncCursor(textareaEl, textareaReadonly || editingPreview);
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
-    if (event.isComposing || isComposing || event.keyCode === 229) return;
+    if (editingPreview || event.isComposing || isComposing || event.keyCode === 229) return;
     if (handlePopupNavigationKey(event, true)) return;
     actionRunner.handleEnterKeydown(event, isPhone, getActionContext());
   }
@@ -1336,7 +1352,7 @@
         : ''}"
     >
       {#if showComposerRunline}
-        <ComposerRunline />
+        <div class="zavod-composer-runline" aria-hidden="true"></div>
       {/if}
       <ComposerPopup
         bind:this={popupRef}
@@ -1428,21 +1444,11 @@
         oninput={(e) => {
           if (textareaReadonly) return;
           setActiveDraftText(e.currentTarget.value);
-          captureTextareaSelection();
-          popup.syncCursor(textareaEl, textareaReadonly);
+          syncTextareaCursor();
         }}
-        onselect={() => {
-          captureTextareaSelection();
-          popup.syncCursor(textareaEl, textareaReadonly);
-        }}
-        onkeyup={() => {
-          captureTextareaSelection();
-          popup.syncCursor(textareaEl, textareaReadonly);
-        }}
-        onmouseup={() => {
-          captureTextareaSelection();
-          popup.syncCursor(textareaEl, textareaReadonly);
-        }}
+        onselect={syncTextareaCursor}
+        onkeyup={syncTextareaCursor}
+        onmouseup={syncTextareaCursor}
         onscroll={captureTextareaSelection}
         onkeydown={handleKeydown}
         onpaste={handlePaste}
@@ -1455,7 +1461,7 @@
         aria-activedescendant={activePopupOpen && activePopupItems[popup.activeIndex]
           ? `${popupListId}-option-${popup.activeIndex}`
           : undefined}
-        placeholder={modeView.placeholder}
+        placeholder={editingPreview ? "Напишите черновик…" : modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
           ? 'min-h-[3.70875rem]'
           : 'min-h-[2.25rem]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[0.5rem] border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-[1rem] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
@@ -1601,7 +1607,7 @@
       </div>
     </div>
 
-    {#if mode === "draft"}
+    {#if mode === "draft" && !animateFirstSendGlide}
       <DraftLaunchBar
         {firstSend}
         {nodes}
@@ -1683,6 +1689,56 @@
 </footer>
 
 <style>
+  /* Keep the curved mask stationary. Only the light moves, so an incoming
+     history page doesn't need to share the main thread with a canvas loop. */
+  .zavod-composer-runline {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2.5rem;
+    pointer-events: none;
+    z-index: 1;
+    overflow: hidden;
+    border-radius: 1.375rem 1.375rem 0 0;
+    padding: 2px 2px 0;
+    mask: linear-gradient(black 55%, transparent 95%),
+      linear-gradient(black 0 0) content-box;
+    mask-composite: subtract;
+  }
+
+  .zavod-composer-runline::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 30%, #66d9a5, transparent 70%);
+    animation: composer-sweep 3s infinite alternate;
+  }
+
+  @keyframes composer-sweep {
+    0% {
+      transform: translateX(-50%);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.67, 0.34);
+    }
+    22% {
+      transform: translateX(-36%);
+      animation-timing-function: linear;
+    }
+    78% {
+      transform: translateX(36%);
+      animation-timing-function: cubic-bezier(0.33, 0.66, 0.5, 1);
+    }
+    100% {
+      transform: translateX(50%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-composer-runline::before {
+      animation: none;
+      background: #66d9a5;
+      opacity: 0.55;
+    }
+  }
+
   .composer-field-box {
     background: #101010;
     box-shadow: inset 0 0 0 1px #303030;

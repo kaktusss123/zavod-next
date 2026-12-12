@@ -1810,6 +1810,7 @@ components:
         - workspace_untrusted
         - unrestricted
         - manual
+        - accept_edits
         - automatic
         - plan
 
@@ -3170,6 +3171,9 @@ components:
           type: array
           items:
             type: string
+        worktreeBranch:
+          type: string
+          description: Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
 
     CreateSessionResponse:
       type: object
@@ -4398,6 +4402,11 @@ components:
           type: string
           format: date-time
           description: Server UTC wall-clock timestamp when this history frame was encoded.
+        previewEvents:
+          type: array
+          description: Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor.
+          items:
+            $ref: '#/components/schemas/StreamEvent'
         session:
           $ref: '#/components/schemas/Session'
         streams:

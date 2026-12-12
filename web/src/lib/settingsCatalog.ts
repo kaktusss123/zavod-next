@@ -284,6 +284,16 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     keywords: ["nodes", "peers", "машины", "узлы", "подключение", "подключения", "capabilities"],
   },
   {
+    id: "nodes.devices",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "shield-check",
+    label: "Устройства",
+    description: "Вход с телефона по QR-коду и отзыв доступа браузеров.",
+    keywords: ["телефон", "браузер", "вход", "устройства", "подключить", "qr"],
+  },
+  {
     id: "nodes.harnessLaunch",
     sectionId: "nodes",
     scope: "node",

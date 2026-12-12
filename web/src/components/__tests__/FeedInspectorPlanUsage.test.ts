@@ -166,6 +166,70 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
+  it("shows a direct child in its parent turn even when only the stream announced its launch", () => {
+    const root = makeStream();
+    const child = makeStream({
+      id: "worker",
+      title: "/root/worker",
+      role: "subagent",
+      parentStreamId: root.id,
+      parentToolCallId: "spawn-1",
+    });
+    const nested = makeStream({
+      id: "nested",
+      role: "subagent",
+      parentStreamId: child.id,
+      parentToolCallId: "spawn-2",
+    });
+    const announce = (seq: number, stream: Stream) =>
+      makeEvent(seq, { kind: "stream", stream }, { streamId: stream.id, turnId: undefined });
+    const events = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Delegating" }),
+      announce(3, child),
+      announce(4, nested),
+      makeEvent(5, { kind: "message", role: "assistant", text: "Waiting" }),
+    ];
+    const [turn] = projectStreamTurns(events, root.id);
+    expect(turn.segments.map((seg) => seg.kind)).toEqual([
+      "assistant_message", "action_group", "assistant_message",
+    ]);
+    const onInspectSubagent = vi.fn();
+    const component = mount(TurnCard, {
+      target,
+      props: { turn, streams: [root, child, nested], allEvents: events, isActiveTurn: true, onInspectSubagent },
+    });
+    try {
+      flushSync();
+      const cards = target.querySelectorAll<HTMLButtonElement>('[data-testid="feed-subagent-card"]');
+      expect(cards).toHaveLength(1);
+      expect(cards[0].textContent).toContain(child.title);
+      expect(cards[0].textContent).toContain("в работе");
+      cards[0].click();
+      expect(onInspectSubagent).toHaveBeenCalledWith(child.id);
+    } finally {
+      unmount(component);
+    }
+
+    // A later lifecycle update belongs to the original launch, even across turns.
+    const replay = [
+      ...events,
+      makeEvent(6, { kind: "turn", status: "completed" }),
+      makeEvent(7, { kind: "turn", status: "started" }, { turnId: "turn-2" }),
+      announce(8, { ...child, status: "completed" }),
+    ];
+    const turns = projectStreamTurns(replay, root.id);
+    expect(turns[0].actions).toMatchObject([{ seq: 3, childStreamId: child.id }]);
+    expect(turns[1].actions).toHaveLength(0);
+
+    const receipt = makeEvent(9, {
+      kind: "tool_call", toolCallId: "spawn-1", category: "subagent",
+      name: "spawnAgent", status: "completed", childStreamId: child.id, summary: "Real launch",
+    });
+    const actions = projectStreamTurns([...replay, receipt], root.id).flatMap((t) => t.actions);
+    expect(actions).toMatchObject([{ id: "spawn-1", childStreamId: child.id, summary: "Real launch" }]);
+  });
+
   it("renders thinking, tool, and subagent ticks in chronological order, shows thinking in active series caption, and stops wave when inactive", () => {
     const events: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),
@@ -596,14 +660,16 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
-  it("sets SessionCard data-action-count from rendered action buttons and toggles 2-line title clamp when preview is absent", () => {
+  it("renders SessionCard eyebrow meta above a full-width title, puts action reservation on the eyebrow row, and toggles 2-line title clamp when preview is absent", () => {
     const baseItem: SessionSummary = {
       id: "sess-card-layout",
       nodeId: "node-1",
       title: "A longer session title that wraps cleanly across two lines when no preview is rendered",
       harness: "codex",
-      status: "idle",
-      runningSubagentCount: 0,
+      status: "running",
+      projectCount: 2,
+      firstProjectName: "zavod-next",
+      runningSubagentCount: 1,
       queuedCount: 0,
       queuePaused: false,
       pendingDialogsCount: 0,
@@ -618,11 +684,11 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
       unsnooze: () => {},
     } as unknown as import("../../stores/snooze.svelte.js").SnoozeStore;
 
-    // Live card with snooze + archive -> action count 2, multiline title enabled (no preview)
-    const liveComp = mount(SessionCard, {
+    // Live idle card with snooze + archive -> eyebrow precedes title, action count 2 on eyebrow, no preview, 2-line title enabled
+    const idleComp = mount(SessionCard, {
       target,
       props: {
-        item: baseItem,
+        item: { ...baseItem, status: "idle", runningSubagentCount: 0 },
         node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
         isLocalNode: true,
         active: false,
@@ -643,16 +709,67 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
 
-    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("2");
+    const idleMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const idleTitleRow = target.querySelector(".zavod-card-title-row")!;
+    expect(idleMetaRow).not.toBeNull();
+    expect(idleTitleRow).not.toBeNull();
+    expect(
+      idleMetaRow.compareDocumentPosition(idleTitleRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(idleMetaRow.getAttribute("data-action-count")).toBe("2");
+    expect(idleMetaRow.querySelector(".zavod-card-icon-wrap")).not.toBeNull();
+    expect(idleTitleRow.getAttribute("data-action-count")).toBeNull();
     expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
+    expect(target.querySelector(".zavod-card-preview")).toBeNull();
+    unmount(idleComp);
+
+    // Live running card -> eyebrow keeps executor icon + activity bars, omits quick actions (action count 0), no preview, 2-line title enabled
+    const liveComp = mount(SessionCard, {
+      target,
+      props: {
+        item: baseItem,
+        node: { nodeId: "node-1", name: "local", role: "local", state: "online", capabilities: [] },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: true,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        snooze: fakeSnooze,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+    flushSync();
+
+    const liveMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const liveTitleRow = target.querySelector(".zavod-card-title-row")!;
+    expect(
+      liveMetaRow.compareDocumentPosition(liveTitleRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(liveMetaRow.getAttribute("data-action-count")).toBe("0");
+    expect(liveMetaRow.querySelector(".zavod-card-icon-wrap")).not.toBeNull();
+    expect(liveMetaRow.querySelector('[data-testid="card-activity-bars"]')).not.toBeNull();
+    expect(target.querySelector(".zavod-card-action")).toBeNull();
+    expect(liveTitleRow.getAttribute("data-action-count")).toBeNull();
+    expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("true");
+    expect(target.querySelector(".zavod-card-preview")).toBeNull();
     unmount(liveComp);
 
-    // Archived card with result preview -> action count 1 (restore only), 1-line title clamp
+    // Archived card with result preview -> action count 1 on eyebrow (restore only), 1-line title clamp, preview below title
     const previewComp = mount(SessionCard, {
       target,
       props: {
         item: {
           ...baseItem,
+          status: "idle",
+          runningSubagentCount: 0,
           archivedAt: "2026-12-08T11:00:00.000Z",
           result: { turnId: "turn-1", status: "completed", text: "Done implementing changes" },
         },
@@ -676,8 +793,16 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     });
     flushSync();
 
-    expect(target.querySelector(".zavod-card-title-row")?.getAttribute("data-action-count")).toBe("1");
+    const previewMetaRow = target.querySelector(".zavod-card-meta-row")!;
+    const previewTitleRow = target.querySelector(".zavod-card-title-row")!;
+    const previewEl = target.querySelector(".zavod-card-preview")!;
+    expect(previewMetaRow.getAttribute("data-action-count")).toBe("1");
+    expect(previewTitleRow.getAttribute("data-action-count")).toBeNull();
     expect(target.querySelector(".zavod-card-title")?.getAttribute("data-multiline")).toBe("false");
+    expect(previewEl).not.toBeNull();
+    expect(
+      previewTitleRow.compareDocumentPosition(previewEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     unmount(previewComp);
   });
 

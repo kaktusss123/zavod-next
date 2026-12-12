@@ -31,7 +31,11 @@ export function createConflictBlockedMessage(conflict: FirstSendKeyConflict): st
 export function readConflictReason(err: ApiError): ConflictReason | null {
   if (err.status !== 409 || err.code !== "conflict") return null;
   const reason = err.details?.reason;
-  if (reason === "session_busy" || reason === "idempotency_key_conflict") {
+  if (
+    reason === "session_busy" ||
+    reason === "idempotency_key_conflict" ||
+    reason === "worktree_branch_busy"
+  ) {
     return reason;
   }
   return null;
@@ -39,14 +43,18 @@ export function readConflictReason(err: ApiError): ConflictReason | null {
 
 /**
  * Monotonically promotes a key-conflict marker (`null -> opaque -> confirmed`)
- * across both create and input 409 responses while ignoring `session_busy`.
+ * across both create and input 409 responses while ignoring non-key conflicts.
  */
 export function nextKeyConflict(
   prev: FirstSendKeyConflict | null | undefined,
   classified: ClassifiedFirstSendError,
 ): FirstSendKeyConflict | null {
   if (classified.conflictReason === "idempotency_key_conflict") return "confirmed";
-  if (classified.isConflict && classified.conflictReason !== "session_busy") {
+  if (
+    classified.isConflict &&
+    classified.conflictReason !== "session_busy" &&
+    classified.conflictReason !== "worktree_branch_busy"
+  ) {
     return prev === "confirmed" ? "confirmed" : "opaque";
   }
   return prev ?? null;
@@ -116,9 +124,14 @@ export function classifyFirstSendError(
         message = "Машина вернула конфликт (409), причина не уточнена: сессия может быть занята или ключ уже использован. Повторите с тем же ключом или откройте сессию.";
       }
     } else if (context === "create") {
-      message = createConflictBlockedMessage(
-        conflictReason === "idempotency_key_conflict" ? "confirmed" : "opaque",
-      );
+      if (conflictReason === "worktree_branch_busy") {
+        message =
+          "Ветка уже открыта в другом worktree. Укажите другое имя ветки и повторите запуск.";
+      } else {
+        message = createConflictBlockedMessage(
+          conflictReason === "idempotency_key_conflict" ? "confirmed" : "opaque",
+        );
+      }
     } else {
       message = "Машина вернула конфликт (409). Проверьте состояние сессии перед повтором.";
     }
@@ -266,11 +279,13 @@ export function applyCreateFailure(
 } {
   const classified = classifyFirstSendError(err, "create", cur.createUncertain);
   const nextCreateConflict = nextKeyConflict(cur.createConflict, classified);
+  const isBusyBranchConflict =
+    classified.conflictReason === "worktree_branch_busy";
   if (
     cur.createUncertain ||
     cur.createConflict !== null ||
     classified.isUncertain ||
-    classified.isConflict
+    (classified.isConflict && !isBusyBranchConflict)
   ) {
     return {
       nextAttempt: {

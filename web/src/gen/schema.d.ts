@@ -806,7 +806,7 @@ export interface components {
          * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
          * @enum {string}
          */
-        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "automatic" | "plan";
+        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "plan";
         Capabilities: {
             harness: string;
             supportsSteer: boolean;
@@ -1489,6 +1489,8 @@ export interface components {
             thinkingLevel?: string;
             permissionMode?: string;
             projectPaths?: string[];
+            /** @description Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository. */
+            worktreeBranch?: string;
         };
         CreateSessionResponse: {
             commandId: string;
@@ -2151,6 +2153,8 @@ export interface components {
              * @description Server UTC wall-clock timestamp when this history frame was encoded.
              */
             serverTime?: string;
+            /** @description Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor. */
+            previewEvents?: components["schemas"]["StreamEvent"][];
             session?: components["schemas"]["Session"];
             streams?: components["schemas"]["Stream"][];
             events?: components["schemas"]["StreamEvent"][];

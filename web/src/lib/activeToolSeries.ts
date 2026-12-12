@@ -47,8 +47,16 @@ export class ActiveSeriesLabelTracker {
   sync(
     latestActive: ActiveSeriesToolRef | null,
     nowMs: number,
+    holdAcrossEmpty = false,
   ): ActiveSeriesDisplay {
     if (!latestActive) {
+      if (holdAcrossEmpty && this.displayed && nowMs < this.holdUntilMs) {
+        return {
+          tool: this.displayed,
+          pendingNext: true,
+          nextSwitchAtMs: this.holdUntilMs,
+        };
+      }
       this.reset();
       return { tool: null, pendingNext: false, nextSwitchAtMs: null };
     }
@@ -83,6 +91,7 @@ export class ActiveSeriesLabelTracker {
 
 export interface RunningSubagentActionSource {
   readonly isConfirmedActive: boolean;
+  readonly activeActionId?: string | null;
   readonly activeActionLabel?: string | null;
   readonly turns: readonly {
     readonly actions: readonly {
@@ -122,7 +131,10 @@ export function extractLatestRunningToolRef(
       }
     }
   }
-  return { id: run.activeActionLabel, label: run.activeActionLabel };
+  return {
+    id: run.activeActionId ?? run.activeActionLabel,
+    label: run.activeActionLabel,
+  };
 }
 
 /**
@@ -168,20 +180,20 @@ export class SubagentSeriesThrottleMap {
     for (const item of items) {
       activeIds.add(item.id);
       nextLatest.set(item.id, item.tool);
-      if (!item.tool) {
+      let tracker = this.trackers.get(item.id);
+      if (!item.tool && !tracker) {
         this.clearTimer(item.id);
-        this.trackers.get(item.id)?.reset();
-        this.trackers.delete(item.id);
         continue;
       }
-      let tracker = this.trackers.get(item.id);
       if (!tracker) {
         tracker = new ActiveSeriesLabelTracker(this.holdMs);
         this.trackers.set(item.id, tracker);
       }
-      const res = tracker.sync(item.tool, nowMs);
+      const res = tracker.sync(item.tool, nowMs, true);
       if (res.tool) {
         nextLabels[item.id] = res.tool.label;
+      } else {
+        this.trackers.delete(item.id);
       }
       this.clearTimer(item.id);
       if (res.pendingNext && res.nextSwitchAtMs !== null) {
@@ -218,12 +230,13 @@ export class SubagentSeriesThrottleMap {
       if (!tracker) return;
       const currentTool = this.latestTools.get(id) ?? null;
       const currentNow = this.now();
-      const switched = tracker.sync(currentTool, currentNow);
+      const switched = tracker.sync(currentTool, currentNow, true);
       const updated = { ...this.labels };
       if (switched.tool) {
         updated[id] = switched.tool.label;
       } else {
         delete updated[id];
+        this.trackers.delete(id);
       }
       this.labels = updated;
       this.onChange(this.labels);

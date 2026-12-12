@@ -199,7 +199,8 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.WorkspaceView{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
@@ -211,22 +212,51 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 		return domain.WorkspaceView{}, err
 	}
 
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.WorkspaceView{}, err
 	}
 	if lwi, ok := e.workspace.(linkedWorktreeInspector); ok && len(sessionWTs.byParentKey) > 0 {
+		type wtTask struct {
+			projIdx    int
+			wtIdx      int
+			wt         domain.ProjectRef
+			baseBranch string
+		}
+		var tasks []wtTask
 		for idx := range view.Projects {
 			ps := &view.Projects[idx]
 			matched := sessionWTs.byParentKey[projectBindingKey(ps.Project)]
 			if len(matched) == 0 {
 				continue
 			}
-			statuses := make([]domain.WorkspaceWorktreeStatus, 0, len(matched))
-			for _, wt := range matched {
-				statuses = append(statuses, lwi.InspectWorktree(ctx, wt.ref, ps.Branch))
+			ps.Worktrees = make([]domain.WorkspaceWorktreeStatus, len(matched))
+			for wtIdx, wt := range matched {
+				tasks = append(tasks, wtTask{
+					projIdx:    idx,
+					wtIdx:      wtIdx,
+					wt:         wt.ref,
+					baseBranch: ps.Branch,
+				})
 			}
-			ps.Worktrees = statuses
+		}
+		if len(tasks) == 1 {
+			t := tasks[0]
+			view.Projects[t.projIdx].Worktrees[t.wtIdx] = lwi.InspectWorktree(ctx, t.wt, t.baseBranch)
+		} else if len(tasks) > 1 {
+			const maxConcurrentWorktrees = 8
+			sem := make(chan struct{}, min(len(tasks), maxConcurrentWorktrees))
+			var wg sync.WaitGroup
+			for _, task := range tasks {
+				sem <- struct{}{}
+				wg.Add(1)
+				go func(t wtTask) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					view.Projects[t.projIdx].Worktrees[t.wtIdx] = lwi.InspectWorktree(ctx, t.wt, t.baseBranch)
+				}(task)
+			}
+			wg.Wait()
 		}
 	}
 
@@ -234,6 +264,9 @@ func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain
 	// revoked or rebound projects never leak inspected Git state.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.WorkspaceView{}, err
 	}
 	currentProjects, err := e.store.ListProjects(ctx, sessionID)
@@ -265,14 +298,15 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 		return domain.WorkspaceDiff{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 	}
 
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.WorkspaceDiff{}, err
 	}
@@ -287,6 +321,9 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 	// Re-verify session existence and inspected project bindings after Git I/O
 	// without holding any SQLite write transaction during inspection.
 	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.WorkspaceDiff{}, err
 	}
 	currentProjects, err := e.store.ListProjects(ctx, sessionID)
@@ -318,7 +355,7 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	if err != nil {
 		return domain.FileContent{}, err
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.FileContent{}, err
 	}
@@ -334,6 +371,9 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	// this read before returning file contents.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
 		return domain.FileContent{}, err
 	}
 	if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized {
@@ -380,7 +420,7 @@ func (e *Engine) ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref stri
 	if err != nil {
 		return domain.FileContent{}, err
 	}
-	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, projects)
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
 	if err != nil {
 		return domain.FileContent{}, err
 	}

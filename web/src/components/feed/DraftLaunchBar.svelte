@@ -44,6 +44,8 @@
   let nodeMenuOpen = $state(false);
   let nodeTriggerEl = $state<HTMLButtonElement | null>(null);
   let nodeMenuEl = $state<HTMLElement | null>(null);
+  let worktreeBranchOpen = $state(false);
+  let worktreeBranchInputEl = $state<HTMLInputElement | null>(null);
 
   const effectiveNodeId = $derived(
     firstSend.attempt?.nodeId ?? firstSend.draft.nodeId,
@@ -154,6 +156,43 @@
     ...selectedEffectivePaths,
     ...recentSuggestionItems.map((item) => item.path),
   ]);
+
+  const canCreateSessionWorktree = $derived(
+    selectedEffectivePaths.length > 0 &&
+      selectedEffectivePaths.some((path) => {
+        const kind = kindByPath[path];
+        return kind === undefined || kind === "repo";
+      }),
+  );
+  const showWorktreeBranchInput = $derived(
+    canCreateSessionWorktree &&
+      (worktreeBranchOpen || firstSend.draft.worktreeBranch.length > 0),
+  );
+
+  // If the user removes the last Git repository (leaving only plain dirs or
+  // existing worktrees), clear any hidden worktreeBranch so submit never fails
+  // with a trapped 400 Bad Request.
+  $effect(() => {
+    if (!canCreateSessionWorktree && !firstSend.isLaunchLocked) {
+      untrack(() => {
+        worktreeBranchOpen = false;
+        if (firstSend.draft.worktreeBranch.length > 0) {
+          firstSend.setWorktreeBranch("");
+        }
+      });
+    }
+  });
+
+  function openWorktreeBranchInput(): void {
+    if (projectsDisabled) return;
+    worktreeBranchOpen = true;
+    void tick().then(() => worktreeBranchInputEl?.focus());
+  }
+
+  function clearWorktreeBranch(): void {
+    worktreeBranchOpen = false;
+    firstSend.setWorktreeBranch("");
+  }
 
   function handleToggleDraftPath(path: string, nextSelected: boolean): void {
     if (projectsDisabled) return;
@@ -476,6 +515,69 @@
           </span>
         </Tooltip>
       {/each}
+
+      {#if showWorktreeBranchInput}
+        <span
+          data-testid="draft-worktree-branch-control"
+          class="inline-flex items-center gap-1 pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-[#ededed] focus-within:border-[#7c9fc9] {isPhone
+            ? 'min-h-[2rem] rounded-[0.5rem] border border-[#343532] bg-[#20211f] pl-2.5'
+            : 'min-h-[1.75rem] rounded-[0.4375rem] border border-[#4a4a4a] bg-[#1e1e1e]'}"
+        >
+          <Icon name="git-branch" size={12} class="shrink-0 text-[#9ebce3]" />
+          <input
+            bind:this={worktreeBranchInputEl}
+            type="text"
+            data-testid="draft-worktree-branch-input"
+            aria-label="Ветка для worktree"
+            placeholder="feat/my-branch"
+            disabled={projectsDisabled}
+            value={firstSend.draft.worktreeBranch}
+            oninput={(e) => firstSend.setWorktreeBranch(e.currentTarget.value)}
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                clearWorktreeBranch();
+              }
+            }}
+            onblur={() => {
+              if (firstSend.draft.worktreeBranch.trim() === "") {
+                worktreeBranchOpen = false;
+              }
+            }}
+            class="w-[9.5rem] bg-transparent font-mono text-[0.75rem] text-[#ededed] placeholder-[#787878] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <button
+            type="button"
+            disabled={projectsDisabled}
+            data-testid="draft-worktree-branch-clear"
+            aria-label="Отменить создание worktree"
+            onclick={clearWorktreeBranch}
+            class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaaaaa] transition-colors hover:bg-[#383838] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'h-6 w-6 before:absolute before:-inset-2'
+              : 'h-5 w-5'}"
+          >
+            <Icon name="x" size={11} />
+          </button>
+        </span>
+      {:else if canCreateSessionWorktree}
+        <Tooltip
+          text="Создать отдельный worktree на новой или существующей ветке для каждого выбранного Git-репозитория"
+          placement="bottom"
+        >
+          <button
+            type="button"
+            disabled={projectsDisabled}
+            data-testid="draft-worktree-branch-toggle"
+            onclick={openWorktreeBranchInput}
+            class="relative inline-flex items-center gap-1 rounded-[0.5rem] px-2.5 text-[0.75rem] leading-[1.125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[2rem] border border-transparent bg-white/[0.04] text-[#9b9c96] hover:border-[#343532] hover:bg-[#20211f] hover:text-[#ecebe6] before:absolute before:-inset-y-1.5 before:inset-x-0'
+              : 'min-h-[1.75rem] rounded-[0.4375rem] border border-dashed border-[#383838] bg-transparent px-2 text-[#9a9a9a] hover:border-[#555555] hover:bg-[#1e1e1e] hover:text-[#ededed]'}"
+          >
+            <Icon name="git-branch" size={11} class="shrink-0" />
+            <span>Ветка worktree</span>
+          </button>
+        </Tooltip>
+      {/if}
     </div>
   {/if}
 

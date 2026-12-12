@@ -494,14 +494,14 @@
               <div
                 data-testid="permission-extended-option"
                 data-permission-option-kind={opt.kind}
-                class="flex flex-wrap items-center gap-x-2 gap-y-1"
+                class="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1"
               >
                 {@render optionBtn(opt, describedBy)}
                 {#if inlineDetail}
                   <span
                     id={inlineDetailId}
                     data-testid="permission-option-meta"
-                    class="min-w-0 font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                    class="min-w-0 max-w-full font-mono text-xs text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]"
                   >{inlineDetail}</span>
                 {/if}
               </div>

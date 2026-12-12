@@ -22,6 +22,7 @@ import (
 type Config struct {
 	Engine           domain.EngineService
 	AuthStore        domain.AuthPeerStore
+	PublicURL        string
 	OutboundManager  *peer.OutboundManager
 	StaticFS         fs.FS
 	TrustedLAN       bool
@@ -88,6 +89,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	peerHub := peer.NewHub(peer.HubConfig{
+		PublicURL:       cfg.PublicURL,
 		Auth:            authSvc,
 		Engine:          cfg.Engine,
 		LocalNodeIDFunc: localNodeIDFn,
@@ -103,6 +105,7 @@ func NewServer(cfg Config) (*Server, error) {
 	authSvc.SetOnPeerRevoked(peerHub.DisconnectPeer)
 
 	wsHandler := ws.NewHandler(ws.Config{
+		AuthStore:      cfg.AuthStore,
 		Engine:         cfg.Engine,
 		Peers:          peerHub,
 		AllowedOrigins: cfg.AllowedOrigins,
@@ -110,6 +113,8 @@ func NewServer(cfg Config) (*Server, error) {
 		WriteTimeout:   cfg.WSWriteTimeout,
 		Logger:         logger,
 	})
+
+	authSvc.SetOnAuthRevoked(wsHandler.DisconnectSession)
 
 	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
 	pHandlers.intake, _ = cfg.AuthStore.(domain.PeerIntakeStore)
@@ -124,6 +129,18 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	localHubInfoFn := func(ctx context.Context) (auth.HubInfo, error) {
+		if identityProvider, ok := cfg.Engine.(interface {
+			NodeIdentity(context.Context) (domain.NodeInfo, error)
+		}); ok {
+			info, err := identityProvider.NodeIdentity(ctx)
+			if err != nil {
+				return auth.HubInfo{}, err
+			}
+			return auth.HubInfo{
+				NodeID: info.NodeID,
+				Name:   info.Name,
+			}, nil
+		}
 		info, err := cfg.Engine.NodeInfo(ctx)
 		if err != nil {
 			return auth.HubInfo{}, err
@@ -151,6 +168,7 @@ func NewServer(cfg Config) (*Server, error) {
 	// Operator-authenticated API & realtime WebSocket group:
 	r.Group(func(protected chi.Router) {
 		protected.Use(authSvc.Middleware)
+		mountDevices(protected, peerHub)
 		protected.Get("/api/ws", wsHandler.ServeHTTP)
 		protected.Get("/api/health", healthHandler(cfg.Engine))
 		protected.Get("/api/peers", pHandlers.HandleListPeers)

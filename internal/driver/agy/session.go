@@ -11,7 +11,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-var _ domain.DriverSession = (*Session)(nil)
+var (
+	_ domain.DriverSession             = (*Session)(nil)
+	_ domain.LivePermissionModeSession = (*Session)(nil)
+)
 
 // Session owns one live ACP session. All outstanding prompts belong to the same turn.
 type Session struct {
@@ -22,25 +25,30 @@ type Session struct {
 	ready chan struct{}
 
 	// mu never guards a blocking stdin write or a callback to the engine.
-	mu          sync.Mutex
-	eventMu     sync.Mutex // orders ACP updates with delivery evidence and terminal events
-	nativeID    string
-	observed    *domain.ExecutionSettings // immutable once stored; replaced wholesale
-	observedSeq uint64
-	closed      bool
-	closeErr    error
-	turn        *activeTurn
-	turnWG      sync.WaitGroup
-	dialogs     map[string]*pendingDialog
-	dialogByRPC map[string]string
-	dialogSeq   uint64
+	mu                  sync.Mutex
+	eventMu             sync.Mutex // orders ACP updates with delivery evidence and terminal events
+	nativeID            string
+	modeUseConfigOption bool
+	modeConfigID        string
+	observed            *domain.ExecutionSettings // immutable once stored; replaced wholesale
+	observedSeq         uint64
+	closed              bool
+	closeErr            error
+	turn                *activeTurn
+	turnWG              sync.WaitGroup
+	dialogs             map[string]*pendingDialog
+	dialogByRPC         map[string]string
+	dialogSeq           uint64
 
-	journalDir    string
-	journalCtx    context.Context
-	journalCancel context.CancelFunc
-	journals      map[string]string
-	journalWG     sync.WaitGroup
-	drained       chan struct{}
+	journalDir     string
+	journalCtx     context.Context
+	journalCancel  context.CancelFunc
+	journals       map[string]string
+	childCancels   map[string]context.CancelFunc
+	killedChildren map[string]bool
+	journalWG      sync.WaitGroup
+	parentJournal  parentJournalTracker // protected by eventMu
+	drained        chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {
@@ -49,7 +57,8 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink,
 		cfg: cfg, spec: spec, sink: sink, ready: make(chan struct{}),
 		dialogs: make(map[string]*pendingDialog), dialogByRPC: make(map[string]string),
 		journalDir: journalDir, journalCtx: journalCtx, journalCancel: journalCancel,
-		journals: make(map[string]string), drained: make(chan struct{}),
+		journals: make(map[string]string), childCancels: make(map[string]context.CancelFunc),
+		killedChildren: make(map[string]bool), drained: make(chan struct{}),
 	}
 }
 

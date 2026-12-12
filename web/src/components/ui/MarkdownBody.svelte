@@ -9,7 +9,9 @@
 
   let { content, class: className = "", onOpenFileLink }: Props = $props();
 
-  let html = $derived(renderMarkdown(content));
+  // A new projection replaces message objects even when their text is unchanged.
+  const source = $derived(content);
+  const html = $derived(renderMarkdown(source));
 
   function handleClick(event: MouseEvent): void {
     const target = event.target;
@@ -123,9 +125,15 @@
 
   .markdown-body :global(a) {
     color: #53d19a;
-    text-decoration: none;
+    text-decoration: underline;
+    text-decoration-color: rgba(83, 209, 154, 0.48);
     text-underline-offset: 3px;
     transition: color 120ms ease, text-decoration-color 120ms ease;
+  }
+
+  .markdown-body :global(a strong),
+  .markdown-body :global(a code) {
+    color: inherit;
   }
 
   .markdown-body :global(a:hover) {

@@ -3,8 +3,10 @@ package convert
 import (
 	"encoding/json"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -517,13 +519,39 @@ func SessionSnapshotStateToAPI(s domain.SessionSnapshot) (api.SessionSnapshotSta
 		streams = append(streams, StreamToAPI(st))
 	}
 
-	events := make([]api.StreamEvent, 0, len(s.Events))
-	for _, ev := range s.Events {
-		apiEv, err := StreamEventToAPI(ev)
-		if err != nil {
-			return api.SessionSnapshotState{}, err
+	events := make([]api.StreamEvent, len(s.Events))
+	if len(s.Events) < 16 {
+		for i, ev := range s.Events {
+			apiEv, err := StreamEventToAPI(ev)
+			if err != nil {
+				return api.SessionSnapshotState{}, err
+			}
+			events[i] = apiEv
 		}
-		events = append(events, apiEv)
+	} else {
+		workers := min(len(s.Events), max(1, min(runtime.GOMAXPROCS(0), 8)))
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				for i := workerID; i < len(s.Events); i += workers {
+					apiEv, err := StreamEventToAPI(s.Events[i])
+					if err != nil {
+						errs[workerID] = err
+						return
+					}
+					events[i] = apiEv
+				}
+			}(w)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return api.SessionSnapshotState{}, err
+			}
+		}
 	}
 
 	queue := make([]api.QueuedMessage, 0, len(s.Queue))
@@ -531,9 +559,24 @@ func SessionSnapshotStateToAPI(s domain.SessionSnapshot) (api.SessionSnapshotSta
 		queue = append(queue, QueuedMessageToAPI(q))
 	}
 
-	dialogs := make([]api.Dialog, 0, len(s.Dialogs))
-	for _, d := range s.Dialogs {
-		dialogs = append(dialogs, DialogToAPI(d))
+	dialogs := make([]api.Dialog, len(s.Dialogs))
+	if len(s.Dialogs) < 8 {
+		for i, d := range s.Dialogs {
+			dialogs[i] = DialogToAPI(d)
+		}
+	} else {
+		workers := min(len(s.Dialogs), max(1, min(runtime.GOMAXPROCS(0), 8)))
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				for i := workerID; i < len(s.Dialogs); i += workers {
+					dialogs[i] = DialogToAPI(s.Dialogs[i])
+				}
+			}(w)
+		}
+		wg.Wait()
 	}
 
 	projects := make([]api.ProjectRef, 0, len(s.Projects))

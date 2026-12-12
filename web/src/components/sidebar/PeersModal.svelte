@@ -462,7 +462,7 @@
                   disabled={connecting}
                   autocomplete="off"
                   spellcheck="false"
-                  placeholder="http://homelab:7420"
+                  placeholder="https://zavod.example.com"
                   class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
               </div>
@@ -583,7 +583,7 @@
                       disabled={generatingInvite}
                       autocomplete="off"
                       spellcheck="false"
-                      placeholder="http://homelab:7420"
+                      placeholder="https://zavod.example.com"
                       class="mt-1 w-full rounded-md border border-border-default bg-bg-surface px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                     />
                   </div>

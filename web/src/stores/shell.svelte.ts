@@ -7,7 +7,7 @@ import type {
   WSClientFrame,
   WSServerFrame,
 } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import { ApiError, type ZavodApi } from "../lib/api.js";
 import { findRemovedSessionIds } from "../lib/removedSessions.js";
 
 export interface ShellTransport {
@@ -43,6 +43,7 @@ export class ShellStore {
   nodeLastSyncedAt = $state<Record<string, number>>({});
   nodeSummarySynced = $state<Record<string, boolean>>({});
   loadingNodes = $state(false);
+  authRequired = $state(false);
   error = $state<string | null>(null);
 
   private readonly transport: ShellTransport;
@@ -144,6 +145,7 @@ export class ShellStore {
       this.onNodesLoaded?.();
     } catch (err) {
       if (request === this.catalogRequest) {
+        this.authRequired = err instanceof ApiError && err.status === 401;
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
       }
     } finally {

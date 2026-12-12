@@ -7,6 +7,7 @@ import {
   RESTART_PROCESS_HINT,
 } from "../../lib/deliveryPresentation.js";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
+import * as markdown from "../../lib/markdown.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { ReadingStateStore } from "../../stores/readingState.svelte.js";
 import StreamFeed from "../feed/StreamFeed.svelte";
@@ -14,10 +15,11 @@ import {
   createConnectedTestStores,
   deliverSnapshot,
   installReadingGeometryMock,
+  makeMultiTurnEvents,
   settleFrames,
   type ReadingGeometryMock,
 } from "./readingFixtures.js";
-import { flushAll, makeRootStream } from "./shellFixtures.js";
+import { flushAll, makeRootStream, makeSession } from "./shellFixtures.js";
 
 function makeStream(id = "stream-root", sessionId = "sess-1"): Stream {
   return makeRootStream({ id, sessionId });
@@ -396,6 +398,106 @@ describe("Feed delivery rendering and steer placement", () => {
       expect(uncSeg.textContent).not.toContain("Неизвестно, дошло ли сообщение");
       expect(uncSeg.textContent).not.toContain(RESTART_PROCESS_HINT);
       expect(uncSeg.textContent).not.toContain("владельцем");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it.each([true, false])("only reports an empty feed after loading finishes (loading: %s)", async (loading) => {
+    const events: StreamEvent[] = [{
+      seq: 10, sessionId: "sess-1", streamId: "stream-root", createdAt: "2026-06-01T10:15:00Z",
+      payload: { kind: "queue", action: "resumed", queuePaused: false },
+    }];
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { streamId: "stream-root", events, streams: [], loading },
+    });
+    try {
+      flushSync();
+      expect(host.textContent?.includes("В этом потоке пока нет событий.")).toBe(!loading);
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it.each([true, false])("keeps a local draft before history commits (preview: %s)", async (withPreview) => {
+    geometry = installReadingGeometryMock();
+    const stores = createConnectedTestStores();
+    const address = { nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1" };
+    window.history.replaceState(null, "", formatSessionHash(address.nodeId, address.sessionId));
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const events = makeMultiTurnEvents(address.sessionId, "stream-root", 2);
+      const page = {
+        ...address, type: "session.history" as const, subId: stores.session.activeSubId!,
+        baseSeq: 0, seq: events.length,
+      };
+      stores.session.handleFrame({
+        ...page, index: 0, done: false,
+        session: makeSession({ id: address.sessionId }),
+        previewEvents: withPreview ? events.slice(-3) : undefined,
+      });
+      await settleFrames();
+      const preview = host.querySelector('[data-testid="session-history-preview"]');
+      if (withPreview) {
+        expect(preview?.textContent).toContain("Assistant reply for turn 2.");
+      } else {
+        expect(preview).toBeNull();
+      }
+      expect(stores.session.session).toBeNull();
+      expect(stores.session.getCursor(address.nodeId, address.sessionId)).toBeUndefined();
+      const input = host.querySelector<HTMLTextAreaElement>(".composer-textarea")!;
+      expect(input.readOnly).toBe(false);
+      input.value = "Local draft";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(host.querySelector<HTMLButtonElement>(".zavod-send-btn")!.disabled).toBe(true);
+      stores.session.handleFrame({
+        ...page, index: 1, done: true, events,
+        streams: [makeRootStream({ sessionId: address.sessionId })],
+      });
+      await settleFrames();
+      expect(stores.session.historyPreview).toBeUndefined();
+      expect(stores.session.events).toEqual(events);
+      expect(host.querySelectorAll(".zavod-assistant-msg")).toHaveLength(2);
+      expect(input.value).toBe("Local draft");
+      expect(stores.composer.getDraft(address.nodeId, address.sessionId).text).toBe(input.value);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("only parses new Markdown when a live event rebuilds the feed", async () => {
+    geometry = installReadingGeometryMock();
+    const render = vi.spyOn(markdown, "renderMarkdown");
+    const stores = createConnectedTestStores();
+    const address = { nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1" };
+    window.history.replaceState(null, "", formatSessionHash(address.nodeId, address.sessionId));
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const events = makeMultiTurnEvents(address.sessionId, "stream-root", 2);
+      deliverSnapshot(stores, { ...address, title: "Live feed", events });
+      await settleFrames();
+      expect(render).toHaveBeenCalledWith("Assistant reply for turn 1.");
+      render.mockClear();
+      stores.session.handleFrame({
+        ...address,
+        type: "session.events",
+        subId: stores.session.activeSubId!,
+        events: [{
+          ...events[0]!,
+          seq: events.length + 1,
+          turnId: "turn-3",
+          payload: { kind: "message", role: "assistant", text: "**New reply**" },
+        }],
+      });
+      await settleFrames();
+      expect(host.querySelector(".markdown-body strong")?.textContent).toBe("New reply");
+      expect(render.mock.calls).toEqual([["**New reply**"]]);
     } finally {
       unmount(component);
     }

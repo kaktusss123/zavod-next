@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
 const cliHTTPTimeout = 15 * time.Second
@@ -78,6 +79,11 @@ func runPeerInvite(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return errors.New("--name is required")
 	}
 
+	if *hubURL != "" {
+		if _, err := peer.ValidateHubHTTPURL(*hubURL); err != nil {
+			return err
+		}
+	}
 	st, err := openStore(ctx, *dataDir)
 	if err != nil {
 		return err
@@ -109,7 +115,7 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs.SetOutput(stderr)
 
 	var (
-		hubURL  = fs.String("hub", "", "Hub base URL (required, e.g. http://home-vm:7420)")
+		hubURL  = fs.String("hub", "", "Hub base URL (required, e.g. https://home-vm:7443)")
 		token   = fs.String("token", "", "One-time invite token from zavod peer invite (required)")
 		name    = fs.String("name", defaultHostname(), "Display name for this node")
 		dataDir = fs.String("data-dir", defaultDataDir(), "Local node data directory")
@@ -132,7 +138,7 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if strings.TrimSpace(*token) == "" {
 		return errors.New("--token is required")
 	}
-	if _, err := url.ParseRequestURI(cleanHub); err != nil {
+	if _, err := peer.ValidateHubHTTPURL(cleanHub); err != nil {
 		return fmt.Errorf("invalid --hub URL: %w", err)
 	}
 
@@ -171,7 +177,7 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := peer.WithoutRedirects(nil).Do(req)
 	if err != nil {
 		return fmt.Errorf("post %s: %w", joinEndpoint, err)
 	}
@@ -353,7 +359,10 @@ func (e *httpStatusError) Error() string {
 }
 
 func revokePeerViaHTTP(ctx context.Context, baseURL, peerID, authToken string) error {
-	cleanBase := strings.TrimRight(baseURL, "/")
+	cleanBase, err := peer.ValidateHubHTTPURL(baseURL)
+	if err != nil {
+		return err
+	}
 	endpoint := cleanBase + "/api/peers/" + url.PathEscape(peerID)
 
 	httpCtx, cancel := context.WithTimeout(ctx, cliHTTPTimeout)
@@ -367,7 +376,7 @@ func revokePeerViaHTTP(ctx context.Context, baseURL, peerID, authToken string) e
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := peer.WithoutRedirects(nil).Do(req)
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", endpoint, err)
 	}

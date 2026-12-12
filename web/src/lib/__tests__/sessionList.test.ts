@@ -17,7 +17,9 @@ import {
   formatSyncAge,
   formatTooltipProjects,
   getNodeSummaryFreshness,
+  sanitizeSessionPreview,
   sessionAddressKey,
+  stripMarkdownLinks,
 } from "../sessionList.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -595,5 +597,47 @@ describe("sessionList domain rules", () => {
     expect(formatSyncAge(now - 7 * 60_000, now)).toBe("7 мин назад");
     expect(formatSyncAge(now - 3 * 3_600_000, now)).toBe("3 ч назад");
     expect(formatSyncAge(now - 48 * 3_600_000, now)).toBe("2 дн назад");
+  });
+
+  it("strips closed and truncated markdown links in linear time without ReDoS", () => {
+    expect(
+      stripMarkdownLinks(
+        "Updated [SessionCard.svelte](file:///repo/web/src/SessionCard.svelte) and ![badge](https://example.com/a_(1).png)",
+      ),
+    ).toBe("Updated SessionCard.svelte and badge");
+
+    // Edge cases: empty labels, adjacent '!', and normal prose with spaces inside parens
+    expect(stripMarkdownLinks("[]() ![]() foo![a](https://x) !![b](https://y)")).toBe(
+      "[]() ![]() fooa !b",
+    );
+    expect(stripMarkdownLinks("See [note](see above for details) and [ok](https://a.b)")).toBe(
+      "See [note](see above for details) and ok",
+    );
+
+    // Regression: truncated preview URL without closing ')' must not backtrack exponentially
+    const truncated =
+      "В [plan_usage_journal_test.go](file:///workspace/packages/project/internal/driver/agy/plan_usage_journal_test.go#L1-L999…";
+    const start = performance.now();
+    const result = sanitizeSessionPreview(truncated);
+    expect(result).toBe("В plan_usage_journal_test.go");
+
+    // Adversarial O(N) linear-time checks
+    sanitizeSessionPreview("[a](".repeat(5000) + " ");
+    sanitizeSessionPreview("[".repeat(5000));
+    sanitizeSessionPreview(" \n".repeat(5000) + "x");
+    sanitizeSessionPreview("```" + "x".repeat(5000));
+    sanitizeSessionPreview("```x```".repeat(5000));
+    expect(performance.now() - start).toBeLessThan(200);
+
+    // Single-line fences followed by newlines do not cross the closing fence
+    expect(sanitizeSessionPreview("```foo``` bar\n```baz```")).toBe("foo bar baz");
+    expect(sanitizeSessionPreview("```ts\nconst x = 1;\n```")).toBe("const x = 1;");
+
+    // Preserves newlines when requested for hover tooltip preview
+    expect(
+      sanitizeSessionPreview("**Done**\n- Fixed [a.ts](file:///a.ts)", {
+        preserveNewlines: true,
+      }),
+    ).toBe("Done\n- Fixed a.ts");
   });
 });

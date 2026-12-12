@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -252,6 +253,13 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	if err != nil {
 		e.cleanupFailedLaunch(rt, res.LaunchAttemptID, ds, err)
 		return nil, 0, err
+	}
+	if _, ok := ds.(domain.LivePermissionModeSession); ok {
+		if latest, gErr := e.store.GetSession(ctx, sess.ID); gErr == nil {
+			if nextMode := strings.TrimSpace(latest.PermissionMode); nextMode != "" && nextMode != strings.TrimSpace(spec.PermissionMode) {
+				e.syncLivePermissionMode(ctx, rt, ds)
+			}
+		}
 	}
 	return ds, res.LaunchAttemptID, nil
 }

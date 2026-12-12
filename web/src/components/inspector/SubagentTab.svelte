@@ -712,37 +712,44 @@
                 onclick={() => openRun(run.stream.id)}
                 class="zavod-who-k zavod-plain-k"
               >
-                <div class="flex items-baseline justify-between gap-2">
-                  <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-baseline gap-1.5">
-                      <strong class="truncate font-semibold text-[#ecece7]">
-                        {run.stream.title || run.shortId}
-                      </strong>
-                      <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
-                        {run.shortId}
-                      </code>
-                      {#if duration}
-                        <span class="shrink-0 text-[0.75rem] tabular-nums text-[#aaa9a2]">
-                          {duration}
-                        </span>
-                      {/if}
-                    </span>
-                  </Tooltip>
-                  <span
-                    data-testid="agent-row-outcome"
-                    class="zavod-outcome-k shrink-0"
-                    data-tone={tone}
-                  >
-                    {outcomeBadgeText(outcome.label, outcome.verdict)}
-                  </span>
+                <div class="flex items-center justify-between gap-2">
+                  <strong class="min-w-0 flex-1 truncate font-semibold text-[#ecece7]">
+                    {run.stream.title || run.shortId}
+                  </strong>
+                  {#if outcome.state !== "observed" || outcome.verdict !== null}
+                    <Tooltip text={outcome.label} placement="left">
+                      <span
+                        data-testid="agent-row-outcome"
+                        data-outcome-label={outcome.label}
+                        class="zavod-outcome-k shrink-0"
+                        data-tone={tone}
+                      >
+                        {outcomeBadgeText(outcome.shortLabel, outcome.verdict)}
+                      </span>
+                    </Tooltip>
+                  {/if}
                 </div>
-                {#if run.parentLabel && run.parentLabel !== "основной поток"}
-                  <div class="zavod-sub-k truncate">
-                    родитель: {run.parentLabel}
-                  </div>
-                {/if}
+                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]">
+                  <Tooltip text={run.stream.id} placement="top">
+                    <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
+                      {run.shortId}
+                    </code>
+                  </Tooltip>
+                  {#if duration}
+                    <span aria-hidden="true" class="text-[#5a5a55]">·</span>
+                    <span class="shrink-0 tabular-nums text-[#9a9992]">
+                      {duration}
+                    </span>
+                  {/if}
+                  {#if run.parentLabel && run.parentLabel !== "основной поток"}
+                    <span aria-hidden="true" class="text-[#5a5a55]">·</span>
+                    <span class="min-w-0 truncate">
+                      родитель: {run.parentLabel}
+                    </span>
+                  {/if}
+                </div>
                 {#if outcome.snippet || outcome.reason}
-                  <p class="zavod-sub-k line-clamp-2">
+                  <p class="zavod-sub-k mt-1 line-clamp-2">
                     {outcome.verdictDetail ?? outcome.snippet ?? outcome.reason}
                   </p>
                 {/if}
@@ -834,20 +841,20 @@
   .zavod-id-code {
     flex: none;
     font-family: var(--font-mono);
-    font-size: 0.75rem;
-    line-height: 1.125rem;
-    color: #aaa9a2;
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    color: #8e8e88;
   }
 
   .zavod-id-dup {
     flex: none;
     border-radius: 3px;
-    background: #aaa9a2;
-    padding: 0 0.25rem;
+    background: rgba(240, 236, 224, 0.11);
+    padding: 0 0.3125rem;
     font-family: var(--font-mono);
-    font-size: 0.75rem;
-    line-height: 1.125rem;
-    color: #10100f;
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    color: #d8d7d1;
   }
 
   .zavod-outcome-k {

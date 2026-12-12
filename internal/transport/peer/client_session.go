@@ -26,6 +26,7 @@ type clientSubEntry struct {
 // localResponder serves incoming caller frames (RPCs and shell/session subscriptions)
 // against the local EngineService, serializing all outgoing frames through writeFrameFn.
 type localResponder struct {
+	devices      func(context.Context, DeviceRequest) (DeviceResponse, error)
 	ctx          context.Context
 	engine       domain.EngineService
 	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error
@@ -180,6 +181,12 @@ func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData
 func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw json.RawMessage, uploadData []byte) (any, error) {
 	eng := s.engine
 	switch method {
+	case methodDevices:
+		var request DeviceRequest
+		if s.devices == nil || json.Unmarshal(raw, &request) != nil {
+			return nil, domain.ErrBadRequest
+		}
+		return s.devices(ctx, request)
 	case MethodNodeInfo:
 		return eng.NodeInfo(ctx)
 	case methodAcceptCommand, methodGetCommandReceipt, methodAcceptCommandUpload:
