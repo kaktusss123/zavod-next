@@ -113,6 +113,7 @@ type Inspector struct {
 	clock             func() time.Time
 	cloneMu           sync.Mutex
 	inFlightClones    map[string]struct{}
+	preparingProjects sync.Map
 }
 
 // New creates a WorkspaceInspector rooted at dataDir.

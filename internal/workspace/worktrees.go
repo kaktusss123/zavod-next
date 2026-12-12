@@ -197,6 +197,7 @@ type createdSessionWorktree struct {
 	path          string
 	branch        string
 	createdBranch bool
+	prepared      bool
 }
 
 // CreateSessionWorktrees creates a linked Git worktree on rawBranch under
@@ -209,6 +210,16 @@ func (i *Inspector) CreateSessionWorktrees(
 	sessionDir string,
 	projects []domain.ProjectRef,
 	rawBranch string,
+) ([]domain.ProjectRef, func(), error) {
+	return i.createSessionWorktrees(ctx, sessionDir, projects, rawBranch, domain.SessionGitOptions{})
+}
+
+func (i *Inspector) createSessionWorktrees(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	rawBranch string,
+	opts domain.SessionGitOptions,
 ) ([]domain.ProjectRef, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -256,6 +267,10 @@ func (i *Inspector) CreateSessionWorktrees(
 		return nil, nil, fmt.Errorf("%w: invalid Git branch name %q", domain.ErrBadRequest, branch)
 	}
 
+	plans, err := i.planSession(ctx, projects, branch, opts)
+	if err != nil {
+		return nil, nil, err
+	}
 	worktreesDir := filepath.Join(cleanSessionDir, "worktrees")
 	if err := os.MkdirAll(worktreesDir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("create session worktrees dir: %w", err)
@@ -267,6 +282,7 @@ func (i *Inspector) CreateSessionWorktrees(
 			c := created[idx]
 			cleanCtx, cancel := context.WithTimeout(context.Background(), i.gitTimeout)
 			if vp, vpErr := verifyProjectDir(c.repo); vpErr == nil {
+				vp.sessionGit = c.prepared
 				if c.path != "" {
 					_, _ = i.runGit(cleanCtx, vp, maxGitFileBytes, "worktree", "remove", "--force", "--", c.path)
 				}
@@ -285,7 +301,7 @@ func (i *Inspector) CreateSessionWorktrees(
 	}
 
 	out := make([]domain.ProjectRef, 0, len(projects))
-	for _, proj := range projects {
+	for idx, proj := range projects {
 		if proj.Kind != domain.ProjectKindRepo {
 			out = append(out, proj)
 			continue
@@ -295,12 +311,16 @@ func (i *Inspector) CreateSessionWorktrees(
 			return nil, nil, fmt.Errorf("%w: invalid project name %q for session worktree", domain.ErrBadRequest, proj.Name)
 		}
 		targetPath := filepath.Join(worktreesDir, proj.Name)
-		wtRef, entry, wtErr := i.addSessionWorktree(ctx, proj, targetPath, branch)
+		wtRef, entry, wtErr := i.addSessionWorktree(ctx, proj, targetPath, branch, plans[idx])
 		if entry.path != "" {
 			created = append(created, entry)
 		}
 		if wtErr != nil {
 			rollback()
+			var prep *domain.ProjectPreparationError
+			if plans[idx] != nil && !errors.As(wtErr, &prep) && !errors.Is(wtErr, domain.ErrForbidden) && !errors.Is(wtErr, domain.ErrConflict) && ctx.Err() == nil {
+				return nil, nil, &domain.ProjectPreparationError{Path: proj.CanonicalPath, Reason: "update_failed", Ref: plans[idx].base.name, Message: "Could not create session worktree"}
+			}
 			return nil, nil, wtErr
 		}
 		out = append(out, wtRef)
@@ -314,6 +334,7 @@ func (i *Inspector) addSessionWorktree(
 	repo domain.ProjectRef,
 	targetPath string,
 	branch string,
+	plan *sessionPlan,
 ) (domain.ProjectRef, createdSessionWorktree, error) {
 	vp, err := verifyProjectDir(repo)
 	if err != nil {
@@ -321,7 +342,20 @@ func (i *Inspector) addSessionWorktree(
 	}
 	defer vp.close()
 
+	base := "HEAD"
+	if plan != nil {
+		if _, err := os.Lstat(targetPath); !errors.Is(err, os.ErrNotExist) {
+			return domain.ProjectRef{}, createdSessionWorktree{}, preparationError(vp, "changed", plan.base.name)
+		}
+		if err := i.checkPlan(ctx, vp, plan); err != nil {
+			return domain.ProjectRef{}, createdSessionWorktree{}, err
+		}
+		base = plan.base.sha
+	}
 	_, showRefErr := i.runGit(ctx, vp, maxGitFileBytes, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if plan != nil && (showRefErr == nil) != plan.existing {
+		return domain.ProjectRef{}, createdSessionWorktree{}, preparationError(vp, "changed", localPrefix+branch)
+	}
 	if showRefErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(showRefErr, &exitErr) {
@@ -349,7 +383,7 @@ func (i *Inspector) addSessionWorktree(
 		}
 		res, addErr = i.runGitWithTimeout(ctx, vp, worktreeCreateGitTimeout, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
 	} else {
-		if _, headErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+		if _, headErr := i.runGit(ctx, vp, maxGitFileBytes, "rev-parse", "--verify", "--quiet", base); headErr != nil {
 			var exitErr *exec.ExitError
 			if errors.As(headErr, &exitErr) {
 				return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf(
@@ -360,7 +394,7 @@ func (i *Inspector) addSessionWorktree(
 		}
 		// Atomically create the branch first so a concurrent creator fails here
 		// without marking createdBranch=true and risking rollback deleting their branch.
-		branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "branch", "--", branch, "HEAD")
+		branchRes, branchErr := i.runGit(ctx, vp, maxGitFileBytes, "branch", "--", branch, base)
 		if branchErr != nil {
 			if ctx.Err() != nil {
 				return domain.ProjectRef{}, createdSessionWorktree{}, ctx.Err()
@@ -381,6 +415,13 @@ func (i *Inspector) addSessionWorktree(
 			return domain.ProjectRef{}, createdSessionWorktree{}, fmt.Errorf("create branch for %s: %s", repo.Name, detail)
 		}
 		createdBranch = true
+		if plan != nil && plan.track {
+			_, trackErr := i.runGit(ctx, vp, maxGitFileBytes, "branch", "--set-upstream-to="+plan.base.name, "--", branch)
+			linked, checkErr := i.branchInfo(ctx, vp, localPrefix+branch)
+			if trackErr != nil || checkErr != nil || linked.upstream != plan.base.name || linked.sha != plan.base.sha {
+				return domain.ProjectRef{}, createdSessionWorktree{repo: repo, path: targetPath, branch: branch, createdBranch: true, prepared: true}, preparationError(vp, "update_failed", plan.base.name)
+			}
+		}
 		res, addErr = i.runGitWithTimeout(ctx, vp, worktreeCreateGitTimeout, maxGitFileBytes, "worktree", "add", "--", targetPath, branch)
 	}
 	entry := createdSessionWorktree{
@@ -388,6 +429,7 @@ func (i *Inspector) addSessionWorktree(
 		path:          targetPath,
 		branch:        branch,
 		createdBranch: createdBranch,
+		prepared:      plan != nil,
 	}
 	if addErr != nil {
 		if ctx.Err() != nil {

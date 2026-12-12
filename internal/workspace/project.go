@@ -16,6 +16,7 @@ import (
 var ticketPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,15}-[0-9]+$`)
 
 type verifiedProject struct {
+	sessionGit    bool
 	root          *os.Root
 	rootInfo      os.FileInfo
 	workTreeFile  *os.File

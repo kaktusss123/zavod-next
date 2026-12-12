@@ -21,7 +21,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
 
-func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
+func connectedWorkspaceNodes(t *testing.T) (*httptest.Server, []*testNode) {
+	t.Helper()
 	hub := newWorkspaceTestNode(t, "intake-hub", "Hub", domain.NodeRoleHub)
 	owner := newWorkspaceTestNode(t, "intake-owner", "Owner", domain.NodeRoleNode)
 	service, err := transport.NewServer(transport.Config{Engine: hub.engine, AuthStore: hub.store})
@@ -37,17 +38,23 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = client.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	if err := client.WaitConnected(ctx); err != nil {
+	t.Cleanup(func() { cancel(); <-done })
+	waitCtx, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+	defer stopWaiting()
+	if err := client.WaitConnected(waitCtx); err != nil {
 		t.Fatal(err)
 	}
 	waitHubPeerOnline(t, service.PeerHub, owner.nodeID)
+	return server, []*testNode{hub, owner}
+}
 
-	for _, node := range []*testNode{hub, owner} {
+func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
+	server, nodes := connectedWorkspaceNodes(t)
+	ctx := t.Context()
+	for _, node := range nodes {
 		t.Run(node.nodeID, func(t *testing.T) {
 			meta, err := node.store.NodeMeta(ctx)
 			if err != nil {
