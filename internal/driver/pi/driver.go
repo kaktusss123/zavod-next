@@ -126,12 +126,20 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		}
 	}
 
+	extension, cleanup, err := sessionMCPExtension(spec.WorkspaceDir)
+	if err != nil {
+		return nil, fmt.Errorf("prepare Pi session MCP: %w", err)
+	}
+	args = append(args, "--extension", extension)
 	s := newSession(d.cfg, spec, sink)
 	cfg := d.transportConfig(cwd, args...)
 	cfg.SessionID = spec.SessionID
 	cfg.LaunchAttemptID = spec.LaunchAttemptID
 	cfg.OnSpawned = onSpawned
-	cfg.OnExit = s.onExit
+	cfg.OnExit = func(err error) {
+		cleanup()
+		s.onExit(err)
+	}
 
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
@@ -144,6 +152,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		if s.rpc != nil {
 			return s, err
 		}
+		cleanup()
 		return nil, err
 	}
 	if err = s.open(initCtx, dir, nativeID, provider, modelID); err != nil {

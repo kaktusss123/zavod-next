@@ -302,14 +302,21 @@ func openThread(
 	sess *Session,
 	spec domain.LaunchSpec,
 ) error {
-	var config map[string]any
+	config := make(map[string]any)
 	if sess.server != nil {
-		config = map[string]any{"thread_unload_delay_secs": 0}
+		config["thread_unload_delay_secs"] = 0
+	}
+	// Threads on the same app-server can have different session directories.
+	if spec.WorkspaceDir != "" {
+		mcp, err := transport.SessionMCP(spec.WorkspaceDir)
+		if err != nil {
+			return err
+		}
+		config["mcp_servers"] = map[string]transport.MCPCommand{"zavod": mcp}
 	}
 
 	cwd := effectiveCodexCwd(spec)
 	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
-
 	var openRes transport.CallResult
 	if spec.NativeSessionID != "" {
 		openRes = sess.callOpen(ctx, tr, "thread/resume", threadResumeParams{

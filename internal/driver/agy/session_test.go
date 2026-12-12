@@ -21,6 +21,37 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
+func TestSessionMCPOnNewAndLoad(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, project := t.TempDir(), t.TempDir()
+	for native, method := range map[string]string{"": "session/new", "native-1": "session/load"} {
+		cfg, log := fakeConfig(t, "normal")
+		startSession(t, New(cfg), domain.LaunchSpec{
+			WorkspaceDir: workspace, NativeSessionID: native,
+			Projects: []domain.ProjectRef{{CanonicalPath: project}},
+		}, recordingSink())
+		frames := wantMethods(t, log, "initialize", method)
+		var params struct {
+			Cwd        string
+			MCPServers []map[string]any
+		}
+		if err := json.Unmarshal(frames[1].Params, &params); err != nil {
+			t.Fatal(err)
+		}
+		want := []map[string]any{{
+			"name": "zavod", "command": executable, "env": []any{},
+			"args": []any{"mcp", "--session-dir", workspace},
+		}}
+		if params.Cwd != project || !reflect.DeepEqual(params.MCPServers, want) {
+			t.Fatalf("wrong %s settings: %+v", method, params)
+		}
+		wantACPArgs(t, log, "acp", "--process-per-session", "--add-dir", workspace)
+	}
+}
+
 func TestStartSendAndCancelActivePrompt(t *testing.T) {
 	cfg, log := fakeConfig(t, "normal")
 	sink := recordingSink()
@@ -373,7 +404,7 @@ func TestJournalObservationDegradesWithoutBreakingPrompt(t *testing.T) {
 			}
 			sink := recordingSink()
 			session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
-			wantACPArgs(t, log, "acp")
+			wantACPArgs(t, log, "acp", "--process-per-session")
 			send(t, session, t.Context(), "root-turn", "child")
 			stream := receive(t, sink.streams)
 			if stream.Role != domain.StreamRoleSubagent || stream.ParentStreamID != "root" || stream.ParentToolCallID != "invoke" {
@@ -666,7 +697,7 @@ func TestStartUsesDistinctAdditionalProjects(t *testing.T) {
 			{CanonicalPath: canonical}, {CanonicalPath: alias}, {CanonicalPath: project}, {CanonicalPath: project + "/."},
 		},
 	}, sink)
-	wantACPArgs(t, log, "acp", "--add-dir", project)
+	wantACPArgs(t, log, "acp", "--process-per-session", "--add-dir", project)
 }
 
 func TestStartAddsCommonGitDirForLinkedWorktree(t *testing.T) {
@@ -714,7 +745,7 @@ func TestStartAddsCommonGitDirForLinkedWorktree(t *testing.T) {
 		WorkspaceDir: wsDir,
 		Projects:     []domain.ProjectRef{{CanonicalPath: canonicalWT}},
 	}, sink)
-	wantACPArgs(t, log, "acp", "--add-dir", wsDir, "--add-dir", wantCommonGitDir)
+	wantACPArgs(t, log, "acp", "--process-per-session", "--add-dir", wsDir, "--add-dir", wantCommonGitDir)
 }
 
 func TestStopTurnReleasesPromptWriterOnStalledStdin(t *testing.T) {

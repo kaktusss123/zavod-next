@@ -91,13 +91,19 @@ type sessionRef struct {
 }
 
 type sessionOpenParams struct {
-	SessionID  string `json:"sessionId,omitempty"`
-	Cwd        string `json:"cwd"`
-	MCPServers []any  `json:"mcpServers"`
+	SessionID  string      `json:"sessionId,omitempty"`
+	Cwd        string      `json:"cwd"`
+	MCPServers []mcpServer `json:"mcpServers"`
+}
+
+type mcpServer struct {
+	transport.MCPCommand
+	Name string     `json:"name"`
+	Env  []struct{} `json:"env"`
 }
 
 func newSessionParams(cwd, sessionID string) sessionOpenParams {
-	return sessionOpenParams{SessionID: sessionID, Cwd: cwd, MCPServers: []any{}}
+	return sessionOpenParams{SessionID: sessionID, Cwd: cwd, MCPServers: []mcpServer{}}
 }
 
 func effectiveAgyCwd(spec domain.LaunchSpec) string {
@@ -114,6 +120,10 @@ func effectiveAgyCwd(spec domain.LaunchSpec) string {
 
 func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
 	args := []string{"acp"}
+	if s != nil {
+		// Each live ACP worker must use the MCP server bound to its own session.
+		args = append(args, "--process-per-session")
+	}
 	seen := map[string]bool{filepath.Clean(cwd): true}
 	if abs, err := filepath.Abs(cwd); err == nil {
 		seen[abs] = true
@@ -262,7 +272,15 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	if nativeID != "" {
 		method = "session/load"
 	}
-	if err := call(ctx, tr, method, newSessionParams(effectiveAgyCwd(s.spec), nativeID), &metadata); err != nil {
+	params := newSessionParams(effectiveAgyCwd(s.spec), nativeID)
+	if s.spec.WorkspaceDir != "" {
+		mcp, err := transport.SessionMCP(s.spec.WorkspaceDir)
+		if err != nil {
+			return err
+		}
+		params.MCPServers = []mcpServer{{MCPCommand: mcp, Name: "zavod", Env: []struct{}{}}}
+	}
+	if err := call(ctx, tr, method, params, &metadata); err != nil {
 		var rpcErr *transport.RPCError
 		if nativeID != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32002 &&
 			strings.HasPrefix(rpcErr.Message, "Session not found:") {
