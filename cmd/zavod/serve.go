@@ -54,6 +54,7 @@ type serveOptions struct {
 	agyBin         string
 	piBin          string
 	idleTimeout    time.Duration
+	shareCodex     bool
 }
 
 type runtimeInfo struct {
@@ -96,6 +97,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		trustedLAN     = fs.Bool("trusted-lan", false, "Deprecated: has no effect on HTTPS")
 		codexBin       = fs.String("codex-bin", "codex", "Path to codex CLI binary")
 		agyBin         = fs.String("agy-bin", "agy", "Path to Antigravity CLI binary")
+		shareCodex     = fs.Bool("share-codex-app-server", false, "Share a Codex app-server across compatible sessions of a single project")
 		idleTimeout    = fs.Duration("harness-idle-timeout", engine.DefaultHarnessIdleTimeout, "Release idle harnesses after this duration (0 disables timeout, archive still releases)")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
 		allowedOrigins stringListFlag
@@ -178,6 +180,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		agyBin:         strings.TrimSpace(*agyBin),
 		piBin:          strings.TrimSpace(*piBin),
 		idleTimeout:    *idleTimeout,
+		shareCodex:     *shareCodex,
 	}
 	return serve(ctx, opts, stdout, stderr, nil)
 }
@@ -281,7 +284,8 @@ func serve(
 		return fmt.Errorf("init forge client: %w", err)
 	}
 	reg := driver.NewDefaultRegistry(codex.Config{
-		BinaryPath: opts.codexBin,
+		BinaryPath:     opts.codexBin,
+		ShareAppServer: opts.shareCodex,
 	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
 	drivers := make(map[string]domain.HarnessDriver, len(reg.Names()))
 	for _, harness := range reg.Names() {
