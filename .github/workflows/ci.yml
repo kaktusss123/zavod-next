@@ -15,19 +15,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  web-checks:
-    runs-on: ubuntu-latest
+  web:
+    runs-on: [self-hosted, zavod-next-ci]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci
+      - run: npm --prefix web ci --prefer-offline
       - run: npm --prefix web run check
       - run: npm --prefix web run lint
       - name: Check generated web API types
@@ -35,58 +30,15 @@ jobs:
           npm --prefix web run gen:api
           git diff --exit-code -- web/src/gen
       - run: npm --prefix web run build
+      - run: npm --prefix web test
 
-  web-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
+  go:
+    runs-on: [self-hosted, zavod-next-ci]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci
-      - run: npm --prefix web test -- --shard=${{ matrix.shard }}/3
-
-  go-static:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/pkg/mod
-          key: go-mod-tools-${{ runner.os }}-${{ hashFiles('go.sum', 'Makefile') }}
-          restore-keys: |
-            go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: go-build-static-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-build-static-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-build-static-${{ runner.os }}-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            bin/golangci-lint
-            ~/.cache/golangci-lint
-          key: golangci-lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml') }}-${{ github.sha }}
-          restore-keys: |
-            golangci-lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml') }}-
       - run: go vet ./...
       - run: make lint
       - name: Check generated Go API code
@@ -94,114 +46,63 @@ jobs:
           make gen-go
           git diff --exit-code -- internal/gen/api
       - run: bash scripts/test-zavod-update.sh
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
 
-  go-test:
-    runs-on: ubuntu-latest
+  build-cross:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, zavod-next-ci]
     timeout-minutes: 10
-    env:
-      TMPDIR: /dev/shm
-    strategy:
-      fail-fast: false
-      matrix:
-        group:
-          - store
-          - integration-and-transport
-          - transport-large
-          - integration-large
-          - core
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/pkg/mod
-          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: go-build-race-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-build-race-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('go.sum') }}-
-            go-build-race-${{ runner.os }}-
-      - name: Run Go race tests (${{ matrix.group }})
+      - run: npm --prefix web ci --prefer-offline
+      - name: Cross-build and verify binaries
         shell: bash
         run: |
           set -euo pipefail
-          case "${{ matrix.group }}" in
-            store)
-              go test -race -count=1 ./internal/store
-              ;;
-            integration-and-transport)
-              go test -race -count=1 -skip '^TestTwoNodePeerLargeSessionHistory$' ./internal/integration
-              go test -race -count=1 -skip '^TestLargeSessionHistoryAndPeerReconnect$' ./internal/transport
-              ;;
-            transport-large)
-              go test -race -count=1 -v -run '^TestLargeSessionHistoryAndPeerReconnect$' ./internal/transport | tee "$RUNNER_TEMP/test.log"
-              grep -q '^--- PASS: TestLargeSessionHistoryAndPeerReconnect ' "$RUNNER_TEMP/test.log"
-              ;;
-            integration-large)
-              go test -race -count=1 -v -run '^TestTwoNodePeerLargeSessionHistory$' ./internal/integration | tee "$RUNNER_TEMP/test.log"
-              grep -q '^--- PASS: TestTwoNodePeerLargeSessionHistory ' "$RUNNER_TEMP/test.log"
-              ;;
-            core)
-              mapfile -t pkgs < <(go list ./... | grep -vE '/internal/(store|integration|transport)$')
-              (( ${#pkgs[@]} > 0 ))
-              go test -race -count=1 "${pkgs[@]}"
-              ;;
-            *)
-              echo "Unknown test group: ${{ matrix.group }}" >&2
-              exit 1
-              ;;
-          esac
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          make build-cross VERSION="dev" COMMIT="$GITHUB_SHA" BUILT_AT="$built_at"
 
-  build-cross:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+          cd bin
+          jq -n --arg tag "dev" --arg commit "$GITHUB_SHA" --arg builtAt "$built_at" \
+            '{tag: $tag, version: $tag, commit: $commit, builtAt: $builtAt}' > release-meta.json
+          ./zavod-linux-amd64 version --json | jq -e --slurpfile meta release-meta.json '
+            . == ($meta[0] | del(.tag))'
+          sha256sum zavod-linux-amd64 zavod-darwin-arm64 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+  release:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [web, go]
+    runs-on: [self-hosted, zavod-next-ci]
+    timeout-minutes: 15
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/pkg/mod
-          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: go-build-cross-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-build-cross-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-build-cross-${{ runner.os }}-
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci
+      - run: npm --prefix web ci --prefer-offline
       - name: Cross-build release binaries
         shell: bash
         run: |
           set -euo pipefail
-          tag=dev
-          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
-            if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-              tag=edge
-            elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-              tag="$GITHUB_REF_NAME"
-              if [[ ! "$tag" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
-                echo "Invalid release tag"
-                exit 1
-              fi
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            tag=edge
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ ! "$tag" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+              echo "Invalid release tag"
+              exit 1
             fi
+          else
+            echo "Unexpected ref: $GITHUB_REF" >&2
+            exit 1
           fi
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           make build-cross VERSION="$tag" COMMIT="$GITHUB_SHA" BUILT_AT="$built_at"
@@ -212,71 +113,13 @@ jobs:
           ./zavod-linux-amd64 version --json | jq -e --slurpfile meta release-meta.json '
             . == ($meta[0] | del(.tag))'
           sha256sum zavod-linux-amd64 zavod-darwin-arm64 > SHA256SUMS
-      - name: Upload release artifacts
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-binaries
-          path: |
-            bin/zavod-linux-amd64
-            bin/zavod-darwin-arm64
-            bin/SHA256SUMS
-            bin/release-meta.json
-          retention-days: 1
-          if-no-files-found: error
-
-  verify:
-    if: always()
-    needs: [web-checks, web-test, go-static, go-test, build-cross]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Verify all required checks passed
-        shell: bash
-        env:
-          WEB_CHECKS: ${{ needs.web-checks.result }}
-          WEB_TEST: ${{ needs.web-test.result }}
-          GO_STATIC: ${{ needs.go-static.result }}
-          GO_TEST: ${{ needs.go-test.result }}
-          BUILD_CROSS: ${{ needs.build-cross.result }}
-        run: |
-          set -euo pipefail
-          for name in WEB_CHECKS WEB_TEST GO_STATIC GO_TEST BUILD_CROSS; do
-            val="${!name}"
-            echo "$name=$val"
-            if [[ "$val" != "success" ]]; then
-              exit 1
-            fi
-          done
-
-  release:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [web-checks, web-test, go-static, go-test, build-cross]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
-      queue: max
-    permissions:
-      contents: write
-    steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-binaries
-          path: bin
-      - name: Verify release artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-          jq -er --arg sha "$GITHUB_SHA" '.commit == $sha' bin/release-meta.json >/dev/null
-          (cd bin && sha256sum -c SHA256SUMS)
+          sha256sum -c SHA256SUMS
       - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           tag="$(jq -er .tag bin/release-meta.json)"
           repo="repos/$GITHUB_REPOSITORY"
           assets=(bin/zavod-linux-amd64 bin/zavod-darwin-arm64 bin/SHA256SUMS bin/release-meta.json)
