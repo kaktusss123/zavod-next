@@ -30,9 +30,9 @@ const (
 
 	// shellPublishTimeout caps cooperative GetShellSession reads under commitPublishMu so a
 	// stalled store does not hold up another session's Stop for long while giving cold/-race
-	// runs enough headroom for normal summary reads. It is a cooperative store deadline, not a
+	// runs enough headroom for normal summary + CRQ reads. It is a cooperative store deadline, not a
 	// hard Stop wall-clock guarantee; on timeout, shell subscribers fall back to resnapshot.
-	shellPublishTimeout = 40 * time.Millisecond
+	shellPublishTimeout = 250 * time.Millisecond
 )
 
 // ProcessKiller terminates orphaned CLI process groups recorded in runtime_leases on startup recovery.
