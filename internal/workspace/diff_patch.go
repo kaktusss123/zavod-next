@@ -463,8 +463,7 @@ func (i *Inspector) streamBatchedDiff(
 					break
 				}
 
-				headerLine := string(bytes.TrimRight(headerBytes, "\r\n"))
-				if batchIdx, ok := expected[headerLine]; ok && !matched[batchIdx] {
+				if batchIdx, ok := expected[string(bytes.TrimRight(headerBytes, "\r\n"))]; ok && !matched[batchIdx] {
 					cur.reset(batchIdx, batch[batchIdx])
 					cur.appendFragment(headerBytes, maxPatchBytes)
 				} else {
