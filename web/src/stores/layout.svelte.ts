@@ -1,3 +1,5 @@
+import type { FeedColumnWidthPreference } from "./preferences.svelte.js";
+
 export const LEFT_DEFAULT_WIDTH = 272;
 export const LEFT_MIN_WIDTH = 210;
 export const LEFT_MAX_WIDTH = 450;
@@ -121,6 +123,7 @@ export class LayoutStore {
   desktopRightOpen = $state(true);
   overlayPanel = $state<OverlayPanel>(null);
   isResizing = $state(false);
+  feedColumnWidth = $state<FeedColumnWidthPreference>("normal");
 
   private readonly storage: Pick<Storage, "getItem" | "setItem"> | null;
 
@@ -193,10 +196,25 @@ export class LayoutStore {
   });
 
   columnWidth = $derived.by(() => {
-    const available =
-      this.reservedCenterWidth - this.gutter * 2 - this.scrollbarWidth;
-    return Math.max(0, Math.min(READING_COLUMN_MAX_WIDTH, available));
+    const baseCenter =
+      this.feedColumnWidth === "wide" || this.feedColumnWidth === "full"
+        ? this.centerWidth
+        : this.reservedCenterWidth;
+    const available = baseCenter - this.gutter * 2 - this.scrollbarWidth;
+    const maxCap =
+      this.feedColumnWidth === "narrow"
+        ? 640
+        : this.feedColumnWidth === "wide"
+          ? 928
+          : this.feedColumnWidth === "full"
+            ? Number.POSITIVE_INFINITY
+            : READING_COLUMN_MAX_WIDTH;
+    return Math.max(0, Math.min(maxCap, available));
   });
+
+  setFeedColumnWidth(width: FeedColumnWidthPreference): void {
+    this.feedColumnWidth = width;
+  }
 
   private persist(): void {
     if (!this.storage) return;

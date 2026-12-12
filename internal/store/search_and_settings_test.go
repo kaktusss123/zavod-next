@@ -152,6 +152,90 @@ func TestSearchSessionsFTS5AndNodeSettingsCAS(t *testing.T) {
 		t.Fatalf("expected deleted session removed from FTS5, got %+v (%v)", afterDel.Hits, err)
 	}
 
+	// Delta-only assistant chunks (agy style) are indexed on terminal turn event.
+	resAgy, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Agy streaming session",
+		Harness: "agy",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession agy: %v", err)
+	}
+	agyEvents := make([]domain.NewStreamEvent, 0, 5)
+	for _, chunk := range []string{"Streaming ", "café ", "Quant", "umAgyNeedle done."} {
+		agyEvents = append(agyEvents, domain.NewStreamEvent{
+			StreamID: rootStreamID(resAgy.Session.ID),
+			TurnID:   "turn-agy-1",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind:  domain.StreamEventKindMessage,
+				Role:  "assistant",
+				Text:  chunk,
+				Delta: true,
+			}),
+		})
+	}
+	agyEvents = append(agyEvents, domain.NewStreamEvent{
+		StreamID: rootStreamID(resAgy.Session.ID),
+		TurnID:   "turn-agy-1",
+		Kind:     domain.StreamEventKindTurn,
+		PayloadJSON: mustMarshalPayload(t, domain.TurnEventPayload{
+			Kind:   domain.StreamEventKindTurn,
+			Status: domain.TurnStatusCompleted,
+		}),
+	})
+	if _, err := st.AppendEvents(ctx, resAgy.Session.ID, agyEvents); err != nil {
+		t.Fatalf("AppendEvents agy: %v", err)
+	}
+	agyRes, err := st.SearchSessions(ctx, "local", `"cafe", QuantumAgyNeedle`, 10, true)
+	if err != nil || len(agyRes.Hits) != 1 || agyRes.Hits[0].SessionID != resAgy.Session.ID || agyRes.Hits[0].TurnID != "turn-agy-1" {
+		t.Fatalf("expected agy delta-only + diacritic/punct hit, got %+v (%v)", agyRes.Hits, err)
+	}
+
+	// Many matching messages in one session must not crowd out another matching session.
+	resNoisy, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Noisy session",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession noisy: %v", err)
+	}
+	noisyEvents := make([]domain.NewStreamEvent, 0, 60)
+	for i := range 60 {
+		noisyEvents = append(noisyEvents, domain.NewStreamEvent{
+			StreamID: rootStreamID(resNoisy.Session.ID),
+			TurnID:   "turn-noisy",
+			Kind:     domain.StreamEventKindMessage,
+			PayloadJSON: mustMarshalPayload(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "assistant",
+				Text: "CrowdTestToken occurrence " + string(rune('a'+(i%26))),
+			}),
+		})
+	}
+	if _, err := st.AppendEvents(ctx, resNoisy.Session.ID, noisyEvents); err != nil {
+		t.Fatalf("AppendEvents noisy: %v", err)
+	}
+	resQuiet, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "CrowdTestToken title session",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession quiet: %v", err)
+	}
+	crowdRes, err := st.SearchSessions(ctx, "local", "CrowdTestToken", 10, true)
+	if err != nil || len(crowdRes.Hits) != 2 {
+		t.Fatalf("expected both noisy and quiet sessions in deduplicated SQL search, got %+v (%v)", crowdRes.Hits, err)
+	}
+	foundQuiet := false
+	for _, h := range crowdRes.Hits {
+		if h.SessionID == resQuiet.Session.ID {
+			foundQuiet = true
+		}
+	}
+	if !foundQuiet {
+		t.Fatalf("quiet session %s was crowded out by noisy session hits: %+v", resQuiet.Session.ID, crowdRes.Hits)
+	}
+
 	// 2. Versioned NodeSettings CAS lifecycle.
 	initial, err := st.GetNodeSettings(ctx)
 	if err != nil {

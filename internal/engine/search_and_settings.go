@@ -15,6 +15,16 @@ var (
 	_ domain.NodeSettingsService  = (*Engine)(nil)
 )
 
+func (e *Engine) applyCachedNodeSettings(state domain.NodeSettingsState) {
+	e.nodeSettingsMu.Lock()
+	if !e.nodeSettingsLoaded || state.Version >= e.nodeSettingsVersion {
+		e.nodeSettings = state.Settings
+		e.nodeSettingsVersion = state.Version
+		e.nodeSettingsLoaded = true
+	}
+	e.nodeSettingsMu.Unlock()
+}
+
 func (e *Engine) loadNodeSettingsOnStart(ctx context.Context) error {
 	if e.nodeSettingsStore == nil {
 		return nil
@@ -23,9 +33,7 @@ func (e *Engine) loadNodeSettingsOnStart(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load node settings on start: %w", err)
 	}
-	e.nodeSettingsMu.Lock()
-	e.nodeSettings = state.Settings
-	e.nodeSettingsMu.Unlock()
+	e.applyCachedNodeSettings(state)
 	return nil
 }
 
@@ -56,9 +64,7 @@ func (e *Engine) GetNodeSettings(ctx context.Context) (domain.NodeSettingsState,
 	if err != nil {
 		return domain.NodeSettingsState{}, err
 	}
-	e.nodeSettingsMu.Lock()
-	e.nodeSettings = state.Settings
-	e.nodeSettingsMu.Unlock()
+	e.applyCachedNodeSettings(state)
 	return state, nil
 }
 
@@ -75,9 +81,7 @@ func (e *Engine) UpdateNodeSettings(
 	if err != nil {
 		return domain.NodeSettingsState{}, err
 	}
-	e.nodeSettingsMu.Lock()
-	e.nodeSettings = state.Settings
-	e.nodeSettingsMu.Unlock()
+	e.applyCachedNodeSettings(state)
 	return state, nil
 }
 
@@ -99,7 +103,8 @@ func (e *Engine) permissionRulesForHarness(harness string) (domain.HarnessPermis
 }
 
 func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domain.Dialog) {
-	if (dialog.Kind != "confirm" && dialog.Kind != "permission") || len(dialog.PayloadJSON) == 0 {
+	if (dialog.Kind != "confirm" && dialog.Kind != "permission") ||
+		(len(dialog.PayloadJSON) == 0 && len(dialog.SchemaJSON) == 0) {
 		return
 	}
 	e.nodeSettingsMu.RLock()
@@ -124,7 +129,7 @@ func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domai
 		if !ok {
 			return
 		}
-		decision, matchedRule := matchPermissionDialogAgainstRules(dialog.PayloadJSON, rules)
+		decision, matchedRule := matchPermissionDialogAgainstRules(dialog, rules)
 		if decision == "" || matchedRule == "" {
 			return
 		}
@@ -146,65 +151,177 @@ var (
 	denyDecisionOrder  = []string{"deny", "decline", "denied", "reject_once", "reject", "abort", "cancel"}
 )
 
+type permissionSchemaDescriptor struct {
+	Permission *struct {
+		ActionKind string `json:"actionKind"`
+		Command    string `json:"command"`
+		Target     string `json:"target"`
+	} `json:"x-zavod-permission"`
+	Properties *struct {
+		Decision *struct {
+			AnyOf []struct {
+				Const  json.RawMessage `json:"const"`
+				Option *struct {
+					Kind string `json:"kind"`
+				} `json:"x-zavod-option"`
+			} `json:"anyOf"`
+		} `json:"decision"`
+	} `json:"properties"`
+}
+
+func extractInputStrings(obj map[string]any, keys ...string) []string {
+	if len(obj) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 2)
+	for _, key := range keys {
+		if raw, ok := obj[key]; ok {
+			if s, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func matchPermissionDialogAgainstRules(
-	payloadJSON json.RawMessage,
+	dialog domain.Dialog,
 	rules domain.HarnessPermissionRules,
 ) (string, string) {
+	var schema permissionSchemaDescriptor
+	if len(dialog.SchemaJSON) > 0 {
+		_ = json.Unmarshal(dialog.SchemaJSON, &schema)
+	}
+
 	var payload struct {
 		ToolName           string            `json:"toolName"`
 		Command            string            `json:"command"`
+		CommandLine        string            `json:"CommandLine"`
 		Path               string            `json:"path"`
+		TargetFile         string            `json:"TargetFile"`
+		FilePath           string            `json:"file_path"`
+		FilePathCamel      string            `json:"filePath"`
 		Title              string            `json:"title"`
 		Description        string            `json:"description"`
 		AvailableDecisions []json.RawMessage `json:"availableDecisions"`
 		ToolCall           *struct {
-			Title    string `json:"title"`
-			Kind     string `json:"kind"`
-			RawInput *struct {
-				Command string `json:"command"`
-				Path    string `json:"path"`
-			} `json:"rawInput"`
+			Title    string         `json:"title"`
+			Kind     string         `json:"kind"`
+			RawInput map[string]any `json:"rawInput"`
+			Args     map[string]any `json:"args"`
 		} `json:"toolCall"`
 	}
-	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-		return "", ""
-	}
-
-	candidates := make([]string, 0, 10)
-	addCandidate := func(s string) {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			candidates = append(candidates, trimmed)
+	if len(dialog.PayloadJSON) > 0 {
+		if err := json.Unmarshal(dialog.PayloadJSON, &payload); err != nil {
+			return "", ""
 		}
 	}
-	addCandidate(payload.ToolName)
-	addCandidate(payload.Command)
-	if payload.ToolName != "" && payload.Command != "" {
-		addCandidate(payload.ToolName + "(" + payload.Command + ")")
+
+	structured := make([]string, 0, 12)
+	freeform := make([]string, 0, 4)
+	addStructured := func(s string) {
+		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(structured, trimmed) {
+			structured = append(structured, trimmed)
+		}
 	}
-	addCandidate(payload.Path)
-	if payload.ToolName != "" && payload.Path != "" {
-		addCandidate(payload.ToolName + "(" + payload.Path + ")")
+	addFreeform := func(s string) {
+		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(freeform, trimmed) {
+			freeform = append(freeform, trimmed)
+		}
 	}
-	addCandidate(payload.Title)
-	addCandidate(payload.Description)
-	if payload.ToolCall != nil {
-		addCandidate(payload.ToolCall.Kind)
-		addCandidate(payload.ToolCall.Title)
-		if payload.ToolCall.RawInput != nil {
-			addCandidate(payload.ToolCall.RawInput.Command)
-			addCandidate(payload.ToolCall.RawInput.Path)
-			if payload.ToolCall.Kind != "" && payload.ToolCall.RawInput.Command != "" {
-				addCandidate(payload.ToolCall.Kind + "(" + payload.ToolCall.RawInput.Command + ")")
+
+	// Authoritative normalized metadata emitted by drivers (e.g. agy/codex).
+	if schema.Permission != nil {
+		ak := strings.TrimSpace(schema.Permission.ActionKind)
+		cmd := strings.TrimSpace(schema.Permission.Command)
+		tgt := strings.TrimSpace(schema.Permission.Target)
+		addStructured(ak)
+		addStructured(cmd)
+		addStructured(tgt)
+		if ak != "" && cmd != "" {
+			addStructured(ak + "(" + cmd + ")")
+		}
+		if ak != "" && tgt != "" {
+			addStructured(ak + "(" + tgt + ")")
+		}
+	}
+
+	toolName := strings.TrimSpace(payload.ToolName)
+	addStructured(toolName)
+	for _, cmd := range []string{payload.Command, payload.CommandLine} {
+		if c := strings.TrimSpace(cmd); c != "" {
+			addStructured(c)
+			if toolName != "" {
+				addStructured(toolName + "(" + c + ")")
+			}
+		}
+	}
+	for _, p := range []string{payload.Path, payload.TargetFile, payload.FilePath, payload.FilePathCamel} {
+		if cleaned := strings.TrimSpace(p); cleaned != "" {
+			addStructured(cleaned)
+			if toolName != "" {
+				addStructured(toolName + "(" + cleaned + ")")
 			}
 		}
 	}
 
-	verdict, rule := domain.EvaluatePermissionRules(rules, candidates)
+	if payload.ToolCall != nil {
+		kind := strings.TrimSpace(payload.ToolCall.Kind)
+		addStructured(kind)
+		for _, m := range []map[string]any{payload.ToolCall.RawInput, payload.ToolCall.Args} {
+			for _, cmd := range extractInputStrings(m, "command", "CommandLine", "cmd") {
+				addStructured(cmd)
+				if kind != "" {
+					addStructured(kind + "(" + cmd + ")")
+				}
+			}
+			for _, p := range extractInputStrings(m, "path", "Path", "TargetFile", "file_path", "filePath", "target") {
+				addStructured(p)
+				if kind != "" {
+					addStructured(kind + "(" + p + ")")
+				}
+			}
+		}
+		addFreeform(payload.ToolCall.Title)
+	}
+	addFreeform(payload.Title)
+	addFreeform(payload.Description)
+
+	// Defense-in-depth against prompt injection:
+	// 1. Deny rules check both structured AND freeform descriptors.
+	// 2. Allow rules check ONLY structured descriptors whenever any structured
+	//    command/path/target/tool field is present (never letting an agent-supplied
+	//    title/toolSummary satisfy an Allow rule for an unrelated command).
+	//    Only generic confirm dialogs without structured fields (e.g. Pi confirm)
+	//    fall back to freeform title/description for Allow rules.
+	denyCandidates := make([]string, 0, len(structured)+len(freeform))
+	denyCandidates = append(denyCandidates, structured...)
+	denyCandidates = append(denyCandidates, freeform...)
+
+	verdict, rule := domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Deny: rules.Deny}, denyCandidates)
+	if verdict == "" {
+		allowCandidates := structured
+		if len(allowCandidates) == 0 {
+			allowCandidates = freeform
+		}
+		verdict, rule = domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Allow: rules.Allow}, allowCandidates)
+	}
 	if verdict == "" {
 		return "", ""
 	}
+
+	// Prefer canonical x-zavod-option.kind in SchemaJSON when present.
+	if decision := selectDecisionFromSchemaOptions(&schema, verdict); decision != "" {
+		return decision, rule
+	}
+
 	if len(payload.AvailableDecisions) == 0 {
-		return verdict, rule
+		if verdict == "denied" {
+			return "deny", rule
+		}
+		return "allow", rule
 	}
 	availStrings := make([]string, 0, len(payload.AvailableDecisions))
 	for _, raw := range payload.AvailableDecisions {
@@ -223,4 +340,29 @@ func matchPermissionDialogAgainstRules(
 		}
 	}
 	return "", ""
+}
+
+func selectDecisionFromSchemaOptions(schema *permissionSchemaDescriptor, verdict string) string {
+	if schema == nil || schema.Properties == nil || schema.Properties.Decision == nil {
+		return ""
+	}
+	wantKinds := []string{string(domain.PermissionOptionKindAllowOnce)}
+	if verdict == "denied" {
+		wantKinds = []string{
+			string(domain.PermissionOptionKindDenyOnce),
+			string(domain.PermissionOptionKindCancel),
+		}
+	}
+	for _, wantKind := range wantKinds {
+		for _, branch := range schema.Properties.Decision.AnyOf {
+			if branch.Option == nil || branch.Option.Kind != wantKind {
+				continue
+			}
+			var s string
+			if json.Unmarshal(branch.Const, &s) == nil && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }

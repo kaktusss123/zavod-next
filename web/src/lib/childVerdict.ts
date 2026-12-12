@@ -168,7 +168,7 @@ function stateLabel(state: ChildOutcomeState, isStale: boolean): string {
     case "uncertain":
       return "Исход не подтверждён";
     case "observed":
-      return "Наблюдаемый итог (без подтверждения)";
+      return "Итог";
     case "partial":
       return "Выполнено частично";
     case "unavailable":

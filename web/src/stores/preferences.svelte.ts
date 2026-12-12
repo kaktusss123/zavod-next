@@ -409,7 +409,9 @@ export class PreferencesStore {
   private serverSaveInFlight = false;
   private serverSavePending = false;
   private suppressServerSave = false;
-  private serverLoadSeq = 0;
+  private serverSyncEpoch = 0;
+  private serverLoadInFlight = false;
+  private dirtyDuringLoad: Record<string, true> = Object.create(null);
 
   private readonly handleStorageEvent = (event: StorageEvent): void => {
     if (!event.key) {
@@ -512,41 +514,67 @@ export class PreferencesStore {
   async loadNodeSettings(
     nodeId: string,
     api: NodeSettingsSyncApi,
+    options?: { readonly forceOverwrite?: boolean },
   ): Promise<boolean> {
     if (!api.getNodeSettings) return false;
-    const seq = ++this.serverLoadSeq;
+    const epoch = ++this.serverSyncEpoch;
     this.serverSyncApi = api;
     this.serverSyncNodeId = nodeId;
+    this.serverLoadInFlight = true;
+    this.dirtyDuringLoad = Object.create(null);
+    this.serverSavePending = false;
     this.serverSyncBusy = true;
     this.serverSyncError = null;
     try {
       const res = await api.getNodeSettings(nodeId);
-      if (seq !== this.serverLoadSeq) return false;
+      if (epoch !== this.serverSyncEpoch) return false;
+      this.serverLoadInFlight = false;
       this.serverSyncVersion = res.version;
       this.serverSyncLoaded = true;
       this.serverSyncConflict = false;
       this.serverSyncError = null;
+      const dirtyKeys = options?.forceOverwrite
+        ? (Object.create(null) as Record<string, true>)
+        : this.dirtyDuringLoad;
+      const hadLocalEditsDuringLoad = Object.keys(dirtyKeys).length > 0;
+      this.dirtyDuringLoad = Object.create(null);
       if (res.version > 0) {
-        this.applyServerSettingsSnapshot(res.settings);
+        this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
+      }
+      if (hadLocalEditsDuringLoad) {
+        this.scheduleServerSave();
       }
       return true;
     } catch (err) {
-      if (seq !== this.serverLoadSeq) return false;
+      if (epoch !== this.serverSyncEpoch) return false;
+      this.serverLoadInFlight = false;
+      this.dirtyDuringLoad = Object.create(null);
       this.serverSyncError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось загрузить настройки узла.";
       return false;
     } finally {
-      if (seq === this.serverLoadSeq) {
-        this.serverSyncBusy = false;
+      if (epoch === this.serverSyncEpoch) {
+        this.serverLoadInFlight = false;
+        if (!this.serverSaveInFlight) {
+          this.serverSyncBusy = false;
+        }
       }
     }
   }
 
   async reloadNodeSettings(): Promise<boolean> {
     if (!this.serverSyncNodeId || !this.serverSyncApi) return false;
-    return this.loadNodeSettings(this.serverSyncNodeId, this.serverSyncApi);
+    return this.loadNodeSettings(this.serverSyncNodeId, this.serverSyncApi, {
+      forceOverwrite: true,
+    });
+  }
+
+  private markDirtyIfLoading(field: LocalPreferenceFieldId): void {
+    if (!this.suppressServerSave && this.serverLoadInFlight) {
+      this.dirtyDuringLoad[field] = true;
+    }
   }
 
   private buildServerSettingsPayload(): Schemas["NodeSettings"] {
@@ -570,29 +598,40 @@ export class PreferencesStore {
     };
   }
 
-  private applyServerSettingsSnapshot(settings: Schemas["NodeSettings"]): void {
+  private applyServerSettingsSnapshot(
+    settings: Schemas["NodeSettings"],
+    skipFields: Readonly<Record<string, true>> = Object.create(null),
+  ): void {
     this.suppressServerSave = true;
     try {
-      if (settings.busySubmitMode) {
+      if (settings.busySubmitMode && !skipFields.busySubmitMode) {
         this.setBusySubmitMode(parseBusySubmitPreference(settings.busySubmitMode));
       }
-      if (settings.actionGroupDefault) {
+      if (settings.actionGroupDefault && !skipFields.actionGroupDefault) {
         this.setActionGroupDefault(
           parseActionGroupDefault(settings.actionGroupDefault),
         );
       }
-      if (settings.readingFont) {
+      if (settings.readingFont && !skipFields.readingFont) {
         this.setReadingFont(parseReadingFont(settings.readingFont));
       }
-      if (settings.feedColumnWidth) {
+      if (settings.feedColumnWidth && !skipFields.feedColumnWidth) {
         this.setFeedColumnWidth(parseFeedColumnWidth(settings.feedColumnWidth));
       }
-      this.setNotificationsEnabled(Boolean(settings.notificationsEnabled));
-      this.setNotificationsSound(Boolean(settings.notificationsSound));
-      this.setHarnessDefaultModes(settings.harnessDefaultModes ?? {});
-      this.setPermissionRules(
-        normalizePermissionRulesRecord(settings.permissionRules),
-      );
+      if (!skipFields.notificationsEnabled) {
+        this.setNotificationsEnabled(Boolean(settings.notificationsEnabled));
+      }
+      if (!skipFields.notificationsSound) {
+        this.setNotificationsSound(Boolean(settings.notificationsSound));
+      }
+      if (!skipFields.harnessDefaultModes) {
+        this.setHarnessDefaultModes(settings.harnessDefaultModes ?? {});
+      }
+      if (!skipFields.permissionRules) {
+        this.setPermissionRules(
+          normalizePermissionRulesRecord(settings.permissionRules),
+        );
+      }
     } finally {
       this.suppressServerSave = false;
     }
@@ -602,6 +641,7 @@ export class PreferencesStore {
     if (
       this.suppressServerSave ||
       !this.serverSyncLoaded ||
+      this.serverLoadInFlight ||
       !this.serverSyncNodeId ||
       !this.serverSyncApi?.updateNodeSettings ||
       this.serverSyncConflict
@@ -612,11 +652,12 @@ export class PreferencesStore {
       this.serverSavePending = true;
       return;
     }
-    void this.flushServerSave();
+    void this.flushServerSave(this.serverSyncEpoch);
   }
 
-  private async flushServerSave(): Promise<void> {
+  private async flushServerSave(epoch: number): Promise<void> {
     if (
+      epoch !== this.serverSyncEpoch ||
       !this.serverSyncNodeId ||
       !this.serverSyncApi?.updateNodeSettings ||
       this.serverSyncConflict
@@ -629,21 +670,28 @@ export class PreferencesStore {
       do {
         this.serverSavePending = false;
         const nodeId: string | null = this.serverSyncNodeId;
-        if (!nodeId) break;
+        if (!nodeId || epoch !== this.serverSyncEpoch) break;
         const expectedVersion = this.serverSyncVersion;
         const settings = this.buildServerSettingsPayload();
         const res = await this.serverSyncApi.updateNodeSettings(nodeId, {
           expectedVersion,
           settings,
         });
-        if (this.serverSyncNodeId !== nodeId) {
+        if (epoch !== this.serverSyncEpoch || this.serverSyncNodeId !== nodeId) {
           break;
         }
         this.serverSyncVersion = res.version;
         this.serverSyncConflict = false;
         this.serverSyncError = null;
-      } while (this.serverSavePending && !this.serverSyncConflict);
+      } while (
+        this.serverSavePending &&
+        !this.serverSyncConflict &&
+        epoch === this.serverSyncEpoch
+      );
     } catch (err) {
+      if (epoch !== this.serverSyncEpoch) {
+        return;
+      }
       if (err instanceof ApiError && err.status === 409) {
         this.serverSyncConflict = true;
         this.serverSyncError =
@@ -656,13 +704,16 @@ export class PreferencesStore {
       }
     } finally {
       this.serverSaveInFlight = false;
-      this.serverSyncBusy = false;
+      if (epoch === this.serverSyncEpoch && !this.serverLoadInFlight) {
+        this.serverSyncBusy = false;
+      }
     }
   }
 
   setBusySubmitMode(next: BusySubmitPreference): void {
     const validated = parseBusySubmitPreference(next);
     this.busySubmitMode = validated;
+    this.markDirtyIfLoading("busySubmitMode");
     this.persistValue(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY, validated);
     this.scheduleServerSave();
   }
@@ -670,6 +721,7 @@ export class PreferencesStore {
   setActionGroupDefault(next: ActionGroupDefaultPreference): void {
     const validated = parseActionGroupDefault(next);
     this.actionGroupDefault = validated;
+    this.markDirtyIfLoading("actionGroupDefault");
     this.persistValue(ACTION_GROUP_DEFAULT_STORAGE_KEY, validated);
     this.scheduleServerSave();
   }
@@ -678,6 +730,7 @@ export class PreferencesStore {
     const validated = parseReadingFont(next);
     this.readingFont = validated;
     applyReadingFontToDocument(validated);
+    this.markDirtyIfLoading("readingFont");
     this.persistValue(READING_FONT_STORAGE_KEY, validated);
     this.scheduleServerSave();
   }
@@ -686,6 +739,7 @@ export class PreferencesStore {
     const validated = parseFeedColumnWidth(next);
     this.feedColumnWidth = validated;
     applyFeedColumnWidthToDocument(validated);
+    this.markDirtyIfLoading("feedColumnWidth");
     this.persistValue(FEED_COLUMN_WIDTH_STORAGE_KEY, validated);
     this.scheduleServerSave();
   }
@@ -693,6 +747,7 @@ export class PreferencesStore {
   setNotificationsEnabled(next: boolean): void {
     const normalized = Boolean(next);
     this.notificationsEnabled = normalized;
+    this.markDirtyIfLoading("notificationsEnabled");
     this.persistValue(
       NOTIFICATIONS_ENABLED_STORAGE_KEY,
       normalized ? "true" : "false",
@@ -703,6 +758,7 @@ export class PreferencesStore {
   setNotificationsSound(next: boolean): void {
     const normalized = Boolean(next);
     this.notificationsSound = normalized;
+    this.markDirtyIfLoading("notificationsSound");
     this.persistValue(
       NOTIFICATIONS_SOUND_STORAGE_KEY,
       normalized ? "true" : "false",
@@ -730,6 +786,7 @@ export class PreferencesStore {
       }
     }
     this.harnessDefaultModes = cleaned;
+    this.markDirtyIfLoading("harnessDefaultModes");
     this.persistValue(DEFAULT_ACCESS_MODES_STORAGE_KEY, serializeStringRecord(cleaned));
     this.scheduleServerSave();
   }
@@ -739,6 +796,7 @@ export class PreferencesStore {
   ): void {
     const normalized = normalizePermissionRulesRecord(nextRules);
     this.permissionRules = normalized;
+    this.markDirtyIfLoading("permissionRules");
     this.persistValue(
       PERMISSION_RULES_STORAGE_KEY,
       serializePermissionRules(normalized),
@@ -962,6 +1020,9 @@ export class PreferencesStore {
       const ok = this.tryRestoreBooleanPreference(
         NOTIFICATIONS_ENABLED_STORAGE_KEY,
         () => this.notificationsEnabled,
+        (v) => {
+          this.notificationsEnabled = v;
+        },
         (v) => this.setNotificationsEnabled(v),
         spec.expectedValue,
         spec.previousValue,
@@ -972,6 +1033,9 @@ export class PreferencesStore {
       const ok = this.tryRestoreBooleanPreference(
         NOTIFICATIONS_SOUND_STORAGE_KEY,
         () => this.notificationsSound,
+        (v) => {
+          this.notificationsSound = v;
+        },
         (v) => this.setNotificationsSound(v),
         spec.expectedValue,
         spec.previousValue,
@@ -1094,6 +1158,9 @@ export class PreferencesStore {
           this.tryRestoreBooleanPreference(
             NOTIFICATIONS_ENABLED_STORAGE_KEY,
             () => this.notificationsEnabled,
+            (v) => {
+              this.notificationsEnabled = v;
+            },
             (v) => this.setNotificationsEnabled(v),
             parseBooleanPreference(change.nextValue, false),
             parseBooleanPreference(change.previousValue, false),
@@ -1108,6 +1175,9 @@ export class PreferencesStore {
           this.tryRestoreBooleanPreference(
             NOTIFICATIONS_SOUND_STORAGE_KEY,
             () => this.notificationsSound,
+            (v) => {
+              this.notificationsSound = v;
+            },
             (v) => this.setNotificationsSound(v),
             parseBooleanPreference(change.nextValue, false),
             parseBooleanPreference(change.previousValue, false),
@@ -1250,6 +1320,7 @@ export class PreferencesStore {
   private tryRestoreBooleanPreference(
     key: string,
     getCurrent: () => boolean,
+    applyMemoryOnly: (next: boolean) => void,
     applyValue: (next: boolean) => void,
     expectedValue: boolean,
     previousValue: boolean,
@@ -1261,7 +1332,7 @@ export class PreferencesStore {
       : current;
     if (current !== expectedValue || livePersisted !== expectedValue) {
       if (persisted.ok && livePersisted !== current) {
-        applyValue(livePersisted);
+        applyMemoryOnly(livePersisted);
       }
       return false;
     }

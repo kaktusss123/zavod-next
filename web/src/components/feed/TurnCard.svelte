@@ -241,6 +241,7 @@
     readingState?: ReadingStateStore;
     streamAddress?: ReadingStreamAddress | null;
     defaultActionGroupExpanded?: boolean;
+    compact?: boolean;
     forceUnfold?: boolean;
     onFoldToggle?: (expanded: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
@@ -262,6 +263,7 @@
     readingState,
     streamAddress = null,
     defaultActionGroupExpanded = false,
+    compact = false,
     forceUnfold = false,
     onFoldToggle,
     onInspectSubagent,
@@ -698,9 +700,10 @@
         });
       }
     }
+    const maxTicks = compact ? 10 : MAX_STRIP_TICKS;
     return {
-      ticks: all.slice(0, MAX_STRIP_TICKS),
-      moreCount: Math.max(0, all.length - MAX_STRIP_TICKS),
+      ticks: all.slice(0, maxTicks),
+      moreCount: Math.max(0, all.length - maxTicks),
     };
   }
 
@@ -808,7 +811,9 @@
 
 <article
   bind:this={articleEl}
-  class="space-y-[0.75rem] {isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]'}"
+  class="{compact
+    ? 'zavod-turn-compact space-y-2 ' + (isFirstTurn ? 'pb-2' : 'pt-3 pb-2')
+    : 'space-y-[0.75rem] ' + (isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]')}"
   data-turn-id={turn.id}
 >
   {#if primaryUserMessageId === null && turn.runtimeSettings}
@@ -937,7 +942,8 @@
             >+{stripTickData.moreCount}</span>
           {/if}
 
-          <span class="zavod-strip-label min-w-0">{formatGroupActionSummary(segment)}</span>
+          <span class="zavod-strip-label min-w-0 {compact ? 'truncate' : ''}">{formatGroupActionSummary(segment)}</span>
+          <span class="zavod-strip-chevron" aria-hidden="true"></span>
         </button>
 
         {#if isSeriesActive && segment.actions.length > 0 && displayedSeriesTool}
@@ -1350,13 +1356,12 @@
 
   .zavod-strip-label {
     flex: 0 1 auto;
-    overflow-wrap: anywhere;
+    min-width: 0;
     color: #bdbeb8;
     transition: color 120ms ease;
   }
 
-  .zavod-strip-label::after {
-    content: "";
+  .zavod-strip-chevron {
     display: inline-block;
     box-sizing: border-box;
     width: 0.4375rem;
@@ -1366,14 +1371,39 @@
     transform: rotate(45deg);
     opacity: 0.85;
     flex: none;
-    margin-left: 0.5625rem;
+    margin-left: 0.125rem;
     margin-right: 0.25rem;
-    vertical-align: 2px;
     transition: transform 140ms ease;
   }
 
-  .zavod-strip-head[aria-expanded="true"] .zavod-strip-label::after {
+  .zavod-strip-head[aria-expanded="true"] .zavod-strip-chevron {
     transform: rotate(135deg) translate(-1px, 1px);
+  }
+
+  .zavod-turn-compact :global(.zavod-md) {
+    font-size: 0.8125rem;
+    line-height: 1.48;
+  }
+
+  .zavod-turn-compact .zavod-strip-head {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    gap: 0.375rem;
+    width: 100%;
+    display: flex;
+  }
+
+  .zavod-turn-compact .zavod-active-series {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    height: 1.25rem;
+    gap: 0.375rem;
+  }
+
+  .zavod-turn-compact .fold-btn {
+    font-size: 0.78125rem;
+    line-height: 1.125rem;
+    padding: 0.25rem 0;
   }
 
   .zavod-active-series {

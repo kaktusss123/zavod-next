@@ -51,6 +51,9 @@ func buildFTS5PrefixQuery(raw string) (string, []string) {
 	tokens := make([]string, 0, len(fields))
 	for _, field := range fields {
 		clean := strings.TrimFunc(field, unicode.IsControl)
+		clean = strings.TrimFunc(clean, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
 		if clean == "" {
 			continue
 		}
@@ -89,35 +92,75 @@ func (s *Store) SearchSessions(
 		}, nil
 	}
 
-	// Fetch extra candidate rows so per-session deduplication and post-redaction
-	// filtering still fill the requested limit cleanly.
-	rawLimit := limit * 5
-	if rawLimit < 40 {
-		rawLimit = 40
+	// Deduplicate per session inside SQL so one session with many matching messages
+	// never crowds out other matching sessions, while fetching extra distinct
+	// sessions so secret-stream filtering still fills the requested limit.
+	rawLimit := limit * 4
+	if rawLimit < 32 {
+		rawLimit = 32
 	}
-	if rawLimit > 250 {
-		rawLimit = 250
+	if rawLimit > 200 {
+		rawLimit = 200
 	}
 
 	const searchSQL = `
+WITH raw_hits AS (
+	SELECT
+		f.session_id,
+		f.stream_id,
+		f.seq,
+		f.turn_id,
+		f.role,
+		f.content,
+		s.title,
+		s.harness,
+		s.status,
+		s.archived_at,
+		s.updated_at,
+		CASE WHEN f.role = 'title' THEN 1 ELSE 0 END AS role_rank,
+		bm25(session_search_fts) AS fts_rank
+	FROM session_search_fts f
+	JOIN sessions s ON s.id = f.session_id
+	WHERE session_search_fts MATCH ?
+	  AND s.deleted_at IS NULL
+	  AND (? = 1 OR s.archived_at IS NULL)
+),
+matched AS (
+	SELECT
+		session_id,
+		stream_id,
+		seq,
+		turn_id,
+		role,
+		content,
+		title,
+		harness,
+		status,
+		archived_at,
+		updated_at,
+		role_rank,
+		fts_rank,
+		ROW_NUMBER() OVER (
+			PARTITION BY session_id
+			ORDER BY role_rank ASC, fts_rank ASC, seq DESC
+		) AS rn
+	FROM raw_hits
+)
 SELECT
-	f.session_id,
-	f.stream_id,
-	f.seq,
-	f.turn_id,
-	f.role,
-	f.content,
-	s.title,
-	s.harness,
-	s.status,
-	s.archived_at,
-	s.updated_at
-FROM session_search_fts f
-JOIN sessions s ON s.id = f.session_id
-WHERE session_search_fts MATCH ?
-  AND s.deleted_at IS NULL
-  AND (? = 1 OR s.archived_at IS NULL)
-ORDER BY CASE WHEN f.role = 'title' THEN 1 ELSE 0 END ASC, bm25(session_search_fts) ASC, s.updated_at DESC
+	session_id,
+	stream_id,
+	seq,
+	turn_id,
+	role,
+	content,
+	title,
+	harness,
+	status,
+	archived_at,
+	updated_at
+FROM matched
+WHERE rn = 1
+ORDER BY role_rank ASC, fts_rank ASC, updated_at DESC
 LIMIT ?`
 
 	includeArchivedInt := 0
@@ -199,9 +242,6 @@ LIMIT ?`
 			if domain.HasSecretMarkerJSON([]byte(c.content)) {
 				continue
 			}
-			if !containsAllTokensFold(c.content, lowerTokens) {
-				continue
-			}
 
 			updatedAt, _ := parseTime(c.updatedAt)
 			seenSessions[c.sessionID] = struct{}{}
@@ -231,19 +271,6 @@ LIMIT ?`
 		Query: trimmed,
 		Hits:  hits,
 	}, nil
-}
-
-func containsAllTokensFold(text string, lowerTokens []string) bool {
-	if len(lowerTokens) == 0 {
-		return true
-	}
-	lower := strings.ToLower(text)
-	for _, tok := range lowerTokens {
-		if !strings.Contains(lower, tok) {
-			return false
-		}
-	}
-	return true
 }
 
 func extractSearchSnippet(text string, lowerTokens []string) string {

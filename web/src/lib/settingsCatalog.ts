@@ -84,8 +84,8 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   {
     id: "busySubmitMode",
     sectionId: "delivery",
-    scope: "browser",
-    scopeLabel: "Этот браузер",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
     icon: "corner-down-left",
     label: "Отправка во время работы",
     description: "Уточнить текущий ход (steer) или поставить сообщение в очередь (queue).",
@@ -95,8 +95,8 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   {
     id: "actionGroupDefault",
     sectionId: "delivery",
-    scope: "browser",
-    scopeLabel: "Этот браузер",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
     icon: "settings",
     label: "Действия в ленте",
     description: "Показывать группы шагов исполнителя свёрнутыми или развёрнутыми по умолчанию.",
@@ -140,8 +140,8 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   {
     id: "readingFont",
     sectionId: "display",
-    scope: "browser",
-    scopeLabel: "Этот браузер",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
     icon: "type",
     label: "Шрифт ответов",
     description:
@@ -192,8 +192,8 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   {
     id: "harnessDefaultModes",
     sectionId: "session",
-    scope: "browser",
-    scopeLabel: "Этот браузер",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
     icon: "shield-check",
     label: "Режимы доступа для новых сессий",
     description:

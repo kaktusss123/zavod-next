@@ -89,7 +89,7 @@
     class="find-bar-l shrink-0 border-b border-[#30322f] bg-[#131513] px-[0.625rem] text-[0.8125rem] leading-[1.125rem] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
   >
     <div
-      class="mx-auto flex w-full max-w-[46.25rem] flex-wrap items-center gap-[3px] {isPhone
+      class="zavod-column-shell mx-auto flex flex-wrap items-center gap-[3px] {isPhone
         ? 'py-[2px]'
         : 'py-[0.25rem]'}"
     >

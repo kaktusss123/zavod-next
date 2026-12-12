@@ -89,6 +89,8 @@ export interface PalettePhraseJump {
   readonly includeTools: boolean;
   readonly snippet: string;
   readonly area: SessionSearchArea;
+  readonly targetTurnId?: string | null;
+  readonly targetSeq?: number | null;
 }
 
 export type PaletteItem =
@@ -181,6 +183,26 @@ function countDuplicateNodeNames(nodes: readonly NodeInfo[]): Set<string> {
  * messages/tool outputs of the active session, known diff paths for currently
  * attached projects, and real supported settings from SETTINGS_CATALOG.
  */
+function resolveLocalJumpQuery(rawQuery: string, snippet: string): string {
+  const trimmed = rawQuery.trim();
+  if (!trimmed || !snippet) return trimmed;
+  const snippetLower = snippet.toLowerCase();
+  if (snippetLower.includes(trimmed.toLowerCase())) {
+    return trimmed;
+  }
+  const tokens = trimmed
+    .split(/\s+/)
+    .map((tok) => tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((tok) => tok.length >= 2)
+    .sort((a, b) => b.length - a.length);
+  for (const tok of tokens) {
+    if (snippetLower.includes(tok.toLowerCase())) {
+      return tok;
+    }
+  }
+  return tokens[0] ?? trimmed;
+}
+
 export function buildSearchPaletteResults(
   input: SearchPaletteInput,
 ): SearchPaletteResult {
@@ -388,11 +410,13 @@ export function buildSearchPaletteResults(
     if (serverHit) {
       if (!phraseJump && serverHit.role !== "title" && serverHit.snippet) {
         phraseJump = {
-          query: trimmed,
+          query: resolveLocalJumpQuery(trimmed, serverHit.snippet),
           matchKey: "",
           includeTools: false,
           snippet: serverHit.snippet,
           area: serverHit.role === "user" ? "user" : "assistant",
+          targetTurnId: serverHit.turnId || null,
+          targetSeq: serverHit.seq || null,
         };
       }
       if (tier < 0) {

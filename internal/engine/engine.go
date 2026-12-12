@@ -136,8 +136,10 @@ type Engine struct {
 	harnessConfigMu  sync.Mutex
 	harnessLaunchCfg domain.NodeHarnessLaunchConfig
 
-	nodeSettingsMu sync.RWMutex
-	nodeSettings   domain.NodeSettings
+	nodeSettingsMu      sync.RWMutex
+	nodeSettings        domain.NodeSettings
+	nodeSettingsVersion int64
+	nodeSettingsLoaded  bool
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc

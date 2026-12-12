@@ -8,6 +8,8 @@ import {
   type NodeSettingsSyncApi,
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import { parseCleanPath } from "../toolPresentation.js";
 
 function createMemoryStorage(): PreferencesStorage & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -328,5 +330,113 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     await prefs.reloadNodeSettings();
     expect(prefs.serverSyncConflict).toBe(false);
     expect(prefs.serverSyncError).toBeNull();
+  });
+
+  it("preserves user edits made while initial loadNodeSettings GET is in flight and persists them", async () => {
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    let resolveGet!: (v: Schemas["NodeSettingsResponse"]) => void;
+    const savedBodies: Schemas["UpdateNodeSettingsRequest"][] = [];
+    const api: NodeSettingsSyncApi = {
+      getNodeSettings: vi.fn(
+        () =>
+          new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+            resolveGet = resolve;
+          }),
+      ),
+      updateNodeSettings: vi.fn(async (_nodeId, body) => {
+        savedBodies.push(body);
+        return {
+          version: body.expectedVersion + 1,
+          updatedAt: "2026-12-12T00:05:00Z",
+          settings: body.settings,
+        };
+      }),
+    };
+
+    const loadPromise = prefs.loadNodeSettings("node-local", api);
+    // User edits width while initial GET is still pending.
+    prefs.setFeedColumnWidth("wide");
+    expect(prefs.feedColumnWidth).toBe("wide");
+
+    resolveGet({
+      version: 3,
+      updatedAt: "2026-12-12T00:00:00Z",
+      settings: {
+        busySubmitMode: "queue",
+        actionGroupDefault: "collapsed",
+        readingFont: "mono",
+        feedColumnWidth: "normal",
+        notificationsEnabled: false,
+        notificationsSound: false,
+        harnessDefaultModes: {},
+        permissionRules: {},
+      },
+    });
+    await loadPromise;
+
+    // Non-edited fields hydrate from server, while user's edited field wins and saves to v4.
+    expect(prefs.readingFont).toBe("mono");
+    expect(prefs.feedColumnWidth).toBe("wide");
+    await vi.waitFor(() => {
+      expect(savedBodies.length).toBe(1);
+    });
+    expect(savedBodies[0]!.expectedVersion).toBe(3);
+    expect(savedBodies[0]!.settings.feedColumnWidth).toBe("wide");
+    expect(prefs.serverSyncVersion).toBe(4);
+  });
+
+  it("LayoutStore columnWidth adapts across narrow/normal/wide/full and parseCleanPath strips stray quotes", () => {
+    const layout = new LayoutStore({ viewportWidth: 1800, storage: null });
+    layout.setFeedColumnWidth("narrow");
+    const narrowW = layout.columnWidth;
+    layout.setFeedColumnWidth("normal");
+    const normalW = layout.columnWidth;
+    layout.setFeedColumnWidth("wide");
+    const wideW = layout.columnWidth;
+    layout.setFeedColumnWidth("full");
+    const fullW = layout.columnWidth;
+
+    expect(narrowW).toBe(640);
+    expect(normalW).toBe(832);
+    expect(wideW).toBe(928);
+    expect(fullW).toBeGreaterThan(wideW);
+
+    expect(parseCleanPath('"internal/store/streams.go"').name).toBe("streams.go");
+  });
+
+  it("resolves multi-word FTS5 phraseJump query to matching snippet token and preserves targetTurnId", () => {
+    const node = makeNode();
+    const sess = makeSummary({ id: "sess-multi", title: "Sync work" });
+    const res = buildSearchPaletteResults({
+      query: "синхронизац WebSocket",
+      nodeFilter: "all",
+      nodes: [node],
+      sessionsByNode: { "node-local": [sess] },
+      wsConnected: true,
+      nodeSummarySynced: { "node-local": true },
+      recentSessionKeys: [],
+      serverHits: [
+        {
+          nodeId: "node-local",
+          sessionId: "sess-multi",
+          title: "Sync work",
+          harness: "codex",
+          status: "idle",
+          archived: false,
+          seq: 22,
+          turnId: "turn-sync-9",
+          role: "assistant",
+          snippet: "Проверили синхронизацию WebSocket и исправили гонку.",
+          updatedAt: "2026-12-12T00:00:00Z",
+        },
+      ],
+    });
+    const item = res.items.find(
+      (i): i is Extract<typeof i, { kind: "session" }> => i.kind === "session",
+    );
+    expect(item?.phraseJump?.targetTurnId).toBe("turn-sync-9");
+    expect(item?.phraseJump?.query).toBe("синхронизац");
   });
 });

@@ -26,7 +26,6 @@
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
-  import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -773,11 +772,6 @@
               {rootPlan.closedCount}/{rootPlan.totalCount}
             </span>
           </div>
-          {#if rootPlan.isFromPreviousTurn}
-            <span data-testid="work-plan-stale-turn">
-              <Badge tone="warning">прошлый ход</Badge>
-            </span>
-          {/if}
         </div>
 
         <!-- Segmented plan progress bar -->

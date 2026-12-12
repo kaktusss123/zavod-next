@@ -249,13 +249,13 @@ func wildcardMatchFold(pattern, text string) bool {
 	starIdx, matchIdx := -1, 0
 	for ti < len(t) {
 		switch {
-		case pi < len(p) && p[pi] == t[ti]:
-			pi++
-			ti++
 		case pi < len(p) && p[pi] == '*':
 			starIdx = pi
 			matchIdx = ti
 			pi++
+		case pi < len(p) && p[pi] == t[ti]:
+			pi++
+			ti++
 		case starIdx != -1:
 			pi = starIdx + 1
 			matchIdx++

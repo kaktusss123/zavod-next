@@ -130,6 +130,8 @@
   let paletteServerHits = $state<readonly Schemas["SessionSearchHit"][]>([]);
   let paletteServerSearchLoading = $state(false);
   let syncedSettingsNodeId = $state<string | null>(null);
+  let settingsLoadInFlightNodeId = $state<string | null>(null);
+  let pendingPhraseJumpTurnId = $state<string | null>(null);
   const backgroundNotificationTracker = new BackgroundNotificationTracker();
   let recentSessionKeys = $state<string[]>([]);
 
@@ -151,9 +153,10 @@
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
-  let streamFeedRef = $state<{ jumpToPlanEntry(entryId: string, stepTitle: string): void } | null>(
-    null,
-  );
+  let streamFeedRef = $state<{
+    jumpToPlanEntry(entryId: string, stepTitle: string): void;
+    jumpToTurn(turnId: string): boolean;
+  } | null>(null);
 
   const navigation = new SessionNavigationController(
     app.session,
@@ -1323,6 +1326,36 @@
   );
 
   $effect(() => {
+    const targetTurnId = pendingPhraseJumpTurnId;
+    if (
+      localSearchOpen &&
+      targetTurnId &&
+      localSearchMatches.length > 0 &&
+      (localSearchActiveMatchKey === null || localSearchActiveMatchKey === "")
+    ) {
+      const turnMatchIdx = localSearchMatches.findIndex(
+        (m) => m.turnId === targetTurnId || m.turnId === `turn:${targetTurnId}`,
+      );
+      if (turnMatchIdx >= 0) {
+        const chosen = localSearchMatches[turnMatchIdx]!;
+        localSearchActiveMatchIndex = turnMatchIdx;
+        localSearchActiveMatchKey = chosen.key;
+        localSearchJumpSeq += 1;
+        pendingPhraseJumpTurnId = null;
+        return;
+      }
+    }
+    if (
+      localSearchOpen &&
+      targetTurnId &&
+      localSearchMatches.length === 0 &&
+      rootTurns.length > 0 &&
+      !app.session.loading
+    ) {
+      if (streamFeedRef?.jumpToTurn(targetTurnId)) {
+        pendingPhraseJumpTurnId = null;
+      }
+    }
     const nextIdx = reconciledLocalMatch.index;
     const nextKey = reconciledLocalMatch.match?.key ?? null;
     if (nextIdx !== localSearchActiveMatchIndex) {
@@ -1336,6 +1369,7 @@
       localSearchActiveMatchKey = nextKey;
       if (wasDeferredJump) {
         localSearchJumpSeq += 1;
+        pendingPhraseJumpTurnId = null;
       }
     }
   });
@@ -1363,10 +1397,21 @@
     applyNodeAliasesToList(app.shell.nodeList, app.preferences.nodeAliases),
   );
 
+  // Keep LayoutStore reading column width strictly synced with preferences.
+  $effect(() => {
+    layout.setFeedColumnWidth(app.preferences.feedColumnWidth);
+  });
+
   // Sync versioned node settings from the local node once it confirms capability.
   $effect(() => {
     const localId = app.shell.localNodeId;
-    if (!localId || syncedSettingsNodeId === localId) return;
+    if (
+      !localId ||
+      syncedSettingsNodeId === localId ||
+      settingsLoadInFlightNodeId === localId
+    ) {
+      return;
+    }
     const localNode = app.shell.nodeList.find((n) => n.nodeId === localId);
     if (
       !localNode ||
@@ -1377,13 +1422,20 @@
       return;
     }
     untrack(() => {
-      syncedSettingsNodeId = localId;
-      void app.preferences.loadNodeSettings(localId, app.api);
+      settingsLoadInFlightNodeId = localId;
+      void app.preferences.loadNodeSettings(localId, app.api).then((ok) => {
+        if (settingsLoadInFlightNodeId === localId) {
+          settingsLoadInFlightNodeId = null;
+        }
+        if (ok) {
+          syncedSettingsNodeId = localId;
+        }
+      });
     });
   });
 
   // Dispatch background browser notifications and subtle sound when a session
-  // enters attention/error while the tab is hidden.
+  // enters attention/error while the tab is hidden. Play at most one chime per batch.
   $effect(() => {
     const byNode = app.shell.sessionsByNode;
     const enabled = app.preferences.notificationsEnabled;
@@ -1401,12 +1453,19 @@
         isSnoozed: (nodeId, sessionId) =>
           app.snooze.get(nodeId, sessionId) !== null,
       });
-      for (const event of events) {
+      if (events.length === 0) return;
+      const soundIndex = sound
+        ? (() => {
+            const errIdx = events.findIndex((ev) => ev.kind === "error");
+            return errIdx >= 0 ? errIdx : 0;
+          })()
+        : -1;
+      events.forEach((event, idx) => {
         dispatchBrowserNotification(event, {
-          sound,
+          sound: idx === soundIndex,
           onActivate: (nodeId, sessionId) => handleSelectSession(nodeId, sessionId),
         });
-      }
+      });
     });
   });
 
@@ -1429,6 +1488,7 @@
     }
 
     const controller = new AbortController();
+    paletteServerHits = [];
     paletteServerSearchLoading = true;
     const timer = setTimeout(() => {
       void Promise.allSettled(
@@ -1661,6 +1721,7 @@
     localSearchQuery = item.phraseJump.query;
     localSearchIncludeTools = item.phraseJump.includeTools;
     localSearchActiveMatchKey = item.phraseJump.matchKey;
+    pendingPhraseJumpTurnId = item.phraseJump.targetTurnId ?? null;
     localSearchJumpSeq += 1;
     navigation.pushViewStep({
       kind: "session",
@@ -2291,6 +2352,12 @@
     : undefined}
   onLogoutForgeHost={app.api.logoutForgeHost
     ? (nodeId, body) => app.api.logoutForgeHost!(nodeId, body)
+    : undefined}
+  onLoadNodeSettings={app.api.getNodeSettings
+    ? (nodeId) => app.api.getNodeSettings!(nodeId)
+    : undefined}
+  onSaveNodeSettings={app.api.updateNodeSettings
+    ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
