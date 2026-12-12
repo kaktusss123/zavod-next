@@ -33,7 +33,7 @@ function makeCatalog(): KnownProjectsEntry {
   };
 }
 
-describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost", () => {
+describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab harness cost", () => {
   let target: HTMLDivElement;
 
   beforeEach(() => {
@@ -175,7 +175,7 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
     unmount(comp);
   });
 
-  it("renders estimated model cost with tilde and tariff note in UsageTab for root and subagent", () => {
+  it("omits cost when harness does not report costUsd and renders plain cost without ~, partial, estimation, or stale labels when reported", () => {
     const transport = {
       status: "connected",
       send: vi.fn((_frame: WSClientFrame) => true),
@@ -185,8 +185,8 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
     const session: Session = {
       id: "sess-cost",
       title: "Cost demo",
-      harness: "codex",
-      modelId: "gpt-5.4",
+      harness: "agy",
+      modelId: "gemini-4-neon",
       workspaceDir: "/tmp/sess-cost",
       status: "idle",
       queuePaused: false,
@@ -200,8 +200,8 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
       sessionId: "sess-cost",
       role: "root",
       title: "root",
-      harness: "codex",
-      modelId: "gpt-5.4",
+      harness: "agy",
+      modelId: "gemini-4-neon",
       status: "completed",
       startedAt: "2026-12-10T10:00:00.000Z",
     };
@@ -229,13 +229,28 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
             inputTokens: 200_000,
             cacheReadTokens: 100_000,
             outputTokens: 10_000,
-            totalTokens: 210_000,
+            totalTokens: 310_000,
+            contextUsed: 182_362,
+            contextLimit: 1_048_576,
             usageScope: "turn",
           },
         },
       },
+      // Second completed turn without usage triggers stale context and missing turn usage internally,
+      // but UsageTab must not show "неактуально" or estimate cost from tokens.
       {
         seq: 2,
+        sessionId: "sess-cost",
+        streamId: root.id,
+        turnId: "t2",
+        createdAt: "2026-12-10T10:00:35.000Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+        },
+      },
+      {
+        seq: 3,
         sessionId: "sess-cost",
         streamId: sub.id,
         turnId: "ct1",
@@ -259,7 +274,7 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
       nodeId: "local",
       sessionId: "sess-cost",
       nodeEpoch: "ep-1",
-      seq: 2,
+      seq: 3,
       serverTime: "2026-12-10T10:01:00.000Z",
       state: {
         session,
@@ -275,18 +290,75 @@ describe("Stage 5 UI: ProjectPickerPopover git clone & UsageTab estimated cost",
     const comp = mount(UsageTab, { target, props: { session: store } });
     flushSync();
 
-    const rootCostEl = target.querySelector('[data-testid="usage-cost"]');
-    expect(rootCostEl?.getAttribute("data-cost-estimated")).toBe("true");
-    // gpt-5.4 ($2.50 in, $0.25 cache, $15 out): 100k*2.50 + 100k*0.25 + 10k*15 = $0.425 -> toFixed(2) = "$0.42"
-    expect(rootCostEl?.textContent?.trim()).toBe("~$0.42");
-    expect(target.querySelector('[data-testid="usage-cost-note"]')?.textContent?.trim()).toContain(
-      "GPT-5.4",
-    );
+    // Without harness-reported costUsd, cost rows and estimation notes are hidden.
+    expect(target.querySelector('[data-testid="usage-cost"]')).toBeNull();
+    expect(target.querySelector('[data-testid="usage-cost-note"]')).toBeNull();
+    expect(target.querySelector('[data-testid="usage-child-cost"]')).toBeNull();
+    expect(target.textContent).not.toContain("неактуально");
+    expect(target.textContent).not.toContain("Оценка");
+    expect(target.textContent).not.toContain("частично");
 
-    const childCostEl = target.querySelector('[data-testid="usage-child-cost"]');
-    expect(childCostEl?.getAttribute("data-cost-estimated")).toBe("true");
-    // 100k * $1.25 + 5k * $10 = $0.175 -> toFixed(2) = "$0.17"
-    expect(childCostEl?.textContent?.trim()).toBe("~$0.17");
+    // When harness reports costUsd (even with costEstimated: true and partial turns),
+    // show plain USD without tilde, partial suffix, or estimation caption.
+    store.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "local",
+      sessionId: "sess-cost",
+      nodeEpoch: "ep-2",
+      seq: 4,
+      serverTime: "2026-12-10T10:02:00.000Z",
+      state: {
+        session: { ...session, harness: "pi" },
+        streams: [root, sub],
+        events: [
+          {
+            ...events[0],
+            payload: {
+              kind: "turn",
+              status: "completed",
+              usage: {
+                inputTokens: 200_000,
+                outputTokens: 10_000,
+                costUsd: 1.03,
+                costEstimated: true,
+                contextUsed: 182_362,
+                contextLimit: 1_048_576,
+                usageScope: "turn",
+              },
+            },
+          },
+          events[1],
+          {
+            ...events[2],
+            payload: {
+              kind: "turn",
+              status: "completed",
+              usage: {
+                inputTokens: 100_000,
+                outputTokens: 5_000,
+                costUsd: 0.17,
+                costEstimated: true,
+                usageScope: "turn",
+              },
+            },
+          },
+        ],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    flushSync();
+
+    expect(target.querySelector('[data-testid="usage-cost"]')?.textContent?.trim()).toBe("$1.03");
+    expect(target.querySelector('[data-testid="usage-child-cost"]')?.textContent?.trim()).toBe("$0.17");
+    expect(target.querySelector('[data-testid="usage-cost-note"]')).toBeNull();
+    expect(target.textContent).not.toContain("~");
+    expect(target.textContent).not.toContain("частично");
+    expect(target.textContent).not.toContain("Оценка");
+    expect(target.textContent).not.toContain("неактуально");
 
     unmount(comp);
   });

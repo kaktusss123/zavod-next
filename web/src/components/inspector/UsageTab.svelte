@@ -5,7 +5,6 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
-  import Tooltip from "../ui/Tooltip.svelte";
   import type { SessionStore } from "../../stores/session.svelte.js";
 
   interface Props {
@@ -26,8 +25,6 @@
     projectSessionUsage(session.events, session.streams, activeStreamId, {
       ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
       isStale,
-      fallbackModelId: session.session?.modelId,
-      fallbackHarness: session.session?.harness,
     }),
   );
 
@@ -106,12 +103,7 @@
   });
 
   const rootCost = $derived(
-    usage.root
-      ? formatCostUsd(usage.root.costUsd, {
-          estimated: usage.root.costEstimated,
-          partial: usage.root.costPartial,
-        })
-      : null,
+    usage.root ? formatCostUsd(usage.root.costUsd) : null,
   );
 
   const hasRenderableUsage = $derived(
@@ -167,9 +159,6 @@
           </div>
           <div class="zavod-uk zavod-mu">
             <span>{formatCompact(ctx.used)} из {formatCompact(ctx.limit)}</span>
-            {#if ctx.isStale}
-              <span class="text-[#ffc658]">неактуально</span>
-            {/if}
           </div>
         </div>
       {/if}
@@ -219,27 +208,10 @@
         </div>
       {/if}
 
-      {#if rootCost && usage.root}
-        {@const root = usage.root}
-        <div class="zavod-ug">
-          <div class="zavod-uk">
-            <span>Стоимость</span>
-            <Tooltip
-              text={root.costEstimated
-                ? root.pricingRatesSummary ?? "Оценка по тарифу модели"
-                : "Стоимость передана средой"}
-              placement="top"
-            >
-              <b data-testid="usage-cost" data-cost-estimated={root.costEstimated ? "true" : "false"} class="zavod-uc">
-                {root.costEstimated ? "~" : ""}{rootCost}
-              </b>
-            </Tooltip>
-          </div>
-          {#if root.costEstimated}
-            <div data-testid="usage-cost-note" class="zavod-uk zavod-mu">
-              <span>{root.pricingModelLabel ? `Оценка · ${root.pricingModelLabel}` : "Оценка среды"}</span>
-            </div>
-          {/if}
+      {#if rootCost}
+        <div class="zavod-uk">
+          <span>Стоимость</span>
+          <b data-testid="usage-cost" class="zavod-uc">{rootCost}</b>
         </div>
       {/if}
 
@@ -253,10 +225,7 @@
           </div>
           <div class="zavod-children-list">
             {#each usage.children as child (child.streamId)}
-              {@const childCost = formatCostUsd(child.costUsd, {
-                estimated: child.costEstimated,
-                partial: child.costPartial,
-              })}
+              {@const childCost = formatCostUsd(child.costUsd)}
               <div
                 data-testid="usage-child-row"
                 data-stream-id={child.streamId}
@@ -268,20 +237,7 @@
                     <code class="zavod-code">{formatShortStreamId(child.streamId)}</code>
                   </span>
                   {#if childCost}
-                    <Tooltip
-                      text={child.costEstimated
-                        ? child.pricingRatesSummary ?? "Оценка по тарифу модели"
-                        : "Стоимость передана средой"}
-                      placement="left"
-                    >
-                      <b
-                        data-testid="usage-child-cost"
-                        data-cost-estimated={child.costEstimated ? "true" : "false"}
-                        class="shrink-0"
-                      >
-                        {child.costEstimated ? "~" : ""}{childCost}
-                      </b>
-                    </Tooltip>
+                    <b data-testid="usage-child-cost" class="shrink-0">{childCost}</b>
                   {/if}
                 </div>
                 <div class="zavod-mu flex flex-wrap gap-x-2.5">
