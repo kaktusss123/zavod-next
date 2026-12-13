@@ -22,7 +22,8 @@ type CreateSessionCmd struct {
 	PermissionMode string
 	ProjectPaths   []string
 	WorktreeBranch string
-	Projects       []ProjectRef
+	SessionGitOptions
+	Projects []ProjectRef
 }
 
 type CreateSessionResult struct {

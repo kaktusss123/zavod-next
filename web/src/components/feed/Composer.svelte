@@ -1626,6 +1626,7 @@
     {#if mode === "draft" && !animateFirstSendGlide}
       <DraftLaunchBar
         {firstSend}
+        onRetry={() => void actionRunner.execute("send", getActionContext())}
         {nodes}
         {nodesLoaded}
         {nodesLoading}

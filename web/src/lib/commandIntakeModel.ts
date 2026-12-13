@@ -32,6 +32,7 @@ export type RecoveryStatus =
   | "applied";
 
 export interface CommandDescriptor {
+  readonly receiptTimeoutMs?: number;
   readonly operation: string;
   readonly sessionId?: string;
   readonly targetLabel: string;
@@ -176,6 +177,11 @@ export function describeIntakeRequest(
     case "create_session":
       return {
         operation: request.operation,
+        // Git preparation precedes the first receipt, including the peer hop.
+        receiptTimeoutMs:
+          request.body.syncRepos || Object.keys(request.body.baseByProject ?? {}).length
+            ? 135_000
+            : undefined,
         targetLabel: request.body.title?.trim() || "новая задача",
         isDirectInput: false,
       };

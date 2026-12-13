@@ -58,6 +58,21 @@ func (h *Hub) ListDirectories(ctx context.Context, nodeID, rawPath string, inclu
 	return resp, nil
 }
 
+func (h *Hub) ProjectBranches(ctx context.Context, nodeID, path string) (domain.ProjectBranches, error) {
+	pc, err := h.getProjectDiscoveryPeer(nodeID)
+	if err != nil {
+		return domain.ProjectBranches{}, err
+	}
+	var result domain.ProjectBranches
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodGetProjectBranches, path, nil, &result); err != nil {
+		return domain.ProjectBranches{}, err
+	}
+	if result.Kind == "" || result.Branches == nil {
+		return domain.ProjectBranches{}, fmt.Errorf("%w: invalid project branches response", domain.ErrPeerUncertain)
+	}
+	return result, nil
+}
+
 // CloneProject clones a remote git repository on an online peer.
 func (h *Hub) CloneProject(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error) {
 	pc, err := h.getProjectDiscoveryPeer(nodeID)

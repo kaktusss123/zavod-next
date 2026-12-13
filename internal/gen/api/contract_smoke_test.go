@@ -75,6 +75,10 @@ func (s *stubTransportServer) ListNodeDirectories(context.Context, api.ListNodeD
 	}, nil
 }
 
+func (s *stubTransportServer) GetProjectBranches(context.Context, api.GetProjectBranchesRequestObject) (api.GetProjectBranchesResponseObject, error) {
+	return api.GetProjectBranches200JSONResponse{Kind: api.ProjectKindRepo, Current: "main", Branches: []string{"refs/heads/main"}}, nil
+}
+
 func (s *stubTransportServer) CloneProject(context.Context, api.CloneProjectRequestObject) (api.CloneProjectResponseObject, error) {
 	return api.CloneProject200JSONResponse{
 		Project: api.ProjectCatalogEntry{

@@ -90,6 +90,7 @@ export class ApiError extends Error {
     code: ApiErrorCode,
     message: string,
     details?: Record<string, unknown>,
+    readonly preparation?: Schemas["ProjectPreparationError"],
   ) {
     super(message);
     this.name = "ApiError";
@@ -143,6 +144,11 @@ export interface ZavodApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
   getProjectCatalog?(nodeId: string): Promise<Schemas["ProjectCatalogResponse"]>;
+  getProjectBranches?(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Schemas["ProjectBranches"]>;
   listNodeDirectories?(
     nodeId: string,
     options?: { readonly path?: string; readonly includeHidden?: boolean },
@@ -361,7 +367,7 @@ function toApiError(
 ): ApiError {
   const status = response?.status ?? 0;
   if (error && typeof error === "object" && "code" in error) {
-    return new ApiError(status, error.code, error.message, error.details);
+    return new ApiError(status, error.code, error.message, error.details, error.preparation);
   }
   if (status === 502 || status === 504) {
     return new ApiError(
@@ -567,6 +573,24 @@ export function createZavodApi(
       );
     },
 
+    getProjectBranches(nodeId, path, signal) {
+      return run(async () => {
+        const info = unwrap(
+          await client.GET("/api/nodes/{nodeId}/projects/branches", {
+            params: { path: { nodeId }, query: { path } },
+            cache: "no-store",
+            signal,
+          }),
+        );
+        if (!info || typeof info.current !== "string" || typeof info.upstream !== "string" ||
+            !["repo", "worktree", "dir"].includes(info.kind) ||
+            !Array.isArray(info.branches) || !info.branches.every((ref) => typeof ref === "string")) {
+          throw new ApiError(200, "invalid_response", "Invalid project branch catalog");
+        }
+        return info;
+      });
+    },
+
     listNodeDirectories(nodeId, options) {
       return run(async () =>
         unwrap(
@@ -719,7 +743,7 @@ export function createZavodApi(
           nodeId,
           { operation: "create_session", body },
           idempotencyKey,
-          body.worktreeBranch ? { maxWaitMs: 35_000 } : undefined,
+          body.worktreeBranch || body.syncRepos ? { maxWaitMs: 35_000 } : undefined,
         );
         if (!current.sessionId || current.targetDeleted) {
           throw new ApiError(404, "not_found", "Созданная задача удалена.");

@@ -209,6 +209,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.GetProjectCatalog(ctx)
 
+	case MethodGetProjectBranches:
+		svc, ok := eng.(domain.ProjectBranchReader)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var path string
+		if err := json.Unmarshal(raw, &path); err != nil {
+			return nil, domain.ErrBadRequest
+		}
+		return svc.ProjectBranches(ctx, path)
+
 	case MethodListDirectories:
 		svc, ok := eng.(domain.ProjectDiscoveryService)
 		if !ok {
@@ -277,7 +288,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		sub.Close()
 		return snap, nil
 
-	case MethodCreateSession:
+	case MethodCreateSession, MethodCreatePreparedSession:
 		var cmd domain.CreateSessionCmd
 		if err := json.Unmarshal(raw, &cmd); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)

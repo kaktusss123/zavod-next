@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -22,14 +23,16 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			PermissionMode string
 			ProjectPaths   []string
 			WorktreeBranch string `json:",omitempty"`
+			domain.SessionGitOptions
 		}{
-			Title:          cmd.Title,
-			Harness:        cmd.Harness,
-			ModelID:        cmd.ModelID,
-			ThinkingLevel:  cmd.ThinkingLevel,
-			PermissionMode: cmd.PermissionMode,
-			ProjectPaths:   cmd.ProjectPaths,
-			WorktreeBranch: strings.TrimSpace(cmd.WorktreeBranch),
+			Title:             cmd.Title,
+			Harness:           cmd.Harness,
+			ModelID:           cmd.ModelID,
+			ThinkingLevel:     cmd.ThinkingLevel,
+			PermissionMode:    cmd.PermissionMode,
+			ProjectPaths:      cmd.ProjectPaths,
+			WorktreeBranch:    strings.TrimSpace(cmd.WorktreeBranch),
+			SessionGitOptions: cmd.SessionGitOptions,
 		})
 	}
 	// Create command IDs are scoped to the node. Inputs always have a
@@ -62,11 +65,18 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.SessionID = newID()
 	}
 
+	var paths map[string]string
+	if cmd.RequiresGitPreparation() {
+		if len(cmd.ProjectPaths) == 0 || len(cmd.Projects) > 0 {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: expected selected project paths", domain.ErrBadRequest)
+		}
+		paths = make(map[string]string, len(cmd.ProjectPaths))
+	}
 	if len(cmd.ProjectPaths) > 0 {
 		if e.workspace == nil {
 			return domain.CreateSessionResult{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
 		}
-		projects, err := e.resolveCreateProjects(cmd.Projects, cmd.ProjectPaths)
+		projects, err := e.resolveCreateProjects(cmd.Projects, cmd.ProjectPaths, paths)
 		if err != nil {
 			return domain.CreateSessionResult{}, err
 		}
@@ -82,7 +92,14 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	}
 
 	var rollbackWorktrees func()
-	if branch := strings.TrimSpace(cmd.WorktreeBranch); branch != "" {
+	branch := strings.TrimSpace(cmd.WorktreeBranch)
+	if cmd.RequiresGitPreparation() {
+		prepared, rollback, err := e.prepareSessionProjects(ctx, cmd, branch, paths)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
+		}
+		cmd.Projects, rollbackWorktrees = prepared, rollback
+	} else if branch != "" {
 		creator, ok := e.workspace.(sessionWorktreeCreator)
 		if !ok {
 			return domain.CreateSessionResult{}, fmt.Errorf("%w: workspace does not support session worktrees", domain.ErrBadRequest)
@@ -129,10 +146,53 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	return res, nil
 }
 
+// Resolve overrides only against validated selections. Keep the original paths
+// for reporting failures to the draft, which may have selected a symlink.
+func (e *Engine) prepareSessionProjects(ctx context.Context, cmd domain.CreateSessionCmd, branch string, paths map[string]string) ([]domain.ProjectRef, func(), error) {
+	preparer, ok := e.workspace.(sessionProjectPreparer)
+	if !ok {
+		return nil, nil, domain.ErrUnsupportedCapability
+	}
+	opts := domain.SessionGitOptions{SyncRepos: cmd.SyncRepos, BaseByProject: make(map[string]string, len(cmd.BaseByProject))}
+	for path, base := range cmd.BaseByProject {
+		canonical, selected := paths[path]
+		if !selected || base == "" {
+			return nil, nil, fmt.Errorf("%w: invalid project base selection", domain.ErrBadRequest)
+		}
+		if (branch == "" && (!cmd.SyncRepos || base != "skip")) || (branch != "" && base == "skip") {
+			return nil, nil, fmt.Errorf("%w: incompatible base and session mode", domain.ErrBadRequest)
+		}
+		if previous, found := opts.BaseByProject[canonical]; found && previous != base {
+			return nil, nil, fmt.Errorf("%w: conflicting bases for the same project", domain.ErrBadRequest)
+		}
+		opts.BaseByProject[canonical] = base
+	}
+	prepareCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	prepared, rollback, err := preparer.PrepareSessionProjects(prepareCtx, cmd.WorkspaceDir, cmd.Projects, branch, opts)
+	var failure *domain.ProjectPreparationError
+	if !errors.As(err, &failure) {
+		return prepared, rollback, err
+	}
+	original := func(canonical string) string {
+		for _, path := range cmd.ProjectPaths {
+			if paths[path] == canonical {
+				return path
+			}
+		}
+		return canonical
+	}
+	failure.Path = original(failure.Path)
+	for idx, path := range failure.Updated {
+		failure.Updated[idx] = original(path)
+	}
+	return nil, nil, failure
+}
+
 // resolveCreateProjects canonicalizes and deduplicates rawPaths against existing
 // projects, then disambiguates colliding logical names on newly added refs with
 // deterministic numeric suffixes while preserving order and non-colliding names.
-func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []string) ([]domain.ProjectRef, error) {
+func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []string, paths map[string]string) ([]domain.ProjectRef, error) {
 	seenPaths := make(map[string]struct{}, len(existing)+len(rawPaths))
 	for _, p := range existing {
 		seenPaths[p.CanonicalPath] = struct{}{}
@@ -146,6 +206,9 @@ func (e *Engine) resolveCreateProjects(existing []domain.ProjectRef, rawPaths []
 				return nil, fmt.Errorf("%w: project directory does not exist", domain.ErrBadRequest)
 			}
 			return nil, err
+		}
+		if paths != nil {
+			paths[rawPath] = ref.CanonicalPath
 		}
 		if _, dup := seenPaths[ref.CanonicalPath]; dup {
 			continue

@@ -28,6 +28,14 @@ func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmiss
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
 }
 
+func intakePreparesProjects(raw json.RawMessage) bool {
+	var env struct {
+		Operation domain.IntakeOperation   `json:"operation"`
+		Body      domain.SessionGitOptions `json:"body"`
+	}
+	return json.Unmarshal(raw, &env) == nil && env.Operation == domain.IntakeCreate && env.Body.RequiresGitPreparation()
+}
+
 func intakePatchContainsSnooze(raw json.RawMessage) bool {
 	var env struct {
 		Operation string `json:"operation"`

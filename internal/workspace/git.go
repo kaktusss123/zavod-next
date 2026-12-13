@@ -266,9 +266,16 @@ func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, 
 		"-c", "core.quotepath=false",
 		"-c", "submodule.recurse=false",
 	)
+	if vp.sessionGit {
+		fullArgs = append(fullArgs, "-c", "core.hooksPath=/dev/null")
+	}
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, i.gitBin, fullArgs...)
 	cmd.Env = sanitizedGitEnv()
+	if vp.sessionGit {
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+		configureSubprocessGroup(cmd)
+	}
 	return cmd, nil
 }
 

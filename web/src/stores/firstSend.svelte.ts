@@ -1,5 +1,6 @@
-import type { AttachmentRef, Capabilities, NodeInfo } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import type { AttachmentRef, Capabilities, NodeInfo, Schemas } from "../gen/client.js";
+import { ApiError, type ZavodApi } from "../lib/api.js";
+import { reduceCoveredProjectPaths } from "../lib/projectPaths.js";
 import {
   createEmptyFirstSendDraft,
   createPendingFile,
@@ -40,6 +41,28 @@ import {
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export const FIRST_SEND_DRAFT_STORAGE_KEY = "zavod.firstSendDraft.v1";
+
+function readSyncPreference(mode: string): boolean {
+  try {
+    return window.localStorage.getItem("zavod.syncRepos." + mode) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function projectBases(
+  input: unknown,
+  paths: readonly string[],
+): Record<string, string> {
+  if (!input || typeof input !== "object") return {};
+  const { effective } = reduceCoveredProjectPaths(paths);
+  return Object.fromEntries(
+    Object.entries(input).filter(([path, value]) =>
+      effective.includes(path) && typeof value === "string" &&
+        (value === "skip" || /^refs\/(heads|remotes)\//.test(value)),
+    ),
+  );
+}
 
 export type FirstSendStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -130,6 +153,7 @@ function loadPersistedDraft(
       selection,
       nodeId: readOptionalString(rawDraft.nodeId),
       projectPaths,
+      baseByProject: projectBases(rawDraft.baseByProject, projectPaths),
       worktreeBranch:
         typeof rawDraft.worktreeBranch === "string" ? rawDraft.worktreeBranch : "",
       harness: readOptionalString(rawDraft.harness),
@@ -175,6 +199,15 @@ export class FirstSendStore {
   lastCompletedSession = $state<CompletedSessionNotice | null>(null);
   lastCompletedHandoff = $state.raw<FirstSendHandoff | null>(null);
   recoveryNotice = $state<string | null>(null);
+  preparationError = $state<Schemas["ProjectPreparationError"] | null>(null);
+  private syncPreferences = $state({
+    worktree: readSyncPreference("worktree"),
+    checkout: readSyncPreference("checkout"),
+  });
+  private gitMode = $derived<"worktree" | "checkout">(
+    this.draft.worktreeBranch.trim() ? "worktree" : "checkout",
+  );
+  syncRepos = $derived(this.syncPreferences[this.gitMode]);
   readonly knownProjects: KnownProjectsCatalog;
 
   private attemptNeedsRecovery = $state(false);
@@ -280,12 +313,14 @@ export class FirstSendStore {
       this.files.length === 0 &&
       this.pendingAttachmentNames.length === 0;
     this.knownProjects.cancel(this.draft.nodeId);
+    this.preparationError = null;
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const base: FirstSendDraft = {
       ...this.draft,
       nodeId,
       projectPaths: [],
       worktreeBranch: "",
+      baseByProject: {},
     };
     this.draft = node
       ? reconcileDraftWithCapabilities(
@@ -316,9 +351,11 @@ export class FirstSendStore {
   setProjectPaths(paths: readonly string[]): void {
     if (!this.isLaunchLocked) {
       const nextPaths = deduplicatePaths(paths);
+      this.preparationError = null;
       this.draft = {
         ...this.draft,
         projectPaths: nextPaths,
+        baseByProject: projectBases(this.draft.baseByProject, nextPaths),
         worktreeBranch: nextPaths.length === 0 ? "" : this.draft.worktreeBranch,
       };
       this.persistDraft();
@@ -327,9 +364,51 @@ export class FirstSendStore {
 
   setWorktreeBranch(branch: string): void {
     if (!this.isLaunchLocked) {
-      this.draft = { ...this.draft, worktreeBranch: branch };
+      this.preparationError = null;
+      const previous = this.draft.worktreeBranch.trim();
+      const next = branch.trim();
+      const bases = { ...this.draft.baseByProject };
+      for (const [path, ref] of Object.entries(bases)) {
+        // Continuing a remote task branch is specific to its original name.
+        if (Boolean(previous) !== Boolean(next) ||
+            (previous !== next && ref.startsWith("refs/remotes/") &&
+              ref.split("/").slice(3).join("/") === previous)) {
+          delete bases[path];
+        }
+      }
+      this.draft = { ...this.draft, worktreeBranch: branch, baseByProject: bases };
       this.persistDraft();
     }
+  }
+
+  setSyncRepos(enabled: boolean): void {
+    if (this.isLaunchLocked) return;
+    this.preparationError = null;
+    this.syncPreferences[this.gitMode] = enabled;
+    if (this.gitMode === "checkout" && !enabled) {
+      this.draft = { ...this.draft, baseByProject: {} };
+      this.persistDraft();
+    }
+    try {
+      window.localStorage.setItem("zavod.syncRepos." + this.gitMode, enabled ? "1" : "0");
+    } catch {
+      // The preference remains usable in memory.
+    }
+  }
+
+  setProjectBase(path: string, ref: string): void {
+    if (this.isLaunchLocked || !this.draft.projectPaths.includes(path)) return;
+    const bases = { ...this.draft.baseByProject };
+    if (ref) bases[path] = ref;
+    else delete bases[path];
+    this.draft = { ...this.draft, baseByProject: bases };
+    if (this.preparationError?.path === path) this.preparationError = null;
+    this.persistDraft();
+  }
+
+  async getProjectBranches(nodeId: string, path: string, signal: AbortSignal) {
+    if (!this.api.getProjectBranches) throw new Error("Branch discovery unavailable");
+    return this.api.getProjectBranches(nodeId, path, signal);
   }
 
   setHarness(harness: string | null): void {
@@ -496,7 +575,7 @@ export class FirstSendStore {
     if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
 
     const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
-    const checked = validateLaunchDraft(this.draft, node, this.files);
+    const checked = validateLaunchDraft(this.draft, node, this.files, this.syncRepos);
     if (!checked.ok) return { kind: "invalid", reason: checked.reason };
 
     this.attempt = {
@@ -510,6 +589,7 @@ export class FirstSendStore {
       issue: null,
     };
     this.recoveryNotice = null;
+    this.preparationError = null;
     return this.continueAttempt();
   }
 
@@ -648,6 +728,7 @@ export class FirstSendStore {
     this.attempt = null;
     this.attemptNeedsRecovery = false;
     this.recoveryNotice = null;
+    this.preparationError = null;
     if (clearDraft) {
       const nextNodeId =
         preservedNodeId !== undefined ? preservedNodeId : this.draft.nodeId;
@@ -713,7 +794,17 @@ export class FirstSendStore {
       } else {
         this.attempt = null;
         this.attemptNeedsRecovery = false;
-        this.recoveryNotice = outcome.reason;
+        const problem = err instanceof ApiError && err.status === 400
+          ? err.preparation : undefined;
+        if (problem && cur.createRequest.projectPaths?.includes(problem.path) &&
+            typeof problem.reason === "string" &&
+            (problem.ref === undefined || typeof problem.ref === "string") &&
+            (problem.updated === undefined || (Array.isArray(problem.updated) &&
+              problem.updated.every((path) => cur.createRequest.projectPaths?.includes(path))))) {
+          this.preparationError = problem;
+        } else {
+          this.recoveryNotice = outcome.reason;
+        }
       }
       return { kind: "needs_action", reason: outcome.reason, sessionId: null };
     }

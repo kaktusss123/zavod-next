@@ -2088,12 +2088,19 @@ type CreateSessionCommandOperation string
 
 // CreateSessionRequest defines model for CreateSessionRequest.
 type CreateSessionRequest struct {
-	Harness        string   `json:"harness"`
-	ModelId        *string  `json:"modelId,omitempty"`
-	PermissionMode *string  `json:"permissionMode,omitempty"`
-	ProjectPaths   []string `json:"projectPaths,omitempty"`
-	ThinkingLevel  *string  `json:"thinkingLevel,omitempty"`
-	Title          *string  `json:"title,omitempty"`
+	// BaseByProject Overrides keyed by selected project path. For worktrees, refs/heads/... uses a local branch without fetching,
+	// refs/remotes/... uses the remote-tracking branch (refreshed when syncRepos is enabled).
+	// Without worktrees, only skip is accepted to exclude a project from syncRepos.
+	BaseByProject  map[string]string `json:"baseByProject,omitempty"`
+	Harness        string            `json:"harness"`
+	ModelId        *string           `json:"modelId,omitempty"`
+	PermissionMode *string           `json:"permissionMode,omitempty"`
+	ProjectPaths   []string          `json:"projectPaths,omitempty"`
+
+	// SyncRepos Fetch new worktree bases or fast-forward clean primary checkouts before launch. Off by default.
+	SyncRepos     *bool   `json:"syncRepos,omitempty"`
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+	Title         *string `json:"title,omitempty"`
 
 	// WorktreeBranch Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
 	WorktreeBranch *string `json:"worktreeBranch,omitempty"`
@@ -2333,8 +2340,9 @@ type ErrorResponse struct {
 	// `idempotency_key_conflict` (the `Idempotency-Key` was already accepted for a different request payload or mode), or
 	// `restart_required` (the live session process must be restarted before accepting new input or resuming the queue).
 	// Older nodes or peer proxies may omit `details.reason` while preserving `code: conflict`.
-	Details map[string]any `json:"details,omitempty"`
-	Message string         `json:"message"`
+	Details     map[string]any           `json:"details,omitempty"`
+	Message     string                   `json:"message"`
+	Preparation *ProjectPreparationError `json:"preparation,omitempty"`
 }
 
 // ExecutionSettings Optional execution settings snapshot (saved at intake, selected at process launch, sent on the wire, or observed from the runtime).
@@ -2779,6 +2787,20 @@ type PlanEventPayload struct {
 // PlanEventPayloadKind defines model for PlanEventPayload.Kind.
 type PlanEventPayloadKind string
 
+// ProjectBranches defines model for ProjectBranches.
+type ProjectBranches struct {
+	// Branches Full local and remote-tracking branch refs.
+	Branches []string `json:"branches"`
+
+	// Current Short name of the checked out branch or an empty string.
+	Current   string      `json:"current"`
+	Kind      ProjectKind `json:"kind"`
+	Truncated bool        `json:"truncated"`
+
+	// Upstream Full remote-tracking ref or an empty string.
+	Upstream string `json:"upstream"`
+}
+
 // ProjectCatalogEntry defines model for ProjectCatalogEntry.
 type ProjectCatalogEntry struct {
 	Exists     bool        `json:"exists"`
@@ -2816,6 +2838,19 @@ type ProjectKind string
 type ProjectMutationResponse struct {
 	Project                ProjectRef `json:"project"`
 	SandboxRestartRequired bool       `json:"sandboxRestartRequired"`
+}
+
+// ProjectPreparationError defines model for ProjectPreparationError.
+type ProjectPreparationError struct {
+	Message string `json:"message"`
+	Path    string `json:"path"`
+
+	// Reason A recoverable project error such as fetch_failed, no_upstream, diverged, ahead, dirty, base_missing, remote_exists, changed or update_failed.
+	Reason string  `json:"reason"`
+	Ref    *string `json:"ref,omitempty"`
+
+	// Updated Working copies already fast-forwarded by this attempt.
+	Updated []string `json:"updated,omitempty"`
 }
 
 // ProjectRef defines model for ProjectRef.
@@ -3716,6 +3751,11 @@ type ListNodeDirectoriesParams struct {
 
 	// IncludeHidden Include hidden dot-directories when true (defaults to false).
 	IncludeHidden *bool `form:"includeHidden,omitempty" json:"includeHidden,omitempty"`
+}
+
+// GetProjectBranchesParams defines parameters for GetProjectBranches.
+type GetProjectBranchesParams struct {
+	Path string `form:"path" json:"path"`
 }
 
 // SearchProjectFilesParams defines parameters for SearchProjectFiles.
@@ -5553,6 +5593,9 @@ type ServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// GetProjectBranches List locally known Git branches on the owning node without fetching
+	// (GET /api/nodes/{nodeId}/projects/branches)
+	GetProjectBranches(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetProjectBranchesParams)
 	// CloneProject Clone a git repository into a directory on the owning node
 	// (POST /api/nodes/{nodeId}/projects/clone)
 	CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId)
@@ -5738,6 +5781,12 @@ func (_ Unimplemented) ListKnownProjects(w http.ResponseWriter, r *http.Request,
 // GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 // (GET /api/nodes/{nodeId}/project-catalog)
 func (_ Unimplemented) GetProjectCatalog(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetProjectBranches List locally known Git branches on the owning node without fetching
+// (GET /api/nodes/{nodeId}/projects/branches)
+func (_ Unimplemented) GetProjectBranches(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetProjectBranchesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6473,6 +6522,48 @@ func (siw *ServerInterfaceWrapper) GetProjectCatalog(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetProjectCatalog(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetProjectBranches operation middleware
+func (siw *ServerInterfaceWrapper) GetProjectBranches(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetProjectBranchesParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetProjectBranches(w, r, nodeId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8099,6 +8190,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/api/nodes/{nodeId}/settings", wrapper.UpdateNodeSettings)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/branches", wrapper.GetProjectBranches)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/projects/clone", wrapper.CloneProject)
 	})
 	r.Group(func(r chi.Router) {
@@ -9549,6 +9643,115 @@ func (response GetProjectCatalog502JSONResponse) VisitGetProjectCatalogResponse(
 type GetProjectCatalog503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetProjectCatalog503JSONResponse) VisitGetProjectCatalogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranchesRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params GetProjectBranchesParams
+}
+
+type GetProjectBranchesResponseObject interface {
+	VisitGetProjectBranchesResponse(w http.ResponseWriter) error
+}
+
+type GetProjectBranches200JSONResponse ProjectBranches
+
+func (response GetProjectBranches200JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetProjectBranches400JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetProjectBranches401JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response GetProjectBranches403JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetProjectBranches404JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetProjectBranches502JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectBranches503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetProjectBranches503JSONResponse) VisitGetProjectBranchesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -12901,6 +13104,9 @@ type StrictServerInterface interface {
 	// GetProjectCatalog List recent projects, auto-discovered projects, and quick filesystem roots on the owning node
 	// (GET /api/nodes/{nodeId}/project-catalog)
 	GetProjectCatalog(ctx context.Context, request GetProjectCatalogRequestObject) (GetProjectCatalogResponseObject, error)
+	// GetProjectBranches List locally known Git branches on the owning node without fetching
+	// (GET /api/nodes/{nodeId}/projects/branches)
+	GetProjectBranches(ctx context.Context, request GetProjectBranchesRequestObject) (GetProjectBranchesResponseObject, error)
 	// CloneProject Clone a git repository into a directory on the owning node
 	// (POST /api/nodes/{nodeId}/projects/clone)
 	CloneProject(ctx context.Context, request CloneProjectRequestObject) (CloneProjectResponseObject, error)
@@ -13473,6 +13679,33 @@ func (sh *strictHandler) GetProjectCatalog(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetProjectCatalogResponseObject); ok {
 		if err := validResponse.VisitGetProjectCatalogResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetProjectBranches operation middleware
+func (sh *strictHandler) GetProjectBranches(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetProjectBranchesParams) {
+	var request GetProjectBranchesRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetProjectBranches(ctx, request.(GetProjectBranchesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetProjectBranches")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetProjectBranchesResponseObject); ok {
+		if err := validResponse.VisitGetProjectBranchesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

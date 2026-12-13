@@ -21,7 +21,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
 
-func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
+func connectedWorkspaceNodes(t *testing.T) (*httptest.Server, []*testNode) {
+	t.Helper()
 	hub := newWorkspaceTestNode(t, "intake-hub", "Hub", domain.NodeRoleHub)
 	owner := newWorkspaceTestNode(t, "intake-owner", "Owner", domain.NodeRoleNode)
 	service, err := transport.NewServer(transport.Config{Engine: hub.engine, AuthStore: hub.store})
@@ -37,17 +38,23 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = client.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	if err := client.WaitConnected(ctx); err != nil {
+	t.Cleanup(func() { cancel(); <-done })
+	waitCtx, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+	defer stopWaiting()
+	if err := client.WaitConnected(waitCtx); err != nil {
 		t.Fatal(err)
 	}
 	waitHubPeerOnline(t, service.PeerHub, owner.nodeID)
+	return server, []*testNode{hub, owner}
+}
 
-	for _, node := range []*testNode{hub, owner} {
+func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
+	server, nodes := connectedWorkspaceNodes(t)
+	ctx := t.Context()
+	for _, node := range nodes {
 		t.Run(node.nodeID, func(t *testing.T) {
 			meta, err := node.store.NodeMeta(ctx)
 			if err != nil {
@@ -74,6 +81,36 @@ func TestCommandIntakeReceiptsOnOwnerAndThroughHub(t *testing.T) {
 			replay := readIntakeResponse(t, address, create)
 			if !replay.Replayed || replay.SessionId == nil || *replay.SessionId != sessionID {
 				t.Fatalf("creation replay: %+v", replay)
+			}
+			for _, defaults := range []map[string]any{
+				{"syncRepos": false},
+				{"baseByProject": map[string]string{}},
+				{"syncRepos": false, "baseByProject": map[string]string{}},
+			} {
+				defaults["harness"], defaults["title"] = "codex", "Original"
+				again := readIntakeResponse(t, address, map[string]any{"operation": "create_session", "body": defaults})
+				if !again.Replayed || again.SessionId == nil || *again.SessionId != sessionID {
+					t.Fatalf("default Git options changed create identity: %+v", again)
+				}
+			}
+			for _, options := range []map[string]any{
+				{"syncRepos": true},
+				{"baseByProject": map[string]string{"/repo": "refs/heads/main"}},
+				{"SyncRepos": true, "syncRepos": false},
+			} {
+				options["harness"], options["title"] = "codex", "Original"
+				other := map[string]any{"operation": "create_session", "body": options}
+				if status, raw := httpJSON(t, http.MethodPost, address, nil, other); status != http.StatusConflict {
+					t.Fatalf("changed or ambiguous Git options reused a key: %d %s", status, raw)
+				}
+			}
+			// A later canonical false must not expose an earlier alias set to
+			// true. Enabling sync here would require at least one project.
+			aliasAddress := root + meta.NodeEpoch + "/" + uuid.NewString()
+			alias := json.RawMessage(`{"operation":"create_session","body":{"harness":"codex","SyncRepos":true,"syncRepos":false}}`)
+			aliased := readIntakeResponse(t, aliasAddress, alias)
+			if aliased.SessionId == nil || aliased.Replayed {
+				t.Fatalf("ambiguous create changed meaning: %+v", aliased)
 			}
 			changed := map[string]any{"operation": "patch_session", "sessionId": sessionID, "body": map[string]any{"title": "Changed"}}
 			if status, raw := httpJSON(t, http.MethodPost, address, nil, changed); status != http.StatusConflict {

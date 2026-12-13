@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -92,11 +93,34 @@ func (e *Engine) GetCommandReceipt(ctx context.Context, address domain.IntakeAdd
 	return receipt, nil
 }
 
+// Keep pre-Git create receipts replayable when a client spells out the
+// defaults. Never remove a field that could override a case-insensitive alias
+// during decoding. Both the fingerprint and the handler use this same object.
+func omitDefaultSessionGitOptions(command map[string]any) {
+	if command["operation"] != string(domain.IntakeCreate) {
+		return
+	}
+	body, _ := command["body"].(map[string]any)
+	for key := range body {
+		if (key != "syncRepos" && strings.EqualFold(key, "syncRepos")) ||
+			(key != "baseByProject" && strings.EqualFold(key, "baseByProject")) {
+			return
+		}
+	}
+	if body["syncRepos"] == false {
+		delete(body, "syncRepos")
+	}
+	if bases, ok := body["baseByProject"].(map[string]any); ok && len(bases) == 0 {
+		delete(body, "baseByProject")
+	}
+}
+
 func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
 	body, present, err := domain.DecodeJSONObjectWithNumbers(submission.Request)
 	if err != nil || !present {
 		return domain.IntakeReceipt{}, fmt.Errorf("%w: invalid command object", domain.ErrBadRequest)
 	}
+	omitDefaultSessionGitOptions(body)
 	normalized, err := json.Marshal(body)
 	if err != nil {
 		return domain.IntakeReceipt{}, fmt.Errorf("%w: invalid command object", domain.ErrBadRequest)
@@ -182,6 +206,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		var payload struct {
 			Title, Harness, ModelID, ThinkingLevel, PermissionMode, WorktreeBranch string
 			ProjectPaths                                                           []string
+			domain.SessionGitOptions
 		}
 		if err := decodeIntakeObject(r.Body, &payload); err != nil {
 			return err
@@ -190,7 +215,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 			Intake: identity, CommandID: identity.Address.CommandID, Title: payload.Title,
 			Harness: payload.Harness, ModelID: payload.ModelID, ThinkingLevel: payload.ThinkingLevel,
 			PermissionMode: payload.PermissionMode, ProjectPaths: payload.ProjectPaths,
-			WorktreeBranch: payload.WorktreeBranch,
+			WorktreeBranch: payload.WorktreeBranch, SessionGitOptions: payload.SessionGitOptions,
 		})
 		return err
 	case domain.IntakePatch:

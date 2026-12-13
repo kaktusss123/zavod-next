@@ -301,6 +301,37 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/projects/branches:
+    get:
+      operationId: getProjectBranches
+      summary: List locally known Git branches on the owning node without fetching
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Local project type and Git branch selection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBranches'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/projects/clone:
     post:
       operationId: cloneProject
@@ -1689,12 +1720,33 @@ components:
         - launch_superseded
         - internal_error
 
+    ProjectPreparationError:
+      type: object
+      required: [path, reason, message]
+      properties:
+        path:
+          type: string
+        reason:
+          type: string
+          description: A recoverable project error such as fetch_failed, no_upstream, diverged, ahead, dirty, base_missing, remote_exists, changed or update_failed.
+        ref:
+          type: string
+        message:
+          type: string
+        updated:
+          type: array
+          description: Working copies already fast-forwarded by this attempt.
+          items:
+            type: string
+
     ErrorResponse:
       type: object
       required: [code, message]
       properties:
         code:
           $ref: '#/components/schemas/ErrorCode'
+        preparation:
+          $ref: '#/components/schemas/ProjectPreparationError'
         message:
           type: string
         details:
@@ -1934,6 +1986,26 @@ components:
           type: array
           items:
             type: string
+
+    ProjectBranches:
+      type: object
+      required: [current, upstream, branches, kind, truncated]
+      properties:
+        current:
+          type: string
+          description: Short name of the checked out branch or an empty string.
+        upstream:
+          type: string
+          description: Full remote-tracking ref or an empty string.
+        branches:
+          type: array
+          items:
+            type: string
+          description: Full local and remote-tracking branch refs.
+        kind:
+          $ref: '#/components/schemas/ProjectKind'
+        truncated:
+          type: boolean
 
     ProjectCatalogEntry:
       type: object
@@ -3178,6 +3250,17 @@ components:
         worktreeBranch:
           type: string
           description: Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
+        syncRepos:
+          type: boolean
+          description: Fetch new worktree bases or fast-forward clean primary checkouts before launch. Off by default.
+        baseByProject:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            Overrides keyed by selected project path. For worktrees, refs/heads/... uses a local branch without fetching,
+            refs/remotes/... uses the remote-tracking branch (refreshed when syncRepos is enabled).
+            Without worktrees, only skip is accepted to exclude a project from syncRepos.
 
     CreateSessionResponse:
       type: object

@@ -38,10 +38,12 @@ const (
 	MethodNodeInfo                   = "node_info"
 	MethodListProjectPaths           = "list_project_paths"
 	MethodGetProjectCatalog          = "get_project_catalog"
+	MethodGetProjectBranches         = "get_project_branches"
 	MethodListDirectories            = "list_directories"
 	MethodCloneProject               = "clone_project"
 	MethodShellSnapshot              = "shell_snapshot"
 	MethodCreateSession              = "create_session"
+	MethodCreatePreparedSession      = "create_prepared_session"
 	MethodLookupCreateReceipt        = "lookup_create_receipt"
 	MethodPatchSession               = "patch_session"
 	MethodGuardedArchive             = "guarded_archive"
@@ -95,9 +97,10 @@ type Envelope struct {
 
 // RPCError preserves domain error categories across the peer tunnel.
 type RPCError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Reason  string `json:"reason,omitempty"`
+	Code        string                          `json:"code"`
+	Message     string                          `json:"message"`
+	Reason      string                          `json:"reason,omitempty"`
+	Preparation *domain.ProjectPreparationError `json:"preparation,omitempty"`
 }
 
 type helloPayload struct {
@@ -323,7 +326,9 @@ func encodeRPCError(err error) *RPCError {
 	case errors.Is(err, domain.ErrPeerUncertain):
 		code = "peer_outcome_uncertain"
 	}
-	return &RPCError{Code: code, Message: err.Error(), Reason: reason}
+	var preparation *domain.ProjectPreparationError
+	errors.As(err, &preparation)
+	return &RPCError{Code: code, Message: err.Error(), Reason: reason, Preparation: preparation}
 }
 
 func decodeRPCError(e *RPCError) error {
@@ -333,6 +338,9 @@ func decodeRPCError(e *RPCError) error {
 	var sentinel error
 	switch e.Code {
 	case "bad_request":
+		if e.Preparation != nil {
+			return e.Preparation
+		}
 		sentinel = domain.ErrBadRequest
 	case "unsupported_capability":
 		sentinel = domain.ErrUnsupportedCapability

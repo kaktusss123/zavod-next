@@ -123,7 +123,13 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 
 func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	var res domain.CreateSessionResult
-	err := h.callRPC(ctx, nodeID, MethodCreateSession, cmd, &res)
+	method := MethodCreateSession
+	if cmd.RequiresGitPreparation() {
+		// Legacy create handlers ignore unknown fields. They must reject this
+		// request instead of creating a branch from a different commit.
+		method = MethodCreatePreparedSession
+	}
+	err := h.callRPC(ctx, nodeID, method, cmd, &res)
 	return res, err
 }
 
@@ -506,7 +512,12 @@ func (h *Hub) callRPCOnPeer(ctx context.Context, pc *peerConn, method string, re
 }
 
 func (h *Hub) callRPCRaw(ctx context.Context, pc *peerConn, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
-	return h.callRPCRawWithTimeout(ctx, pc, h.rpcTimeout, method, reqPayload, uploadData)
+	timeout := h.rpcTimeout
+	submission, isSubmission := reqPayload.(domain.IntakeSubmission)
+	if method == MethodCreatePreparedSession || (isSubmission && intakePreparesProjects(submission.Request)) {
+		timeout = max(timeout, 130*time.Second)
+	}
+	return h.callRPCRawWithTimeout(ctx, pc, timeout, method, reqPayload, uploadData)
 }
 
 func (h *Hub) callRPCRawWithTimeout(ctx context.Context, pc *peerConn, timeout time.Duration, method string, reqPayload any, uploadData []byte) (json.RawMessage, error) {
