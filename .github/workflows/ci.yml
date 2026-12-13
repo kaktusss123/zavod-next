@@ -30,7 +30,7 @@ jobs:
           npm --prefix web run gen:api
           git diff --exit-code -- web/src/gen
       - run: npm --prefix web run build
-      - run: npm --prefix web test
+      - run: npm --prefix web test -- --maxWorkers=4
 
   go:
     runs-on: zavod-next-ci
