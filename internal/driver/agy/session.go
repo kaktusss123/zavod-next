@@ -33,6 +33,7 @@ type Session struct {
 	observed            *domain.ExecutionSettings // immutable once stored; replaced wholesale
 	observedSeq         uint64
 	closed              bool
+	explicitClose       bool
 	closeErr            error
 	turn                *activeTurn
 	turnWG              sync.WaitGroup
@@ -133,7 +134,7 @@ func (s *Session) StopTurn(ctx context.Context) error {
 }
 
 func (s *Session) Close(ctx context.Context) error {
-	s.beginClose()
+	s.beginExplicitClose()
 	if tr := s.tr.Load(); tr != nil {
 		if err := tr.Close(ctx); err != nil {
 			return err
@@ -145,6 +146,15 @@ func (s *Session) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (s *Session) beginExplicitClose() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.explicitClose = true
+	}
+	s.beginCloseLocked()
 }
 
 func (s *Session) beginClose() {

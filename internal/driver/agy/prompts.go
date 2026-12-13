@@ -443,7 +443,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			}
 		} else {
 			steer.rpcCompleted = true
-			if journalActive && (!steer.registered || !turn.primarySettled || turn.stopping || turn.result.Status != domain.TurnStatusCompleted) {
+			if journalActive && (!steer.registered || !turn.primarySettled || turn.stopping || s.explicitClose || turn.result.Status != domain.TurnStatusCompleted) {
 				// agy settled the steer RPC before the journal recorded USER_INPUT,
 				// while the primary prompt is still in flight, or after the turn
 				// already failed/was cancelled. Defer Completed until the terminal
@@ -504,7 +504,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	var payload domain.TurnEventPayload
 	var dialogs []*pendingDialog
 	if terminal {
-		turnCompleted := !turn.stopping && turn.result.Status == domain.TurnStatusCompleted
+		turnCompleted := !turn.stopping && !s.explicitClose && turn.result.Status == domain.TurnStatusCompleted
 		for _, entry := range turn.steers {
 			if !entry.rpcCompleted || entry.completedEmitted || entry.attemptID == "" {
 				continue
@@ -532,7 +532,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			} else {
 				errCode := outcome.evidenceErrorCode
 				if errCode == "" {
-					if turn.stopping || turn.result.Status == domain.TurnStatusInterrupted {
+					if turn.stopping || s.explicitClose || turn.result.Status == domain.TurnStatusInterrupted {
 						errCode = deliveryErrPromptCancelled
 					} else {
 						errCode = deliveryErrPromptRPC
@@ -719,7 +719,7 @@ func (s *Session) detachTurnLocked(turn *activeTurn) (domain.TurnEventPayload, [
 	s.turn = nil
 	turn.cancelWait()
 	payload := turn.result
-	if turn.stopping && turn.primaryWritten {
+	if (turn.stopping || s.explicitClose) && turn.primaryWritten {
 		payload = domain.TurnEventPayload{Status: domain.TurnStatusInterrupted}
 	}
 	payload.Kind = domain.StreamEventKindTurn

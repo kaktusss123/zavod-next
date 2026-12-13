@@ -16,7 +16,9 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/process"
+	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
 func TestStartSendAndCancelActivePrompt(t *testing.T) {
@@ -614,8 +616,8 @@ func TestCloseWaitsForTerminalEventAndHonorsContext(t *testing.T) {
 		t.Fatalf("close waited on process exit callback: %v", err)
 	}
 	end, _ := terminal(t, sink, "closing-turn")
-	if end.Status != domain.TurnStatusFailed {
-		t.Fatalf("unexpected terminal event after transport closed: %+v", end)
+	if end.Status != domain.TurnStatusInterrupted || end.ErrorCode != "" || end.ErrorMessage != "" {
+		t.Fatalf("unexpected terminal event after explicit close: %+v", end)
 	}
 }
 
@@ -1636,5 +1638,168 @@ func TestSetPermissionModeLive(t *testing.T) {
 	_ = receive(t, sink.exits)
 	if err := live.SetPermissionMode(t.Context(), "plan"); !errors.Is(err, transport.ErrTransportClosed) {
 		t.Fatalf("SetPermissionMode after close = %v, want ErrTransportClosed", err)
+	}
+}
+
+func TestEngineShutdownInterruptsActiveAgyTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		prompt         string
+		wantPreStatus  domain.SessionStatus
+		wantDialogDone bool
+	}{
+		{
+			name:          "running_turn",
+			prompt:        "hold",
+			wantPreStatus: domain.SessionStatusRunning,
+		},
+		{
+			name:           "waiting_input_dialog",
+			prompt:         "permission",
+			wantPreStatus:  domain.SessionStatusWaitingInput,
+			wantDialogDone: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg, _ := fakeConfig(t, "normal")
+			cfg.CloseGrace = 100 * time.Millisecond
+			drv := New(cfg)
+
+			st, err := store.OpenSeeded(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+
+			eng, err := engine.New(engine.Config{
+				NodeName: "test",
+				NodeRole: domain.NodeRoleLocal,
+				Store:    st,
+				Drivers:  map[string]domain.HarnessDriver{HarnessName: drv},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				SessionID: "sess-" + tc.name,
+				Title:     "Shutdown " + tc.name,
+				Harness:   HarnessName,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionID := created.Session.ID
+
+			submitted, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				SessionID: sessionID,
+				CommandID: "cmd-1",
+				Text:      tc.prompt,
+				Mode:      domain.InputModeSend,
+			})
+			if err != nil || submitted.DeliveryState != domain.DeliveryStateDelivered {
+				t.Fatalf("SubmitInput = %+v, %v", submitted, err)
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				sess, err := st.GetSession(ctx, sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sess.Status == tc.wantPreStatus {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for status %s, got %s", tc.wantPreStatus, sess.Status)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := eng.Shutdown(shutCtx); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+
+			sess, err := st.GetSession(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sess.Status != domain.SessionStatusInterrupted {
+				t.Fatalf("session status after Shutdown = %s, want %s", sess.Status, domain.SessionStatusInterrupted)
+			}
+
+			shellSnap, err := st.ListShellSnapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(shellSnap.Items) != 1 {
+				t.Fatalf("expected 1 summary, got %d", len(shellSnap.Items))
+			}
+			if shellSnap.Items[0].Status != domain.SessionStatusInterrupted {
+				t.Fatalf("summary status = %s, want %s", shellSnap.Items[0].Status, domain.SessionStatusInterrupted)
+			}
+			if shellSnap.Items[0].Result != nil {
+				t.Fatalf("summary result after Shutdown = %+v, want nil (not failed)", shellSnap.Items[0].Result)
+			}
+
+			snap, err := st.ReadSessionSnapshot(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var terminalTurns []domain.TurnEventPayload
+			for _, ev := range snap.Events {
+				if ev.Kind != domain.StreamEventKindTurn {
+					continue
+				}
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil &&
+					p.DeliveryAttemptID == "" && p.DeliveryEvidence == "" && p.DeliveryState == "" &&
+					p.Status != domain.TurnStatusStarted {
+					terminalTurns = append(terminalTurns, p)
+				}
+			}
+			if len(terminalTurns) != 1 || terminalTurns[0].Status != domain.TurnStatusInterrupted ||
+				terminalTurns[0].ErrorCode != "" || terminalTurns[0].ErrorMessage != "" {
+				t.Fatalf("terminal turn events = %+v, want single clean interrupted event", terminalTurns)
+			}
+			if tc.wantDialogDone {
+				if shellSnap.Items[0].PendingDialogsCount != 0 {
+					t.Fatalf("pending dialogs count after Shutdown = %d, want 0", shellSnap.Items[0].PendingDialogsCount)
+				}
+				if len(snap.Dialogs) != 1 || snap.Dialogs[0].State != domain.DialogStateCancelled {
+					t.Fatalf("dialogs after Shutdown = %+v, want single cancelled dialog", snap.Dialogs)
+				}
+			}
+		})
+	}
+}
+
+func TestCloseAfterUnexpectedExitKeepsFailedTurn(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+	send(t, session, t.Context(), "crash-turn", "exit")
+	failed, _ := terminal(t, sink, "crash-turn")
+	if failed.Status != domain.TurnStatusFailed || failed.ErrorMessage == "" {
+		t.Fatalf("unexpected crash terminal %+v", failed)
+	}
+	if err := receive(t, sink.exits); err == nil {
+		t.Fatal("expected process exit error")
+	}
+	if err := session.Close(t.Context()); err != nil {
+		t.Fatalf("Close after exit: %v", err)
+	}
+	session.mu.Lock()
+	explicit := session.explicitClose
+	session.mu.Unlock()
+	if explicit {
+		t.Fatal("Close after unexpected exit must not mark explicitClose")
 	}
 }
