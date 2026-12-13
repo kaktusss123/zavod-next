@@ -5,7 +5,7 @@ export interface ParsedPeerInvite {
 }
 
 const INVITE_URI_RE = /^zavod:\/\/join\/?(?:\?([^#\s]*))?(?:#.*)?$/i;
-const CLI_COMMAND_RE = /(?:^|[\s\r\n])(?:\S*\/)?zavod\s+peer\s+join(?=\s|$)/i;
+const CLI_COMMAND_RE = /(?:^|\s)(?:\S*\/)?zavod(?:-next)?\s+peer\s+join(?=\s|$)/i;
 const SAFE_CLI_ARG_RE = /^[A-Za-z0-9._:/@-]+$/;
 
 // Empty and duplicate pins must stay distinguishable from an ordinary HTTPS invite.
