@@ -49,8 +49,8 @@ type Session struct {
 	killAllGen            uint64
 	parentDiscoveryOffset int64
 	journalWG             sync.WaitGroup
-	parentJournal  parentJournalTracker // protected by eventMu
-	drained        chan struct{}
+	parentJournal         parentJournalTracker // protected by eventMu
+	drained               chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {
