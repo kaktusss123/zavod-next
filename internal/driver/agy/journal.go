@@ -437,6 +437,25 @@ func matchUnlinkedSubagentTool(tools map[string]toolSnapshot, preferredID string
 	return "", toolSnapshot{}
 }
 
+func (s *Session) baselineParentChildDiscovery(parentNativeID string) {
+	if !validChildID(parentNativeID) || s.journalDir == "" ||
+		(s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
+		return
+	}
+	f, err := openChildJournal(s.journalDir, parentNativeID)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	stat, err := f.Stat()
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.parentDiscoveryOffset = stat.Size()
+	s.mu.Unlock()
+}
+
 func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *activeTurn, completedToolCallID string) {
 	if !validChildID(parentNativeID) || s.sink == nil || s.journalDir == "" ||
 		(s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
@@ -448,12 +467,13 @@ func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *act
 		return
 	}
 	spawnGen := s.killAllGen
+	startOffset := s.parentDiscoveryOffset
 	s.journalWG.Add(1)
 	s.mu.Unlock()
 	go func() {
 		defer s.journalWG.Done()
 		for attempt := 0; attempt < parentDiscoveryMaxAttempts; attempt++ {
-			children := discoverParentJournalChildSpecs(s.journalDir, parentNativeID)
+			children := discoverParentJournalChildSpecsFrom(s.journalDir, parentNativeID, startOffset)
 			for _, child := range children {
 				s.linkAndStartDiscoveredChildWithGen(turn, completedToolCallID, child, spawnGen)
 			}
@@ -488,13 +508,36 @@ func discoverParentJournalChildren(appDir, parentNativeID string) []string {
 }
 
 func discoverParentJournalChildSpecs(appDir, parentNativeID string) []discoveredChild {
+	return discoverParentJournalChildSpecsFrom(appDir, parentNativeID, 0)
+}
+
+func discoverParentJournalChildSpecsFrom(appDir, parentNativeID string, startOffset int64) []discoveredChild {
 	f, err := openChildJournal(appDir, parentNativeID)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
 
-	reader := bufio.NewReaderSize(io.LimitReader(f, maxJournalBytes), 64<<10)
+	limit := int64(maxJournalBytes)
+	if startOffset > 0 {
+		stat, err := f.Stat()
+		if err != nil {
+			return nil
+		}
+		switch {
+		case stat.Size() < startOffset:
+			// Journal was truncated or recreated since launch baseline; scan from start.
+		case stat.Size() == startOffset:
+			return nil
+		default:
+			if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+				return nil
+			}
+			limit = maxJournalBytes - startOffset
+		}
+	}
+
+	reader := bufio.NewReaderSize(io.LimitReader(f, limit), 64<<10)
 	var (
 		out          []discoveredChild
 		seen         = make(map[string]struct{})
@@ -994,8 +1037,10 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 		case "ERROR", "FAILED":
 			c.tools = nil
 			c.endTurn(ctx, domain.TurnStatusFailed, "agy_child_failed")
+		case "RUNNING", "IN_PROGRESS", "PENDING":
 		default:
-			if text != "" && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
+			donePlanner := text != "" || strings.EqualFold(row.Status, "DONE") || strings.EqualFold(row.Status, "COMPLETED")
+			if donePlanner && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
 				c.tools = nil
 				c.endTurn(ctx, domain.TurnStatusCompleted, "")
 			}

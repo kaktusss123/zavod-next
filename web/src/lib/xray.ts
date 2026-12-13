@@ -363,6 +363,51 @@ export function isTurnActiveInFeed(
   return sessionStatus === "running";
 }
 
+export type SubagentControlAction = "wait" | "close" | "send" | "resume";
+
+const SUBAGENT_NON_LAUNCH_TOOL_NAMES = new Set([
+  "manage_subagents",
+  "send_message",
+  "define_subagent",
+]);
+
+export function classifySubagentControlTool(
+  tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
+): SubagentControlAction | null {
+  if (tool.category !== "subagent" && !tool.childStreamId) {
+    return null;
+  }
+  switch (tool.name.trim().toLowerCase()) {
+    case "wait":
+    case "waitagent":
+    case "wait_agent":
+      return "wait";
+    case "closeagent":
+    case "close_agent":
+      return "close";
+    case "sendinput":
+    case "send_input":
+      return "send";
+    case "resumeagent":
+    case "resume_agent":
+      return "resume";
+    default:
+      return null;
+  }
+}
+
+export function isSubagentLaunchTool(
+  tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
+): boolean {
+  if (
+    classifySubagentControlTool(tool) !== null ||
+    SUBAGENT_NON_LAUNCH_TOOL_NAMES.has(tool.name.trim().toLowerCase())
+  ) {
+    return false;
+  }
+  return tool.category === "subagent" || Boolean(tool.childStreamId);
+}
+
 // Codex can report a child stream without a matching spawn tool call. Index
 // the whole scoped history first so a delayed receipt wins over the fallback.
 function childLaunches(events: readonly StreamEvent[], parentId: string) {
@@ -372,7 +417,9 @@ function childLaunches(events: readonly StreamEvent[], parentId: string) {
   for (const { seq, streamId, payload } of events) {
     if (payload.kind === "tool_call" && streamId === parentId) {
       tools.add(payload.toolCallId);
-      if (payload.childStreamId) linkedChildren.add(payload.childStreamId);
+      if (payload.childStreamId && isSubagentLaunchTool(payload)) {
+        linkedChildren.add(payload.childStreamId);
+      }
     } else if (payload.kind === "stream") {
       const { stream } = payload;
       if (

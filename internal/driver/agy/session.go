@@ -41,16 +41,17 @@ type Session struct {
 	dialogByRPC         map[string]string
 	dialogSeq           uint64
 
-	journalDir     string
-	journalCtx     context.Context
-	journalCancel  context.CancelFunc
-	journals       map[string]string
-	childCancels   map[string]context.CancelFunc
-	killedChildren map[string]bool
-	killAllGen     uint64
-	journalWG      sync.WaitGroup
-	parentJournal  parentJournalTracker // protected by eventMu
-	drained        chan struct{}
+	journalDir            string
+	journalCtx            context.Context
+	journalCancel         context.CancelFunc
+	journals              map[string]string
+	childCancels          map[string]context.CancelFunc
+	killedChildren        map[string]bool
+	killAllGen            uint64
+	parentDiscoveryOffset int64
+	journalWG             sync.WaitGroup
+	parentJournal         parentJournalTracker // protected by eventMu
+	drained               chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink, journalDir string) *Session {

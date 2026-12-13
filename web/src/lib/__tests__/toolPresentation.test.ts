@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifySubagentControlTool,
   formatActiveActionCaption,
   formatRussianFileCount,
   formatToolStation,
   groupExpandedActions,
+  isSubagentLaunchTool,
   parseCleanPath,
   parseDefineSubagentArgs,
   parseShellCommand,
@@ -301,5 +303,69 @@ describe("toolPresentation", () => {
     expect(formatRussianFileCount(2)).toBe("2 файла");
     expect(formatRussianFileCount(5)).toBe("5 файлов");
     expect(formatRussianFileCount(21)).toBe("21 файл");
+  });
+
+  it("treats Codex wait and collab control calls as coordination actions rather than spawned subagents", () => {
+    const waitAll = makeTool({
+      category: "subagent",
+      name: "wait",
+      summary: "wait",
+      rawArguments: JSON.stringify({ model: null, prompt: null, receiverThreadIds: [], tool: "wait" }),
+    });
+    expect(classifySubagentControlTool(waitAll)).toBe("wait");
+    expect(isSubagentLaunchTool(waitAll)).toBe(false);
+    expect(formatActiveActionCaption(waitAll)).toEqual({ verb: "Жду", detail: "субагентов" });
+    const waitAllStation = formatToolStation(waitAll);
+    expect(waitAllStation.verb).toBe("WAIT");
+    expect(waitAllStation.subjectParts.map((p) => p.text).join("")).toBe("Ожидание субагентов");
+
+    // Non-subagent custom/MCP tool named "wait" must not be mislabeled as subagent coordination.
+    const genericWait = makeTool({
+      category: "other",
+      name: "wait",
+      summary: "wait 5s",
+    });
+    expect(classifySubagentControlTool(genericWait)).toBeNull();
+    expect(formatToolStation(genericWait).verb).toBe("TOOL");
+    expect(formatActiveActionCaption(genericWait)).toEqual({ verb: "Выполняю", detail: "wait 5s" });
+
+    const waitTwo = makeTool({
+      category: "subagent",
+      name: "waitAgent",
+      summary: "waitAgent",
+      rawArguments: JSON.stringify({ receiverThreadIds: ["c1", "c2"], tool: "waitAgent" }),
+    });
+    expect(formatActiveActionCaption(waitTwo)).toEqual({ verb: "Жду", detail: "2 субагентов" });
+
+    const waitOne = makeTool({
+      category: "subagent",
+      name: "wait",
+      summary: "wait",
+      childStreamId: "c1",
+      rawArguments: JSON.stringify({ receiverThreadIds: ["c1"], tool: "wait" }),
+    });
+    expect(isSubagentLaunchTool(waitOne)).toBe(false);
+    expect(formatActiveActionCaption(waitOne)).toEqual({ verb: "Жду", detail: "субагента" });
+    expect(formatToolStation(waitOne, "/root/repair1").subjectParts.map((p) => p.text).join("")).toBe(
+      "Ожидание /root/repair1",
+    );
+
+    const closeCall = makeTool({
+      category: "subagent",
+      name: "closeAgent",
+      summary: "closeAgent",
+      childStreamId: "c1",
+    });
+    expect(isSubagentLaunchTool(closeCall)).toBe(false);
+    expect(formatActiveActionCaption(closeCall)).toEqual({ verb: "Останавливаю", detail: "субагента" });
+
+    const spawnCall = makeTool({
+      category: "subagent",
+      name: "spawnAgent",
+      summary: "Inspect backend",
+      childStreamId: "c1",
+    });
+    expect(isSubagentLaunchTool(spawnCall)).toBe(true);
+    expect(formatActiveActionCaption(spawnCall)).toEqual({ verb: "Запускаю", detail: "Inspect backend" });
   });
 });

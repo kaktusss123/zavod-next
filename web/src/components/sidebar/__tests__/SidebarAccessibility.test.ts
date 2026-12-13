@@ -619,6 +619,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       makeSummary("node-vm", "vm-run", {
         title: "Remote running turn",
         status: "running",
+        runningSubagentCount: 1,
         archive: { revision: 6, requiresConfirmation: false, blockedBy: "running" },
       }),
       makeSummary("node-vm", "vm-idle", {

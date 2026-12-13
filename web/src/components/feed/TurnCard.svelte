@@ -20,6 +20,7 @@
     extractToolDisplayPath,
     formatRussianFileCount,
     groupExpandedActions,
+    isSubagentLaunchTool,
     resolveToolDisplayCategory,
     selectActiveSeriesEntry,
     type ActiveSeriesSelection,
@@ -692,8 +693,7 @@
         });
       } else {
         const isFailed = act.status === "failed";
-        const isAgent =
-          !isFailed && (act.category === "subagent" || Boolean(act.childStreamId));
+        const isAgent = !isFailed && isSubagentLaunchTool(act);
         all.push({
           id: act.id,
           kind: isFailed ? "fault" : isAgent ? "agent" : "act",
@@ -881,8 +881,7 @@
       {@const collapsedSubagents = !expanded
         ? segment.actions.filter(
             (a): a is XRayToolCall =>
-              a.kind === "tool_call" &&
-              (a.category === "subagent" || Boolean(a.childStreamId)),
+              a.kind === "tool_call" && isSubagentLaunchTool(a),
           )
         : []}
       <!-- Inline X-Ray Action Strip (borderless ticks + summary directly on canvas) -->

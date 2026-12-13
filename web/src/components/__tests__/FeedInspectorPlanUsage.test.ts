@@ -1454,4 +1454,73 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(subComp);
     inspector.destroy();
   });
+
+  it("omits Codex wait calls from collapsed subagent cards, shows Russian wait caption, and preserves synthetic child launch cards", () => {
+    const root = makeStream({ id: "sess-1:root", role: "root", status: "running" });
+    const repairChild = makeStream({
+      id: "child-repair-77114d68",
+      role: "subagent",
+      parentStreamId: "sess-1:root",
+      parentToolCallId: "call-spawn-repair",
+      title: "/root/repair1",
+      status: "running",
+    });
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Check tests" }),
+      // Child reported via stream event without a direct spawnAgent tool call,
+      // followed by a wait tool referencing it and a bare wait tool still running.
+      makeEvent(3, { kind: "stream", stream: repairChild }, { streamId: repairChild.id, turnId: "" }),
+      makeEvent(4, {
+        kind: "tool_call",
+        toolCallId: "call-wait-1",
+        name: "wait",
+        category: "subagent",
+        status: "completed",
+        summary: "wait",
+        childStreamId: repairChild.id,
+        rawArguments: JSON.stringify({ receiverThreadIds: [repairChild.id], tool: "wait" }),
+      }),
+      makeEvent(5, {
+        kind: "tool_call",
+        toolCallId: "call-wait-2",
+        name: "wait",
+        category: "subagent",
+        status: "running",
+        startedAt: "2026-12-08T10:00:05.000Z",
+        summary: "wait",
+        rawArguments: JSON.stringify({ receiverThreadIds: [], tool: "wait" }),
+      }),
+    ];
+
+    const turns = projectStreamTurns(events, root.id, { sessionId: "sess-1" });
+    expect(turns).toHaveLength(1);
+
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        turn: turns[0],
+        streams: [root, repairChild],
+        allEvents: events,
+        isActiveTurn: true,
+      },
+    });
+    flushSync();
+
+    // Only the real subagent (/root/repair1) renders as a collapsed subagent card; wait calls do not.
+    const subCards = Array.from(
+      target.querySelectorAll<HTMLElement>('[data-testid="feed-subagent-card"]'),
+    );
+    expect(subCards).toHaveLength(1);
+    expect(subCards[0].textContent).toContain("/root/repair1");
+    expect(subCards[0].textContent).not.toContain("wait");
+
+    // Live series caption for running wait reads "Жду субагентов" instead of "Запускаю wait".
+    const activeLabel = target.querySelector('[data-testid="active-series-label"]')?.textContent ?? "";
+    expect(activeLabel).toContain("Жду");
+    expect(activeLabel).toContain("субагентов");
+    expect(activeLabel).not.toContain("Запускаю");
+
+    unmount(comp);
+  });
 });

@@ -145,15 +145,27 @@ describe("sessionList domain rules", () => {
       kind: "none",
     });
 
-    // Running session in background: proven main turn only, child count unknown
+    // Running session in background without known running subagents renders no chips
+    // (main agent running state is shown on the executor icon, not as a separate chip)
     const running = makeSummary({ status: "running" });
-    const bg = computeActivityBars(running, null, false);
-    expect(bg.kind).toBe("active");
-    if (bg.kind === "active") {
-      expect(bg.count).toBe(1);
-      expect(bg.knownTotal).toBe(false);
-      expect(bg.animated).toBe(true);
-      expect(bg.label).toContain("недоступны в фоне");
+    expect(computeActivityBars(running, null, false)).toEqual({ kind: "none" });
+    expect(
+      computeActivityBars(makeSummary({ status: "running", runningSubagentCount: 0 }), null, false),
+    ).toEqual({ kind: "none" });
+
+    // Running session in background with active subagents renders subagents only
+    const runningBgWithChildren = computeActivityBars(
+      makeSummary({ status: "running", runningSubagentCount: 2 }),
+      null,
+      false,
+    );
+    expect(runningBgWithChildren.kind).toBe("active");
+    if (runningBgWithChildren.kind === "active") {
+      expect(runningBgWithChildren.count).toBe(2);
+      expect(runningBgWithChildren.total).toBe(2);
+      expect(runningBgWithChildren.runningSubagents).toBe(2);
+      expect(runningBgWithChildren.knownTotal).toBe(true);
+      expect(runningBgWithChildren.animated).toBe(true);
     }
 
     // Disconnected / stale node MUST NOT claim current live activity
@@ -170,7 +182,7 @@ describe("sessionList domain rules", () => {
     expect(describeSessionState(running, "awaiting_sync")).toContain("Последнее состояние");
     expect(describeSessionState(running, "awaiting_sync")).not.toContain("Нет связи");
 
-    // Open running session with loaded streams: exact proven count of root + running children
+    // Open running session with loaded streams: counts running subagents only (never the root stream)
     const streams: Stream[] = [
       makeStream({ id: "s-root", role: "root", status: "running" }),
       makeStream({ id: "s-c1", role: "subagent", status: "running" }),
@@ -179,9 +191,12 @@ describe("sessionList domain rules", () => {
     const open = computeActivityBars(running, streams, false);
     expect(open.kind).toBe("active");
     if (open.kind === "active") {
-      expect(open.count).toBe(2);
+      expect(open.count).toBe(1);
+      expect(open.total).toBe(1);
+      expect(open.runningSubagents).toBe(1);
       expect(open.knownTotal).toBe(true);
     }
+    expect(computeActivityBars(running, defaultRootStream, false)).toEqual({ kind: "none" });
 
     // Error produces static red bar only when fresh
     const errored = computeActivityBars(

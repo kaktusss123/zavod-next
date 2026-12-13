@@ -245,22 +245,20 @@ export function formatSyncAge(
 }
 
 /**
- * Computes right-side activity bars strictly from proven live activity facts.
- * - Root Stream.status defaults to "running" in SQLite even while the session
- *   is idle, so root turn activity is derived ONLY from `item.status`.
+ * Computes right-side activity bars strictly from proven live subagent activity.
+ * - Main agent execution is already shown by the status-tinted executor icon,
+ *   so these pips represent running subagents only.
  * - When `stale` is true (WS disconnected or node offline), live activity is
  *   never claimed.
- * - For background sessions, distinguishes proven main-turn execution from
- *   unknown child stream count (`knownTotal: false`).
  */
 export function formatRussianWorkingAgents(count: number): string {
   const n = Math.max(0, Math.floor(count));
   const mod100 = n % 100;
   const mod10 = mod100 % 10;
-  if (mod100 >= 11 && mod100 <= 14) return `${n} агентов работают`;
-  if (mod10 === 1) return `${n} агент работает`;
-  if (mod10 >= 2 && mod10 <= 4) return `${n} агента работают`;
-  return `${n} агентов работают`;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} субагентов работают`;
+  if (mod10 === 1) return `${n} субагент работает`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} субагента работают`;
+  return `${n} субагентов работают`;
 }
 
 export function computeActivityBars(
@@ -280,64 +278,33 @@ export function computeActivityBars(
     };
   }
 
-  const runningRoot = item.status === "running" || item.status === "stopping";
-
+  let runningChildren: number | null = null;
   if (openSessionStreams !== null) {
-    const runningChildren = openSessionStreams.filter(
+    runningChildren = openSessionStreams.filter(
       (s) => s.role === "subagent" && s.status === "running",
     ).length;
-    const total = (runningRoot ? 1 : 0) + runningChildren;
-    if (total <= 0) {
-      return { kind: "none" };
-    }
-    const label = formatRussianWorkingAgents(total);
-    return {
-      kind: "active",
-      count: Math.min(total, 6),
-      total,
-      runningSubagents: runningChildren,
-      knownTotal: true,
-      animated: true,
-      label,
-    };
-  }
-
-  if (
+  } else if (
     typeof item.runningSubagentCount === "number" &&
     Number.isFinite(item.runningSubagentCount) &&
     item.runningSubagentCount >= 0
   ) {
-    const runningChildren = Math.floor(item.runningSubagentCount);
-    const total = (runningRoot ? 1 : 0) + runningChildren;
-    if (total <= 0) {
-      return { kind: "none" };
-    }
-    const label = formatRussianWorkingAgents(total);
-    return {
-      kind: "active",
-      count: Math.min(total, 6),
-      total,
-      runningSubagents: runningChildren,
-      knownTotal: true,
-      animated: true,
-      label,
-    };
+    runningChildren = Math.floor(item.runningSubagentCount);
   }
 
-  if (runningRoot) {
-    return {
-      kind: "active",
-      count: 1,
-      total: 1,
-      runningSubagents: null,
-      knownTotal: false,
-      animated: true,
-      label:
-        "Выполняется основной ход (сведения о дочерних потоках недоступны в фоне)",
-    };
+  if (runningChildren === null || runningChildren <= 0) {
+    return { kind: "none" };
   }
 
-  return { kind: "none" };
+  const label = formatRussianWorkingAgents(runningChildren);
+  return {
+    kind: "active",
+    count: Math.min(runningChildren, 6),
+    total: runningChildren,
+    runningSubagents: runningChildren,
+    knownTotal: true,
+    animated: true,
+    label,
+  };
 }
 
 export function matchesSessionFilter(

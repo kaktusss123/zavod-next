@@ -331,7 +331,7 @@ describe("buildSearchPaletteResults", () => {
     expect(runItem?.kind === "session" && runItem.harness).toBe("agy");
     expect(runItem?.kind === "session" && runItem.activityBars.kind).toBe("active");
     if (runItem?.kind === "session" && runItem.activityBars.kind === "active") {
-      expect(runItem.activityBars.count).toBe(3);
+      expect(runItem.activityBars.count).toBe(2);
     }
   });
 
