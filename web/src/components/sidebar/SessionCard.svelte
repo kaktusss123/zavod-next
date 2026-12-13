@@ -1541,31 +1541,31 @@
   }
 
   .zavod-session-card:hover .zavod-card-action,
-  .zavod-session-card:has(:focus-visible) .zavod-card-action,
+  .zavod-session-card:global(:has(:focus-visible)) .zavod-card-action,
   .zavod-card-action:focus-within {
     opacity: 1;
     pointer-events: auto;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="2"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row[data-action-count="2"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="2"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="2"] {
     padding-right: 3.5rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="1"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row[data-action-count="1"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="1"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="1"] {
     padding-right: 1.75rem;
   }
 
   .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row[data-action-count="0"],
-  .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row[data-action-count="0"],
+  .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row[data-action-count="0"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row[data-action-count="0"],
   .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row[data-action-count="0"] {
     padding-right: 0;
@@ -1574,8 +1574,8 @@
   /* Swap desktop activity pips cleanly for transient top-right quick actions */
   @media (hover: hover) {
     .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-    .zavod-session-card:not([data-phone="true"]):has(:focus-visible) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-    .zavod-session-card:not([data-phone="true"]):has(.zavod-card-action:focus-within) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips {
       max-width: 0;
       opacity: 0;
