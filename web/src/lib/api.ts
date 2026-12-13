@@ -62,6 +62,8 @@ export interface OutboundPeerInfo {
 }
 
 export interface PeersListResponse {
+  direct?: { url: string; pin: string };
+  publicUrl?: string;
   localNode: PeerLocalNode;
   inbound: InboundPeerInfo[];
   outbound: OutboundPeerInfo[];
@@ -74,11 +76,7 @@ export interface CreatePeerInviteResponse {
   expiresAt: string;
 }
 
-export interface ConnectPeerRequest {
-  hubUrl: string;
-  token: string;
-  name?: string;
-}
+export type ConnectPeerRequest = Schemas["ConnectPeerCommandBody"];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -1095,7 +1093,13 @@ export function createZavodApi(
     connectPeer(body) {
       return run(async () => {
         if (!localNodeId) throw unknownNodeError();
-        const current = await applyCommand(localNodeId, { operation: "connect_peer", body });
+        // The remote join can take 15 s, followed by a 2 s initial tunnel attempt.
+        const current = await applyCommand(
+          localNodeId,
+          { operation: "connect_peer", body },
+          undefined,
+          { maxWaitMs: 20_000 },
+        );
         const peers = await requestJson<PeersListResponse>("/api/peers", { method: "GET" });
         const saved = peers.outbound.find((entry) => entry.id === current.resultId);
         if (!saved) throw new ApiError(409, "conflict", "Это подключение уже изменилось.");

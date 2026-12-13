@@ -1378,14 +1378,14 @@ paths:
   /api/nodes/{nodeId}/sessions/{id}/file:
     get:
       operationId: readSessionFile
-      summary: Read an authorized file strictly within sessionDir or session_projects
+      summary: Read an authorized workspace file or session visualization
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
         - name: path
           in: query
           required: true
-          description: Relative or canonical path authorized by session_projects or sessionDir
+          description: Workspace path or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref.
           schema:
             type: string
             minLength: 1
@@ -3159,6 +3159,10 @@ components:
         token:
           type: string
           description: One-time invitation. It is never returned by receipt lookup.
+        pin:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 of the direct peer's DER SubjectPublicKeyInfo. Requires HTTPS and mutual TLS.
         name:
           type: string
     DisconnectPeerCommandBody:

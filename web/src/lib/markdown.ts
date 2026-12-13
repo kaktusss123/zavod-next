@@ -526,17 +526,89 @@ const SANITIZE_CONFIG: DOMPurifyConfig = {
   FORBID_ATTR: ["style"],
 };
 
+export type MarkdownSource = string | Token[];
+
+export interface Visualization {
+  kind: "visualization";
+  path: string;
+  title: string;
+  wide: boolean;
+  deferred: boolean;
+}
+type AnswerBlock = { kind: "markdown"; content: MarkdownSource } | Visualization;
+
+const AUTO_VISUALIZATIONS = 8;
+const VISUALIZATION_TITLE = /^[^\\[\]\p{Cc}\p{Zl}\p{Zp}]{1,120}$/u;
+
+function visualization(text: string, deferred: boolean): Visualization | undefined {
+  const own = /^!\[(.+)\]\((zavod-viz:[a-f0-9]{64})(\?wide)?\)$/.exec(text);
+  if (own && own[1].trim() && VISUALIZATION_TITLE.test(own[1])) {
+    return { kind: "visualization", title: own[1], path: own[2], wide: !!own[3], deferred };
+  }
+  const native = /^\ue200visualize\ue202(\{.*\})\ue201$/.exec(text);
+  if (!native) return;
+  try {
+    const data = JSON.parse(native[1]);
+    if (typeof data.path !== "string") return;
+    // Only forward identifiers. The owning node determines the filesystem root.
+    const match = /^\/(?:[^/]+\/)*\.codex\/visualizations\/([\w-]{1,128}\/[\w-]{1,128}\.html)$/.exec(data.path);
+    if (!match) return;
+    const title = data.title ?? "Визуализация";
+    if (typeof title !== "string" || !title.trim() || !VISUALIZATION_TITLE.test(title)) return;
+    return {
+      kind: "visualization",
+      title,
+      path: "zavod-viz:codex/" + match[1],
+      wide: data.mode === "wide",
+      deferred,
+    };
+  } catch {
+    return;
+  }
+}
+
+// Only whole top-level paragraphs can publish a frame. Lex once so code,
+// quotes and reference definitions keep their meaning across frames.
+export function answerBlocks(source: string): AnswerBlock[] {
+  if (!source.includes("zavod-viz:") && !source.includes("\ue200visualize")) {
+    return [{ kind: "markdown", content: source }];
+  }
+  const blocks: AnswerBlock[] = [];
+  const tokens = markdownParser.lexer(source);
+  let start = 0;
+  let count = 0;
+  function appendMarkdown(end: number) {
+    const content = tokens.slice(start, end);
+    if (content.some((token) => token.type !== "space" && token.type !== "def")) {
+      blocks.push({ kind: "markdown", content });
+    }
+  }
+  tokens.forEach((token, index) => {
+    if (token.type !== "paragraph") return;
+    const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS);
+    if (!ref) return;
+    count++;
+    appendMarkdown(index);
+    blocks.push(ref);
+    start = index + 1;
+  });
+  appendMarkdown(tokens.length);
+  return blocks;
+}
+
 /**
  * Renders GFM Markdown into sanitized HTML safe for injection into the DOM.
  * External http(s) links always open in a new tab with rel="noopener noreferrer".
  * Safe workspace file links are marked with `data-zavod-file-href`.
  */
-export function renderMarkdown(source: string): string {
+export function renderMarkdown(source: MarkdownSource): string {
   if (!source) return "";
   const activePurifier = getPurifier();
   if (!activePurifier) {
-    return escapeHtml(source);
+    return escapeHtml(typeof source === "string" ? source : source.map((t) => t.raw).join(""));
   }
-  const rawHtml = markdownParser.parse(source, { async: false });
+  const rawHtml = typeof source === "string"
+    ? markdownParser.parse(source, { async: false })
+    : markdownParser.parser(source);
   return activePurifier.sanitize(rawHtml, SANITIZE_CONFIG);
 }

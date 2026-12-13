@@ -339,6 +339,10 @@ func (e *Engine) LocalDiff(ctx context.Context, sessionID string, opts domain.Di
 	return diff, nil
 }
 
+type visualizationReader interface {
+	ReadVisualization(context.Context, domain.Session, string) (domain.FileContent, error)
+}
+
 func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domain.FileContent, error) {
 	if sessionID == "" || reqPath == "" {
 		return domain.FileContent{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
@@ -350,6 +354,25 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return domain.FileContent{}, err
+	}
+	if strings.HasPrefix(reqPath, "zavod-viz:") {
+		reader, ok := e.workspace.(visualizationReader)
+		if !ok {
+			return domain.FileContent{}, domain.ErrUnsupportedCapability
+		}
+		page, err := reader.ReadVisualization(ctx, sess, reqPath)
+		if err != nil {
+			return domain.FileContent{}, err
+		}
+		// The session or native thread may have changed during file I/O.
+		current, err := e.store.GetSession(ctx, sessionID)
+		if err != nil {
+			return domain.FileContent{}, err
+		}
+		if current.WorkspaceDir != sess.WorkspaceDir || current.NativeSessionID != sess.NativeSessionID || current.Harness != sess.Harness {
+			return domain.FileContent{}, domain.ErrForbidden
+		}
+		return page, nil
 	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
@@ -400,6 +423,9 @@ func (e *Engine) ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref stri
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return e.ReadFile(ctx, sessionID, reqPath)
+	}
+	if strings.HasPrefix(reqPath, "zavod-viz:") {
+		return domain.FileContent{}, fmt.Errorf("%w: visualizations have no Git ref", domain.ErrBadRequest)
 	}
 	if sessionID == "" || reqPath == "" {
 		return domain.FileContent{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)

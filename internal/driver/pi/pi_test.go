@@ -295,6 +295,48 @@ func assertGroupGone(t *testing.T, pgid int) {
 	}
 }
 
+func TestSessionMCPExtensionLifecycle(t *testing.T) {
+	cfg, trace := fakeConfig(t, "")
+	spec := launchSpec(t)
+	spec.WorkspaceDir = filepath.Join(spec.WorkspaceDir, "quote \" and space")
+	if err := os.Mkdir(spec.WorkspaceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	spec.Projects = []domain.ProjectRef{{CanonicalPath: t.TempDir()}}
+	sink := newTestSink()
+	session := startSession(t, New(cfg), spec, sink)
+	row := readTrace(t, trace)[0]
+	i := slices.Index(row.Args, "--extension")
+	if i < 0 || i+1 >= len(row.Args) {
+		t.Fatalf("missing MCP extension: %q", row.Args)
+	}
+	path := row.Args[i+1]
+	for _, name := range []string{path, filepath.Dir(path)} {
+		if info, err := os.Stat(name); err != nil || info.Mode().Perm()&0277 != 0 {
+			t.Fatalf("extension must be private and read-only: %s (%v)", name, err)
+		}
+	}
+	if strings.HasPrefix(path, spec.WorkspaceDir) || strings.HasPrefix(path, spec.Projects[0].CanonicalPath) {
+		t.Fatalf("extension installed into agent work area: %s", path)
+	}
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal(cfg.BinaryPath)
+	args, _ := json.Marshal([]string{"mcp", "--session-dir", spec.WorkspaceDir})
+	for _, part := range []string{`pi.registerMcpServer("zavod"`, string(command), string(args), `"direct"`} {
+		if !strings.Contains(string(source), part) {
+			t.Fatalf("extension missing %s: %s", part, source)
+		}
+	}
+	closeSession(t, session)
+	_ = receive(t, sink.exits)
+	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("extension directory still present: %v", err)
+	}
+}
+
 func TestSessionConfigurationAndNativeResume(t *testing.T) {
 	cfg, trace := fakeConfig(t, "")
 	d := New(cfg)
@@ -325,6 +367,9 @@ func TestSessionConfigurationAndNativeResume(t *testing.T) {
 		t.Fatalf("expected native session %q, got %q", id, resumed.NativeSessionID())
 	}
 	resume := awaitTrace(t, trace, func(row fakeTrace) bool { return slices.Contains(row.Args, "--session") })
+	if !slices.Contains(resume.Args, "--extension") {
+		t.Fatal("resumed session missing MCP extension")
+	}
 	if i := slices.Index(resume.Args, "--session"); resume.Args[i+1] != id {
 		t.Fatalf("resume did not use validated session file: %+v", resume.Args)
 	}

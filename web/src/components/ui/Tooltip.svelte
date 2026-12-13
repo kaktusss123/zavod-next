@@ -19,6 +19,7 @@
     detail?: string;
     shortcut?: string;
     placement?: Placement;
+    portalTarget?: HTMLElement;
     disabled?: boolean;
     tone?: "default" | "amber";
     class?: string;
@@ -30,6 +31,7 @@
     detail,
     shortcut,
     placement = "bottom",
+    portalTarget,
     disabled = false,
     tone = "default",
     class: className = "",
@@ -320,7 +322,7 @@
       {/snippet}
     </BitsTooltip.Trigger>
     {#if !effectiveDisabled}
-      <BitsTooltip.Portal>
+      <BitsTooltip.Portal to={portalTarget}>
         <BitsTooltip.Content
           side={placement}
           sideOffset={6}

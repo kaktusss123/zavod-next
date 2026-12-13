@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 const cliHTTPTimeout = 15 * time.Second
@@ -84,7 +83,19 @@ func runPeerInvite(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return err
 		}
 	}
-	st, err := openStore(ctx, *dataDir)
+	dir, err := expandDataDir(*dataDir)
+	if err != nil {
+		return err
+	}
+	targetHub := strings.TrimRight(strings.TrimSpace(*hubURL), "/")
+	pinArg := ""
+	if rt, err := loadRuntimeInfo(dir); err != nil {
+		return err
+	} else if rt != nil && rt.Direct != nil && (targetHub == "" || targetHub == rt.Direct.URL) {
+		targetHub = rt.Direct.URL
+		pinArg = " --pin " + rt.Direct.Pin
+	}
+	st, err := openStore(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -96,7 +107,6 @@ func runPeerInvite(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	targetHub := strings.TrimSpace(*hubURL)
 	if targetHub == "" {
 		targetHub = "<hub-url>"
 	}
@@ -105,8 +115,8 @@ func runPeerInvite(ctx context.Context, args []string, stdout, stderr io.Writer)
 	_, _ = fmt.Fprintf(stdout, "Peer Name:  %s\n", inv.Name)
 	_, _ = fmt.Fprintf(stdout, "Expires At: %s\n", inv.ExpiresAt.UTC().Format(time.RFC3339))
 	_, _ = fmt.Fprintf(stdout, "Token:      %s\n", rawToken)
-	_, _ = fmt.Fprintf(stdout, "\nJoin command:\n  zavod peer join --hub %s --token %s --name %s\n",
-		targetHub, rawToken, inv.Name)
+	_, _ = fmt.Fprintf(stdout, "\nJoin command:\n  zavod peer join --hub '%s'%s --token %s --name '%s'\n",
+		strings.ReplaceAll(targetHub, "'", "'\\''"), pinArg, rawToken, strings.ReplaceAll(inv.Name, "'", "'\\''"))
 	return nil
 }
 
@@ -117,11 +127,22 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	var (
 		hubURL  = fs.String("hub", "", "Hub base URL (required, e.g. https://home-vm:7443)")
 		token   = fs.String("token", "", "One-time invite token from zavod peer invite (required)")
+		pin     string
 		name    = fs.String("name", defaultHostname(), "Display name for this node")
 		dataDir = fs.String("data-dir", defaultDataDir(), "Local node data directory")
 	)
+	fs.Func("pin", "Direct peer public key fingerprint from the invitation", func(value string) error {
+		if pin != "" {
+			return errors.New("duplicate peer key fingerprint")
+		}
+		if err := peertls.ValidatePin(value); err != nil {
+			return err
+		}
+		pin = value
+		return nil
+	})
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "Usage: zavod peer join --hub <url> --token <token> [--name <node-name>] [--data-dir ~/.zavod-next]")
+		_, _ = fmt.Fprintln(stderr, "Usage: zavod peer join --hub <url> --token <token> [--pin <sha256>] [--name <node-name>] [--data-dir ~/.zavod-next]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -158,49 +179,17 @@ func runPeerJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return fmt.Errorf("read local node meta: %w", err)
 	}
 
-	reqBody, err := json.Marshal(auth.PeerJoinRequest{
-		Token:  strings.TrimSpace(*token),
-		NodeID: meta.NodeID,
-		Name:   strings.TrimSpace(*name),
-	})
+	joinResp, err := peer.JoinHub(ctx, dir, nil, peer.ConnectRequest{
+		HubURL: cleanHub, Pin: peer.InvitationPin(pin), Token: *token, Name: *name,
+	}, meta.NodeID)
 	if err != nil {
-		return fmt.Errorf("marshal join request: %w", err)
-	}
-
-	joinEndpoint := cleanHub + "/api/peer/join"
-	httpCtx, cancel := context.WithTimeout(ctx, cliHTTPTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(httpCtx, http.MethodPost, joinEndpoint, bytes.NewReader(reqBody))
-	if err != nil {
-		return fmt.Errorf("build join request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := peer.WithoutRedirects(nil).Do(req)
-	if err != nil {
-		return fmt.Errorf("post %s: %w", joinEndpoint, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("read join response: %w", err)
-	}
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("hub rejected peer join (%s): %s", resp.Status, strings.TrimSpace(string(respBytes)))
-	}
-
-	var joinResp auth.PeerJoinResponse
-	if err := json.Unmarshal(respBytes, &joinResp); err != nil {
-		return fmt.Errorf("decode join response: %w", err)
-	}
-	if joinResp.Credential == "" || joinResp.PeerID == "" {
-		return errors.New("hub returned incomplete peer join credentials")
+		return err
 	}
 
 	cfgPath, err := savePeerConfig(dir, peerConfig{
 		HubURL:     cleanHub,
+		PairedAt:   time.Now().UnixNano(),
+		Pin:        pin,
 		PeerID:     joinResp.PeerID,
 		HubNodeID:  joinResp.HubNodeID,
 		Name:       strings.TrimSpace(joinResp.HubName),

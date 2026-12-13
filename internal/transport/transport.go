@@ -23,6 +23,7 @@ type Config struct {
 	Engine           domain.EngineService
 	AuthStore        domain.AuthPeerStore
 	PublicURL        string
+	DirectPeer       *DirectPeerEndpoint
 	OutboundManager  *peer.OutboundManager
 	StaticFS         fs.FS
 	TrustedLAN       bool
@@ -42,6 +43,7 @@ type Config struct {
 // Server owns the assembled HTTP router, Auth service, Peer Hub, and browser WS handler.
 type Server struct {
 	Router       chi.Router
+	PeerOnly     http.Handler
 	Auth         *auth.Service
 	PeerHub      *peer.Hub
 	WS           *ws.Handler
@@ -117,6 +119,7 @@ func NewServer(cfg Config) (*Server, error) {
 	authSvc.SetOnAuthRevoked(wsHandler.DisconnectSession)
 
 	pHandlers := newPeerHandlers(cfg.Engine, authSvc, cfg.AuthStore != nil, peerHub, cfg.OutboundManager)
+	pHandlers.direct, pHandlers.publicURL = cfg.DirectPeer, cfg.PublicURL
 	pHandlers.intake, _ = cfg.AuthStore.(domain.PeerIntakeStore)
 	restSrv, err := httpapi.NewServer(httpapi.ServerConfig{
 		Engine:         cfg.Engine,
@@ -157,8 +160,12 @@ func NewServer(cfg Config) (*Server, error) {
 	r.Use(noStoreAPI)
 
 	// Unauthenticated / credential-specific transport endpoints:
-	r.Get("/api/peer/connect", peerHub.HandlePeerConnect)
-	r.Post("/api/peer/join", authHandlers.HandlePeerJoin)
+	peerOnly := chi.NewRouter()
+	peerOnly.Use(noStoreAPI)
+	for _, router := range []chi.Router{r, peerOnly} {
+		router.Get("/api/peer/connect", peerHub.HandlePeerConnect)
+		router.Post("/api/peer/join", authHandlers.HandlePeerJoin)
+	}
 	r.Get("/api/auth/redeem", authHandlers.HandleRedeem)
 	r.Post("/api/auth/redeem", authHandlers.HandleRedeem)
 	r.Post("/api/auth/exchange", authHandlers.HandleExchange)
@@ -184,6 +191,7 @@ func NewServer(cfg Config) (*Server, error) {
 
 	return &Server{
 		Router:       r,
+		PeerOnly:     peerOnly,
 		Auth:         authSvc,
 		PeerHub:      peerHub,
 		WS:           wsHandler,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -62,6 +63,83 @@ func TestCapabilitiesHonest(t *testing.T) {
 	}
 	if caps2.PermissionModeKinds["never"] != domain.PermissionModeKindUnrestricted {
 		t.Fatalf("expected fresh permissionModeKinds map per call, got %+v", caps2.PermissionModeKinds)
+	}
+}
+
+func checkSessionMCP(t *testing.T, raw json.RawMessage, project, workspace string, shared bool) {
+	t.Helper()
+	var params struct {
+		Cwd    string
+		Config *struct {
+			UnloadDelay *int `json:"thread_unload_delay_secs"`
+			Servers     map[string]struct {
+				Command string
+				Args    []string
+			} `json:"mcp_servers"`
+		}
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Cwd != project {
+		t.Fatalf("cwd = %q, want %q", params.Cwd, project)
+	}
+	if workspace == "" {
+		if params.Config != nil {
+			t.Fatal("unexpected config override without a session directory")
+		}
+		return
+	}
+	if params.Config == nil {
+		t.Fatal("missing session config")
+	}
+	if delay := params.Config.UnloadDelay; (delay != nil) != shared || (delay != nil && *delay != 0) {
+		t.Fatalf("unexpected unload delay for shared=%t: %s", shared, raw)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := params.Config.Servers["zavod"]
+	if server.Command != executable || !slices.Equal(server.Args, []string{"mcp", "--session-dir", workspace}) {
+		t.Fatalf("wrong session MCP settings for %q: %+v", workspace, server)
+	}
+}
+
+func TestSessionMCPOnStartAndResume(t *testing.T) {
+	workspace, project := t.TempDir(), t.TempDir()
+	for _, tc := range []struct{ native, method, dir string }{
+		{"", "thread/start", workspace},
+		{"thread-fake-1", "thread/resume", workspace},
+		{"", "thread/start", ""},
+	} {
+		log := filepath.Join(t.TempDir(), "stdin.log")
+		d := fakeDriver("standard", map[string]string{"ZAVOD_CODEX_LOG_FILE": log})
+		session, err := d.Start(t.Context(), domain.LaunchSpec{
+			SessionID: "session", WorkspaceDir: tc.dir, NativeSessionID: tc.native,
+			Projects: []domain.ProjectRef{{CanonicalPath: project}},
+		}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var params json.RawMessage
+		for line := range strings.Lines(string(data)) {
+			var request fakeReq
+			if err := json.Unmarshal([]byte(line), &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.Method == tc.method {
+				params = request.Params
+			}
+		}
+		checkSessionMCP(t, params, project, tc.dir, false)
 	}
 }
 

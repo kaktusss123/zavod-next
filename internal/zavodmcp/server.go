@@ -1,0 +1,68 @@
+// Package zavodmcp serves tools scoped to one running agent over its stdio pipes.
+package zavodmcp
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kaktusss123/zavod-next/internal/workspace"
+)
+
+//go:embed SKILL.md
+var guide string
+
+const instructions = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
+
+type page struct {
+	Title string `json:"title" jsonschema:"Plain accessible title in the reader's language (1–120 characters; no brackets or backslashes)."`
+	HTML  string `json:"html" jsonschema:"Self-contained HTML fragment with inline styles and optional script, up to 1 MiB UTF-8. No network or files."`
+	Mode  string `json:"mode,omitempty" jsonschema:"inline (default) or wide for an expanded view."`
+}
+
+func text(value string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: value}}}
+}
+
+func NewServer(sessionDir string) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: instructions})
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "zavod_visualize_guide",
+		Description: "Read before creating an interactive visual inside a Zavod reply. Use when a chart, diagram or working UI mockup makes a comparison or explanation clearer. No setup required.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return text(guide), nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "zavod_visualize",
+		Description: "Publish interactive HTML to this conversation. Read zavod_visualize_guide first. Copy the returned marker exactly, on its own line between blank lines, where the visual belongs in the final reply.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, p page) (*mcp.CallToolResult, any, error) {
+		title := strings.TrimSpace(p.Title)
+		if title == "" || utf8.RuneCountInString(title) > 120 || strings.ContainsAny(p.Title, "[]\\\u2028\u2029") || strings.IndexFunc(p.Title, unicode.IsControl) >= 0 {
+			return nil, nil, errors.New("use a single-line title of 1–120 characters without brackets or backslashes")
+		}
+		if p.Mode != "" && p.Mode != "inline" && p.Mode != "wide" {
+			return nil, nil, errors.New("mode must be inline or wide")
+		}
+		key, err := workspace.PublishVisualization(sessionDir, p.HTML)
+		if err != nil {
+			return nil, nil, errors.New("could not save visualization; provide non-empty UTF-8 HTML up to 1 MiB in an available session")
+		}
+		if p.Mode == "wide" {
+			key += "?wide"
+		}
+		return text(fmt.Sprintf("![%s](%s)", title, key)), nil, nil
+	})
+	return s
+}
+
+func Serve(ctx context.Context, sessionDir string) error {
+	return NewServer(sessionDir).Run(ctx, &mcp.StdioTransport{MaxLineLength: 8 << 20})
+}

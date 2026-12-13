@@ -21,6 +21,7 @@ import (
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 func TestMain(m *testing.M) {
@@ -545,6 +546,11 @@ func TestCLIServeAllowedOriginAndWSOriginCheck(t *testing.T) {
 }
 
 func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
+	t.Run("loopback", func(t *testing.T) { testCLIPeerRevoke(t, "") })
+	t.Run("direct", func(t *testing.T) { testCLIPeerRevoke(t, "127.0.0.1:0") })
+}
+
+func testCLIPeerRevoke(t *testing.T, peerListen string) {
 	ctx := context.Background()
 	hubDir := t.TempDir()
 	nodeDir := t.TempDir()
@@ -557,13 +563,14 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 	var hubOut, hubErr bytes.Buffer
 	go func() {
 		hubDone <- serve(hubCtx, serveOptions{
-			listen:   "127.0.0.1:0",
-			dataDir:  hubDir,
-			name:     "home-hub",
-			role:     domain.NodeRoleHub,
-			codexBin: filepath.Join(hubDir, "no-codex"),
-			agyBin:   filepath.Join(hubDir, "no-agy"),
-			piBin:    filepath.Join(hubDir, "no-pi"),
+			peerListen: peerListen,
+			listen:     "127.0.0.1:0",
+			dataDir:    hubDir,
+			name:       "home-hub",
+			role:       domain.NodeRoleHub,
+			codexBin:   filepath.Join(hubDir, "no-codex"),
+			agyBin:     filepath.Join(hubDir, "no-agy"),
+			piBin:      filepath.Join(hubDir, "no-pi"),
 		}, &hubOut, &hubErr, func(addr string) {
 			hubReady <- addr
 		})
@@ -595,20 +602,40 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 
 	// Pair work-mac with hub via CLI.
 	var out, errBuf bytes.Buffer
-	if err := run(ctx, []string{"peer", "invite", "--name", "work-mac", "--data-dir", hubDir, "--hub-url", hubURL}, &out, &errBuf); err != nil {
+	inviteArgs := []string{"peer", "invite", "--name", "work-mac", "--data-dir", hubDir}
+	target, pin := hubURL, ""
+	if peerListen != "" {
+		if rtInfo.Direct == nil || rtInfo.Direct.Pin == "" {
+			t.Fatal("missing direct endpoint")
+		}
+		target, pin = rtInfo.Direct.URL, rtInfo.Direct.Pin
+	} else {
+		if rtInfo.Direct != nil {
+			t.Fatal("unexpected direct endpoint")
+		}
+		inviteArgs = append(inviteArgs, "--hub-url", hubURL)
+	}
+	if err := run(ctx, inviteArgs, &out, &errBuf); err != nil {
 		t.Fatalf("peer invite: %v", err)
+	}
+	if !strings.Contains(out.String(), "--hub '"+target+"'") || (pin != "" && !strings.Contains(out.String(), "--pin "+pin)) {
+		t.Fatal("join command did not use the advertised endpoint")
 	}
 	token := extractField(out.String(), "Token:")
 
 	out.Reset()
 	errBuf.Reset()
-	if err := run(ctx, []string{"peer", "join", "--hub", hubURL, "--token", token, "--name", "work-mac", "--data-dir", nodeDir}, &out, &errBuf); err != nil {
+	joinArgs := []string{"peer", "join", "--hub", target, "--token", token, "--name", "work-mac", "--data-dir", nodeDir}
+	if pin != "" {
+		joinArgs = append(joinArgs, "--pin", pin)
+	}
+	if err := run(ctx, joinArgs, &out, &errBuf); err != nil {
 		t.Fatalf("peer join: %v (stderr=%s)", err, errBuf.String())
 	}
 	peerID := extractField(out.String(), "Peer ID:")
 	peerCfg, err := loadPeerConfig(nodeDir)
-	if err != nil || peerCfg == nil {
-		t.Fatalf("loadPeerConfig: %+v err=%v", peerCfg, err)
+	if err != nil || peerCfg == nil || peerCfg.Pin != pin || peerCfg.PairedAt == 0 {
+		t.Fatalf("missing peer config or pin: %v", err)
 	}
 
 	// Start real work-mac serve instance so a live peer tunnel connects to Hub.
@@ -698,7 +725,15 @@ func TestCLIPeerRevokeWithoutHubFlagDropsLiveTunnel(t *testing.T) {
 	defer reqCancel()
 	wsURL := "ws://" + hubAddr + "/api/peer/connect"
 	hdr := http.Header{"Authorization": {"Bearer " + peerCfg.Credential}}
-	conn, resp, err := websocket.Dial(reqCtx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+	opts := &websocket.DialOptions{HTTPHeader: hdr}
+	if pin != "" {
+		wsURL = "wss://" + strings.TrimPrefix(target, "https://") + "/api/peer/connect"
+		opts.HTTPClient, err = peertls.Client(nodeDir, target, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, resp, err := websocket.Dial(reqCtx, wsURL, opts)
 	if err == nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "unexpected")
 		t.Fatalf("expected revoked peer reconnect to fail with 401")

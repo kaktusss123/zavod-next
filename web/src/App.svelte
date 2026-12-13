@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import type { AttachmentRef, Schemas, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
   import Composer from "./components/feed/Composer.svelte";
@@ -85,6 +85,7 @@
     buildLiveSessionStartupChecklist,
   } from "./lib/startupChecklist.js";
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
+  import { visualizationReader } from "./lib/visualization.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
   import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
   import {
@@ -118,6 +119,7 @@
   const ownsStores = !externalStores;
   // svelte-ignore state_referenced_locally
   const app = externalStores ?? createAppStores();
+  setContext(visualizationReader, app.api.readSessionFile);
   // svelte-ignore state_referenced_locally
   const layout = externalLayout ?? new LayoutStore();
 
@@ -384,7 +386,8 @@
   function handleGlobalKeydown(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229 || event.altKey) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (!mod) return;
+    // Native modal dialogs make the feed inert, but toolbar keys still bubble to window.
+    if (!mod || document.querySelector('dialog[open][aria-modal="true"]')) return;
     const key = event.key.toLowerCase();
 
     // Cmd/Ctrl+K opens global command/search palette even when sidebar is hidden.

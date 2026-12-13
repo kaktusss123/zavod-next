@@ -21,6 +21,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 )
 
 const (
@@ -32,6 +33,8 @@ const (
 
 // OutboundPeerConfig is a persisted outbound peer tunnel entry in peers.json.
 type OutboundPeerConfig struct {
+	PairedAt   int64  `json:"pairedAtUnixNano,omitempty"`
+	Pin        string `json:"pin,omitempty"`
 	ID         string `json:"id,omitempty"`
 	PeerID     string `json:"peerId"`
 	HubNodeID  string `json:"hubNodeId,omitempty"`
@@ -213,7 +216,7 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 			m.logger.Warn("outbound peer disabled until re-paired", "peerId", p.runtimeCfg.ID)
 			// Keep saved peers visible and removable, including pre-TLS addresses.
 			// Otherwise persisting a different peer would silently discard them.
-			if p.ephemeral || !errors.Is(err, errInsecurePeerURL) {
+			if p.ephemeral || (p.runtimeCfg.Pin == "" && !errors.Is(err, errInsecurePeerURL)) {
 				continue
 			}
 			entry = &outboundEntry{cfg: p.runtimeCfg, persistedCfg: p.persistedCfg}
@@ -236,33 +239,42 @@ func (m *OutboundManager) Start(ctx context.Context) error {
 // Connect redeems a one-time invite token on hubURL, persists the peer credential into peers.json,
 // starts the bidirectional tunnel immediately, and waits briefly for initial connection status.
 func (m *OutboundManager) Connect(ctx context.Context, hubURL, token, name string) (OutboundPeerStatus, error) {
-	return m.ConnectCommand(ctx, hubURL, token, name, "")
+	return m.ConnectCommand(ctx, ConnectRequest{HubURL: hubURL, Token: token, Name: name}, "")
 }
 
-func (m *OutboundManager) ConnectCommand(ctx context.Context, hubURL, token, name, commandID string) (OutboundPeerStatus, error) {
-	cleanHub, err := ValidateHubHTTPURL(hubURL)
-	if err != nil {
-		return OutboundPeerStatus{}, err
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return OutboundPeerStatus{}, fmt.Errorf("%w: token is required", domain.ErrBadRequest)
-	}
+// InvitationPin permits an absent pin for ordinary HTTPS but rejects a
+// present empty or null pin before either HTTP endpoint starts a join.
+type InvitationPin string
 
+func (p *InvitationPin) UnmarshalJSON(data []byte) error {
+	var pin string
+	if err := json.Unmarshal(data, &pin); err != nil {
+		return err
+	}
+	if err := peertls.ValidatePin(pin); err != nil {
+		return err
+	}
+	*p = InvitationPin(pin)
+	return nil
+}
+
+type ConnectRequest struct {
+	HubURL string        `json:"hubUrl"`
+	Token  string        `json:"token"`
+	Name   string        `json:"name,omitempty"`
+	Pin    InvitationPin `json:"pin,omitempty"`
+}
+
+func (m *OutboundManager) ConnectCommand(ctx context.Context, req ConnectRequest, commandID string) (OutboundPeerStatus, error) {
 	localInfo, err := m.engine.NodeInfo(ctx)
 	if err != nil {
 		return OutboundPeerStatus{}, fmt.Errorf("local node info: %w", err)
 	}
-	joinName := strings.TrimSpace(name)
-	if joinName == "" {
-		joinName = localInfo.Name
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = localInfo.Name
 	}
 
-	joinResp, err := m.joinRemoteHub(ctx, cleanHub, auth.PeerJoinRequest{
-		Token:  token,
-		NodeID: localInfo.NodeID,
-		Name:   joinName,
-	})
+	joinResp, err := JoinHub(ctx, m.dataDir, m.httpClient, req, localInfo.NodeID)
 	if err != nil {
 		return OutboundPeerStatus{}, err
 	}
@@ -271,10 +283,12 @@ func (m *OutboundManager) ConnectCommand(ctx context.Context, hubURL, token, nam
 	}
 
 	cfg := OutboundPeerConfig{
+		PairedAt:   time.Now().UnixNano(),
 		ID:         commandID,
 		PeerID:     strings.TrimSpace(joinResp.PeerID),
 		HubNodeID:  strings.TrimSpace(joinResp.HubNodeID),
-		HubURL:     cleanHub,
+		HubURL:     normalizeHubURL(req.HubURL),
+		Pin:        string(req.Pin),
 		Name:       strings.TrimSpace(joinResp.HubName),
 		Credential: strings.TrimSpace(joinResp.Credential),
 	}
@@ -571,6 +585,10 @@ func (m *OutboundManager) newEntry(runtimeCfg, persistedCfg OutboundPeerConfig, 
 }
 
 func (m *OutboundManager) newClient(cfg OutboundPeerConfig, onRemoteInfo func(domain.NodeInfo)) (*Client, error) {
+	client, err := peerHTTPClient(m.dataDir, m.httpClient, cfg.HubURL, cfg.Pin)
+	if err != nil {
+		return nil, err
+	}
 	return NewClient(ClientConfig{
 		HubURL:           cfg.HubURL,
 		Credential:       cfg.Credential,
@@ -578,7 +596,7 @@ func (m *OutboundManager) newClient(cfg OutboundPeerConfig, onRemoteInfo func(do
 		Hub:              m.hub,
 		PeerName:         cfg.Name,
 		OnRemoteNodeInfo: onRemoteInfo,
-		HTTPClient:       m.httpClient,
+		HTTPClient:       client,
 		BaseBackoff:      m.baseBackoff,
 		MaxBackoff:       m.maxBackoff,
 		DialTimeout:      m.dialTimeout,
@@ -687,15 +705,32 @@ func IsJoinOutcomeUncertain(err error) bool {
 	return errors.As(err, &uncertain)
 }
 
-func (m *OutboundManager) joinRemoteHub(ctx context.Context, cleanHub string, reqBody auth.PeerJoinRequest) (auth.PeerJoinResponse, error) {
-	rawReq, err := json.Marshal(reqBody)
+var ErrPeerUnreachable = fmt.Errorf("%w: could not reach peer address", domain.ErrBadRequest)
+
+func peerHTTPClient(dir string, base *http.Client, hubURL, pin string) (*http.Client, error) {
+	if pin == "" {
+		return base, nil
+	}
+	return peertls.Client(dir, hubURL, pin)
+}
+
+// JoinHub performs the same single-use handshake for CLI and in-app pairing.
+func JoinHub(ctx context.Context, dir string, base *http.Client, input ConnectRequest, nodeID string) (auth.PeerJoinResponse, error) {
+	cleanHub, err := ValidateHubHTTPURL(input.HubURL)
+	if err != nil {
+		return auth.PeerJoinResponse{}, err
+	}
+	token := strings.TrimSpace(input.Token)
+	if token == "" {
+		return auth.PeerJoinResponse{}, fmt.Errorf("%w: token is required", domain.ErrBadRequest)
+	}
+	httpClient, err := peerHTTPClient(dir, base, cleanHub, string(input.Pin))
+	if err != nil {
+		return auth.PeerJoinResponse{}, err
+	}
+	rawReq, err := json.Marshal(auth.PeerJoinRequest{Token: token, NodeID: nodeID, Name: strings.TrimSpace(input.Name)})
 	if err != nil {
 		return auth.PeerJoinResponse{}, fmt.Errorf("marshal join request: %w", err)
-	}
-
-	httpClient := m.httpClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultJoinHTTPTimeout}
 	}
 
 	joinEndpoint := cleanHub + "/api/peer/join"
@@ -710,6 +745,13 @@ func (m *OutboundManager) joinRemoteHub(ctx context.Context, cleanHub string, re
 
 	resp, err := WithoutRedirects(httpClient).Do(req)
 	if err != nil {
+		if errors.Is(err, peertls.ErrKeyMismatch) {
+			return auth.PeerJoinResponse{}, peertls.ErrKeyMismatch
+		}
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return auth.PeerJoinResponse{}, fmt.Errorf("%w: %w", ErrPeerUnreachable, err)
+		}
 		return auth.PeerJoinResponse{}, uncertainJoinError{fmt.Errorf("%w: reach hub %s: %w", domain.ErrBadRequest, cleanHub, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -785,9 +827,10 @@ func (m *OutboundManager) loadPersistedConfigs() ([]OutboundPeerConfig, error) {
 	}
 	for i, existing := range out {
 		if configsMatchRemote(existing, legacy) {
-			// A new CLI join writes peer.json; a disabled pre-TLS entry in
-			// peers.json must not hide a successful migration of the same node.
-			if _, err := resolvePeerConnectURL(existing.HubURL); err != nil {
+			// Pairing time belongs to the binding, since updates to unrelated
+			// peers can rewrite peers.json after a CLI join. Older files have
+			// no timestamp and retain the previous precedence and migration.
+			if _, err := resolvePeerConnectURL(existing.HubURL); err != nil || legacy.PairedAt > existing.PairedAt {
 				if _, err := resolvePeerConnectURL(legacy.HubURL); err == nil {
 					ensureOutboundConfigID(&legacy)
 					out[i] = legacy
@@ -872,6 +915,9 @@ func statusForEntry(cfg OutboundPeerConfig, client *Client) OutboundPeerStatus {
 	lastErr := ""
 	if client == nil {
 		lastErr = "Invalid peer address. Reconnect using HTTPS."
+		if cfg.Pin != "" {
+			lastErr = "Direct peer identity unavailable. Check the saved key and invitation."
+		}
 	} else if !online {
 		lastErr = client.LastError()
 	}

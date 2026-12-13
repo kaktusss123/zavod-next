@@ -31,10 +31,19 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/transport"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
+	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
 func TestMain(m *testing.M) {
 	drivertransport.MaybeRunWatchdog()
+	// Real harnesses start this test executable as the session MCP server.
+	if len(os.Args) == 4 && os.Args[1] == "mcp" && os.Args[2] == "--session-dir" {
+		if err := zavodmcp.Serve(context.Background(), os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

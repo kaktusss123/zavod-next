@@ -506,6 +506,10 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       lowerSheet.setAttribute("role", "dialog");
       lowerSheet.setAttribute("data-testid", "details-sheet");
       document.body.appendChild(lowerSheet);
+      const preview = document.createElement("dialog");
+      preview.open = true;
+      preview.setAttribute("aria-modal", "false");
+      lowerSheet.appendChild(preview);
 
       const escOnTree = new KeyboardEvent("keydown", {
         key: "Escape",

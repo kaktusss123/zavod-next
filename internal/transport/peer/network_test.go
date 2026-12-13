@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,60 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestDirectPeerRequiresHTTPSAndValidPin(t *testing.T) {
+	for _, tc := range []struct{ address, pin string }{
+		{"http://127.0.0.1:7420", strings.Repeat("a", 64)},
+		{"https://127.0.0.1:7444", "incomplete"},
+		{"https://127.0.0.1:7444", strings.Repeat("g", 64)},
+	} {
+		input := ConnectRequest{HubURL: tc.address, Pin: InvitationPin(tc.pin), Token: "test"}
+		if _, err := JoinHub(t.Context(), t.TempDir(), nil, input, "local"); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("expected rejection before dial, got %v", err)
+		}
+	}
+}
+
+func TestRejectExplicitInvalidInvitationPin(t *testing.T) {
+	for _, raw := range []string{`{"pin":""}`, `{"pin":null}`, `{"pin":"bad"}`} {
+		var req ConnectRequest
+		if err := json.Unmarshal([]byte(raw), &req); err == nil {
+			t.Fatalf("accepted %s as a regular HTTPS invitation", raw)
+		}
+	}
+}
+
+func TestLatestPairingWinsAcrossCLIAndWeb(t *testing.T) {
+	dir := t.TempDir()
+	mgr := &OutboundManager{dataDir: dir}
+	for _, tc := range []struct {
+		web, cli int64
+		want     string
+	}{
+		{0, 0, "web"}, {1, 2, "cli"}, {3, 2, "web"},
+	} {
+		err := saveOutboundPeersFile(dir, []OutboundPeerConfig{
+			{HubNodeID: "hub", HubURL: "https://public.example", Credential: "web", PairedAt: tc.web},
+			{HubNodeID: "other", HubURL: "https://other.example", Credential: "other"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cli, err := json.Marshal(OutboundPeerConfig{
+			HubNodeID: "hub", HubURL: "https://192.0.2.1:7444", Pin: strings.Repeat("a", 64), Credential: "cli", PairedAt: tc.cli,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, legacyPeerConfigFile), cli, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.loadPersistedConfigs()
+		if err != nil || len(got) != 2 || got[0].Credential != tc.want || got[1].HubNodeID != "other" || (got[0].Pin != "") != (tc.want == "cli") {
+			t.Fatalf("expected %s binding and unrelated peer: %v", tc.want, err)
+		}
+	}
+}
 
 func TestPeerNetworkPolicy(t *testing.T) {
 	for _, base := range []string{"http://home.example", "http://192.0.2.1:7420", "http://[2001:db8::1]"} {

@@ -116,6 +116,41 @@ describe("ZavodApi peer endpoints via CommandIntake", () => {
     });
   });
 
+  it.each([
+    ["peer_key_mismatch", "Ключ узла"],
+    ["peer_unreachable", "адрес и порт"],
+    ["invitation_rejected", "приглашение"],
+  ])("submits the peer key and explains a %s receipt", async (reason, hint) => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const body = { hubUrl: "https://node:7444", token: "once", pin: "cd".repeat(32) };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/peers")) return Response.json({ localNode, inbound: [], outbound: [] });
+      if (init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({ operation: "connect_peer", body });
+      }
+      return Response.json({
+        nodeId: localNode.nodeId,
+        nodeEpoch: localNode.nodeEpoch,
+        commandId: url.split("/").pop(),
+        operation: "connect_peer",
+        state: Date.now() - started < 5_000 ? "accepted" : "failed",
+        reason,
+        replayed: false,
+      });
+    });
+    const api = createZavodApi(createApiClient(), "", fetchMock, new CommandIntake(() => localNode));
+    await api.listPeers();
+    try {
+      const feedback = expect(api.connectPeer(body)).rejects.toThrow(hint);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await feedback;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("surfaces structured ApiError responses on failure", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);

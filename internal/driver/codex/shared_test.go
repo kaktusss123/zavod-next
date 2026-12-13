@@ -40,10 +40,10 @@ func TestHelperSharedServer(t *testing.T) {
 			continue
 		}
 		var p struct {
-			ThreadID string         `json:"threadId"`
-			TurnID   string         `json:"turnId"`
-			Cwd      string         `json:"cwd"`
-			Config   map[string]int `json:"config"`
+			ThreadID string                     `json:"threadId"`
+			TurnID   string                     `json:"turnId"`
+			Cwd      string                     `json:"cwd"`
+			Config   map[string]json.RawMessage `json:"config"`
 			Input    []struct {
 				Text string `json:"text"`
 			} `json:"input"`
@@ -56,8 +56,14 @@ func TestHelperSharedServer(t *testing.T) {
 			reply(map[string]any{})
 		case "thread/start", "thread/resume":
 			starts++
-			if delay, ok := p.Config["thread_unload_delay_secs"]; p.Config != nil && (!ok || delay != 0) {
+			// Dedicated fallback threads also carry MCP config, but no unload delay.
+			if delay, ok := p.Config["thread_unload_delay_secs"]; ok && string(delay) != "0" {
 				os.Exit(4)
+			}
+			if dir := os.Getenv("CODEX_TEST_OPEN_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", starts)), req.Params, 0600); err != nil {
+					os.Exit(7)
+				}
 			}
 			if id == "" {
 				id = fmt.Sprintf("thread-%d", starts)
@@ -164,6 +170,26 @@ func startShared(t *testing.T, d *codex.Driver, spec domain.LaunchSpec, sink *re
 		t.Fatalf("lease: %+v", lease)
 	}
 	return s
+}
+
+func TestSharedServerKeepsMCPPerThread(t *testing.T) {
+	dir, project := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_TEST_OPEN_DIR", dir)
+	d := sharingDriver(t)
+	first, second := sharedSpec(t, project, 1), sharedSpec(t, project, 2)
+	second.NativeSessionID = "existing"
+	a := startShared(t, d, first, newRecordingSink())
+	b := startShared(t, d, second, newRecordingSink())
+	if a.PID() != b.PID() || a.NativeSessionID() == b.NativeSessionID() {
+		t.Fatal("expected distinct threads on one process")
+	}
+	for i, spec := range []domain.LaunchSpec{first, second} {
+		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d.json", i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSessionMCP(t, raw, project, spec.WorkspaceDir, true)
+	}
 }
 
 func TestSharedServerIsolationAndResume(t *testing.T) {
