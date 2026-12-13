@@ -177,7 +177,7 @@ describe("sidebarListView and archiveList", () => {
     ).toEqual(["Сегодня", "Вчера"]);
   });
 
-  it("sorts active sessions by status priority (error > attention > result > running > calm) then updatedAt", () => {
+  it("sorts active sessions by status priority and shows the latest results first", () => {
     const calmNewest = makeSummary({
       id: "s-calm",
       status: "idle",
