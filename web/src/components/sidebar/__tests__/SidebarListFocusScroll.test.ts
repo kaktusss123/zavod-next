@@ -202,6 +202,32 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
     }
   }
 
+  it("keeps running cards newest-created first across activity updates until their group changes", async () => {
+    const stores = createTestStores();
+    const older = makeSummary("node-local", "a", { status: "running" });
+    const newer = makeSummary("node-local", "b", {
+      status: "running",
+      createdAt: "2026-12-06T01:00:00Z",
+      updatedAt: "2026-12-06T01:00:00Z",
+    });
+    sendSnapshot(stores, "node-local", [older, newer]);
+
+    await withMountedApp(stores, 1365, async ({ root }) => {
+      const cards = () => Array.from(root.querySelectorAll("[data-session-card-key]"));
+      const a = q(root, "session-card-node-local-a");
+      const b = q(root, "session-card-node-local-b");
+      expect(cards()).toEqual([b, a]);
+
+      sendDelta(stores, "node-local", 2, [{ ...older, updatedAt: "2026-12-06T02:00:00Z" }]);
+      await flushAll();
+      expect(cards()).toEqual([b, a]);
+
+      sendDelta(stores, "node-local", 3, [{ ...older, pendingDialogsCount: 1 }]);
+      await flushAll();
+      expect(cards()).toEqual([a, b]);
+    });
+  });
+
   it("restores main list, scroll, and visible focus when restoring the last archived task from fullscreen archive with async PATCH", async () => {
     let resolvePatch!: (session: ReturnType<typeof makeSession>) => void;
     const patchSession = vi.fn<ZavodApi["patchSession"]>().mockImplementationOnce(
@@ -385,6 +411,7 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
       )!;
       expect(relocatedBtn).not.toBeNull();
       expect(document.activeElement).toBe(relocatedBtn);
+      expect(document.querySelector('[data-testid="session-card-summary-tooltip"]')).toBeNull();
 
       // 3. Global search: last matching card deleted externally -> focus recovers to global search input.
       sendDelta(stores, "node-local", 4, [], ["arch-2"]);

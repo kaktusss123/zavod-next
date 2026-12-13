@@ -17,6 +17,7 @@
     summarizeChangeRequests,
     type ChangeRequest,
   } from "../../lib/crq.js";
+  import { isTooltipFocusSuppressed } from "../../lib/focus.js";
   import {
     classifySessionTone,
     computeActivityBars,
@@ -498,7 +499,11 @@
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
 >
   <BitsTooltip.Provider delayDuration={450} disableHoverableContent={false}>
-    <BitsTooltip.Root bind:open={cardTooltipOpen} disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}>
+    <BitsTooltip.Root
+      bind:open={cardTooltipOpen}
+      disabled={isPhone || crqPopoverOpen || snoozeMenuOpen}
+      ignoreNonKeyboardFocus
+    >
       <BitsTooltip.Trigger>
         {#snippet child({ props })}
           <button
@@ -506,7 +511,13 @@
             type="button"
             data-session-select-btn="true"
             aria-current={active ? "true" : undefined}
-            onclick={() => {
+            onfocus={(event) => {
+              if (!isTooltipFocusSuppressed(event.currentTarget) && typeof props.onfocus === "function") {
+                props.onfocus(event);
+              }
+            }}
+            onclick={(event) => {
+              if (typeof props.onclick === "function") props.onclick(event);
               if (isSnoozeWoken && snooze && typeof snooze.clearWoken === "function") {
                 snooze.clearWoken(item.nodeId, item.id);
               }

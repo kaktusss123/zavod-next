@@ -580,6 +580,37 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
     }
   });
 
+  it("cancels the pending summary tooltip when selecting the active card", () => {
+    vi.useFakeTimers();
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+    try {
+      flushSync();
+      const button = host.querySelector<HTMLButtonElement>(
+        '[data-session-select-btn][aria-current="true"]',
+      )!;
+      const tooltip = () => document.querySelector('[data-testid="session-card-summary-tooltip"]');
+      button.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+      button.click();
+      vi.advanceTimersByTime(500);
+      flushSync();
+      expect(tooltip()).toBeNull();
+
+      button.dispatchEvent(new MouseEvent("pointerleave"));
+      button.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+      vi.advanceTimersByTime(500);
+      flushSync();
+      expect(tooltip()).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("shows open-session projects and honest sync age in hoverable tooltip without opening background subscriptions", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-06T12:00:00Z"));

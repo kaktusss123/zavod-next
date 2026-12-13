@@ -74,9 +74,11 @@ export function buildSidebarSessionLists(
   }
 
   activeSessions.sort((a, b) => {
-    const rankDiff = activeSessionStatusRank(a) - activeSessionStatusRank(b);
+    const rank = activeSessionStatusRank(a);
+    const rankDiff = rank - activeSessionStatusRank(b);
     if (rankDiff !== 0) return rankDiff;
-    const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    const timeKey = rank === ACTIVE_TONE_RANK.running ? "createdAt" : "updatedAt";
+    const tDiff = Date.parse(b[timeKey]) - Date.parse(a[timeKey]);
     if (!Number.isNaN(tDiff) && tDiff !== 0) return tDiff;
     const nodeCmp = a.nodeId.localeCompare(b.nodeId);
     if (nodeCmp !== 0) return nodeCmp;
