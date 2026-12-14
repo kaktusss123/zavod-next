@@ -18,6 +18,7 @@ import ChevronsUpDown from "lucide-svelte/icons/chevrons-up-down";
 import ChevronUp from "lucide-svelte/icons/chevron-up";
 import Circle from "lucide-svelte/icons/circle";
 import CircleAlert from "lucide-svelte/icons/circle-alert";
+import CircleArrowUp from "lucide-svelte/icons/circle-arrow-up";
 import CircleCheck from "lucide-svelte/icons/circle-check";
 import CircleDot from "lucide-svelte/icons/circle-dot";
 import CircleHelp from "lucide-svelte/icons/circle-help";
@@ -29,6 +30,7 @@ import CornerDownLeft from "lucide-svelte/icons/corner-down-left";
 import CornerDownRight from "lucide-svelte/icons/corner-down-right";
 import Delete from "lucide-svelte/icons/delete";
 import Diff from "lucide-svelte/icons/diff";
+import Download from "lucide-svelte/icons/download";
 import Ellipsis from "lucide-svelte/icons/ellipsis";
 import ExternalLink from "lucide-svelte/icons/external-link";
 import File from "lucide-svelte/icons/file";
@@ -107,6 +109,7 @@ export const ICON_REGISTRY = {
   "chevrons-up-down": ChevronsUpDown,
   circle: Circle,
   "circle-alert": CircleAlert,
+  "circle-arrow-up": CircleArrowUp,
   "circle-check": CircleCheck,
   "circle-dot": CircleDot,
   "circle-help": CircleHelp,
@@ -118,6 +121,7 @@ export const ICON_REGISTRY = {
   "corner-down-right": CornerDownRight,
   delete: Delete,
   diff: Diff,
+  download: Download,
   ellipsis: Ellipsis,
   "external-link": ExternalLink,
   file: File,

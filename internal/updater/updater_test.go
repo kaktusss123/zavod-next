@@ -1,0 +1,1248 @@
+package updater
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+const (
+	commitOld = "1111111111111111111111111111111111111111"
+	commitNew = "2222222222222222222222222222222222222222"
+)
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func newInProcessHTTP(handler http.Handler) (*http.Client, string) {
+	return &http.Client{
+		Transport: handlerRoundTripper{handler: handler},
+	}, "https://api.example.test"
+}
+
+type handlerRoundTripper struct {
+	handler http.Handler
+}
+
+func (rt handlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	rt.handler.ServeHTTP(rec, req)
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+func makeFakeExec(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "zavod-next")
+	if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
+		t.Fatalf("write fake exec: %v", err)
+	}
+	return p
+}
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(t time.Time) *fakeClock {
+	return &fakeClock{now: t.UTC()}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Set(t time.Time) {
+	c.mu.Lock()
+	c.now = t.UTC()
+	c.mu.Unlock()
+}
+
+func TestInferChannelAndStableVersion(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		version string
+		want    domain.UpdateChannel
+	}{
+		{"edge", domain.UpdateChannelEdge},
+		{" edge ", domain.UpdateChannelEdge},
+		{"v0.0.0", domain.UpdateChannelStable},
+		{"v1.2.3", domain.UpdateChannelStable},
+		{"v12.34.56", domain.UpdateChannelStable},
+		{"dev", domain.UpdateChannelDev},
+		{"", domain.UpdateChannelDev},
+		{"1.2.3", domain.UpdateChannelDev},
+		{"v1.2", domain.UpdateChannelDev},
+		{"v1.2.3.4", domain.UpdateChannelDev},
+		{"v01.2.3", domain.UpdateChannelDev},
+		{"v1.2.3-rc.1", domain.UpdateChannelDev},
+		{"v1.2.3+build.1", domain.UpdateChannelDev},
+	}
+	for _, tc := range cases {
+		if got := InferChannel(tc.version); got != tc.want {
+			t.Errorf("InferChannel(%q) = %q, want %q", tc.version, got, tc.want)
+		}
+	}
+
+	v100, _ := ParseStableVersion("v1.0.0")
+	v101, _ := ParseStableVersion("v1.0.1")
+	v110, _ := ParseStableVersion("v1.1.0")
+	v200, _ := ParseStableVersion("v2.0.0")
+	if CompareStableVersions(v100, v100) != 0 {
+		t.Fatalf("expected equal versions to compare 0")
+	}
+	if CompareStableVersions(v101, v100) <= 0 || CompareStableVersions(v110, v101) <= 0 || CompareStableVersions(v200, v110) <= 0 {
+		t.Fatalf("expected strictly ascending semver order")
+	}
+	if CompareStableVersions(v100, v101) >= 0 {
+		t.Fatalf("expected downgrade to compare < 0")
+	}
+}
+
+func TestParseSHA256Sums(t *testing.T) {
+	t.Parallel()
+
+	digest := strings.Repeat("ab", 32)
+	valid := fmt.Sprintf("%s  zavod-linux-amd64\n%s *zavod-darwin-arm64\n", digest, strings.ToUpper(digest))
+	got, err := ParseSHA256Sums([]byte(valid), "zavod-linux-amd64")
+	if err != nil || got != digest {
+		t.Fatalf("ParseSHA256Sums(linux) = (%q, %v), want (%q, nil)", got, err, digest)
+	}
+	got, err = ParseSHA256Sums([]byte(valid), "zavod-darwin-arm64")
+	if err != nil || got != digest {
+		t.Fatalf("ParseSHA256Sums(darwin) = (%q, %v), want (%q, nil)", got, err, digest)
+	}
+
+	if _, err := ParseSHA256Sums([]byte(valid), "zavod-missing"); err == nil {
+		t.Fatalf("expected error for missing asset")
+	}
+	dup := fmt.Sprintf("%s  zavod-linux-amd64\n%s  zavod-linux-amd64\n", digest, digest)
+	if _, err := ParseSHA256Sums([]byte(dup), "zavod-linux-amd64"); err == nil {
+		t.Fatalf("expected error for duplicate entries")
+	}
+	bad := "not-a-sha  zavod-linux-amd64\n"
+	if _, err := ParseSHA256Sums([]byte(bad), "zavod-linux-amd64"); err == nil {
+		t.Fatalf("expected error for malformed digest")
+	}
+}
+
+func TestNextScheduledCheckAlignment(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+3", 3*3600)
+	cases := []struct {
+		in   time.Time
+		want time.Time
+	}{
+		{
+			time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+			time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC),
+		},
+		{
+			time.Date(2026, 6, 1, 12, 0, 1, 0, time.UTC),
+			time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC),
+		},
+		{
+			time.Date(2026, 6, 1, 12, 29, 59, 999999999, time.UTC),
+			time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC),
+		},
+		{
+			time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC),
+			time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC),
+		},
+		{
+			time.Date(2026, 6, 1, 15, 14, 22, 0, loc), // 12:14:22 UTC
+			time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC),
+		},
+		{
+			time.Date(2026, 6, 1, 23, 45, 0, 0, time.UTC),
+			time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+		},
+	}
+	for _, tc := range cases {
+		if got := NextScheduledCheck(tc.in); !got.Equal(tc.want) {
+			t.Errorf("NextScheduledCheck(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestEdgeChannelCheckETagAndTokenRouting(t *testing.T) {
+	t.Parallel()
+
+	var (
+		releaseReqs   atomic.Int32
+		metaReqs      atomic.Int32
+		lastAuthHdr   atomic.Value
+		lastAcceptHdr atomic.Value
+		lastAssetPath atomic.Value
+	)
+	lastAuthHdr.Store("")
+	lastAcceptHdr.Store("")
+	lastAssetPath.Store("")
+
+	var srvURL string
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			releaseReqs.Add(1)
+			if r.Header.Get("If-None-Match") == `"etag-v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"etag-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			pub := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:     "edge",
+				HTMLURL:     "https://github.com/org/repo/releases/tag/edge",
+				Prerelease:  true,
+				PublishedAt: &pub,
+				Assets: []githubAsset{
+					{Name: "release-meta.json", URL: srvURL + "/api/assets/meta", BrowserDownloadURL: srvURL + "/browser/meta"},
+					{Name: "SHA256SUMS", URL: srvURL + "/api/assets/sums", BrowserDownloadURL: srvURL + "/browser/sums"},
+					{Name: "zavod-linux-amd64", URL: srvURL + "/api/assets/bin", BrowserDownloadURL: srvURL + "/browser/bin", Size: 16},
+				},
+			})
+		case "/api/assets/meta", "/browser/meta":
+			metaReqs.Add(1)
+			lastAssetPath.Store(r.URL.Path)
+			lastAuthHdr.Store(r.Header.Get("Authorization"))
+			lastAcceptHdr.Store(r.Header.Get("Accept"))
+			_ = json.NewEncoder(w).Encode(releaseMeta{
+				Tag:     "edge",
+				Version: "edge",
+				Commit:  commitNew,
+				BuiltAt: "2026-06-01T12:00:00Z",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	execPath := makeFakeExec(t, "old-binary")
+	clock := newFakeClock(time.Date(2026, 6, 1, 12, 10, 0, 0, time.UTC))
+
+	// 1. Unauthenticated uses browser_download_url, detects new commit, caches ETag on 2nd check.
+	svc := New(Config{
+		Repo:       "org/repo",
+		APIBaseURL: srvURL,
+		ExecPath:   execPath,
+		Current: domain.UpdateBuildInfo{
+			Version: "edge",
+			Commit:  commitOld,
+			OS:      "linux",
+			Arch:    "amd64",
+		},
+		HTTPClient:    httpClient,
+		TokenResolver: func(context.Context) string { return "" },
+		ActivityFunc: func(context.Context) (domain.UpdateActivity, error) {
+			return domain.UpdateActivity{RunningSessions: 2, WaitingInputSessions: 1}, nil
+		},
+		Clock:             clock.Now,
+		InitialCheckDelay: -1,
+	})
+	defer func() { _ = svc.Close() }()
+
+	initialNext := *mustStatus(t, svc).NextCheckAt
+	wantNext := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	if !initialNext.Equal(wantNext) {
+		t.Fatalf("initial NextCheckAt = %v, want %v", initialNext, wantNext)
+	}
+
+	st, err := svc.CheckNow(context.Background())
+	if err != nil {
+		t.Fatalf("CheckNow 1: %v", err)
+	}
+	if st.Channel != domain.UpdateChannelEdge || st.State != domain.UpdateStateAvailable || !st.CanSelfUpdate {
+		t.Fatalf("status 1 = %+v", st)
+	}
+	if st.Available == nil || st.Available.Commit != commitNew || st.Available.Tag != "edge" {
+		t.Fatalf("available 1 = %+v", st.Available)
+	}
+	if st.Activity.RunningSessions != 2 || st.Activity.WaitingInputSessions != 1 {
+		t.Fatalf("activity 1 = %+v", st.Activity)
+	}
+	if gotPath := lastAssetPath.Load().(string); gotPath != "/browser/meta" {
+		t.Fatalf("unauthenticated asset path = %q, want /browser/meta", gotPath)
+	}
+	if gotAuth := lastAuthHdr.Load().(string); gotAuth != "" {
+		t.Fatalf("unauthenticated Authorization = %q, want empty", gotAuth)
+	}
+	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(wantNext) {
+		t.Fatalf("CheckNow altered NextCheckAt: got %v, want %v", st.NextCheckAt, wantNext)
+	}
+
+	// 2nd check hits ETag 304 and MUST NOT re-download release-meta.json.
+	clock.Set(time.Date(2026, 6, 1, 12, 20, 0, 0, time.UTC))
+	st2, err := svc.CheckNow(context.Background())
+	if err != nil {
+		t.Fatalf("CheckNow 2: %v", err)
+	}
+	if st2.State != domain.UpdateStateAvailable || st2.Available == nil || st2.Available.Commit != commitNew {
+		t.Fatalf("status 2 after 304 = %+v", st2)
+	}
+	if releaseReqs.Load() != 2 {
+		t.Fatalf("releaseReqs = %d, want 2", releaseReqs.Load())
+	}
+	if metaReqs.Load() != 1 {
+		t.Fatalf("metaReqs = %d, want 1 (304 must preserve cached release-meta)", metaReqs.Load())
+	}
+	if st2.NextCheckAt == nil || !st2.NextCheckAt.Equal(wantNext) {
+		t.Fatalf("CheckNow 2 altered NextCheckAt: got %v, want %v", st2.NextCheckAt, wantNext)
+	}
+
+	// 2. Authenticated uses API asset URL with Bearer token and application/octet-stream.
+	svcAuth := New(Config{
+		Repo:       "org/repo",
+		APIBaseURL: srvURL,
+		ExecPath:   execPath,
+		Current: domain.UpdateBuildInfo{
+			Version: "edge",
+			Commit:  commitNew, // Already up to date!
+			OS:      "linux",
+			Arch:    "amd64",
+		},
+		HTTPClient:        httpClient,
+		TokenResolver:     func(context.Context) string { return "secret-tok" },
+		Clock:             clock.Now,
+		InitialCheckDelay: -1,
+	})
+	defer func() { _ = svcAuth.Close() }()
+
+	stAuth, err := svcAuth.CheckNow(context.Background())
+	if err != nil {
+		t.Fatalf("CheckNow auth: %v", err)
+	}
+	if stAuth.State != domain.UpdateStateIdle || stAuth.Available != nil {
+		t.Fatalf("same-commit edge status = %+v, want idle with nil available", stAuth)
+	}
+	if gotPath := lastAssetPath.Load().(string); gotPath != "/api/assets/meta" {
+		t.Fatalf("authenticated asset path = %q, want /api/assets/meta", gotPath)
+	}
+	if gotAuth := lastAuthHdr.Load().(string); gotAuth != "Bearer secret-tok" {
+		t.Fatalf("authenticated Authorization = %q, want Bearer secret-tok", gotAuth)
+	}
+	if gotAccept := lastAcceptHdr.Load().(string); gotAccept != "application/octet-stream" {
+		t.Fatalf("authenticated Accept = %q, want application/octet-stream", gotAccept)
+	}
+}
+
+func TestStableChannelSemverAndPrereleaseRejection(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		relResp githubRelease
+		metaVal releaseMeta
+	)
+
+	var srvURL string
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rel := relResp
+		meta := metaVal
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/latest":
+			_ = json.NewEncoder(w).Encode(rel)
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(meta)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	setRelease := func(tag string, draft, prerelease bool) {
+		mu.Lock()
+		relResp = githubRelease{
+			TagName:    tag,
+			Draft:      draft,
+			Prerelease: prerelease,
+			Assets: []githubAsset{
+				{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+				{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+				{Name: "zavod-darwin-arm64", BrowserDownloadURL: srvURL + "/bin"},
+			},
+		}
+		metaVal = releaseMeta{Tag: tag, Version: tag, Commit: commitNew}
+		mu.Unlock()
+	}
+
+	execPath := makeFakeExec(t, "stable-bin")
+	newStable := func(ver string) *Service {
+		s := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: ver,
+				Commit:  commitOld,
+				OS:      "darwin",
+				Arch:    "arm64",
+			},
+			HTTPClient:        httpClient,
+			TokenResolver:     func(context.Context) string { return "" },
+			InitialCheckDelay: -1,
+		})
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+
+	// Higher version -> available.
+	setRelease("v1.3.0", false, false)
+	st, err := newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
+		t.Fatalf("upgrade check = (%+v, %v), want available v1.3.0", st, err)
+	}
+
+	// Equal version -> idle (not available).
+	setRelease("v1.2.3", false, false)
+	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateIdle || st.Available != nil {
+		t.Fatalf("equal check = (%+v, %v), want idle", st, err)
+	}
+
+	// Lower version (downgrade) -> idle (not available).
+	setRelease("v1.2.2", false, false)
+	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateIdle || st.Available != nil {
+		t.Fatalf("downgrade check = (%+v, %v), want idle", st, err)
+	}
+
+	// Prerelease flag -> rejected (error, not available).
+	setRelease("v1.4.0", false, true)
+	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
+		t.Fatalf("prerelease check = (%+v, %v), want error", st, err)
+	}
+
+	// Prerelease suffix tag with no valid stable fallback -> rejected.
+	setRelease("v1.4.0-rc.1", false, false)
+	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
+		t.Fatalf("rc-tag check = (%+v, %v), want error", st, err)
+	}
+}
+
+func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing.T) {
+	t.Parallel()
+
+	var srvURL string
+	var listCalls atomic.Int32
+	var listFailStatus atomic.Int32
+	var lastIfNoneMatch atomic.Value
+	lastIfNoneMatch.Store("")
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/latest":
+			lastIfNoneMatch.Store(r.Header.Get("If-None-Match"))
+			// Simulate a hyphenated prerelease tag published with prerelease=false.
+			w.Header().Set("ETag", `"etag-rc1"`)
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "v1.4.0-rc.1",
+				Draft:      false,
+				Prerelease: false,
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-rc"},
+				},
+			})
+		case "/repos/org/repo/releases":
+			listCalls.Add(1)
+			if code := int(listFailStatus.Load()); code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]githubRelease{
+				{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-edge"}},
+				},
+				{
+					TagName:    "v1.4.0-rc.1",
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-rc"}},
+				},
+				{
+					TagName:    "v1.5.0",
+					Draft:      true,
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-draft"}},
+				},
+				{
+					TagName:    "v1.2.9",
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-129"}},
+				},
+				{
+					TagName:    "v1.3.0",
+					Prerelease: false,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-130"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums-130"},
+						{Name: "zavod-darwin-arm64", BrowserDownloadURL: srvURL + "/bin-130"},
+					},
+				},
+			})
+		case "/meta-130":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "v1.3.0", Version: "v1.3.0", Commit: commitNew})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	execPath := makeFakeExec(t, "stable-bin")
+	newStable := func(ver string) *Service {
+		s := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: ver,
+				Commit:  commitOld,
+				OS:      "darwin",
+				Arch:    "arm64",
+			},
+			HTTPClient:        httpClient,
+			TokenResolver:     func(context.Context) string { return "" },
+			InitialCheckDelay: -1,
+		})
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+
+	// Older stable node discovers v1.3.0 despite v1.4.0-rc.1 sitting at /releases/latest.
+	svc123 := newStable("v1.2.3")
+	st, err := svc123.CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
+		t.Fatalf("fallback upgrade check = (%+v, %v), want available v1.3.0", st, err)
+	}
+	if listCalls.Load() != 1 {
+		t.Fatalf("listCalls = %d, want 1", listCalls.Load())
+	}
+
+	// Second check on the same service must NOT send stale /releases/latest ETag ("etag-rc1").
+	st2, err := svc123.CheckNow(context.Background())
+	if err != nil || st2.State != domain.UpdateStateAvailable || st2.Available == nil || st2.Available.Tag != "v1.3.0" {
+		t.Fatalf("second fallback check = (%+v, %v), want available v1.3.0", st2, err)
+	}
+	if got := lastIfNoneMatch.Load().(string); got != "" {
+		t.Fatalf("second check sent If-None-Match = %q, want empty after fallback", got)
+	}
+	if listCalls.Load() != 2 {
+		t.Fatalf("listCalls after second check = %d, want 2", listCalls.Load())
+	}
+
+	// Already on v1.3.0 -> stays idle (no error state).
+	stSame, err := newStable("v1.3.0").CheckNow(context.Background())
+	if err != nil || stSame.State != domain.UpdateStateIdle || stSame.Available != nil {
+		t.Fatalf("fallback same-version check = (%+v, %v), want idle", stSame, err)
+	}
+
+	// Non-404 error from /releases fallback surfaces directly instead of being masked.
+	listFailStatus.Store(http.StatusInternalServerError)
+	stErr, err := newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || stErr.State != domain.UpdateStateError || !strings.Contains(stErr.LastError, "HTTP 500") {
+		t.Fatalf("fallback HTTP 500 check = (%+v, %v), want error mentioning HTTP 500", stErr, err)
+	}
+}
+
+func TestScheduleSleepWakeCatchupAndForceCheckPreservesSchedule(t *testing.T) {
+	t.Parallel()
+
+	var reqCount atomic.Int32
+	var srvURL string
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			reqCount.Add(1)
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+					{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+					{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+				},
+			})
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitOld})
+		}
+	}))
+	srvURL = baseURL
+
+	clock := newFakeClock(time.Date(2026, 6, 1, 12, 10, 0, 0, time.UTC))
+	svc := New(Config{
+		Repo:       "org/repo",
+		APIBaseURL: srvURL,
+		ExecPath:   makeFakeExec(t, "bin"),
+		Current: domain.UpdateBuildInfo{
+			Version: "edge",
+			Commit:  commitOld,
+			OS:      "linux",
+			Arch:    "amd64",
+		},
+		HTTPClient:        httpClient,
+		TokenResolver:     func(context.Context) string { return "" },
+		Clock:             clock.Now,
+		PollInterval:      10 * time.Millisecond,
+		InitialCheckDelay: 10 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.Start(ctx)
+	defer func() { _ = svc.Close() }()
+
+	// Wait for the one-shot initial check without shifting nextCheckAt (12:30:00Z).
+	waitUntil(t, 2*time.Second, func() bool { return reqCount.Load() >= 1 })
+	st := mustStatus(t, svc)
+	want1230 := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(want1230) {
+		t.Fatalf("after initial check NextCheckAt = %v, want %v", st.NextCheckAt, want1230)
+	}
+
+	// Manual force check at 12:25:00Z MUST NOT alter NextCheckAt.
+	clock.Set(time.Date(2026, 6, 1, 12, 25, 0, 0, time.UTC))
+	if _, err := svc.CheckNow(ctx); err != nil {
+		t.Fatalf("CheckNow: %v", err)
+	}
+	st = mustStatus(t, svc)
+	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(want1230) {
+		t.Fatalf("after force check NextCheckAt = %v, want %v", st.NextCheckAt, want1230)
+	}
+	beforeWake := reqCount.Load()
+
+	// Simulate laptop sleep from 12:25Z to 14:12Z -> immediate catch-up check,
+	// and NextCheckAt snaps cleanly to 14:30:00Z!
+	clock.Set(time.Date(2026, 6, 1, 14, 12, 0, 0, time.UTC))
+	waitUntil(t, 2*time.Second, func() bool { return reqCount.Load() > beforeWake })
+
+	st = mustStatus(t, svc)
+	want1430 := time.Date(2026, 6, 1, 14, 30, 0, 0, time.UTC)
+	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(want1430) {
+		t.Fatalf("after sleep-wake NextCheckAt = %v, want %v", st.NextCheckAt, want1430)
+	}
+}
+
+func TestSingleFlightCheckDeduplication(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	var reqCount atomic.Int32
+	var srvURL string
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			reqCount.Add(1)
+			<-gate
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+					{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+					{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+				},
+			})
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+		}
+	}))
+	srvURL = baseURL
+
+	svc := New(Config{
+		Repo:       "org/repo",
+		APIBaseURL: srvURL,
+		ExecPath:   makeFakeExec(t, "bin"),
+		Current: domain.UpdateBuildInfo{
+			Version: "edge",
+			Commit:  commitOld,
+			OS:      "linux",
+			Arch:    "amd64",
+		},
+		HTTPClient:        httpClient,
+		TokenResolver:     func(context.Context) string { return "" },
+		InitialCheckDelay: -1,
+	})
+	defer func() { _ = svc.Close() }()
+
+	var wg sync.WaitGroup
+	results := make([]domain.NodeUpdateStatus, 5)
+	errs := make([]error, 5)
+	for i := range 5 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = svc.CheckNow(context.Background())
+		}(i)
+	}
+
+	waitUntil(t, 2*time.Second, func() bool { return reqCount.Load() == 1 })
+	close(gate)
+	wg.Wait()
+
+	if reqCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream request for 5 concurrent CheckNow calls, got %d", reqCount.Load())
+	}
+	for i := range 5 {
+		if errs[i] != nil || results[i].State != domain.UpdateStateAvailable {
+			t.Fatalf("caller %d got (%+v, %v), want available", i, results[i], errs[i])
+		}
+	}
+}
+
+func TestSelfUpdateCapabilityChecks(t *testing.T) {
+	t.Parallel()
+
+	// 1. Dev build
+	devSvc := New(Config{
+		ExecPath: makeFakeExec(t, "dev"),
+		Current:  domain.UpdateBuildInfo{Version: "dev", Commit: "unknown", OS: "linux", Arch: "amd64"},
+	})
+	defer func() { _ = devSvc.Close() }()
+	st := mustStatus(t, devSvc)
+	if st.CanSelfUpdate || st.DisabledReason != "dev_build" || st.Channel != domain.UpdateChannelDev {
+		t.Fatalf("dev status = %+v", st)
+	}
+	if _, err := devSvc.ApplyUpdate(context.Background()); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("ApplyUpdate on dev err = %v, want ErrBadRequest", err)
+	}
+
+	// 2. Unsupported platform
+	platSvc := New(Config{
+		ExecPath: makeFakeExec(t, "bin"),
+		Current:  domain.UpdateBuildInfo{Version: "edge", Commit: commitOld, OS: "freebsd", Arch: "amd64"},
+	})
+	defer func() { _ = platSvc.Close() }()
+	if st := mustStatus(t, platSvc); st.CanSelfUpdate || st.DisabledReason != "unsupported_platform" {
+		t.Fatalf("unsupported platform status = %+v", st)
+	}
+
+	// 3. Symlink binary
+	dir := t.TempDir()
+	realBin := filepath.Join(dir, "real")
+	if err := os.WriteFile(realBin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkBin := filepath.Join(dir, "link")
+	if err := os.Symlink(realBin, linkBin); err != nil {
+		t.Fatal(err)
+	}
+	symSvc := New(Config{
+		ExecPath: linkBin,
+		Current:  domain.UpdateBuildInfo{Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64"},
+	})
+	defer func() { _ = symSvc.Close() }()
+	if st := mustStatus(t, symSvc); st.CanSelfUpdate || st.DisabledReason != "exec_is_symlink" {
+		t.Fatalf("symlink status = %+v", st)
+	}
+}
+
+func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *testing.T) {
+	t.Parallel()
+
+	binBytes := []byte("#!/bin/sh\necho new-binary-payload\n")
+	goodSHA := sha256Hex(binBytes)
+	badSHA := strings.Repeat("0", 64)
+
+	var (
+		mu       sync.Mutex
+		sumsBody = fmt.Sprintf("%s  zavod-linux-amd64\n", goodSHA)
+	)
+	var srvURL string
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sums := sumsBody
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+					{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+					{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin", Size: int64(len(binBytes))},
+				},
+			})
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+		case "/sums":
+			_, _ = w.Write([]byte(sums))
+		case "/bin":
+			_, _ = w.Write(binBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	t.Run("success stages verifies and hands off RestartPlan", func(t *testing.T) {
+		execPath := makeFakeExec(t, "old-bin")
+		planCh := make(chan *RestartPlan, 1)
+		var verifiedStagedPath string
+
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: "edge",
+				Commit:  commitOld,
+				OS:      "linux",
+				Arch:    "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
+			BinaryVerifier: func(_ context.Context, stagedPath, expectedCommit string) error {
+				verifiedStagedPath = stagedPath
+				if expectedCommit != commitNew {
+					return fmt.Errorf("unexpected commit %q", expectedCommit)
+				}
+				fi, err := os.Stat(stagedPath)
+				if err != nil {
+					return err
+				}
+				if fi.Mode().Perm()&0o111 == 0 {
+					return fmt.Errorf("staged binary not executable: %v", fi.Mode())
+				}
+				return nil
+			},
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		defer func() { _ = svc.Close() }()
+
+		sub, err := svc.SubscribeUpdates(context.Background())
+		if err != nil {
+			t.Fatalf("SubscribeUpdates: %v", err)
+		}
+		defer sub.Close()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		applyStatus, err := svc.ApplyUpdate(context.Background())
+		if err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		if applyStatus.State != domain.UpdateStateDownloading {
+			t.Fatalf("ApplyUpdate immediate state = %q, want downloading", applyStatus.State)
+		}
+
+		// Concurrent ApplyUpdate must fail with ErrConflict.
+		if _, err := svc.ApplyUpdate(context.Background()); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("concurrent ApplyUpdate err = %v, want ErrConflict", err)
+		}
+
+		var plan *RestartPlan
+		select {
+		case plan = <-planCh:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnRestartReady")
+		}
+		defer plan.Cleanup()
+
+		if plan.ExecPath != execPath || plan.StagedPath != verifiedStagedPath || plan.TargetRelease.Commit != commitNew {
+			t.Fatalf("unexpected RestartPlan: %+v", plan)
+		}
+		if st := mustStatus(t, svc); st.State != domain.UpdateStateRestarting {
+			t.Fatalf("final status = %+v, want restarting", st)
+		}
+		// Ensure subscriber saw restarting state.
+		sawRestarting := false
+		deadline := time.After(2 * time.Second)
+		for !sawRestarting {
+			select {
+			case ev := <-sub.Events():
+				if ev.State == domain.UpdateStateRestarting {
+					sawRestarting = true
+				}
+			case <-deadline:
+				t.Fatalf("subscriber never observed restarting transition")
+			}
+		}
+	})
+
+	t.Run("SHA-256 mismatch transitions to error and cleans up staging", func(t *testing.T) {
+		mu.Lock()
+		sumsBody = fmt.Sprintf("%s  zavod-linux-amd64\n", badSHA)
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			sumsBody = fmt.Sprintf("%s  zavod-linux-amd64\n", goodSHA)
+			mu.Unlock()
+		}()
+
+		execPath := makeFakeExec(t, "old-bin")
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:         httpClient,
+			TokenResolver:      func(context.Context) string { return "" },
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateError
+		})
+		st := mustStatus(t, svc)
+		if !strings.Contains(st.LastError, "SHA-256 mismatch") {
+			t.Fatalf("LastError = %q, want SHA-256 mismatch", st.LastError)
+		}
+		if st.Available == nil {
+			t.Fatalf("Available should be preserved on apply error for retry")
+		}
+		// Verify staging dir was cleaned up.
+		entries, _ := filepath.Glob(filepath.Join(filepath.Dir(execPath), ".zavod-update.*"))
+		if len(entries) != 0 {
+			t.Fatalf("leftover staging dirs: %v", entries)
+		}
+	})
+
+	t.Run("version --json commit mismatch fails cleanly", func(t *testing.T) {
+		execPath := makeFakeExec(t, "old-bin")
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
+			BinaryVerifier: func(_ context.Context, _, _ string) error {
+				return errors.New("staged binary commit mismatch")
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateError
+		})
+		if st := mustStatus(t, svc); !strings.Contains(st.LastError, "commit mismatch") {
+			t.Fatalf("LastError = %q, want commit mismatch", st.LastError)
+		}
+	})
+
+	t.Run("cross-process flock contention fails apply cleanly", func(t *testing.T) {
+		execPath := makeFakeExec(t, "old-bin")
+		lockPath := execPath + ".update.lock"
+		heldLock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = syscall.Flock(int(heldLock.Fd()), syscall.LOCK_UN)
+			_ = heldLock.Close()
+		}()
+		if err := syscall.Flock(int(heldLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:         httpClient,
+			TokenResolver:      func(context.Context) string { return "" },
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateError
+		})
+		if st := mustStatus(t, svc); !strings.Contains(st.LastError, "already in progress") {
+			t.Fatalf("LastError = %q, want flock contention message", st.LastError)
+		}
+	})
+}
+
+func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("backs up previous binary, swaps staged binary, cleans stage, and execs", func(t *testing.T) {
+		dir := t.TempDir()
+		execPath := filepath.Join(dir, "zavod-next")
+		if err := os.WriteFile(execPath, []byte("OLD-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stageDir, err := os.MkdirTemp(dir, ".zavod-update.*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stagedPath := filepath.Join(stageDir, "zavod-linux-amd64")
+		if err := os.WriteFile(stagedPath, []byte("NEW-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := acquireUpdateLock(execPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := &RestartPlan{
+			ExecPath:   execPath,
+			StagedPath: stagedPath,
+			StageDir:   stageDir,
+			BackupPath: execPath + ".prev",
+			lockFile:   lockFile,
+		}
+
+		var gotArgv0 string
+		var gotArgs []string
+		err = finalizeSwapAndExecWith(plan, []string{"zavod", "serve"}, []string{"FOO=bar"}, func(argv0 string, argv []string, _ []string) error {
+			gotArgv0 = argv0
+			gotArgs = argv
+			// Verify lock has already been released before exec!
+			probe, lErr := acquireUpdateLock(execPath)
+			if lErr != nil {
+				return fmt.Errorf("lock still held during exec: %w", lErr)
+			}
+			_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
+			_ = probe.Close()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("finalizeSwapAndExecWith: %v", err)
+		}
+		if gotArgv0 != execPath || len(gotArgs) != 2 || gotArgs[1] != "serve" {
+			t.Fatalf("exec args = (%q, %v)", gotArgv0, gotArgs)
+		}
+		cur, _ := os.ReadFile(execPath)
+		prev, _ := os.ReadFile(execPath + ".prev")
+		if string(cur) != "NEW-BIN" || string(prev) != "OLD-BIN" {
+			t.Fatalf("cur=%q prev=%q, want NEW-BIN / OLD-BIN", cur, prev)
+		}
+		if _, err := os.Stat(stageDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected stageDir removed, stat err = %v", err)
+		}
+	})
+
+	t.Run("restores backup binary and retries exec once on first exec failure", func(t *testing.T) {
+		dir := t.TempDir()
+		execPath := filepath.Join(dir, "zavod-next")
+		if err := os.WriteFile(execPath, []byte("OLD-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stageDir, err := os.MkdirTemp(dir, ".zavod-update.*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stagedPath := filepath.Join(stageDir, "zavod-darwin-arm64")
+		if err := os.WriteFile(stagedPath, []byte("BAD-NEW-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plan := &RestartPlan{
+			ExecPath:   execPath,
+			StagedPath: stagedPath,
+			StageDir:   stageDir,
+			BackupPath: execPath + ".prev",
+		}
+
+		calls := 0
+		var seenContents []string
+		err = finalizeSwapAndExecWith(plan, []string{"zavod", "serve"}, nil, func(argv0 string, _ []string, _ []string) error {
+			calls++
+			b, rErr := os.ReadFile(argv0)
+			if rErr != nil {
+				return rErr
+			}
+			seenContents = append(seenContents, string(b))
+			if calls == 1 {
+				return errors.New("ENOEXEC bad binary")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("expected rollback retry to succeed, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("exec calls = %d, want 2", calls)
+		}
+		if seenContents[0] != "BAD-NEW-BIN" || seenContents[1] != "OLD-BIN" {
+			t.Fatalf("seen exec binaries = %v, want [BAD-NEW-BIN OLD-BIN]", seenContents)
+		}
+		cur, _ := os.ReadFile(execPath)
+		prev, _ := os.ReadFile(execPath + ".prev")
+		if string(cur) != "OLD-BIN" || string(prev) != "OLD-BIN" {
+			t.Fatalf("after rollback cur=%q prev=%q, want OLD-BIN / OLD-BIN", cur, prev)
+		}
+	})
+}
+
+func TestDefaultVerifyBinarySubprocess(t *testing.T) {
+	t.Parallel()
+
+	script := filepath.Join(t.TempDir(), "fake-zavod")
+	body := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"edge\",\"commit\":\"%s\",\"builtAt\":\"2026-06-01T00:00:00Z\"}\\n'\n  exit 0\nfi\nexit 1\n", commitNew)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := defaultVerifyBinary(context.Background(), script, commitNew); err != nil {
+		t.Fatalf("defaultVerifyBinary(match): %v", err)
+	}
+	if err := defaultVerifyBinary(context.Background(), script, commitOld); err == nil {
+		t.Fatalf("expected commit mismatch error from defaultVerifyBinary")
+	}
+}
+
+func TestServiceStartAndCloseConcurrent(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 20; i++ {
+		svc := New(Config{
+			Repo:     "org/repo",
+			ExecPath: filepath.Join(t.TempDir(), "zavod"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge",
+				Commit:  commitOld,
+				OS:      "linux",
+				Arch:    "amd64",
+			},
+			InitialCheckDelay: time.Hour,
+			PollInterval:      time.Hour,
+			HTTPClient:        &http.Client{},
+			TokenResolver:     func(context.Context) string { return "" },
+		})
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			svc.Start(context.Background())
+		}()
+		go func() {
+			defer wg.Done()
+			_ = svc.Close()
+		}()
+		wg.Wait()
+		_ = svc.Close()
+	}
+}
+
+func TestSubscribeUpdatesConcurrentWithClose(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 30; i++ {
+		svc := New(Config{
+			Repo:     "org/repo",
+			ExecPath: filepath.Join(t.TempDir(), "zavod"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge",
+				Commit:  commitOld,
+				OS:      "linux",
+				Arch:    "amd64",
+			},
+			InitialCheckDelay: -1,
+			TokenResolver:     func(context.Context) string { return "" },
+		})
+
+		var (
+			sub domain.UpdateSubscription
+			err error
+			wg  sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			sub, err = svc.SubscribeUpdates(context.Background())
+		}()
+		go func() {
+			defer wg.Done()
+			_ = svc.Close()
+		}()
+		wg.Wait()
+
+		if err == nil && sub != nil {
+			// If SubscribeUpdates succeeded before Close completed, Close must have closed sub.Events().
+			select {
+			case _, ok := <-sub.Events():
+				if ok {
+					t.Fatalf("expected closed subscription channel after Close()")
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("subscription Events() channel leaked open after Close()")
+			}
+			sub.Close()
+		}
+	}
+}
+
+func mustStatus(t *testing.T, svc *Service) domain.NodeUpdateStatus {
+	t.Helper()
+	st, err := svc.GetUpdateStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetUpdateStatus: %v", err)
+	}
+	return st
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if pred() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %v", timeout)
+}

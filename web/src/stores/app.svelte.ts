@@ -15,6 +15,7 @@ import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
 import { SnoozeStore } from "./snooze.svelte.js";
+import { UpdatesStore, type UpdatesStoreOptions } from "./updates.svelte.js";
 import { WSStore, type WSStoreOptions } from "./ws.svelte.js";
 
 export interface AppStores {
@@ -33,6 +34,7 @@ export interface AppStores {
   snooze: SnoozeStore;
   readingState: ReadingStateStore;
   preferences: PreferencesStore;
+  updates: UpdatesStore;
   start(): void;
   destroy(): void;
 }
@@ -42,6 +44,7 @@ export function createAppStores(options?: {
   wsOptions?: WSStoreOptions;
   preferencesStorage?: PreferencesStorage | null;
   firstSendStorage?: FirstSendStorage | null;
+  updatesOptions?: UpdatesStoreOptions;
 }): AppStores {
   const intake = new CommandIntake(
     (nodeId) => shell.getNode(nodeId),
@@ -96,8 +99,14 @@ export function createAppStores(options?: {
     () => {
       reconcileServerSnoozesFromShell();
       projectCatalog.reconcileNodeCapabilities(Object.keys(shell.nodes));
+      updates.syncNodes(shell.nodeList, shell.localNodeId);
+      void updates.ensureLoaded(shell.nodeList);
     },
   );
+  const updates = new UpdatesStore(api, {
+    getLocalNodeId: () => shell.localNodeId,
+    ...options?.updatesOptions,
+  });
   const projectCatalog = new KnownProjectsCatalog(
     api,
     (nodeId) => shell.getNode(nodeId),
@@ -169,6 +178,10 @@ export function createAppStores(options?: {
   const archive = new ArchiveStore(api, shell, ws);
 
   const offFrame = ws.onFrame((frame) => {
+    if (frame.type === "node.update") {
+      updates.handleFrame(frame);
+      return;
+    }
     shell.handleFrame(frame);
     if (frame.type === "shell.snapshot") {
       snooze.syncNodeSnapshot(frame.nodeId, frame.nodeEpoch, frame.seq, frame.items);
@@ -210,8 +223,10 @@ export function createAppStores(options?: {
     snooze,
     readingState,
     preferences,
+    updates,
     start() {
       intake.start();
+      void updates.captureBootedCommitFromHealth();
       void shell.loadNodes();
       ws.connect();
     },
@@ -224,6 +239,7 @@ export function createAppStores(options?: {
       snooze.destroy();
       firstSend.destroy();
       preferences.destroy();
+      updates.destroy();
       ws.disconnect();
     },
   };

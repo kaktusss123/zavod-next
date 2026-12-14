@@ -268,12 +268,13 @@ export class ShellStore {
         return;
       }
 
+      case "node.update":
       case "session.history":
       case "session.snapshot":
       case "session.events":
       case "session.resync_required":
       case "session.subscription_error":
-        // Session frames are strictly owned by SessionStore.
+        // Update frames belong to UpdatesStore; session frames belong to SessionStore.
         return;
     }
   }

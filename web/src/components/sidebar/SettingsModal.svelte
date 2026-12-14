@@ -41,6 +41,15 @@
     type SinglePreferenceUndoSpec,
   } from "../../stores/preferences.svelte.js";
   import { VisibleUndoTimer } from "../../stores/undoTimer.svelte.js";
+  import type { UpdatesStore } from "../../stores/updates.svelte.js";
+  import {
+    formatBuildLabel,
+    formatChannelLabel,
+    formatNodeUpdateSummary,
+    formatUpdateCheckTime,
+    isUpdateAvailable,
+    isUpdateBusy,
+  } from "../../lib/updates.js";
   import Devices from "./Devices.svelte";
   import { harnessNotice } from "../../lib/harnessAvailability.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -60,6 +69,8 @@
     canReturnToSearch?: boolean;
     onReturnToSearch?: () => void;
     onOpenPeers?: () => void;
+    onOpenUpdates?: () => void;
+    updates?: UpdatesStore;
     onRefreshNodes?: () => Promise<void> | void;
     onLoadHarnessLaunchConfig?: (
       nodeId: string,
@@ -110,6 +121,8 @@
     canReturnToSearch = false,
     onReturnToSearch,
     onOpenPeers,
+    onOpenUpdates,
+    updates,
     onRefreshNodes,
     onLoadHarnessLaunchConfig,
     onSaveHarnessLaunchConfig,
@@ -253,6 +266,15 @@
     return () => {
       cancelled = true;
     };
+  });
+
+  $effect(() => {
+    if (!open || activeSection !== "nodes" || !updates) return;
+    const node = selectedNode;
+    if (!node || node.state !== "online" || node.supportsUpdates !== true) return;
+    untrack(() => {
+      void updates.refreshStatuses([node]);
+    });
   });
 
   const FORGE_SEARCH_RE = /(github|gitlab|\bgh\b|\bglab\b|crq|forge|интеграц)/i;
@@ -1105,7 +1127,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения устройства браузеры телефон QR-код peers запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
+        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
       ]
         .join(" ")
         .toLowerCase();
@@ -2750,6 +2772,121 @@
                         </div>
                       </div>
                     </div>
+
+                    {#if updates || onOpenUpdates}
+                      {@const nodeUpdateStatus = updates?.statusByNode[selectedNode.nodeId]}
+                      {@const nodeUpdateChecking = Boolean(
+                        updates?.checkingByNode[selectedNode.nodeId],
+                      )}
+                      {@const nodeUpdateLoading = Boolean(
+                        updates?.loadingByNode[selectedNode.nodeId],
+                      )}
+                      {@const nodeUpdateError =
+                        updates?.errorByNode[selectedNode.nodeId] ||
+                        nodeUpdateStatus?.lastError ||
+                        null}
+                      {@const lastCheckedLabel = formatUpdateCheckTime(
+                        nodeUpdateStatus?.lastCheckedAt,
+                      )}
+                      {@const nextCheckLabel = formatUpdateCheckTime(
+                        nodeUpdateStatus?.nextCheckAt,
+                      )}
+                      <h3 class="mt-5 mb-2 text-[0.8125rem] font-medium text-[#aaa9a2]">
+                        Обновления
+                      </h3>
+                      <div
+                        data-setting-field="nodes.updates"
+                        data-testid="settings-node-updates-card"
+                        class="boxM mb-5"
+                      >
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM flex flex-wrap items-center gap-2">
+                              <span>
+                                {#if !isSelectedNodeOnline}
+                                  Узел не в сети
+                                {:else if selectedNode.supportsUpdates !== true}
+                                  Обновление не поддерживается на этой версии узла
+                                {:else if !nodeUpdateStatus && nodeUpdateLoading}
+                                  Загрузка статуса…
+                                {:else if nodeUpdateError && !nodeUpdateChecking && nodeUpdateStatus?.state !== "checking" && !isUpdateAvailable(nodeUpdateStatus) && !isUpdateBusy(nodeUpdateStatus)}
+                                  Ошибка проверки обновлений
+                                {:else}
+                                  {formatNodeUpdateSummary(
+                                    nodeUpdateStatus,
+                                    isSelectedNodeOnline,
+                                    nodeUpdateChecking,
+                                  )}
+                                {/if}
+                              </span>
+                              {#if nodeUpdateStatus}
+                                <span class="pillM monoM">
+                                  {formatChannelLabel(nodeUpdateStatus.channel)}
+                                </span>
+                              {/if}
+                            </div>
+                            <div class="hintM flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                              {#if nodeUpdateStatus}
+                                <span class="monoM">
+                                  {formatBuildLabel(
+                                    nodeUpdateStatus.current,
+                                    nodeUpdateStatus.channel,
+                                  )}
+                                </span>
+                              {/if}
+                              {#if lastCheckedLabel}
+                                <span>Проверено: {lastCheckedLabel}</span>
+                              {/if}
+                              {#if nextCheckLabel}
+                                <span>Следующая проверка: {nextCheckLabel}</span>
+                              {/if}
+                            </div>
+                          </div>
+
+                          <div class="ctlM flex-wrap gap-2">
+                            {#if updates}
+                              <button
+                                type="button"
+                                data-testid="settings-check-updates-btn"
+                                disabled={!isSelectedNodeOnline ||
+                                  selectedNode.supportsUpdates !== true ||
+                                  nodeUpdateChecking}
+                                onclick={() =>
+                                  void updates.checkNode(selectedNode.nodeId)}
+                                class="noM"
+                              >
+                                {nodeUpdateChecking
+                                  ? "Проверка…"
+                                  : "Проверить обновления"}
+                              </button>
+                            {/if}
+                            {#if onOpenUpdates}
+                              <button
+                                type="button"
+                                data-testid="settings-open-updates-btn"
+                                onclick={() => {
+                                  onClose();
+                                  onOpenUpdates();
+                                }}
+                                class="noM"
+                              >
+                                Открыть обновления
+                              </button>
+                            {/if}
+                          </div>
+                        </div>
+
+                        {#if nodeUpdateError}
+                          <div
+                            role="alert"
+                            data-testid="settings-node-updates-error"
+                            class="launchErrBarM"
+                          >
+                            <span>{nodeUpdateError}</span>
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
 
                     {#if onLoadHarnessLaunchConfig || onSaveHarnessLaunchConfig}
                       {@const launchHighlighted =

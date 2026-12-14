@@ -22,6 +22,7 @@ const (
 	FrameSubShellStop      FrameType = "sub.shell.stop"
 	FrameShellSnapshot     FrameType = "shell.snapshot"
 	FrameShellDelta        FrameType = "shell.delta"
+	FrameNodeUpdate        FrameType = "node.update"
 	FrameSubSessionStart   FrameType = "sub.session.start"
 	FrameSubSessionStop    FrameType = "sub.session.stop"
 	FrameSessionHistory    FrameType = "session.history"
@@ -87,6 +88,9 @@ const (
 	MethodUpdateNodeSettings         = "update_node_settings"
 	MethodGetAgySharedPermissions    = "get_agy_shared_permissions"
 	MethodUpdateAgySharedPermissions = "update_agy_shared_permissions"
+	MethodGetUpdateStatus            = "get_update_status"
+	MethodCheckUpdates               = "check_updates"
+	MethodApplyUpdate                = "apply_update"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.

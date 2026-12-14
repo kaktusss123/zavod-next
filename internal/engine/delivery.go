@@ -349,6 +349,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		AttemptID:   attemptID,
 		Mode:        domain.InputModeSend,
 		Text:        cmd.Text,
+		Origin:      cmd.Origin,
 		Attachments: stripAttachmentData(cmd.Attachments),
 		SecretFiles: secretRefs,
 	})

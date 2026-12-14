@@ -5,6 +5,7 @@ import {
   type ErrorCode,
   type ErrorResponse,
   type FileContent,
+  type NodeUpdateStatus,
   type QueuedMessage,
   type ResumeQueueGuardedRequest,
   type Schemas,
@@ -178,6 +179,9 @@ export interface ZavodApi extends AgySharedApi {
     nodeId: string,
     body: Schemas["UpdateNodeSettingsRequest"],
   ): Promise<Schemas["NodeSettingsResponse"]>;
+  getNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
+  checkNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
+  applyNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -700,6 +704,37 @@ export function createZavodApi(
           await client.PUT("/api/nodes/{nodeId}/settings", {
             params: { path: { nodeId } },
             body,
+          }),
+        ),
+      );
+    },
+
+    getNodeUpdate(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/update", {
+            params: { path: { nodeId } },
+            cache: "no-store",
+          }),
+        ),
+      );
+    },
+
+    checkNodeUpdate(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/update/check", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    applyNodeUpdate(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/update/apply", {
+            params: { path: { nodeId } },
           }),
         ),
       );

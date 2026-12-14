@@ -148,6 +148,7 @@ type BeginDirectInputReq struct {
 	AttemptID     string
 	Mode          InputMode
 	Text          string
+	Origin        MessageOrigin
 	Attachments   []AttachmentRef
 	SecretFiles   []SecretFileRef
 	QueuedMessage *SteerQueuedMessageRef
@@ -241,6 +242,7 @@ type SubmitInputCmd struct {
 	SessionID     string
 	Mode          InputMode
 	Text          string
+	Origin        MessageOrigin `json:"-"`
 	Attachments   []AttachmentRef
 	SecretFileIDs []string
 }

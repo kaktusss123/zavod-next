@@ -1,6 +1,7 @@
 import type {
   AttachmentRef,
   ExecutionSettings,
+  MessageOrigin,
   RuntimeSettings,
   Schemas,
   StreamEvent,
@@ -44,6 +45,7 @@ export interface ProjectedUserAttempt {
   readonly turnId?: string;
   readonly hasExplicitTurnId: boolean;
   readonly text: string;
+  readonly origin?: MessageOrigin;
   readonly attachments: readonly AttachmentRef[];
   readonly secretFiles: readonly Schemas["SecretFileRef"][];
   readonly streaming: boolean;
@@ -84,6 +86,7 @@ interface AttemptCandidate {
   turnId?: string;
   hasExplicitTurnId: boolean;
   text: string;
+  origin?: MessageOrigin;
   attachments: AttachmentRef[];
   secretFiles: Schemas["SecretFileRef"][];
   streaming: boolean;
@@ -234,6 +237,7 @@ function indexAttemptUserMessage(
       ...(evTurnId ? { turnId: evTurnId } : {}),
       hasExplicitTurnId: evTurnId !== undefined,
       text: isOwnStream ? payload.text : "",
+      ...(isOwnStream && payload.origin ? { origin: payload.origin } : {}),
       attachments:
         isOwnStream && payload.attachments ? [...payload.attachments] : [],
       secretFiles:
@@ -263,6 +267,9 @@ function indexAttemptUserMessage(
 
   if (!existing.savedSettings && payload.savedSettings) {
     existing.savedSettings = payload.savedSettings;
+  }
+  if (!existing.origin && payload.origin) {
+    existing.origin = payload.origin;
   }
   recordDeliveryMessageFrame(existing.acc, payload, ev.seq);
 
@@ -401,6 +408,7 @@ function buildProjectedAttempt(
     ...(draft.turnId ? { turnId: draft.turnId } : {}),
     hasExplicitTurnId: draft.hasExplicitTurnId,
     text: draft.text,
+    ...(draft.origin ? { origin: draft.origin } : {}),
     attachments: draft.attachments,
     secretFiles: draft.secretFiles,
     streaming: draft.streaming,
