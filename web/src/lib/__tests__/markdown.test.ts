@@ -15,11 +15,80 @@ describe("assistant visualization markers", () => {
   it("accepts a complete paragraph, counting title length in Unicode code points", () => {
     const title = "📈".repeat(120);
     expect(answerBlocks(marker.replace("Chart", title))).toMatchObject([
-      { kind: "visualization", path, title, wide: false },
+      { kind: "visualization", path, title, wide: false, closed: false },
     ]);
     expect(answerBlocks(native)).toMatchObject([
-      { kind: "visualization", path: "zavod-viz:codex/T_1/name-2.html", wide: true },
+      { kind: "visualization", path: "zavod-viz:codex/T_1/name-2.html", wide: true, closed: false },
     ]);
+  });
+
+  it("marks visualization paragraphs closed only once a real blank line follows", () => {
+    for (const openSource of [
+      marker,
+      marker + " ",
+      marker + "\n",
+      marker + "\n   ",
+      marker + "\n#",
+      marker + "\n```",
+      marker + "\n***",
+      marker + "\n- First",
+      marker + "\n- First ",
+      marker + "\n- First  ",
+      marker + "\n-\tFirst\n",
+      marker + "\n1. First ",
+      marker + "\n| A | B |\n| --- | --- |",
+      marker + "\nA\n:---\n",
+      "- prev \n\n" + marker + "\n- First ",
+    ]) {
+      const blocks = answerBlocks(openSource);
+      const viz = blocks.find((b) => b.kind === "visualization");
+      expect(viz, openSource).toMatchObject({ kind: "visualization", closed: false });
+    }
+
+    for (const closedSource of [
+      marker + "\n\n",
+      marker + " \n\n",
+      marker + "\r\n\r\n",
+      marker + "\n   \n",
+      marker + "\n\t\n",
+      marker + "\n\nAfter",
+      marker + "\n# Heading\n\n",
+      marker + "\n- First\n\n",
+      marker + "\n-\tFirst\n\n-",
+      marker + "\n| A | B |\n| --- | --- |\n\n",
+      marker + "\nA\n:---\n\n-",
+      marker + "\n\n| A | B |\n| --- | --- |",
+      "- prev \n\n" + marker + "\n- First\n\n",
+    ]) {
+      const blocks = answerBlocks(closedSource);
+      const viz = blocks.find((b) => b.kind === "visualization");
+      expect(viz, closedSource).toMatchObject({ kind: "visualization", closed: true });
+    }
+  });
+
+  it("keeps closed monotonic character-by-character while streaming lists, tables, and headings", () => {
+    for (const full of [
+      "Intro\n\n" + marker + "\n\nOutro paragraph.",
+      marker + "\n- First item with  multiple   spaces\n- Second item\n\nNext",
+      marker + "\n-\tFirst\n-\tSecond\n\n-",
+      marker + "\n1. Ordered   item\n2. Next\n\n",
+      marker + "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n-",
+      marker + "\n| A | B |\n| --- | --- |x",
+      marker + "\nA\n:---\n-\n\n-",
+      marker + "\n#not-a-heading\n\n-",
+      marker + "\n***not-hr\n\n-",
+      marker + "\n```a`b\n\n-",
+    ]) {
+      let everClosed = false;
+      for (let len = 1; len <= full.length; len++) {
+        const viz = answerBlocks(full.slice(0, len)).find((b) => b.kind === "visualization");
+        if (everClosed) {
+          expect(viz, full.slice(0, len)).toMatchObject({ kind: "visualization", closed: true });
+        } else if (viz?.closed) {
+          everClosed = true;
+        }
+      }
+    }
   });
 
   it("leaves examples, invalid identifiers and unfinished markers in Markdown", () => {

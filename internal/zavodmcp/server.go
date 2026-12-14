@@ -41,7 +41,7 @@ func NewServer(sessionDir string) *mcp.Server {
 	})
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "zavod_visualize",
-		Description: "Publish interactive HTML to this conversation. Read zavod_visualize_guide first. Copy the returned marker exactly, on its own line between blank lines, where the visual belongs in the final reply.",
+		Description: "Publish interactive HTML to this conversation. Read zavod_visualize_guide first. Copy the returned marker exactly, on its own line between blank lines, where the visual belongs in your reply.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, func(_ context.Context, _ *mcp.CallToolRequest, p page) (*mcp.CallToolResult, any, error) {
 		title := strings.TrimSpace(p.Title)

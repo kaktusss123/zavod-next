@@ -534,16 +534,18 @@ export interface Visualization {
   title: string;
   wide: boolean;
   deferred: boolean;
+  // True once following tokens prove subsequent streamed text cannot alter this paragraph.
+  closed: boolean;
 }
 type AnswerBlock = { kind: "markdown"; content: MarkdownSource } | Visualization;
 
 const AUTO_VISUALIZATIONS = 8;
 const VISUALIZATION_TITLE = /^[^\\[\]\p{Cc}\p{Zl}\p{Zp}]{1,120}$/u;
 
-function visualization(text: string, deferred: boolean): Visualization | undefined {
+function visualization(text: string, deferred: boolean, closed: boolean): Visualization | undefined {
   const own = /^!\[(.+)\]\((zavod-viz:[a-f0-9]{64})(\?wide)?\)$/.exec(text);
   if (own && own[1].trim() && VISUALIZATION_TITLE.test(own[1])) {
-    return { kind: "visualization", title: own[1], path: own[2], wide: !!own[3], deferred };
+    return { kind: "visualization", title: own[1], path: own[2], wide: !!own[3], deferred, closed };
   }
   const native = /^\ue200visualize\ue202(\{.*\})\ue201$/.exec(text);
   if (!native) return;
@@ -561,11 +563,14 @@ function visualization(text: string, deferred: boolean): Visualization | undefin
       path: "zavod-viz:codex/" + match[1],
       wide: data.mode === "wide",
       deferred,
+      closed,
     };
   } catch {
     return;
   }
 }
+
+const BLANK_LINE = /\n[ \t]*\n/;
 
 // Only whole top-level paragraphs can publish a frame. Lex once so code,
 // quotes and reference definitions keep their meaning across frames.
@@ -573,10 +578,12 @@ export function answerBlocks(source: string): AnswerBlock[] {
   if (!source.includes("zavod-viz:") && !source.includes("\ue200visualize")) {
     return [{ kind: "markdown", content: source }];
   }
+  const normalized = source.replace(/\r\n|\r/g, "\n");
   const blocks: AnswerBlock[] = [];
-  const tokens = markdownParser.lexer(source);
+  const tokens = markdownParser.lexer(normalized);
   let start = 0;
   let count = 0;
+  let offset = 0;
   function appendMarkdown(end: number) {
     const content = tokens.slice(start, end);
     if (content.some((token) => token.type !== "space" && token.type !== "def")) {
@@ -584,8 +591,14 @@ export function answerBlocks(source: string): AnswerBlock[] {
     }
   }
   tokens.forEach((token, index) => {
+    offset += token.raw.length;
     if (token.type !== "paragraph") return;
-    const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS);
+    const next = tokens[index + 1];
+    // Require a real blank line in the normalized source after this paragraph:
+    // nothing appended past a blank line can retroactively merge into or alter
+    // the paragraph (including marked's setext-heading and list-whitespace quirks).
+    const closed = next !== undefined && BLANK_LINE.test(normalized.slice(offset));
+    const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS, closed);
     if (!ref) return;
     count++;
     appendMarkdown(index);
