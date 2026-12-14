@@ -485,6 +485,8 @@ export interface IncrementalTurnsState {
   readonly events: readonly StreamEvent[];
   readonly turns: XRayTurn[];
   readonly lastTurnStartIdx: number;
+  readonly earlierChildToolCallIds: ReadonlySet<string> | null;
+  readonly earlierChildStreamIds: ReadonlySet<string> | null;
 }
 
 function eventDeliveryAttemptId(ev: StreamEvent): string | undefined {
@@ -494,15 +496,27 @@ function eventDeliveryAttemptId(ev: StreamEvent): string | undefined {
   return undefined;
 }
 
-function computeSafeTailStartIndex(
+interface SafeTailMeta {
+  readonly startIdx: number;
+  readonly earlierChildToolCallIds: ReadonlySet<string> | null;
+  readonly earlierChildStreamIds: ReadonlySet<string> | null;
+}
+
+const UNSAFE_TAIL: SafeTailMeta = {
+  startIdx: -1,
+  earlierChildToolCallIds: null,
+  earlierChildStreamIds: null,
+};
+
+function computeSafeTailMeta(
   events: readonly StreamEvent[],
   streamId: string,
   turns: readonly XRayTurn[],
-): number {
-  if (turns.length === 0) return -1;
+): SafeTailMeta {
+  if (turns.length === 0) return UNSAFE_TAIL;
   const lastTurn = turns[turns.length - 1];
   const lastTurnId = lastTurn.turnId;
-  if (!lastTurnId) return -1;
+  if (!lastTurnId) return UNSAFE_TAIL;
 
   // Collect every deliveryAttemptId and user message seq associated with the last turn.
   const lastTurnAttemptIds = new Set<string>();
@@ -535,25 +549,35 @@ function computeSafeTailStartIndex(
       break;
     }
   }
-  if (startIdx < 0) return -1;
+  if (startIdx < 0) return UNSAFE_TAIL;
 
   // Inspect earlier history for cross-turn state that full projectStreamTurns carries into the tail:
-  // 1) Child stream launches for `streamId` (delayed tool_call linking / suppression).
+  // 1) Earlier child stream launches for `streamId` (only hazardous if a tail tool_call references them).
   // 2) Delivery attempt IDs shared with the tail (same-stream duplicate IDs or cross-stream receipt ambiguity).
   // 3) Addressed-question dialog request IDs reused in the tail (firstSeq & in-place entry updates).
+  let earlierChildToolCallIds: Set<string> | null = null;
+  let earlierChildStreamIds: Set<string> | null = null;
   const earlierAttemptIds = new Set<string>();
   const earlierDialogRequestIds = new Set<string>();
   for (let i = 0; i < startIdx; i += 1) {
     const ev = events[i];
-    if (
-      ev.payload.kind === "stream" &&
-      ev.payload.stream.parentStreamId === streamId
-    ) {
-      return -1;
+    if (ev.payload.kind === "stream") {
+      const { stream } = ev.payload;
+      if (
+        stream.role === "subagent" &&
+        stream.id === ev.streamId &&
+        stream.parentStreamId === streamId &&
+        stream.parentToolCallId
+      ) {
+        if (!earlierChildToolCallIds) earlierChildToolCallIds = new Set();
+        if (!earlierChildStreamIds) earlierChildStreamIds = new Set();
+        earlierChildToolCallIds.add(stream.parentToolCallId);
+        earlierChildStreamIds.add(stream.id);
+      }
     }
     const attemptId = eventDeliveryAttemptId(ev);
     if (attemptId !== undefined) {
-      if (lastTurnAttemptIds.has(attemptId)) return -1;
+      if (lastTurnAttemptIds.has(attemptId)) return UNSAFE_TAIL;
       earlierAttemptIds.add(attemptId);
     }
     if (ev.streamId === streamId && ev.payload.kind === "dialog") {
@@ -567,7 +591,7 @@ function computeSafeTailStartIndex(
     const ev = events[i];
     const attemptId = eventDeliveryAttemptId(ev);
     if (attemptId !== undefined && earlierAttemptIds.has(attemptId)) {
-      return -1;
+      return UNSAFE_TAIL;
     }
     if (ev.streamId !== streamId) {
       // Allow streamless receipts only if they unambiguously belong to this turn's attempt.
@@ -579,15 +603,25 @@ function computeSafeTailStartIndex(
       ) {
         continue;
       }
-      return -1;
+      return UNSAFE_TAIL;
     }
-    if (ev.turnId && ev.turnId !== lastTurnId) return -1;
-    if (ev.payload.kind === "stream" || ev.payload.kind === "session") return -1;
+    if (ev.turnId && ev.turnId !== lastTurnId) return UNSAFE_TAIL;
+    if (ev.payload.kind === "stream" || ev.payload.kind === "session") return UNSAFE_TAIL;
+    if (
+      ev.payload.kind === "tool_call" &&
+      ((earlierChildToolCallIds !== null &&
+        earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
+        (earlierChildStreamIds !== null &&
+          ev.payload.childStreamId !== undefined &&
+          earlierChildStreamIds.has(ev.payload.childStreamId)))
+    ) {
+      return UNSAFE_TAIL;
+    }
     if (
       ev.payload.kind === "dialog" &&
       earlierDialogRequestIds.has(ev.payload.dialog.requestId)
     ) {
-      return -1;
+      return UNSAFE_TAIL;
     }
     if (
       ev.payload.kind === "message" &&
@@ -595,14 +629,18 @@ function computeSafeTailStartIndex(
       !ev.payload.deliveryAttemptId
     ) {
       if (ev.payload.delta && !sawNonDeltaInlineUser) {
-        return -1;
+        return UNSAFE_TAIL;
       }
       if (!ev.payload.delta) {
         sawNonDeltaInlineUser = true;
       }
     }
   }
-  return startIdx;
+  return {
+    startIdx,
+    earlierChildToolCallIds,
+    earlierChildStreamIds,
+  };
 }
 
 /**
@@ -647,7 +685,13 @@ export function projectStreamTurnsIncremental(
           ev.payload.kind === "dialog" ||
           ev.payload.kind === "session" ||
           (ev.payload.kind === "message" && ev.payload.role === "user") ||
-          (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined)
+          (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined) ||
+          (ev.payload.kind === "tool_call" &&
+            ((prev.earlierChildToolCallIds !== null &&
+              prev.earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
+              (prev.earlierChildStreamIds !== null &&
+                ev.payload.childStreamId !== undefined &&
+                prev.earlierChildStreamIds.has(ev.payload.childStreamId))))
         ) {
           canUseTailFastPath = false;
           break;
@@ -673,19 +717,24 @@ export function projectStreamTurnsIncremental(
           events,
           turns: nextTurns,
           lastTurnStartIdx: prev.lastTurnStartIdx,
+          earlierChildToolCallIds: prev.earlierChildToolCallIds,
+          earlierChildStreamIds: prev.earlierChildStreamIds,
         };
       }
     }
   }
 
   const turns = projectStreamTurns(events, streamId, options);
+  const tailMeta = computeSafeTailMeta(events, streamId, turns);
   return {
     resetEpoch,
     streamId,
     ...(sessionId !== undefined ? { sessionId } : {}),
     events,
     turns,
-    lastTurnStartIdx: computeSafeTailStartIndex(events, streamId, turns),
+    lastTurnStartIdx: tailMeta.startIdx,
+    earlierChildToolCallIds: tailMeta.earlierChildToolCallIds,
+    earlierChildStreamIds: tailMeta.earlierChildStreamIds,
   };
 }
 

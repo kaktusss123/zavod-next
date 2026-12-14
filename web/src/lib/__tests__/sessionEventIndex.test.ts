@@ -558,10 +558,40 @@ describe("SessionEventIndex", () => {
     let childState = projectStreamTurnsIncremental(null, childBase, "sess-1:root", 1, {
       sessionId: "sess-1",
     });
-    const childLinked: StreamEvent[] = [
+    // Unrelated tool_call in turn 2 must still stay on the incremental tail fast path
+    const childUnrelated: StreamEvent[] = [
       ...childBase,
       makeEvent(
         7,
+        "sess-1:root",
+        {
+          kind: "tool_call",
+          toolCallId: "tc-unrelated",
+          name: "read_file",
+          category: "read",
+          status: "completed",
+        },
+        { turnId: "t-2" },
+      ),
+    ];
+    const afterUnrelated = projectStreamTurnsIncremental(
+      childState,
+      childUnrelated,
+      "sess-1:root",
+      1,
+      { sessionId: "sess-1" },
+    );
+    expect(afterUnrelated.turns[0]).toBe(childState.turns[0]);
+    expect(afterUnrelated.turns).toEqual(
+      projectStreamTurns(childUnrelated, "sess-1:root", { sessionId: "sess-1" }),
+    );
+    childState = afterUnrelated;
+
+    // Delayed tool_call linking the earlier child stream must fall back to full projection
+    const childLinked: StreamEvent[] = [
+      ...childUnrelated,
+      makeEvent(
+        8,
         "sess-1:root",
         {
           kind: "tool_call",
