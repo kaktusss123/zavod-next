@@ -214,7 +214,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	defer cancel()
 	openedCatalog, err := s.open(initCtx, tr)
 	if err == nil {
-		d.recordOpenedCatalog(catalogGen, openedCatalog)
+		d.recordOpenedCatalog(catalogGen, spec.NativeSessionID == "", openedCatalog)
 		return s, nil
 	}
 	s.beginClose()

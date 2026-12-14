@@ -826,7 +826,11 @@ func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.Update
 		schemaCtx, cancelSchema := context.WithTimeout(applyCtx, schemaReadTimeout)
 		curSchema, sErr := s.schemaVersionFunc(schemaCtx)
 		cancelSchema()
-		if sErr == nil && curSchema > 0 && stagedInfo.SchemaVersion < curSchema {
+		if sErr != nil {
+			fail(fmt.Errorf("read current DB schema version: %w", sErr))
+			return
+		}
+		if curSchema > 0 && stagedInfo.SchemaVersion < curSchema {
 			fail(fmt.Errorf(
 				"release %s uses DB schema v%d, older than current DB schema v%d; wait for a newer release",
 				target.Tag, stagedInfo.SchemaVersion, curSchema,

@@ -1148,7 +1148,7 @@ func TestDefaultVerifyBinarySubprocess(t *testing.T) {
 	}
 }
 
-func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing.T) {
+func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T) {
 	t.Parallel()
 
 	stagedOlderSchemaBin := []byte(fmt.Sprintf(
@@ -1165,6 +1165,7 @@ func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing
 		hasStable      = false
 		stableBuiltAt  = "2026-05-01T00:00:00Z"
 		stableBinBytes = stagedOlderSchemaBin
+		schemaReadErr  error
 		srvURL         string
 	)
 	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1238,7 +1239,15 @@ func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing
 			},
 			HTTPClient:        httpClient,
 			TokenResolver:     func(context.Context) string { return "" },
-			SchemaVersionFunc: func(context.Context) (int64, error) { return 21, nil },
+			SchemaVersionFunc: func(context.Context) (int64, error) {
+				mu.Lock()
+				err := schemaReadErr
+				mu.Unlock()
+				if err != nil {
+					return 0, err
+				}
+				return 21, nil
+			},
 			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
 				planCh <- plan
 				return nil
@@ -1304,9 +1313,28 @@ func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing
 	default:
 	}
 
-	// 4. Explicit downgrade with matching DB schema v21 succeeds and hands off RestartPlan.
+	// 4. SchemaVersionFunc error fails closed and aborts cleanly BEFORE OnRestartReady.
 	mu.Lock()
 	stableBinBytes = stagedMatchingSchemaBin
+	schemaReadErr = errors.New("sqlite database is locked")
+	mu.Unlock()
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, schema read error): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		stErr := mustStatus(t, svc)
+		return stErr.State == domain.UpdateStateError && strings.Contains(stErr.LastError, "read current DB schema version")
+	})
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire when reading current DB schema version fails")
+	default:
+	}
+
+	// 5. Explicit downgrade with matching DB schema v21 succeeds and hands off RestartPlan.
+	mu.Lock()
+	schemaReadErr = nil
 	mu.Unlock()
 	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
 		t.Fatalf("ApplyUpdate(AllowDowngrade, matching schema): %v", err)
@@ -1318,7 +1346,7 @@ func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing
 		t.Fatalf("timed out waiting for OnRestartReady on compatible-schema rollback")
 	}
 
-	// 5. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available).
+	// 6. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available).
 	mu.Lock()
 	stableBuiltAt = "2026-06-02T12:00:00Z"
 	mu.Unlock()
@@ -1330,6 +1358,88 @@ func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing
 	}
 	if stForward.State != domain.UpdateStateAvailable || stForward.Available == nil || stForward.Available.IsDowngrade {
 		t.Fatalf("newer stable status = %+v, want available + isDowngrade=false", stForward)
+	}
+}
+
+func TestStableChannelErrorsNotMisclassifiedAsNoStableReleases(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		latestStatus   int
+		releasesStatus int
+		rateLimited    bool
+		wantErrSubstr  string
+	}{
+		{
+			name:           "private or missing repo returns 404 on both endpoints",
+			latestStatus:   http.StatusNotFound,
+			releasesStatus: http.StatusNotFound,
+			wantErrSubstr:  "http 404",
+		},
+		{
+			name:           "rate limit 403 on latest",
+			latestStatus:   http.StatusForbidden,
+			releasesStatus: http.StatusOK,
+			rateLimited:    true,
+			wantErrSubstr:  "rate limit",
+		},
+		{
+			name:           "transient 500 on releases probe",
+			latestStatus:   http.StatusNotFound,
+			releasesStatus: http.StatusInternalServerError,
+			wantErrSubstr:  "http 500",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/org/private/releases/latest":
+					if tc.rateLimited {
+						w.Header().Set("X-RateLimit-Remaining", "0")
+					}
+					w.WriteHeader(tc.latestStatus)
+					_, _ = w.Write([]byte(`{"message":"error"}`))
+				case "/repos/org/private/releases":
+					w.WriteHeader(tc.releasesStatus)
+					_, _ = w.Write([]byte(`{"message":"error"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+
+			svc := New(Config{
+				Repo:       "org/private",
+				APIBaseURL: baseURL,
+				ExecPath:   makeFakeExec(t, "stable-bin"),
+				Current: domain.UpdateBuildInfo{
+					Version: "v1.0.0",
+					Commit:  commitOld,
+					BuiltAt: "2026-06-01T12:00:00Z",
+					OS:      "linux",
+					Arch:    "amd64",
+				},
+				HTTPClient:        httpClient,
+				TokenResolver:     func(context.Context) string { return "" },
+				InitialCheckDelay: -1,
+			})
+			defer func() { _ = svc.Close() }()
+
+			st, err := svc.CheckNow(context.Background())
+			if err != nil {
+				t.Fatalf("CheckNow: %v", err)
+			}
+			if st.State != domain.UpdateStateError || st.NoStableReleases {
+				t.Fatalf("status = %+v, want state=error and noStableReleases=false", st)
+			}
+			if !strings.Contains(strings.ToLower(st.LastError), tc.wantErrSubstr) {
+				t.Fatalf("LastError = %q, want substring %q", st.LastError, tc.wantErrSubstr)
+			}
+		})
 	}
 }
 

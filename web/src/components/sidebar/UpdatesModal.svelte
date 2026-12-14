@@ -656,11 +656,7 @@
                           onclick={() =>
                             void (actionable
                               ? updates.applyNode(node.nodeId)
-                              : downgradeAvailable && status?.canSelfUpdate
-                                ? updates.applyNode(node.nodeId, {
-                                    allowDowngrade: true,
-                                  })
-                                : updates.checkNode(node.nodeId))}
+                              : updates.checkNode(node.nodeId))}
                         >
                           Повторить
                         </Button>

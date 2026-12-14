@@ -844,7 +844,14 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     const applyNodeUpdate = vi.fn(async () =>
       makeUpdateStatus({ channel: "stable", state: "downloading" }),
     );
-    const api = createMockApi({ setNodeUpdateChannel, applyNodeUpdate });
+    const checkNodeUpdate = vi.fn(async () =>
+      makeUpdateStatus({ channel: "stable", state: "idle" }),
+    );
+    const api = createMockApi({
+      setNodeUpdateChannel,
+      applyNodeUpdate,
+      checkNodeUpdate,
+    });
     const updates = new UpdatesStore(api, {
       getLocalNodeId: () => "node-hub",
       fetchHealth: vi.fn(),
@@ -944,6 +951,59 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       expect(
         modal.querySelector('[data-testid="update-downgrade-notice-node-hub"]')?.textContent,
       ).toContain("схемы БД");
+
+      // Generic error retry button while downgrade candidate exists must NEVER silently trigger rollback
+      updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-hub",
+        status: makeUpdateStatus({
+          channel: "stable",
+          state: "error",
+          lastError: "temporary GitHub error",
+          current: {
+            version: "edge",
+            commit: "abc1234000000000000000000000000000000000",
+            os: "darwin",
+            arch: "arm64",
+          },
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "9999999000000000000000000000000000000000",
+            isDowngrade: true,
+          },
+        }),
+      });
+      await flushAll();
+      modal
+        .querySelector<HTMLButtonElement>('[data-testid="update-retry-btn-node-hub"]')!
+        .click();
+      await flushAll();
+      expect(checkNodeUpdate).toHaveBeenCalledWith("node-hub");
+      expect(applyNodeUpdate).not.toHaveBeenCalled();
+
+      // Restore idle downgrade status and click explicit rollback control
+      updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-hub",
+        status: makeUpdateStatus({
+          channel: "stable",
+          state: "idle",
+          current: {
+            version: "edge",
+            commit: "abc1234000000000000000000000000000000000",
+            os: "darwin",
+            arch: "arm64",
+          },
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "9999999000000000000000000000000000000000",
+            isDowngrade: true,
+          },
+        }),
+      });
+      await flushAll();
 
       const rollbackBtn = modal.querySelector<HTMLButtonElement>(
         '[data-testid="update-rollback-btn-node-hub"]',

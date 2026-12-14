@@ -306,9 +306,12 @@ func (d *Driver) catalogGeneration() uint64 {
 	return gen
 }
 
-// recordOpenedCatalog refreshes the cached model catalog after a live session opens
-// cleanly (for instance after a temporary proxy outage caused an auth_required probe).
-func (d *Driver) recordOpenedCatalog(gen uint64, opened catalog) {
+// recordOpenedCatalog repairs a degraded or empty cached model catalog after a live session
+// opens cleanly (for instance after a temporary proxy outage caused an auth_required probe).
+// Healthy, unexpired caches are left untouched; session/load openings only clear a cached
+// failure cooldown so the next Capabilities probe runs a clean session/new discovery instead
+// of caching per-session defaults or a partial model list.
+func (d *Driver) recordOpenedCatalog(gen uint64, fromNewSession bool, opened catalog) {
 	if d.cfg.Models != nil {
 		return
 	}
@@ -318,7 +321,10 @@ func (d *Driver) recordOpenedCatalog(gen uint64, opened catalog) {
 	if cache.generation != gen {
 		return
 	}
-	if len(opened.models) > 0 {
+	if cache.result.availability == domain.HarnessReady && len(cache.result.models) > 0 && time.Now().Before(cache.expires) {
+		return
+	}
+	if fromNewSession && len(opened.models) > 0 {
 		next := opened.clone()
 		if len(next.modes) == 0 {
 			next.modes = fallbackCatalog().modes
@@ -330,9 +336,9 @@ func (d *Driver) recordOpenedCatalog(gen uint64, opened catalog) {
 		cache.inflight = nil
 		return
 	}
-	// If open succeeded without returning a full model list, clear any cached failure cooldown
-	// so the next Capabilities probe immediately retries.
-	if cache.result.availability != domain.HarnessReady {
+	// Clear any cached failure cooldown (e.g. after session/load or empty metadata) so the
+	// next Capabilities probe immediately fetches the authoritative catalog via session/new.
+	if cache.result.availability != domain.HarnessReady || len(cache.result.models) == 0 {
 		cache.generation++
 		cache.expires = time.Time{}
 		cache.inflight = nil
