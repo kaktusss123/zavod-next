@@ -1001,7 +1001,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     }
   });
 
-  it("renders Russian pluralized action counts on action strips without tick tooltips", () => {
+  it("renders Russian pluralized step counts matching strip ticks and overflow across mixed and thinking-only groups", () => {
     const events: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),
       makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
@@ -1016,10 +1016,64 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     flushSync();
 
     expect(target.querySelector(".zavod-strip-label")?.textContent?.trim()).toBe(
-      "3 действия · read, edit, bash",
+      "3 шага · read, edit, bash",
     );
     expect(target.querySelectorAll("[data-tick-kind][title]").length).toBe(0);
     unmount(comp);
+
+    // Mixed thinking + tool calls in compact mode: visible ticks (10) + overflow (+17) equals total step count (27).
+    const mixedEvents: StreamEvent[] = [makeEvent(1, { kind: "turn", status: "started" })];
+    let seq = 2;
+    for (let i = 0; i < 13; i += 1) {
+      mixedEvents.push(makeEvent(seq++, { kind: "thinking", text: `Step ${i}`, finished: true }));
+      mixedEvents.push(
+        makeEvent(seq++, {
+          kind: "tool_call",
+          toolCallId: `tc-mix-${i}`,
+          name: i % 2 === 0 ? "bash" : "search",
+          category: i % 2 === 0 ? "bash" : "search",
+          status: "completed",
+          summary: `op ${i}`,
+        }),
+      );
+    }
+    mixedEvents.push(makeEvent(seq++, { kind: "thinking", text: "Wrap up", finished: true }));
+    const [mixedTurn] = projectStreamTurns(mixedEvents, "sess-1:root", { sessionId: "sess-1" });
+    const mixedComp = mount(TurnCard, {
+      target,
+      props: {
+        turn: mixedTurn,
+        streams: [makeStream()],
+        allEvents: mixedEvents,
+        isActiveTurn: false,
+        compact: true,
+      },
+    });
+    flushSync();
+
+    expect(target.querySelectorAll("[data-tick-kind]")).toHaveLength(10);
+    expect(target.querySelector(".zavod-ticks-more")?.textContent?.trim()).toBe("+17");
+    expect(target.querySelector(".zavod-strip-label")?.textContent?.trim()).toBe(
+      "27 шагов · bash, search",
+    );
+    unmount(mixedComp);
+
+    // Thinking-only groups keep Russian thinking count matching rendered ticks.
+    const thinkingOnlyEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "thinking", text: "First thought", finished: true }),
+      makeEvent(3, { kind: "thinking", text: "Second thought", finished: true }),
+    ];
+    const [thinkingTurn] = projectStreamTurns(thinkingOnlyEvents, "sess-1:root", { sessionId: "sess-1" });
+    const thinkingComp = mount(TurnCard, {
+      target,
+      props: { turn: thinkingTurn, streams: [makeStream()], allEvents: thinkingOnlyEvents, isActiveTurn: false },
+    });
+    flushSync();
+
+    expect(target.querySelectorAll("[data-tick-kind]")).toHaveLength(2);
+    expect(target.querySelector(".zavod-strip-label")?.textContent?.trim()).toBe("2 размышления");
+    unmount(thinkingComp);
   });
 
   it("shows one live compaction divider and replaces its shimmer with exact token counts", () => {

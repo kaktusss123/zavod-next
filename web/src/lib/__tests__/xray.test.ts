@@ -9,7 +9,7 @@ import {
 import { isDeliveryConfirmedForTurnStart } from "../deliveryProjection.js";
 import { uuidv7 } from "../uuidv7.js";
 import {
-  formatRussianActionCount,
+  formatRussianStepCount,
   formatToolSummary,
   isTurnActiveInFeed,
   projectStreamTurns,
@@ -238,7 +238,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     const rootTurns = projectStreamTurns(events, "root");
     expect(rootTurns).toHaveLength(1);
     const turn = rootTurns[0];
-    expect(turn.actionSummary).toBe("3 действия · read, bash, subagent");
+    expect(turn.actionSummary).toBe("4 шага · read, bash, subagent");
     expect(turn.toolCallCount).toBe(3);
     expect(turn.thinkingCount).toBe(1);
     expect(turn.actions[0]).toMatchObject({
@@ -796,7 +796,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(group.kind).toBe("action_group");
     if (group.kind === "action_group") {
       expect(group.toolCallCount).toBe(1);
-      expect(group.actionSummary).toBe("1 действие · bash");
+      expect(group.actionSummary).toBe("1 шаг · bash");
     }
   });
 
@@ -904,12 +904,12 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turn.segments[1]).toMatchObject({
       kind: "action_group",
       toolCallCount: 1,
-      actionSummary: "1 действие · bash",
+      actionSummary: "1 шаг · bash",
     });
     expect(turn.segments[3]).toMatchObject({
       kind: "action_group",
       toolCallCount: 1,
-      actionSummary: "1 действие · edit",
+      actionSummary: "1 шаг · edit",
     });
     expect(turn.toolCallCount).toBe(2);
   });
@@ -2602,20 +2602,20 @@ describe("uuidv7", () => {
   });
 });
 
-describe("formatRussianActionCount", () => {
-  it("pluralizes Russian action counts across 1, 2-4, 5-20, and compound numbers", () => {
-    expect(formatRussianActionCount(0)).toBe("0 действий");
-    expect(formatRussianActionCount(1)).toBe("1 действие");
-    expect(formatRussianActionCount(2)).toBe("2 действия");
-    expect(formatRussianActionCount(4)).toBe("4 действия");
-    expect(formatRussianActionCount(5)).toBe("5 действий");
-    expect(formatRussianActionCount(11)).toBe("11 действий");
-    expect(formatRussianActionCount(12)).toBe("12 действий");
-    expect(formatRussianActionCount(14)).toBe("14 действий");
-    expect(formatRussianActionCount(21)).toBe("21 действие");
-    expect(formatRussianActionCount(22)).toBe("22 действия");
-    expect(formatRussianActionCount(34)).toBe("34 действия");
-    expect(formatRussianActionCount(111)).toBe("111 действий");
-    expect(formatRussianActionCount(121)).toBe("121 действие");
+describe("formatRussianStepCount", () => {
+  it("pluralizes Russian step counts across 1, 2-4, 5-20, and compound numbers", () => {
+    expect(formatRussianStepCount(0)).toBe("0 шагов");
+    expect(formatRussianStepCount(1)).toBe("1 шаг");
+    expect(formatRussianStepCount(2)).toBe("2 шага");
+    expect(formatRussianStepCount(4)).toBe("4 шага");
+    expect(formatRussianStepCount(5)).toBe("5 шагов");
+    expect(formatRussianStepCount(11)).toBe("11 шагов");
+    expect(formatRussianStepCount(12)).toBe("12 шагов");
+    expect(formatRussianStepCount(14)).toBe("14 шагов");
+    expect(formatRussianStepCount(21)).toBe("21 шаг");
+    expect(formatRussianStepCount(22)).toBe("22 шага");
+    expect(formatRussianStepCount(34)).toBe("34 шага");
+    expect(formatRussianStepCount(111)).toBe("111 шагов");
+    expect(formatRussianStepCount(121)).toBe("121 шаг");
   });
 });
