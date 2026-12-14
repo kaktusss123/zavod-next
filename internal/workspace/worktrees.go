@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -28,9 +30,196 @@ type porcelainWorktreeEntry struct {
 	branch  string
 }
 
+// ListLinkedWorktreeCandidates enumerates linked Git worktree metadata directly from
+// p's verified .git/worktrees directory without spawning `git worktree list` or running
+// full per-worktree reverse-ownership checks. HeadSHA is populated directly from HEAD
+// for detached worktrees (empty for branch-attached worktrees). Callers MUST verify any
+// candidate via VerifyLinkedWorktree before authorizing access to it.
+func (i *Inspector) ListLinkedWorktreeCandidates(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.Kind != domain.ProjectKindRepo {
+		return nil, nil
+	}
+
+	vp, err := verifyProjectDir(p)
+	if err != nil {
+		return nil, nil
+	}
+	defer vp.close()
+	if vp.kind != domain.ProjectKindRepo || vp.gitDirInfo == nil {
+		return nil, nil
+	}
+
+	return i.readLinkedWorktreeCandidates(ctx, vp)
+}
+
+func (i *Inspector) readLinkedWorktreeCandidates(ctx context.Context, vp *verifiedProject) ([]domain.WorkspaceWorktreeStatus, error) {
+	gitRoot, err := vp.root.OpenRoot(".git")
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = gitRoot.Close() }()
+
+	wtRoot, err := gitRoot.OpenRoot("worktrees")
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = wtRoot.Close() }()
+
+	dirFile, err := wtRoot.Open(".")
+	if err != nil {
+		return nil, nil
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if readErr != nil || len(entries) == 0 {
+		return nil, nil
+	}
+	sort.Slice(entries, func(a, b int) bool {
+		return entries[a].Name() < entries[b].Name()
+	})
+
+	seen := map[string]struct{}{
+		vp.canonicalPath: {},
+	}
+	out := make([]domain.WorkspaceWorktreeStatus, 0, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		gitDirData, err := readBoundedFromRoot(wtRoot, filepath.Join(name, "gitdir"), maxGitFileBytes)
+		if err != nil {
+			continue
+		}
+		rawGitFile := strings.TrimSpace(strings.SplitN(string(gitDirData), "\n", 2)[0])
+		if rawGitFile == "" {
+			continue
+		}
+		if !filepath.IsAbs(rawGitFile) {
+			rawGitFile = filepath.Join(vp.gitDirPath, "worktrees", name, rawGitFile)
+		}
+		cleanGitFile := filepath.Clean(rawGitFile)
+		if filepath.Base(cleanGitFile) != ".git" {
+			continue
+		}
+		wtRawPath := filepath.Dir(cleanGitFile)
+		canonical, err := filepath.EvalSymlinks(wtRawPath)
+		if err != nil {
+			continue
+		}
+		canonical = filepath.Clean(canonical)
+		if _, dup := seen[canonical]; dup {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		if i.isProtectedSecretPath(canonical) {
+			continue
+		}
+
+		var branch, headSHA string
+		if headData, headErr := readBoundedFromRoot(wtRoot, filepath.Join(name, "HEAD"), maxGitFileBytes); headErr == nil {
+			headLine := strings.TrimSpace(strings.SplitN(string(headData), "\n", 2)[0])
+			const refPrefix = "ref: refs/heads/"
+			switch {
+			case strings.HasPrefix(headLine, refPrefix):
+				branch = strings.TrimSpace(strings.TrimPrefix(headLine, refPrefix))
+			case headLine != "" && !strings.HasPrefix(headLine, "ref:"):
+				headSHA = headLine
+			}
+		}
+
+		out = append(out, domain.WorkspaceWorktreeStatus{
+			Name:    filepath.Base(canonical),
+			Path:    canonical,
+			Branch:  branch,
+			HeadSHA: headSHA,
+		})
+	}
+	return out, nil
+}
+
+// VerifyLinkedWorktree performs full reverse-gitdir and common-dir ownership verification
+// for a single linked worktree candidate against parent.
+func (i *Inspector) VerifyLinkedWorktree(
+	ctx context.Context,
+	parent domain.ProjectRef,
+	candidate domain.WorkspaceWorktreeStatus,
+) (domain.WorkspaceWorktreeStatus, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.WorkspaceWorktreeStatus{}, false, err
+	}
+	if parent.Kind != domain.ProjectKindRepo {
+		return domain.WorkspaceWorktreeStatus{}, false, nil
+	}
+	vp, err := verifyProjectDir(parent)
+	if err != nil {
+		return domain.WorkspaceWorktreeStatus{}, false, nil
+	}
+	defer vp.close()
+	if vp.kind != domain.ProjectKindRepo || vp.gitDirInfo == nil {
+		return domain.WorkspaceWorktreeStatus{}, false, nil
+	}
+	verified, ok := i.verifyLinkedWorktreeWithParent(vp, candidate)
+	return verified, ok, nil
+}
+
+func (i *Inspector) verifyLinkedWorktreeWithParent(
+	parentVP *verifiedProject,
+	candidate domain.WorkspaceWorktreeStatus,
+) (domain.WorkspaceWorktreeStatus, bool) {
+	canonical, err := filepath.EvalSymlinks(candidate.Path)
+	if err != nil {
+		return domain.WorkspaceWorktreeStatus{}, false
+	}
+	canonical = filepath.Clean(canonical)
+	if canonical == parentVP.canonicalPath || i.isProtectedSecretPath(canonical) {
+		return domain.WorkspaceWorktreeStatus{}, false
+	}
+
+	wtRef := domain.ProjectRef{
+		Name:          filepath.Base(canonical),
+		CanonicalPath: canonical,
+		Kind:          domain.ProjectKindWorktree,
+	}
+	wtVP, err := verifyProjectDir(wtRef)
+	if err != nil {
+		return domain.WorkspaceWorktreeStatus{}, false
+	}
+	wtKind := wtVP.kind
+	wtCanonical := wtVP.canonicalPath
+	var dotGitModTime time.Time
+	if wtVP.dotGitInfo != nil {
+		dotGitModTime = wtVP.dotGitInfo.ModTime().UTC()
+	}
+	ownsParent := false
+	if wtKind == domain.ProjectKindWorktree && wtVP.commonDirFile != nil {
+		if commonInfo, statErr := wtVP.commonDirFile.Stat(); statErr == nil {
+			ownsParent = os.SameFile(parentVP.gitDirInfo, commonInfo)
+		}
+	}
+	wtVP.close()
+	if !ownsParent || i.isProtectedSecretPath(wtCanonical) {
+		return domain.WorkspaceWorktreeStatus{}, false
+	}
+	return domain.WorkspaceWorktreeStatus{
+		Name:          filepath.Base(wtCanonical),
+		Path:          wtCanonical,
+		Branch:        candidate.Branch,
+		HeadSHA:       candidate.HeadSHA,
+		DotGitModTime: dotGitModTime,
+	}, true
+}
+
 // ListLinkedWorktrees returns verified linked Git worktrees belonging to p
 // (excluding p itself, protected secret paths, and any worktree whose
-// reverse gitdir or common-dir ownership check against p fails).
+// reverse gitdir or common-dir ownership check against p fails). HeadSHA is
+// populated for detached HEADs; branch-attached worktrees report Branch.
 func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -48,72 +237,55 @@ func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef
 		return nil, nil
 	}
 
-	res, err := i.runGit(ctx, vp, maxWorktreeListBytes, "worktree", "list", "--porcelain")
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, nil
+	candidates, err := i.readLinkedWorktreeCandidates(ctx, vp)
+	if err != nil || len(candidates) == 0 {
+		return nil, err
 	}
 
-	entries := parseGitWorktreeListEntries(res.stdout)
-	if len(entries) == 0 {
-		return nil, nil
-	}
-
-	seen := map[string]struct{}{
-		vp.canonicalPath: {},
-	}
-	out := make([]domain.WorkspaceWorktreeStatus, 0, len(entries))
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		canonical, err := filepath.EvalSymlinks(entry.path)
-		if err != nil {
-			continue
-		}
-		canonical = filepath.Clean(canonical)
-		if _, dup := seen[canonical]; dup {
-			continue
-		}
-		seen[canonical] = struct{}{}
-		if i.isProtectedSecretPath(canonical) {
-			continue
-		}
-
-		candidate := domain.ProjectRef{
-			Name:          filepath.Base(canonical),
-			CanonicalPath: canonical,
-			Kind:          domain.ProjectKindWorktree,
-		}
-		wtVP, err := verifyProjectDir(candidate)
-		if err != nil {
-			continue
-		}
-		wtKind := wtVP.kind
-		wtCanonical := wtVP.canonicalPath
-		var dotGitModTime time.Time
-		if wtVP.dotGitInfo != nil {
-			dotGitModTime = wtVP.dotGitInfo.ModTime().UTC()
-		}
-		ownsParent := false
-		if wtKind == domain.ProjectKindWorktree && wtVP.commonDirFile != nil {
-			if commonInfo, statErr := wtVP.commonDirFile.Stat(); statErr == nil {
-				ownsParent = os.SameFile(vp.gitDirInfo, commonInfo)
+	if len(candidates) <= 2 {
+		out := make([]domain.WorkspaceWorktreeStatus, 0, len(candidates))
+		for _, cand := range candidates {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if verified, ok := i.verifyLinkedWorktreeWithParent(vp, cand); ok {
+				out = append(out, verified)
 			}
 		}
-		wtVP.close()
-		if !ownsParent || i.isProtectedSecretPath(wtCanonical) {
-			continue
+		return out, nil
+	}
+
+	const maxConcurrentVerify = 8
+	results := make([]domain.WorkspaceWorktreeStatus, len(candidates))
+	valid := make([]bool, len(candidates))
+	sem := make(chan struct{}, min(len(candidates), maxConcurrentVerify))
+	var wg sync.WaitGroup
+	for idx, cand := range candidates {
+		if err := ctx.Err(); err != nil {
+			wg.Wait()
+			return nil, err
 		}
-		out = append(out, domain.WorkspaceWorktreeStatus{
-			Name:          filepath.Base(wtCanonical),
-			Path:          wtCanonical,
-			Branch:        entry.branch,
-			HeadSHA:       entry.headSHA,
-			DotGitModTime: dotGitModTime,
-		})
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(pos int, c domain.WorkspaceWorktreeStatus) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if verified, ok := i.verifyLinkedWorktreeWithParent(vp, c); ok {
+				results[pos] = verified
+				valid[pos] = true
+			}
+		}(idx, cand)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]domain.WorkspaceWorktreeStatus, 0, len(candidates))
+	for idx := range results {
+		if valid[idx] {
+			out = append(out, results[idx])
+		}
 	}
 	return out, nil
 }

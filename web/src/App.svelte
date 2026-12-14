@@ -944,6 +944,11 @@
   let hasActiveSession = $derived(
     Boolean(app.session.activeNodeId && app.session.session),
   );
+  let changesOverlayOpen = $derived(
+    hasActiveSession && inspectorTab === "changes" && layout.rightOpen,
+  );
+  let changesDismissSuppressed = $derived(hasOpenModal());
+  let changesDrawerEl = $state<HTMLElement | null>(null);
   const activeSessionSummary = $derived(
     app.session.activeNodeId && app.session.activeSessionId
       ? app.shell.getSessionSummary(
@@ -2490,69 +2495,87 @@
   />
 {/if}
 
-{#if hasActiveSession && inspectorTab === "changes" && layout.rightOpen}
-  {@const changesDismissSuppressed = hasOpenModal()}
-  <Dialog.Root
-    open={true}
-    onOpenChange={(next) => {
-      if (!next && !changesDismissSuppressed) {
-        inspectorTab = "workspace";
-      }
-    }}
-  >
-    <Dialog.Portal>
-      <Dialog.Overlay
-        data-testid="changes-overlay-backdrop"
-        style="z-index: calc(var(--zavod-z-menu) - 1);"
-        class="fixed inset-0 bg-black/45"
-      />
-      <Dialog.Content
-        data-testid="changes-overlay"
-        aria-describedby={undefined}
-        escapeKeydownBehavior={changesDismissSuppressed
-          ? "defer-otherwise-ignore"
-          : "close"}
-        interactOutsideBehavior={changesDismissSuppressed
-          ? "defer-otherwise-ignore"
-          : "close"}
-        trapFocus={!changesDismissSuppressed}
-        onOpenAutoFocus={(event) => {
-          if (changesDismissSuppressed) {
-            event.preventDefault();
-          }
-        }}
-        style="z-index: var(--zavod-z-menu); {layout.isPhone ? '' : `--zavod-changes-w: ${changesOverlayWidth}px;`}"
-        class="fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-changes-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
-      >
-        {#if !layout.isPhone}
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Изменить ширину панели изменений"
-            data-testid="changes-overlay-resize-handle"
-            onpointerdown={startChangesResize}
-            onpointermove={moveChangesResize}
-            onpointerup={endChangesResize}
-            onpointercancel={endChangesResize}
-            class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
-          ></div>
-        {/if}
-        <Dialog.Title class="sr-only">Changes</Dialog.Title>
-        {#key app.session.openGeneration}
-          <ChangesTab
-            session={app.session}
-            inspector={app.inspector}
-            active={true}
-            overlayMode={true}
-            suppressEscape={changesDismissSuppressed}
-            onOpenFile={handleOpenDiffFile}
-            onClose={() => (inspectorTab = "workspace")}
-          />
-        {/key}
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
-{/if}
+<Dialog.Root
+  open={changesOverlayOpen}
+  onOpenChange={(next) => {
+    if (!next && !changesDismissSuppressed) {
+      inspectorTab = "workspace";
+    }
+  }}
+>
+  <Dialog.Portal>
+    <Dialog.Overlay
+      data-testid="changes-overlay-backdrop"
+      style="z-index: calc(var(--zavod-z-menu) - 1);"
+      class="zavod-changes-scrim fixed inset-0 bg-black/45"
+    />
+    <Dialog.Content
+      data-testid="changes-overlay"
+      aria-describedby={undefined}
+      escapeKeydownBehavior={changesDismissSuppressed
+        ? "defer-otherwise-ignore"
+        : "close"}
+      interactOutsideBehavior={changesDismissSuppressed
+        ? "defer-otherwise-ignore"
+        : "close"}
+      trapFocus={!changesDismissSuppressed}
+      onOpenAutoFocus={(event) => {
+        if (changesDismissSuppressed) {
+          event.preventDefault();
+        }
+      }}
+      onCloseAutoFocus={(event) => {
+        if (
+          changesDismissSuppressed ||
+          (document.activeElement instanceof HTMLElement &&
+            document.activeElement !== document.body &&
+            !changesDrawerEl?.contains(document.activeElement))
+        ) {
+          event.preventDefault();
+        }
+      }}
+      style="z-index: var(--zavod-z-menu); {layout.isPhone ? '' : `--zavod-changes-w: ${changesOverlayWidth}px;`}"
+      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-changes-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
+    >
+      {#snippet child({ props })}
+        <div
+          bind:this={changesDrawerEl}
+          {...props}
+          aria-modal={changesOverlayOpen ? "true" : undefined}
+          inert={!changesOverlayOpen ? true : undefined}
+        >
+          {#if !layout.isPhone}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Изменить ширину панели изменений"
+              data-testid="changes-overlay-resize-handle"
+              onpointerdown={startChangesResize}
+              onpointermove={moveChangesResize}
+              onpointerup={endChangesResize}
+              onpointercancel={endChangesResize}
+              class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
+            ></div>
+          {/if}
+          <Dialog.Title class="sr-only">Changes</Dialog.Title>
+          {#if hasActiveSession}
+            {#key app.session.openGeneration}
+              <ChangesTab
+                session={app.session}
+                inspector={app.inspector}
+                active={changesOverlayOpen}
+                overlayMode={true}
+                suppressEscape={changesDismissSuppressed}
+                onOpenFile={handleOpenDiffFile}
+                onClose={() => (inspectorTab = "workspace")}
+              />
+            {/key}
+          {/if}
+        </div>
+      {/snippet}
+    </Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>
 
 <PeersModal
   bind:open={peersModalOpen}
@@ -2776,6 +2799,73 @@
 
     .composer-region {
       max-height: 36%;
+    }
+  }
+
+  :global(.zavod-changes-drawer) {
+    will-change: translate;
+  }
+
+  /* Override bits-ui inline `pointer-events: auto` while closing so clicks pass through. */
+  :global(.zavod-changes-drawer[data-state="closed"]),
+  :global(.zavod-changes-scrim[data-state="closed"]) {
+    pointer-events: none !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :global(.zavod-changes-drawer[data-state="open"]) {
+      animation: zavod-changes-enter var(--zavod-panel-duration, 230ms)
+        var(--zavod-panel-ease, cubic-bezier(0.32, 0.05, 0.2, 1)) both;
+    }
+
+    :global(.zavod-changes-drawer[data-state="closed"]) {
+      animation: zavod-changes-exit 180ms
+        var(--zavod-panel-ease, cubic-bezier(0.32, 0.05, 0.2, 1)) both;
+    }
+
+    :global(.zavod-changes-scrim[data-state="open"]) {
+      animation: zavod-changes-scrim-enter var(--zavod-panel-duration, 230ms)
+        ease-out both;
+    }
+
+    :global(.zavod-changes-scrim[data-state="closed"]) {
+      animation: zavod-changes-scrim-exit 180ms ease-in both;
+    }
+  }
+
+  @keyframes zavod-changes-enter {
+    from {
+      translate: 100% 0;
+    }
+    to {
+      translate: 0 0;
+    }
+  }
+
+  @keyframes zavod-changes-exit {
+    from {
+      translate: 0 0;
+    }
+    to {
+      translate: 100% 0;
+    }
+  }
+
+  @keyframes zavod-changes-scrim-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes zavod-changes-scrim-exit {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
     }
   }
 </style>

@@ -1022,6 +1022,13 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     const overlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
     expect(overlay).not.toBeNull();
+    expect(overlay.classList.contains("zavod-changes-drawer")).toBe(true);
+    expect(overlay.getAttribute("data-state")).toBe("open");
+    expect(overlay.getAttribute("aria-modal")).toBe("true");
+    expect(overlay.hasAttribute("inert")).toBe(false);
+    const backdrop = document.querySelector<HTMLElement>('[data-testid="changes-overlay-backdrop"]')!;
+    expect(backdrop).not.toBeNull();
+    expect(backdrop.classList.contains("zavod-changes-scrim")).toBe(true);
     expect(drawer.contains(overlay)).toBe(false);
     expect(document.getElementById("zavod-details")?.contains(overlay)).toBe(false);
 
@@ -1074,6 +1081,88 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     const phoneOverlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
     expect(phoneOverlay).not.toBeNull();
     expect(sheet.contains(phoneOverlay)).toBe(false);
+  });
+
+  it("marks closing Changes overlay inert without aria-modal and avoids stealing external focus on animationend", async () => {
+    const project = makeProject("zavod", "/repo/zavod");
+    const diffFile = {
+      ...makeDiffFile("src/app.ts", "@@ -1 +1 @@\n-old\n+new"),
+      projectName: "zavod",
+    };
+    const { stores: app } = await mountShell(
+      {
+        getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
+      },
+      1204,
+    );
+    openSession(app, "node-A", "sess-A", [project]);
+    await flushAll();
+
+    // Simulate active enter/exit CSS animations so bits-ui PresenceLayer enters unmountSuspended.
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedStyleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const style = realGetComputedStyle(el, pseudo);
+      if (el instanceof HTMLElement && el.getAttribute("data-testid") === "changes-overlay") {
+        const animName =
+          el.getAttribute("data-state") === "closed"
+            ? "zavod-changes-exit"
+            : "zavod-changes-enter";
+        return new Proxy(style, {
+          get(target, prop, receiver) {
+            if (prop === "animationName") return animName;
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === "function" ? val.bind(target) : val;
+          },
+        });
+      }
+      return style;
+    });
+
+    try {
+      const openBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-open-changes-btn"]',
+      )!;
+      openBtn.focus();
+      openBtn.click();
+      await flushAll();
+
+      const overlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
+      expect(overlay).not.toBeNull();
+      expect(overlay.getAttribute("data-state")).toBe("open");
+      expect(overlay.getAttribute("aria-modal")).toBe("true");
+      expect(overlay.hasAttribute("inert")).toBe(false);
+
+      // Trigger close via back button: during exit animation, overlay stays mounted as closing,
+      // but must be inert and non-modal immediately.
+      document.querySelector<HTMLButtonElement>('[data-testid="changes-back-btn"]')!.click();
+      await flushAll();
+
+      const closingOverlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
+      expect(closingOverlay).not.toBeNull();
+      expect(closingOverlay.getAttribute("data-state")).toBe("closed");
+      expect(closingOverlay.getAttribute("aria-modal")).toBeNull();
+      expect(closingOverlay.hasAttribute("inert")).toBe(true);
+
+      // Focus an unrelated control outside the closing overlay before animationend.
+      const externalBtn = document.createElement("button");
+      externalBtn.type = "button";
+      externalBtn.textContent = "External";
+      document.body.appendChild(externalBtn);
+      externalBtn.focus();
+      expect(document.activeElement).toBe(externalBtn);
+
+      const animEnd = new Event("animationend", { bubbles: false });
+      Object.defineProperty(animEnd, "animationName", { value: "zavod-changes-exit" });
+      closingOverlay.dispatchEvent(animEnd);
+      await flushAll();
+
+      expect(document.querySelector('[data-testid="changes-overlay"]')).toBeNull();
+      // Delayed unmount must not steal focus away from externalBtn back to openBtn.
+      expect(document.activeElement).toBe(externalBtn);
+      externalBtn.remove();
+    } finally {
+      computedStyleSpy.mockRestore();
+    }
   });
 
   it("preserves subagent search state across inspector tab switches and keeps content populated while closing", async () => {

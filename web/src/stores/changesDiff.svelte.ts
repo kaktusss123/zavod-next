@@ -60,6 +60,7 @@ interface InFlightRequest {
   readonly id: number;
   readonly revision: number;
   readonly append: boolean;
+  readonly background: boolean;
 }
 
 interface ActiveDiffEntry {
@@ -68,6 +69,7 @@ interface ActiveDiffEntry {
   readonly openGeneration: number;
   readonly nodeEpoch: string | null;
   readonly scopeKey: string;
+  readonly mode: DiffMode;
   readonly data: WorkspaceDiff | null;
   readonly dataRevision: number | null;
   readonly pages: number;
@@ -75,6 +77,7 @@ interface ActiveDiffEntry {
   readonly cursorShifted: boolean;
   readonly unconfirmedFreshness: boolean;
   readonly reconcileAfterInFlight: boolean;
+  readonly prefetchedAt: number | null;
   readonly notice: string | null;
   readonly inFlight: InFlightRequest | null;
 }
@@ -110,8 +113,71 @@ const EMPTY_DIFF_VIEW: ChangesDiffView = Object.freeze({
 const DIFF_PAGE_LIMIT = 200;
 const MAX_CACHED_SCOPES = 8;
 const DIFF_REVISION_DEBOUNCE_MS = 250;
+const PREFETCH_FRESH_WINDOW_MS = 5000;
 const CURSOR_SHIFT_ERROR =
   "Изменения на диске сместились во время пагинации. Загрузите список сначала.";
+
+export interface BuildChangesScopeParams {
+  readonly nodeId: string | null;
+  readonly sessionId: string | null;
+  readonly openGeneration: number;
+  readonly nodeEpoch: string | null;
+  readonly projectFilter: string;
+  readonly diffMode: DiffMode;
+  readonly selectedCommit?: string;
+  readonly revision: number;
+  readonly projects: readonly ProjectRef[];
+  readonly linkedWorktrees: readonly { readonly name: string; readonly parentName: string }[];
+}
+
+export function buildChangesScope(params: BuildChangesScopeParams): ChangesScope | null {
+  if (!params.nodeId || !params.sessionId) return null;
+  const filteredProjects = params.projects.filter(
+    (project) =>
+      !params.projectFilter ||
+      project.name === params.projectFilter ||
+      params.linkedWorktrees.some(
+        (wt) => wt.name === params.projectFilter && wt.parentName === project.name,
+      ),
+  );
+  const diffProjects = JSON.stringify(
+    filteredProjects.map(({ bindingId, name, canonicalPath, kind, addedAt }) => [
+      bindingId ?? "",
+      name,
+      canonicalPath,
+      kind,
+      addedAt,
+    ]),
+  );
+  const selectedCommit = params.selectedCommit ?? "";
+  const scopeKey =
+    params.diffMode === "working"
+      ? JSON.stringify([
+          params.nodeId,
+          params.sessionId,
+          params.projectFilter,
+          diffProjects,
+        ])
+      : JSON.stringify([
+          params.nodeId,
+          params.sessionId,
+          params.projectFilter,
+          diffProjects,
+          params.diffMode,
+          params.diffMode === "commit" ? selectedCommit : "",
+        ]);
+  return {
+    nodeId: params.nodeId,
+    sessionId: params.sessionId,
+    openGeneration: params.openGeneration,
+    nodeEpoch: params.nodeEpoch,
+    scopeKey,
+    project: params.projectFilter,
+    mode: params.diffMode,
+    ...(params.diffMode === "commit" && selectedCommit ? { commit: selectedCommit } : {}),
+    revision: params.revision,
+  };
+}
 
 export function makeSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}\u0000${sessionId}`;
@@ -142,7 +208,8 @@ export function omitSessionEntries<T>(
  *
  * Heavy diff payloads are cached only within the active (nodeId, nodeEpoch, sessionId,
  * openGeneration) up to MAX_CACHED_SCOPES entries, and evicted on session switch,
- * generation reset, project filter change, or session deletion. Multi-page refreshes
+ * generation reset, project detach, or session deletion (project filter switches keep
+ * cached scopes because scope keys include projectFilter). Multi-page refreshes
  * reload pages 1..N from fresh cursors, preserve truncation/incompleteness flags from
  * every earlier page, and publish atomically; duplicate keys caused by numeric cursor
  * shift are never published.
@@ -154,7 +221,6 @@ export class ChangesDiffStore {
   private diffModeBySession = $state<Record<string, DiffMode>>({});
   private commitBySession = $state<Record<string, string>>({});
   private userChoseModeBySession = $state<Record<string, boolean>>({});
-  private autoSwitchedRevisionBySession = $state<Record<string, number>>({});
   private diffCache = $state.raw<readonly ActiveDiffEntry[]>([]);
   private activeScopeKey = $state<string | null>(null);
   private requestSeq = 0;
@@ -228,25 +294,6 @@ export class ChangesDiffStore {
     return Boolean(this.userChoseModeBySession[makeSessionKey(nodeId, sessionId)]);
   }
 
-  getAutoSwitchedRevision(nodeId: string | null, sessionId: string | null): number | null {
-    if (!nodeId || !sessionId) return null;
-    const rev = this.autoSwitchedRevisionBySession[makeSessionKey(nodeId, sessionId)];
-    return typeof rev === "number" ? rev : null;
-  }
-
-  setAutoSwitchedRevision(nodeId: string, sessionId: string, revision: number | null): void {
-    const key = makeSessionKey(nodeId, sessionId);
-    if (revision === null) {
-      if (!Object.prototype.hasOwnProperty.call(this.autoSwitchedRevisionBySession, key)) return;
-      const next = { ...this.autoSwitchedRevisionBySession };
-      delete next[key];
-      this.autoSwitchedRevisionBySession = next;
-      return;
-    }
-    if (this.autoSwitchedRevisionBySession[key] === revision) return;
-    this.autoSwitchedRevisionBySession = { ...this.autoSwitchedRevisionBySession, [key]: revision };
-  }
-
   setDiffMode(
     nodeId: string,
     sessionId: string,
@@ -257,7 +304,6 @@ export class ChangesDiffStore {
     const nextCommit = mode === "commit" ? (options?.commit ?? "").trim() : "";
     if (options?.userInitiated !== false) {
       this.userChoseModeBySession = { ...this.userChoseModeBySession, [key]: true };
-      this.setAutoSwitchedRevision(nodeId, sessionId, null);
     }
     if ((this.diffModeBySession[key] ?? "working") !== mode) {
       this.diffModeBySession = { ...this.diffModeBySession, [key]: mode };
@@ -346,7 +392,9 @@ export class ChangesDiffStore {
       !active ||
       active.nodeId !== nodeId ||
       active.sessionId !== sessionId ||
-      !active.data
+      !active.data ||
+      active.mode !== "working" ||
+      (active.data.mode && active.data.mode !== "working")
     ) {
       return [];
     }
@@ -417,14 +465,11 @@ export class ChangesDiffStore {
         delete nextCommits[key];
         this.commitBySession = nextCommits;
       }
-      this.setAutoSwitchedRevision(nodeId, sessionId, null);
     }
-    for (const entry of this.diffCache) {
-      if (entry.nodeId === nodeId && entry.sessionId === sessionId) {
-        this.resetActiveDiff();
-        break;
-      }
-    }
+    // Scope keys already include projectFilter, so keep cached scopes across
+    // project switches for instant back-and-forth navigation; detach/session
+    // eviction is enforced by syncActiveSession.
+    this.clearRefreshTimer();
   }
 
   getScrollTop(nodeId: string | null, sessionId: string | null, scopeKey: string): number {
@@ -600,15 +645,23 @@ export class ChangesDiffStore {
     return this.matchesScope(entry, scope) ? entry : null;
   }
 
-  private isCurrentRequest(requestId: number, scope: ChangesScope): boolean {
-    const active = this.activeDiff;
-    return (
-      active !== null &&
-      this.activeScopeKey === scope.scopeKey &&
-      active.inFlight?.id === requestId &&
-      this.matchesScope(active, scope) &&
-      this.isCurrentTarget(scope)
-    );
+  private getCurrentRequestEntry(
+    requestId: number,
+    scope: ChangesScope,
+  ): ActiveDiffEntry | null {
+    if (!this.isCurrentTarget(scope)) return null;
+    const entry = this.findCached(scope.scopeKey);
+    if (
+      entry === null ||
+      entry.inFlight?.id !== requestId ||
+      !this.matchesScope(entry, scope)
+    ) {
+      return null;
+    }
+    if (!entry.inFlight.background && this.activeScopeKey !== scope.scopeKey) {
+      return null;
+    }
+    return entry;
   }
 
   getView(scope: ChangesScope | null): ChangesDiffView {
@@ -660,9 +713,44 @@ export class ChangesDiffStore {
     };
   }
 
+  prefetch(scope: ChangesScope | null): void {
+    if (!scope || !this.isScopeValid(scope)) return;
+    const existing = this.getMatchingActive(scope);
+    if (existing?.inFlight && existing.inFlight.revision === scope.revision) {
+      return;
+    }
+    if (
+      existing?.data !== null &&
+      existing?.data !== undefined &&
+      existing.dataRevision === scope.revision &&
+      !existing.unconfirmedFreshness
+    ) {
+      return;
+    }
+    void this.fetchPages(scope, existing, false, true);
+  }
+
   activate(scope: ChangesScope): void {
     if (!this.isScopeValid(scope)) return;
     const existing = this.getMatchingActive(scope);
+    if (
+      existing?.inFlight &&
+      existing.inFlight.background &&
+      !existing.inFlight.append &&
+      existing.inFlight.revision === scope.revision
+    ) {
+      // Coalesce with an already in-flight prefetch request for the same scope/revision.
+      this.putEntry(
+        {
+          ...existing,
+          error: null,
+          cursorShifted: false,
+          inFlight: { ...existing.inFlight, background: false },
+        },
+        { touch: true, makeActive: true },
+      );
+      return;
+    }
     if (
       existing?.inFlight?.append &&
       existing.inFlight.revision === scope.revision &&
@@ -680,10 +768,29 @@ export class ChangesDiffStore {
       }
       return;
     }
+    if (
+      existing &&
+      existing.data !== null &&
+      existing.dataRevision === scope.revision &&
+      !existing.unconfirmedFreshness &&
+      existing.prefetchedAt !== null &&
+      Date.now() - existing.prefetchedAt <= PREFETCH_FRESH_WINDOW_MS
+    ) {
+      this.putEntry(
+        {
+          ...existing,
+          prefetchedAt: null,
+          reconcileAfterInFlight: false,
+        },
+        { touch: true, makeActive: true },
+      );
+      return;
+    }
     if (existing && existing.data !== null) {
       this.putEntry(
         {
           ...existing,
+          prefetchedAt: null,
           unconfirmedFreshness: true,
           reconcileAfterInFlight: false,
         },
@@ -762,6 +869,7 @@ export class ChangesDiffStore {
     scope: ChangesScope,
     existing: ActiveDiffEntry | null,
     append: boolean,
+    background = false,
   ): Promise<void> {
     const requestId = ++this.requestSeq;
     const resolvedEpoch =
@@ -774,17 +882,19 @@ export class ChangesDiffStore {
         openGeneration: scope.openGeneration,
         nodeEpoch: resolvedEpoch,
         scopeKey: scope.scopeKey,
+        mode: scope.mode ?? "working",
         data: existing?.data ?? null,
         dataRevision: existing?.dataRevision ?? null,
         pages: existing?.pages ?? 0,
-        error: null,
-        cursorShifted: false,
+        error: background ? (existing?.error ?? null) : null,
+        cursorShifted: background ? Boolean(existing?.cursorShifted) : false,
         unconfirmedFreshness: Boolean(existing?.unconfirmedFreshness),
         reconcileAfterInFlight: false,
+        prefetchedAt: existing?.prefetchedAt ?? null,
         notice: existing?.notice ?? null,
-        inFlight: { id: requestId, revision: scope.revision, append },
+        inFlight: { id: requestId, revision: scope.revision, append, background },
       },
-      { touch: true, makeActive: true },
+      { touch: !background, makeActive: !background },
     );
 
     let usedCursor = false;
@@ -835,7 +945,8 @@ export class ChangesDiffStore {
           ...(cursor ? { cursor } : {}),
           limit: DIFF_PAGE_LIMIT,
         });
-        if (!res || !this.isCurrentRequest(requestId, scope)) return;
+        const liveEntry = this.getCurrentRequestEntry(requestId, scope);
+        if (!res || !liveEntry) return;
 
         const baseline = lastRes ?? (append ? existing?.data ?? null : null);
         if (
@@ -843,16 +954,22 @@ export class ChangesDiffStore {
           ((baseline.headSha ?? "") !== (res.headSha ?? "") ||
             (baseline.mergeBaseSha ?? "") !== (res.mergeBaseSha ?? ""))
         ) {
-          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          if (!liveEntry.inFlight?.background) {
+            this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          }
           return;
         }
         if (!recordAndCheckProjectRefs(res.files)) {
-          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          if (!liveEntry.inFlight?.background) {
+            this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          }
           return;
         }
 
         if (!appendUniqueDiffFiles(files, seen, res.files, resolveRootKey)) {
-          this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          if (!liveEntry.inFlight?.background) {
+            this.failActiveDiff(append, CURSOR_SHIFT_ERROR, true);
+          }
           return;
         }
 
@@ -863,8 +980,9 @@ export class ChangesDiffStore {
         if (!cursor) break;
       }
 
-      if (!lastRes || !this.isCurrentRequest(requestId, scope)) return;
-      const current = this.activeDiff!;
+      const current = this.getCurrentRequestEntry(requestId, scope);
+      if (!lastRes || !current) return;
+      const stillBackground = Boolean(current.inFlight?.background);
       const needsReconcile = append && current.reconcileAfterInFlight;
       this.putEntry(
         {
@@ -876,15 +994,20 @@ export class ChangesDiffStore {
           cursorShifted: false,
           unconfirmedFreshness: needsReconcile,
           reconcileAfterInFlight: false,
+          prefetchedAt: stillBackground ? Date.now() : null,
           inFlight: null,
         },
-        { touch: true, makeActive: true },
+        { touch: !stillBackground, makeActive: !stillBackground },
       );
       if (needsReconcile) {
         void this.refresh(scope);
       }
     } catch (err) {
-      if (!this.isCurrentRequest(requestId, scope)) return;
+      const current = this.getCurrentRequestEntry(requestId, scope);
+      if (!current) return;
+      if (current.inFlight?.background) {
+        return;
+      }
       const shifted = usedCursor && err instanceof ApiError && err.isConflict;
       this.failActiveDiff(
         append,
@@ -952,14 +1075,6 @@ export class ChangesDiffStore {
     );
     if (nextUserChose) {
       this.userChoseModeBySession = nextUserChose;
-    }
-    const nextAutoSwitched = omitSessionEntries(
-      this.autoSwitchedRevisionBySession,
-      nodeId,
-      sessionIds,
-    );
-    if (nextAutoSwitched) {
-      this.autoSwitchedRevisionBySession = nextAutoSwitched;
     }
     for (const entry of this.diffCache) {
       if (entry.nodeId === nodeId && sessionIds.includes(entry.sessionId)) {

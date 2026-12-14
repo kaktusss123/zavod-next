@@ -1413,26 +1413,27 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     inspector.destroy();
   });
 
-  it("resets commit mode on project switch (F10) and retains autoSwitchedRevision in store (F11)", () => {
+  it("resets commit mode on project switch and tracks explicit user mode selection", () => {
     const api = createMockApi();
     const session = new SessionStore(createFakeTransport(), api);
     const inspector = new InspectorStore(session, api);
 
     inspector.changes.setProjectFilter("node-A", "sess-A", "repo-a");
-    inspector.changes.setDiffMode("node-A", "sess-A", "commit", { commit: "deadbeef" });
+    inspector.changes.setDiffMode("node-A", "sess-A", "commit", {
+      commit: "deadbeef",
+      userInitiated: false,
+    });
     expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("commit");
     expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("deadbeef");
+    expect(inspector.changes.hasUserChosenDiffMode("node-A", "sess-A")).toBe(false);
 
     // Switching project filter must drop repo-a's commit SHA and return to working mode.
     inspector.changes.setProjectFilter("node-A", "sess-A", "repo-b");
     expect(inspector.changes.getDiffMode("node-A", "sess-A")).toBe("working");
     expect(inspector.changes.getSelectedCommit("node-A", "sess-A")).toBe("");
 
-    // autoSwitchedRevision lives in store across panel unmount/remount and clears on explicit user choice.
-    inspector.changes.setAutoSwitchedRevision("node-A", "sess-A", 7);
-    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBe(7);
     inspector.changes.setDiffMode("node-A", "sess-A", "branch", { userInitiated: true });
-    expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBeNull();
+    expect(inspector.changes.hasUserChosenDiffMode("node-A", "sess-A")).toBe(true);
     inspector.destroy();
   });
 

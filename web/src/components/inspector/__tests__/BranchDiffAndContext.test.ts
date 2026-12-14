@@ -11,6 +11,7 @@ import {
 import { createTestStores } from "../../__tests__/shellFixtures.js";
 import ChangesTab from "../ChangesTab.svelte";
 import FileViewerModal from "../FileViewerModal.svelte";
+import RightInspector from "../RightInspector.svelte";
 
 async function flushAll(): Promise<void> {
   flushSync();
@@ -583,6 +584,428 @@ describe("BranchDiffAndContext", () => {
       await flushAll();
     } finally {
       unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("never jumps back from auto-switched commits tab to empty working tree when workspaceRevision advances", async () => {
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    const commitsList = [
+      {
+        sha: headSha,
+        shortSha: "2222222",
+        subject: "feat: branch commit",
+        authorName: "Dev",
+        authoredAt: "2026-12-14T10:00:00Z",
+      },
+    ];
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockImplementation(async (_n, _s, opts) => {
+      if (opts?.mode === "commits") {
+        return {
+          files: [
+            {
+              projectName: "repo-a",
+              path: "src/feature.ts",
+              status: "modified",
+              staged: false,
+              additions: 4,
+              deletions: 1,
+              binary: false,
+              truncated: false,
+              patch: "@@ -1 +1 @@\n+feature",
+            },
+          ],
+          truncated: false,
+          mode: "commits",
+          baseRef: "origin/main",
+          mergeBaseSha: baseSha,
+          headSha,
+          aheadCount: 1,
+          commits: commitsList,
+        } satisfies WorkspaceDiff;
+      }
+      return {
+        files: [],
+        truncated: false,
+        mode: "working",
+        baseRef: "origin/main",
+        mergeBaseSha: baseSha,
+        headSha,
+        aheadCount: 1,
+        commits: commitsList,
+      } satisfies WorkspaceDiff;
+    });
+
+    const stores = createTestStores({ getLocalDiff });
+    stores.session.activeNodeId = "node-local";
+    stores.session.activeSessionId = "sess-1";
+    stores.session.session = {
+      id: "sess-1",
+      title: "No tab jump test",
+      harness: "agy",
+      status: "running",
+      workspaceDir: "/tmp/sess-1",
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:00:00Z",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+    };
+    stores.session.projects = [
+      {
+        name: "repo-a",
+        canonicalPath: "/repo/a",
+        kind: "repo",
+        addedAt: "2026-12-14T00:00:00Z",
+      },
+    ];
+
+    const activeMount = mount(ChangesTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      await flushAll();
+
+      // Auto-switched to commits on clean working tree.
+      expect(stores.inspector.changes.getDiffMode("node-local", "sess-1")).toBe("commits");
+      expect(host.textContent).toContain("src/feature.ts");
+
+      // Advance workspaceRevision (e.g. read-only tool_call, turn completion, or WS resync):
+      // MUST remain on commits tab and MUST NOT jump back to working tree.
+      stores.session.workspaceRevision += 1;
+      await flushAll();
+      stores.session.workspaceRevision += 1;
+      await flushAll();
+
+      expect(stores.inspector.changes.getDiffMode("node-local", "sess-1")).toBe("commits");
+      expect(
+        host.querySelector('[data-testid="changes-mode-commits"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(
+        host.querySelector('[data-testid="changes-mode-working"]')?.getAttribute("aria-pressed"),
+      ).toBe("false");
+      expect(host.querySelector('[data-testid="changes-empty-clean"]')).toBeNull();
+      expect(host.textContent).toContain("src/feature.ts");
+    } finally {
+      unmount(activeMount);
+      stores.destroy();
+    }
+  });
+
+  it("prefetches on hover and opens clean worktree with commits directly in commits mode without a working round-trip", async () => {
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    const inspectWorkspace = vi.fn<ZavodApi["inspectWorkspace"]>().mockResolvedValue({
+      sessionDir: "/tmp/sess-1",
+      sandboxRestartRequired: false,
+      projects: [
+        {
+          project: {
+            name: "zavod-next",
+            canonicalPath: "/repos/zavod-next",
+            kind: "repo",
+            addedAt: "2026-12-14T00:00:00Z",
+          },
+          branch: "main",
+          headSha: baseSha,
+          dirty: false,
+          stagedCount: 0,
+          unstagedCount: 0,
+          untrackedCount: 0,
+          worktrees: [
+            {
+              name: "zavod-next@feat-fast",
+              path: "/tasks/feat-fast/zavod-next",
+              branch: "feat/fast",
+              baseBranch: "main",
+              aheadCount: 4,
+              headSha,
+              dirty: false,
+              stagedCount: 0,
+              unstagedCount: 0,
+              untrackedCount: 0,
+            },
+          ],
+        },
+      ],
+    });
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockResolvedValue({
+      files: [
+        {
+          projectName: "zavod-next@feat-fast",
+          path: "src/fast.ts",
+          status: "modified",
+          staged: false,
+          additions: 10,
+          deletions: 2,
+          binary: false,
+          truncated: false,
+          patch: "@@ -1 +1 @@\n+fast",
+        },
+      ],
+      truncated: false,
+      mode: "commits",
+      baseRef: "origin/main",
+      mergeBaseSha: baseSha,
+      headSha,
+      aheadCount: 4,
+      commits: [
+        {
+          sha: headSha,
+          shortSha: "2222222",
+          subject: "feat: fast diff",
+          authorName: "Dev",
+          authoredAt: "2026-12-14T10:00:00Z",
+        },
+      ],
+    } satisfies WorkspaceDiff);
+
+    const stores = createTestStores({ inspectWorkspace, getLocalDiff });
+    stores.session.activeNodeId = "node-local";
+    stores.session.activeSessionId = "sess-1";
+    stores.session.session = {
+      id: "sess-1",
+      title: "Direct commits open",
+      harness: "agy",
+      status: "idle",
+      workspaceDir: "/tmp/sess-1",
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:00:00Z",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+    };
+    stores.session.projects = [
+      {
+        name: "zavod-next",
+        canonicalPath: "/repos/zavod-next",
+        kind: "repo",
+        addedAt: "2026-12-14T00:00:00Z",
+      },
+    ];
+
+    const onTabChange = vi.fn();
+    const inspectorMount = mount(RightInspector, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        writeDisabledReason: null,
+        activeTab: "workspace",
+        hasActiveSession: true,
+        onTabChange,
+        onClose: () => {},
+      },
+    });
+    let changesMount: ReturnType<typeof mount> | null = null;
+
+    try {
+      await flushAll();
+      await flushAll();
+
+      const wtBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-linked-worktree"] [data-testid="workspace-open-changes-btn"]',
+      )!;
+      expect(wtBtn).not.toBeNull();
+
+      // Hover prefetches mode=commits directly (zero working-tree requests).
+      wtBtn.dispatchEvent(new Event("pointerenter", { bubbles: false }));
+      await flushAll();
+      expect(getLocalDiff).toHaveBeenCalledTimes(1);
+      expect(getLocalDiff).toHaveBeenCalledWith("node-local", "sess-1", {
+        project: "zavod-next@feat-fast",
+        mode: "commits",
+        limit: 200,
+      });
+
+      // Clicking opens Changes directly in commits mode and reuses the fresh prefetched diff immediately (0 extra calls).
+      wtBtn.click();
+      expect(onTabChange).toHaveBeenCalledWith("changes");
+      expect(stores.inspector.changes.getDiffMode("node-local", "sess-1")).toBe("commits");
+
+      const changesHost = document.createElement("div");
+      host.appendChild(changesHost);
+      changesMount = mount(ChangesTab, {
+        target: changesHost,
+        props: {
+          session: stores.session,
+          inspector: stores.inspector,
+          active: true,
+          overlayMode: true,
+        },
+      });
+      await flushAll();
+
+      expect(getLocalDiff).toHaveBeenCalledTimes(1);
+      expect(changesHost.querySelector('[data-testid="changes-loading-state"]')).toBeNull();
+      expect(changesHost.textContent).toContain("src/fast.ts");
+    } finally {
+      if (changesMount) unmount(changesMount);
+      unmount(inspectorMount);
+      stores.destroy();
+    }
+  });
+
+  it("coalesces an in-flight hover prefetch when clicking before it resolves", async () => {
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    let resolveDiff!: (value: WorkspaceDiff) => void;
+    const pendingDiff = new Promise<WorkspaceDiff>((resolve) => {
+      resolveDiff = resolve;
+    });
+
+    const inspectWorkspace = vi.fn<ZavodApi["inspectWorkspace"]>().mockResolvedValue({
+      sessionDir: "/tmp/sess-1",
+      sandboxRestartRequired: false,
+      projects: [
+        {
+          project: {
+            name: "zavod-next",
+            canonicalPath: "/repos/zavod-next",
+            kind: "repo",
+            addedAt: "2026-12-14T00:00:00Z",
+          },
+          branch: "main",
+          headSha: baseSha,
+          dirty: false,
+          stagedCount: 0,
+          unstagedCount: 0,
+          untrackedCount: 0,
+          worktrees: [
+            {
+              name: "zavod-next@feat-inflight",
+              path: "/tasks/feat-inflight/zavod-next",
+              branch: "feat/inflight",
+              baseBranch: "main",
+              aheadCount: 2,
+              headSha,
+              dirty: false,
+              stagedCount: 0,
+              unstagedCount: 0,
+              untrackedCount: 0,
+            },
+          ],
+        },
+      ],
+    });
+    const getLocalDiff = vi.fn<ZavodApi["getLocalDiff"]>().mockReturnValue(pendingDiff);
+
+    const stores = createTestStores({ inspectWorkspace, getLocalDiff });
+    stores.session.activeNodeId = "node-local";
+    stores.session.activeSessionId = "sess-1";
+    stores.session.session = {
+      id: "sess-1",
+      title: "In-flight prefetch",
+      harness: "agy",
+      status: "idle",
+      workspaceDir: "/tmp/sess-1",
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:00:00Z",
+      queuePaused: false,
+      hasUncertain: false,
+      sandboxRestartRequired: false,
+    };
+    stores.session.projects = [
+      {
+        name: "zavod-next",
+        canonicalPath: "/repos/zavod-next",
+        kind: "repo",
+        addedAt: "2026-12-14T00:00:00Z",
+      },
+    ];
+
+    const onTabChange = vi.fn();
+    const inspectorMount = mount(RightInspector, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        writeDisabledReason: null,
+        activeTab: "workspace",
+        hasActiveSession: true,
+        onTabChange,
+        onClose: () => {},
+      },
+    });
+    let changesMount: ReturnType<typeof mount> | null = null;
+
+    try {
+      await flushAll();
+      await flushAll();
+
+      const wtBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-linked-worktree"] [data-testid="workspace-open-changes-btn"]',
+      )!;
+      expect(wtBtn).not.toBeNull();
+
+      // Start background hover prefetch, then immediately click and mount ChangesTab BEFORE it resolves.
+      wtBtn.dispatchEvent(new Event("pointerenter", { bubbles: false }));
+      expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+      wtBtn.click();
+      expect(onTabChange).toHaveBeenCalledWith("changes");
+
+      const changesHost = document.createElement("div");
+      host.appendChild(changesHost);
+      changesMount = mount(ChangesTab, {
+        target: changesHost,
+        props: {
+          session: stores.session,
+          inspector: stores.inspector,
+          active: true,
+          overlayMode: true,
+        },
+      });
+      await flushAll();
+
+      // Mounting ChangesTab must coalesce with the already in-flight prefetch (still 1 HTTP call total).
+      expect(getLocalDiff).toHaveBeenCalledTimes(1);
+
+      resolveDiff({
+        mode: "commits",
+        baseRef: "origin/main",
+        mergeBaseSha: baseSha,
+        headSha,
+        aheadCount: 2,
+        commits: [
+          {
+            sha: headSha,
+            shortSha: headSha.slice(0, 7),
+            subject: "feat: coalesce prefetch",
+            authorName: "Dev",
+            authoredAt: "2026-12-14T00:00:00Z",
+          },
+        ],
+        files: [
+          {
+            projectName: "zavod-next@feat-inflight",
+            path: "src/coalesced.ts",
+            status: "modified",
+            staged: false,
+            binary: false,
+            additions: 5,
+            deletions: 1,
+            patch: "@@ -1 +1 @@\n-old\n+new",
+            truncated: false,
+          },
+        ],
+        truncated: false,
+      });
+      await flushAll();
+
+      expect(getLocalDiff).toHaveBeenCalledTimes(1);
+      expect(changesHost.textContent).toContain("src/coalesced.ts");
+    } finally {
+      if (changesMount) unmount(changesMount);
+      unmount(inspectorMount);
       stores.destroy();
     }
   });
