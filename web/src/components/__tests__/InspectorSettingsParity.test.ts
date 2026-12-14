@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   NodeInfo,
@@ -503,6 +503,253 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     unmount(subComp);
     inspector.destroy();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cross-fades running subagent action captions in WorkspaceTab and SubagentTab like TurnCard and respects reduced motion", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T10:00:00.000Z"));
+
+    type MockAnim = {
+      cancel: ReturnType<typeof vi.fn>;
+      onfinish: (() => void) | null;
+      oncancel: (() => void) | null;
+    };
+    const createdAnims: Array<{ el: Element; anim: MockAnim; frames: unknown; opts: unknown }> = [];
+    const animateSpy = vi.fn(function (this: Element, frames: unknown, opts: unknown) {
+      const anim: MockAnim = {
+        cancel: vi.fn(),
+        onfinish: null,
+        oncancel: null,
+      };
+      createdAnims.push({ el: this, anim, frames, opts });
+      return anim;
+    });
+    const originalAnimate = Element.prototype.animate;
+    Object.defineProperty(Element.prototype, "animate", {
+      value: animateSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { store, api } = createMockSessionStore();
+      const inspector = new InspectorStore(store, api);
+      const root = makeStream({ id: "sess-1:root", role: "root", status: "running" });
+      const sub1 = makeStream({
+        id: "sess-1:sub-1",
+        role: "subagent",
+        parentStreamId: "sess-1:root",
+        title: "worker-1",
+        status: "running",
+      });
+      const sub2 = makeStream({
+        id: "sess-1:sub-2",
+        role: "subagent",
+        parentStreamId: "sess-1:root",
+        title: "worker-2",
+        status: "running",
+      });
+
+      const subId = store.open("node-1", "sess-1");
+      store.handleFrame({
+        type: "session.snapshot",
+        subId,
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        nodeEpoch: "ep-1",
+        seq: 4,
+        state: {
+          session: makeSession(),
+          streams: [root, sub1, sub2],
+          events: [
+            makeEvent(1, { kind: "turn", status: "started" }, { streamId: sub1.id, turnId: "ct-1" }),
+            makeEvent(
+              2,
+              {
+                kind: "tool_call",
+                toolCallId: "tc-1",
+                name: "read",
+                category: "read",
+                status: "running",
+                summary: "read first.ts",
+              },
+              { streamId: sub1.id, turnId: "ct-1" },
+            ),
+            makeEvent(3, { kind: "turn", status: "started" }, { streamId: sub2.id, turnId: "ct-2" }),
+            makeEvent(
+              4,
+              { kind: "thinking", text: "", finished: false },
+              { streamId: sub2.id, turnId: "ct-2" },
+            ),
+          ],
+          queue: [],
+          dialogs: [],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+
+      const wsTarget = document.createElement("div");
+      const subTarget = document.createElement("div");
+      host.append(wsTarget, subTarget);
+
+      const wsComp = mount(WorkspaceTab, {
+        target: wsTarget,
+        props: {
+          session: store,
+          inspector,
+          writeDisabledReason: null,
+          active: true,
+        },
+      });
+      const subComp = mount(SubagentTab, {
+        target: subTarget,
+        props: { session: store },
+      });
+      flushSync();
+
+      // Initial mount and 1s duration timer ticks must NOT animate.
+      expect(animateSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(3000);
+      flushSync();
+      expect(animateSpy).not.toHaveBeenCalled();
+
+      // Switch sub1's action past the 5s hold window while sub2 stays unchanged ("Думаю").
+      vi.advanceTimersByTime(2500);
+      store.events = [
+        ...store.events,
+        makeEvent(
+          5,
+          {
+            kind: "tool_call",
+            toolCallId: "tc-1",
+            name: "read",
+            category: "read",
+            status: "completed",
+            summary: "read first.ts",
+          },
+          { streamId: sub1.id, turnId: "ct-1" },
+        ),
+        makeEvent(
+          6,
+          {
+            kind: "tool_call",
+            toolCallId: "tc-2",
+            name: "bash",
+            category: "bash",
+            status: "running",
+            summary: "npm test",
+          },
+          { streamId: sub1.id, turnId: "ct-1" },
+        ),
+      ];
+      flushSync();
+      await tick();
+      flushSync();
+
+      // Only sub1 animates (2 WAAPI calls per view = 4 total; sub2 stays untouched).
+      expect(createdAnims).toHaveLength(4);
+      const wsSub1 = wsTarget.querySelector<HTMLElement>(
+        `[data-stream-id="${sub1.id}"] [data-testid="work-running-agent-action"]`,
+      )!;
+      const wsSub2 = wsTarget.querySelector<HTMLElement>(
+        `[data-stream-id="${sub2.id}"] [data-testid="work-running-agent-action"]`,
+      )!;
+      const subTab1 = subTarget.querySelector<HTMLElement>(
+        `[data-stream-id="${sub1.id}"] [data-testid="subagent-running-action"]`,
+      )!;
+      const subTab2 = subTarget.querySelector<HTMLElement>(
+        `[data-stream-id="${sub2.id}"] [data-testid="subagent-running-action"]`,
+      )!;
+
+      for (const container of [wsSub1, subTab1]) {
+        const containerAnims = createdAnims.filter((entry) => container.contains(entry.el));
+        expect(containerAnims).toHaveLength(2);
+        const [incoming, outgoing] = containerAnims;
+        expect(incoming.opts).toMatchObject({ duration: 320, easing: "linear" });
+        expect(outgoing.opts).toMatchObject({ duration: 320, easing: "linear", fill: "forwards" });
+        expect(incoming.frames).toEqual([
+          { opacity: 0, offset: 0 },
+          { opacity: 0, offset: 0.26 },
+          { opacity: 1, offset: 1 },
+        ]);
+        expect(outgoing.frames).toEqual([
+          { opacity: 1, offset: 0 },
+          { opacity: 0, offset: 0.52 },
+          { opacity: 0, offset: 1 },
+        ]);
+        expect(outgoing.el.getAttribute("aria-hidden")).toBe("true");
+        expect(outgoing.el.textContent?.trim()).toBe("Читаю first.ts");
+        expect(incoming.el.textContent?.trim()).toBe("Выполняю npm · test");
+
+        // Completing the incoming animation removes the outgoing layer.
+        incoming.anim.onfinish?.();
+        flushSync();
+        expect(container.querySelector('[aria-hidden="true"]')).toBeNull();
+        expect(container.textContent?.trim()).toBe("Выполняю npm · test");
+      }
+
+      // Unchanged sibling sub2 never animated and has no outgoing overlay.
+      expect(createdAnims.some((entry) => wsSub2.contains(entry.el) || subTab2.contains(entry.el))).toBe(false);
+      expect(wsSub2.textContent?.trim()).toBe("Думаю");
+      expect(subTab2.textContent?.trim()).toBe("Думаю");
+
+      // Under prefers-reduced-motion: reduce, swaps happen instantly without WAAPI calls.
+      animateSpy.mockClear();
+      createdAnims.length = 0;
+      vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+        matches: query.includes("prefers-reduced-motion: reduce"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+      vi.advanceTimersByTime(6000);
+      store.events = [
+        ...store.events,
+        makeEvent(
+          7,
+          {
+            kind: "tool_call",
+            toolCallId: "tc-2",
+            name: "bash",
+            category: "bash",
+            status: "completed",
+            summary: "npm test",
+          },
+          { streamId: sub1.id, turnId: "ct-1" },
+        ),
+        makeEvent(
+          8,
+          { kind: "thinking", text: "Checking result", finished: false },
+          { streamId: sub1.id, turnId: "ct-1" },
+        ),
+      ];
+      flushSync();
+      await tick();
+      flushSync();
+
+      expect(animateSpy).not.toHaveBeenCalled();
+      expect(wsSub1.querySelector('[aria-hidden="true"]')).toBeNull();
+      expect(subTab1.querySelector('[aria-hidden="true"]')).toBeNull();
+      expect(wsSub1.textContent?.trim()).toBe("Думаю Checking result");
+      expect(subTab1.textContent?.trim()).toBe("Думаю Checking result");
+
+      unmount(wsComp);
+      unmount(subComp);
+      inspector.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      Object.defineProperty(Element.prototype, "animate", {
+        value: originalAnimate,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it("renders compact observed badge with full tooltip and strips markdown backticks in finished subagent rows", async () => {

@@ -31,6 +31,7 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
+  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
@@ -1249,12 +1250,11 @@
                 </p>
               {/if}
               {#if displayedAgentActionLabels[item.stream.id]}
-                <div
-                  data-testid="work-running-agent-action"
-                  class="mt-0.5 truncate font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
-                >
-                  {displayedAgentActionLabels[item.stream.id]}
-                </div>
+                <CrossfadeCaption
+                  text={displayedAgentActionLabels[item.stream.id]}
+                  testId="work-running-agent-action"
+                  class="mt-0.5 font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
+                />
               {/if}
             </button>
           {/each}
