@@ -173,7 +173,7 @@ func TestCapabilitiesCatalogTTLAndConcurrentProbe(t *testing.T) {
 	wg.Wait()
 	close(results)
 	for got := range results {
-		if got.Availability != domain.HarnessUnverified || got.Harness != HarnessName || !got.SupportsNativeResume || !got.SupportsSteer || !got.SupportsThinking ||
+		if got.Availability != domain.HarnessReady || got.Harness != HarnessName || !got.SupportsNativeResume || !got.SupportsSteer || !got.SupportsThinking ||
 			got.SupportsSubagents || len(got.PermissionModes) != 0 || got.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
 			t.Fatalf("unexpected capabilities %+v", got)
 		}
@@ -517,7 +517,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(caps1.Models) != 4 || caps1.DefaultModelID != "example/mapped" || caps1.DefaultThinkingLevel != "high" {
+	if caps1.Availability != domain.HarnessReady || len(caps1.Models) != 4 || caps1.DefaultModelID != "example/mapped" || caps1.DefaultThinkingLevel != "high" {
 		t.Fatalf("unexpected initial capabilities: %+v", caps1)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 1 {
@@ -562,7 +562,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(capsEmpty.Models) != 4 || capsEmpty.DefaultModelID != "example/mapped" {
+	if capsEmpty.Availability != domain.HarnessUnavailable || len(capsEmpty.Models) != 4 || capsEmpty.DefaultModelID != "example/mapped" {
 		t.Fatalf("expected preserved models on empty refresh, got %+v", capsEmpty)
 	}
 
@@ -575,7 +575,7 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(capsUpdated.Models) != 1 || capsUpdated.Models[0].ID != "other/base" ||
+	if capsUpdated.Availability != domain.HarnessReady || len(capsUpdated.Models) != 1 || capsUpdated.Models[0].ID != "other/base" ||
 		capsUpdated.DefaultModelID != "other/base" || capsUpdated.DefaultThinkingLevel != "medium" {
 		t.Fatalf("expected updated catalog after recovery, got %+v", capsUpdated)
 	}

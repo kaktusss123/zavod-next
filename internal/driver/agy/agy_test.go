@@ -771,8 +771,8 @@ func TestCapabilitiesConcurrentCache(t *testing.T) {
 func TestCapabilitiesAuthStatus(t *testing.T) {
 	for _, tc := range []struct{ state, want string }{
 		{"authenticated", domain.HarnessReady}, {"unauthenticated", domain.HarnessAuthRequired},
-		{"unknown", domain.HarnessUnverified}, {"not_required", domain.HarnessReady},
-		{"legacy", domain.HarnessUnverified},
+		{"unknown", domain.HarnessReady}, {"not_required", domain.HarnessReady},
+		{"legacy", domain.HarnessReady},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			mode := "legacy"
