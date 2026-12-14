@@ -503,8 +503,10 @@ export function reconcileDraftWithCapabilities(
   let permissionMode: string | null;
   let permissionModeKind: PermissionModeKind | null;
   const preference = preferredPermissionModes?.[cap.harness] ?? null;
+  // Resolve inherited preferences on the target node. A fallback on an
+  // older node is not a manual choice to override a supported preference.
   const carryChoice = (draft.inheritedPermissionPreference === undefined ||
-    draft.inheritedPermissionPreference === preference) &&
+    (draft.inheritedPermissionPreference === null && !preference && !cap.defaultPermissionMode)) &&
     canCarryOverPermissionMode(draft.permissionMode, draft.permissionModeKind, cap);
   if (carryChoice) {
     permissionMode = draft.permissionMode;

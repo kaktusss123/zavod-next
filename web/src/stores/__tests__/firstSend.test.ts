@@ -232,6 +232,11 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
     expect(configured.draft.permissionModeKind).toBe("zavod_auto_approve");
     configured.setNodeId("legacy");
     expect(configured.draft.permissionMode).toBe("default");
+    configured.setNodeId("home");
+    expect(configured.draft.permissionMode).toBe("zavod-auto-approve");
+    configured.setPermissionMode("default");
+    configured.setNodeId("work");
+    expect(configured.draft.permissionMode).toBe("default");
   });
 
   it("runs create -> sequential uploads -> direct send once and guards double click", async () => {
