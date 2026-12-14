@@ -6,6 +6,8 @@ import type { ZavodApi } from "./api.js";
 
 export const visualizationReader = Symbol("visualizationReader");
 export type VisualizationReader = ZavodApi["readSessionFile"];
+export const visualizationToggle = Symbol("visualizationToggle");
+export type VisualizationToggle = (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
 
 const theme = {
   background: "--zavod-bg-canvas",

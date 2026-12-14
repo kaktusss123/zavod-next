@@ -3,7 +3,7 @@ import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import StreamFeed from "../feed/StreamFeed.svelte";
 import type { FileContent } from "../../gen/client.js";
-import { visualizationReader, type VisualizationReader } from "../../lib/visualization.js";
+import { visualizationReader, visualizationToggle, type VisualizationReader } from "../../lib/visualization.js";
 import { buildSixtyParagraphEvents, settleFrames } from "./readingFixtures.js";
 import { makeRootStream } from "./shellFixtures.js";
 
@@ -21,6 +21,7 @@ const page = (path: string): FileContent => ({
 describe("visual replies", () => {
   const host = document.createElement("div");
   const read = vi.fn<VisualizationReader>(async (_, _s, path) => page(path));
+  const onToggle = vi.fn();
   let cleanup: () => void;
 
   async function open(text: string, streaming = false, end?: "failed" | "interrupted" | "uncertain" | "completed") {
@@ -33,7 +34,7 @@ describe("visual replies", () => {
     else if (streaming) events.pop();
     const component = mount(StreamFeed, {
       target: host,
-      context: new Map([[visualizationReader, read]]),
+      context: new Map<symbol, unknown>([[visualizationReader, read], [visualizationToggle, onToggle]]),
       props: {
         get nodeId() { return address.get("node"); },
         sessionId: "sess-1",
@@ -54,6 +55,7 @@ describe("visual replies", () => {
   afterEach(() => {
     cleanup();
     read.mockReset();
+    onToggle.mockReset();
   });
 
   it("keeps two isolated frames in the requested order within assistant Markdown", async () => {
@@ -166,6 +168,7 @@ describe("visual replies", () => {
     send({ type: "zavod-viz-focus", bottom: preview - 40 });
     await settleFrames();
     expect(toggle()).toBe("true");
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, true, preview - 40);
   });
 
   it("clips only the preview and preserves the full frame while toggling and resizing", async () => {
@@ -194,6 +197,7 @@ describe("visual replies", () => {
     expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
     expect(toggle()?.textContent).toContain("Свернуть");
     expect(panel.querySelector("iframe")).toBe(frame);
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, true, undefined);
     resize(window, 140);
     resize(frame.contentWindow!, 180, location.origin);
     resize(frame.contentWindow!, Infinity);
@@ -209,6 +213,7 @@ describe("visual replies", () => {
     await settleFrames();
     expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
     expect(panel.querySelector("iframe")).toBe(frame);
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, false, undefined);
     expect(read).toHaveBeenCalledTimes(1);
     resize(frame.contentWindow!, Number.MAX_VALUE);
     await settleFrames();

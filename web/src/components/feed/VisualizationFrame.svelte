@@ -5,7 +5,9 @@
   import {
     visualizationDocument,
     visualizationReader,
+    visualizationToggle,
     type VisualizationReader,
+    type VisualizationToggle,
   } from "../../lib/visualization.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -15,11 +17,11 @@
     nodeId: string;
     sessionId: string;
     page: Visualization;
-    onToggleHeight?: (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
   }
 
-  let { nodeId, sessionId, page, onToggleHeight }: Props = $props();
+  let { nodeId, sessionId, page }: Props = $props();
   const read = getContext<VisualizationReader>(visualizationReader);
+  const onToggleHeight = getContext<VisualizationToggle | undefined>(visualizationToggle);
   const viewportId = $props.id();
   const path = $derived(page.path);
   const deferred = $derived(page.deferred);

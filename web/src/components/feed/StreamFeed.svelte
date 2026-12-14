@@ -1,7 +1,7 @@
 <script lang="ts">
   import AlertCircle from "lucide-svelte/icons/circle-alert";
   import X from "lucide-svelte/icons/x";
-  import { tick, untrack } from "svelte";
+  import { setContext, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
@@ -18,6 +18,7 @@
     type MinimapMark,
   } from "../../lib/minimap.js";
   import { formatSyncAge } from "../../lib/sessionList.js";
+  import { visualizationToggle, type VisualizationToggle } from "../../lib/visualization.js";
   import {
     clearSearchHighlights,
     highlightLiteralMatchesInElement,
@@ -375,6 +376,11 @@
   }
 
   let openingPreview = $state<HTMLElement | null>(null);
+
+  // Inline subagent replies share the outer feed's scroll container.
+  if (!untrack(() => nested)) {
+    setContext<VisualizationToggle>(visualizationToggle, handleVisualizationToggle);
+  }
 
   async function handleVisualizationToggle(viewport: HTMLElement, opening: boolean, focusBottom?: number) {
     const list = virtualList;
@@ -1021,7 +1027,6 @@
                 {compact}
                 forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
                   planJumpTurnId === entry.turn.id}
-                onToggleVisualization={handleVisualizationToggle}
                 onFoldToggle={() => {
                   if (planJumpTurnId === entry.turn.id) {
                     planJumpTurnId = null;
