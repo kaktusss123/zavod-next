@@ -103,7 +103,6 @@
               session.rootStream.id,
               {
                 ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-                prepared: session.rootPreparedHistory,
               },
             )
           : null,

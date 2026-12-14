@@ -544,6 +544,14 @@ export class SessionEventIndex {
         break;
       }
 
+      case "queue": {
+        if (ev.streamId === "") {
+          this.sessionEvents.push(ev);
+          if (tracker) tracker.flags.sessionEventsTouched = true;
+        }
+        break;
+      }
+
       case "dialog": {
         this.dialogEvents.push(ev);
         if (tracker) tracker.flags.dialogTouched = true;

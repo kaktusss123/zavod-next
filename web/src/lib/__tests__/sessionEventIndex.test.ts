@@ -466,4 +466,188 @@ describe("SessionEventIndex", () => {
     );
     expect(state3.turns).toHaveLength(3);
   });
+
+  it("falls back cleanly from projectStreamTurnsIncremental on cross-turn dialog, earlier child stream, and shared delivery attempts", () => {
+    // 1) Cross-turn dialog update + subsequent thinking event on turn 2
+    const dialogBase: StreamEvent[] = [
+      makeEvent(1, "sess-1:root", { kind: "message", role: "user", text: "Turn 1" }, { turnId: "t-1" }),
+      makeEvent(2, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" }),
+      makeEvent(
+        3,
+        "sess-1:root",
+        {
+          kind: "dialog",
+          dialog: {
+            requestId: "req-cross",
+            sessionId: "sess-1",
+            streamId: "sess-1:root",
+            kind: "question",
+            state: "answering",
+            schemaJson: {},
+            payloadJson: { prompt: "Pick?" },
+            createdAt: "2026-12-14T10:00:03Z",
+          },
+        },
+        { turnId: "t-1" },
+      ),
+      makeEvent(4, "sess-1:root", { kind: "turn", status: "completed" }, { turnId: "t-1" }),
+      makeEvent(5, "sess-1:root", { kind: "message", role: "user", text: "Turn 2" }, { turnId: "t-2" }),
+      makeEvent(6, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-2" }),
+    ];
+    let state = projectStreamTurnsIncremental(null, dialogBase, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    const dialogUpdated: StreamEvent[] = [
+      ...dialogBase,
+      makeEvent(
+        7,
+        "sess-1:root",
+        {
+          kind: "dialog",
+          dialog: {
+            requestId: "req-cross",
+            sessionId: "sess-1",
+            streamId: "sess-1:root",
+            kind: "question",
+            state: "answered",
+            schemaJson: {},
+            payloadJson: { prompt: "Pick?" },
+            createdAt: "2026-12-14T10:00:03Z",
+          },
+        },
+        { turnId: "t-2" },
+      ),
+    ];
+    state = projectStreamTurnsIncremental(state, dialogUpdated, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    expect(state.turns).toEqual(
+      projectStreamTurns(dialogUpdated, "sess-1:root", { sessionId: "sess-1" }),
+    );
+    // Subsequent non-dialog event on turn 2 must still match full projection (preserve firstSeq & no duplicate)
+    const dialogFollowUp: StreamEvent[] = [
+      ...dialogUpdated,
+      makeEvent(
+        8,
+        "sess-1:root",
+        { kind: "thinking", text: "Continuing...", delta: false, finished: true },
+        { turnId: "t-2" },
+      ),
+    ];
+    state = projectStreamTurnsIncremental(state, dialogFollowUp, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    expect(state.turns).toEqual(
+      projectStreamTurns(dialogFollowUp, "sess-1:root", { sessionId: "sess-1" }),
+    );
+
+    // 2) Earlier child stream event linked by a delayed tool_call in turn 2
+    const delayedChild = makeStream("sess-1:sub-delayed", {
+      title: "Delayed child",
+      parentStreamId: "sess-1:root",
+      parentToolCallId: "tc-delayed",
+    });
+    const childBase: StreamEvent[] = [
+      makeEvent(1, "sess-1:root", { kind: "message", role: "user", text: "Turn 1" }, { turnId: "t-1" }),
+      makeEvent(2, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" }),
+      makeEvent(3, "sess-1:sub-delayed", { kind: "stream", stream: delayedChild }),
+      makeEvent(4, "sess-1:root", { kind: "turn", status: "completed" }, { turnId: "t-1" }),
+      makeEvent(5, "sess-1:root", { kind: "message", role: "user", text: "Turn 2" }, { turnId: "t-2" }),
+      makeEvent(6, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-2" }),
+    ];
+    let childState = projectStreamTurnsIncremental(null, childBase, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    const childLinked: StreamEvent[] = [
+      ...childBase,
+      makeEvent(
+        7,
+        "sess-1:root",
+        {
+          kind: "tool_call",
+          toolCallId: "tc-delayed",
+          name: "invoke_subagent",
+          category: "subagent",
+          status: "completed",
+        },
+        { turnId: "t-2" },
+      ),
+    ];
+    childState = projectStreamTurnsIncremental(childState, childLinked, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    expect(childState.turns).toEqual(
+      projectStreamTurns(childLinked, "sess-1:root", { sessionId: "sess-1" }),
+    );
+
+    // 3) Duplicate deliveryAttemptId across turns + cross-stream ambiguous streamless receipt + multi-attempt steer
+    const deliveryBase: StreamEvent[] = [
+      makeEvent(
+        1,
+        "sess-1:root",
+        { kind: "message", role: "user", text: "Turn 1", deliveryAttemptId: "dup-att", inputMode: "send" },
+        { turnId: "t-1" },
+      ),
+      makeEvent(2, "sess-1:root", { kind: "turn", status: "completed" }, { turnId: "t-1" }),
+      makeEvent(
+        3,
+        "sess-1:other",
+        { kind: "message", role: "user", text: "Other", deliveryAttemptId: "ambig-att", inputMode: "send" },
+        { turnId: "other-t-1" },
+      ),
+      makeEvent(
+        4,
+        "sess-1:root",
+        { kind: "message", role: "user", text: "Turn 2", deliveryAttemptId: "dup-att", inputMode: "send" },
+        { turnId: "t-2" },
+      ),
+      makeEvent(
+        5,
+        "sess-1:root",
+        { kind: "message", role: "user", text: "Steer 2", deliveryAttemptId: "ambig-att", inputMode: "steer" },
+      ),
+      makeEvent(
+        6,
+        "",
+        {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "ambig-att",
+          deliveryState: "delivered",
+          deliveryEvidence: "registered",
+        },
+        { turnId: "t-2" },
+      ),
+      makeEvent(7, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-2" }),
+    ];
+    let delState = projectStreamTurnsIncremental(null, deliveryBase, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    const deliveryNext: StreamEvent[] = [
+      ...deliveryBase,
+      makeEvent(8, "sess-1:root", { kind: "message", role: "assistant", text: "Ok" }, { turnId: "t-2" }),
+    ];
+    delState = projectStreamTurnsIncremental(delState, deliveryNext, "sess-1:root", 1, {
+      sessionId: "sess-1",
+    });
+    expect(delState.turns).toEqual(
+      projectStreamTurns(deliveryNext, "sess-1:root", { sessionId: "sess-1" }),
+    );
+  });
+
+  it("includes streamless queue events in session events and root-relevant slices", () => {
+    const idx = new SessionEventIndex();
+    idx.reset(
+      [
+        makeEvent(1, "", {
+          kind: "queue",
+          action: "paused",
+          queuePaused: true,
+        }),
+      ],
+      "sess-1",
+    );
+    expect(idx.getSessionEvents().map((e) => e.seq)).toEqual([1]);
+    expect(idx.getStreamRelevantEvents("sess-1:root", true).map((e) => e.seq)).toEqual([1]);
+  });
 });

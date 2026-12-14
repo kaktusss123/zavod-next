@@ -487,6 +487,13 @@ export interface IncrementalTurnsState {
   readonly lastTurnStartIdx: number;
 }
 
+function eventDeliveryAttemptId(ev: StreamEvent): string | undefined {
+  if (ev.payload.kind === "message" || ev.payload.kind === "turn") {
+    return ev.payload.deliveryAttemptId;
+  }
+  return undefined;
+}
+
 function computeSafeTailStartIndex(
   events: readonly StreamEvent[],
   streamId: string,
@@ -497,40 +504,103 @@ function computeSafeTailStartIndex(
   const lastTurnId = lastTurn.turnId;
   if (!lastTurnId) return -1;
 
-  // Locate the earliest event belonging to the last turn (by turnId or deliveryAttemptId).
-  const attemptId = lastTurn.deliveryAttemptId;
+  // Collect every deliveryAttemptId and user message seq associated with the last turn.
+  const lastTurnAttemptIds = new Set<string>();
+  const lastTurnUserMsgSeqs = new Set<number>();
+  if (lastTurn.deliveryAttemptId) {
+    lastTurnAttemptIds.add(lastTurn.deliveryAttemptId);
+  }
+  for (const msg of lastTurn.userMessages) {
+    lastTurnUserMsgSeqs.add(msg.seq);
+    if (msg.deliveryAttemptId) {
+      lastTurnAttemptIds.add(msg.deliveryAttemptId);
+    }
+    if (msg.delivery?.attemptId) {
+      lastTurnAttemptIds.add(msg.delivery.attemptId);
+    }
+  }
+
+  // Locate the earliest event belonging to the last turn.
   let startIdx = -1;
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     const matchesTurn = ev.turnId === lastTurnId;
+    const attemptId = eventDeliveryAttemptId(ev);
     const matchesAttempt =
-      attemptId !== undefined &&
-      ((ev.payload.kind === "message" && ev.payload.deliveryAttemptId === attemptId) ||
-        (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId === attemptId));
-    if (matchesTurn || matchesAttempt) {
+      attemptId !== undefined && lastTurnAttemptIds.has(attemptId);
+    const matchesUserMsgSeq =
+      ev.streamId === streamId && lastTurnUserMsgSeqs.has(ev.seq);
+    if (matchesTurn || matchesAttempt || matchesUserMsgSeq) {
       startIdx = i;
       break;
     }
   }
   if (startIdx < 0) return -1;
 
-  // Ensure no events of earlier turns or cross-turn delivery events appear at or after startIdx.
+  // Inspect earlier history for cross-turn state that full projectStreamTurns carries into the tail:
+  // 1) Child stream launches for `streamId` (delayed tool_call linking / suppression).
+  // 2) Delivery attempt IDs shared with the tail (same-stream duplicate IDs or cross-stream receipt ambiguity).
+  // 3) Addressed-question dialog request IDs reused in the tail (firstSeq & in-place entry updates).
+  const earlierAttemptIds = new Set<string>();
+  const earlierDialogRequestIds = new Set<string>();
+  for (let i = 0; i < startIdx; i += 1) {
+    const ev = events[i];
+    if (
+      ev.payload.kind === "stream" &&
+      ev.payload.stream.parentStreamId === streamId
+    ) {
+      return -1;
+    }
+    const attemptId = eventDeliveryAttemptId(ev);
+    if (attemptId !== undefined) {
+      if (lastTurnAttemptIds.has(attemptId)) return -1;
+      earlierAttemptIds.add(attemptId);
+    }
+    if (ev.streamId === streamId && ev.payload.kind === "dialog") {
+      earlierDialogRequestIds.add(ev.payload.dialog.requestId);
+    }
+  }
+
+  // Ensure the tail slice is completely self-contained.
+  let sawNonDeltaInlineUser = false;
   for (let i = startIdx; i < events.length; i += 1) {
     const ev = events[i];
+    const attemptId = eventDeliveryAttemptId(ev);
+    if (attemptId !== undefined && earlierAttemptIds.has(attemptId)) {
+      return -1;
+    }
     if (ev.streamId !== streamId) {
-      // Allow streamless receipts only if they belong to this turn's attempt.
+      // Allow streamless receipts only if they unambiguously belong to this turn's attempt.
       if (
         ev.streamId === "" &&
         ev.payload.kind === "turn" &&
         attemptId !== undefined &&
-        ev.payload.deliveryAttemptId === attemptId
+        lastTurnAttemptIds.has(attemptId)
       ) {
         continue;
       }
       return -1;
     }
     if (ev.turnId && ev.turnId !== lastTurnId) return -1;
-    if (ev.payload.kind === "stream") return -1;
+    if (ev.payload.kind === "stream" || ev.payload.kind === "session") return -1;
+    if (
+      ev.payload.kind === "dialog" &&
+      earlierDialogRequestIds.has(ev.payload.dialog.requestId)
+    ) {
+      return -1;
+    }
+    if (
+      ev.payload.kind === "message" &&
+      ev.payload.role === "user" &&
+      !ev.payload.deliveryAttemptId
+    ) {
+      if (ev.payload.delta && !sawNonDeltaInlineUser) {
+        return -1;
+      }
+      if (!ev.payload.delta) {
+        sawNonDeltaInlineUser = true;
+      }
+    }
   }
   return startIdx;
 }
@@ -540,7 +610,7 @@ function computeSafeTailStartIndex(
  * the active tail turn on `streamId`. Preserves exact `XRayTurn` object
  * references for all preceding turns so UI virtualizers and cards skip
  * unchanged turns. Falls back to full `projectStreamTurns` on any structural
- * change, cross-turn event, delivery receipt, or reset.
+ * change, cross-turn event, dialog update, delivery receipt, or reset.
  */
 export function projectStreamTurnsIncremental(
   prev: IncrementalTurnsState | null,
@@ -574,6 +644,8 @@ export function projectStreamTurnsIncremental(
           ev.streamId !== streamId ||
           ev.turnId !== lastTurnId ||
           ev.payload.kind === "stream" ||
+          ev.payload.kind === "dialog" ||
+          ev.payload.kind === "session" ||
           (ev.payload.kind === "message" && ev.payload.role === "user") ||
           (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined)
         ) {

@@ -1075,4 +1075,103 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     expect(phoneOverlay).not.toBeNull();
     expect(sheet.contains(phoneOverlay)).toBe(false);
   });
+
+  it("preserves subagent search state across inspector tab switches and keeps content populated while closing", async () => {
+    const { stores: app, layout } = await mountShell({}, 1204);
+    openSession(app, "node-A", "sess-A");
+    const subStream = {
+      id: "sess-A:sub-1",
+      sessionId: "sess-A",
+      role: "subagent" as const,
+      title: "Worker 1",
+      harness: "agy" as const,
+      status: "completed" as const,
+      startedAt: "2026-12-14T10:00:00Z",
+      finishedAt: "2026-12-14T10:01:00Z",
+    };
+    app.session.streams = [...app.session.streams, subStream];
+    app.session.events = [
+      {
+        seq: 1,
+        sessionId: "sess-A",
+        streamId: "sess-A:sub-1",
+        turnId: "st-1",
+        createdAt: "2026-12-14T10:00:01Z",
+        payload: { kind: "message", role: "assistant", text: "Needle token found here" },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-A",
+        streamId: "sess-A:sub-1",
+        turnId: "st-1",
+        createdAt: "2026-12-14T10:00:02Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+    app.session.selectSubagent("sess-A:sub-1");
+    layout.openRight();
+    await flushAll();
+
+    const clickInspectorTab = async (label: string) => {
+      const tab = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (el) => el.textContent?.includes(label),
+      );
+      expect(tab).toBeDefined();
+      tab!.click();
+      await flushAll();
+    };
+
+    await clickInspectorTab("Агенты");
+
+    // Open subagent scoped search and type a query.
+    const searchToggle = document.querySelector<HTMLButtonElement>(
+      '[data-testid="subagent-search-toggle"]',
+    )!;
+    expect(searchToggle).not.toBeNull();
+    searchToggle.click();
+    await flushAll();
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="subagent-search-input"]',
+    )!;
+    expect(searchInput).not.toBeNull();
+    searchInput.value = "Needle";
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(
+      document.querySelector('[data-testid="subagent-search-counter"]')?.textContent?.trim(),
+    ).toBe("1 / 1");
+
+    // Switch inspector tab away and back: search state stays intact.
+    await clickInspectorTab("В работе");
+    await clickInspectorTab("Агенты");
+    expect(
+      document.querySelector<HTMLInputElement>('[data-testid="subagent-search-input"]')?.value,
+    ).toBe("Needle");
+    expect(
+      document.querySelector('[data-testid="subagent-search-counter"]')?.textContent?.trim(),
+    ).toBe("1 / 1");
+
+    // Begin closing pinned inspector with an in-flight width transition: content stays populated (no empty flash).
+    const pinnedRightPane = document.querySelector<HTMLElement>(
+      '[data-testid="pinned-right-pane"]',
+    )!;
+    expect(pinnedRightPane).not.toBeNull();
+    let finishCloseAnimation!: () => void;
+    const closeAnimationDone = new Promise<void>((resolve) => {
+      finishCloseAnimation = resolve;
+    });
+    pinnedRightPane.getAnimations = () => [{ finished: closeAnimationDone } as Animation];
+
+    layout.closeRight();
+    await flushAll();
+    expect(pinnedRightPane.getAttribute("data-state")).toBe("closing");
+    expect(document.querySelector('[data-testid="subagent-search-input"]')).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Нет запусков");
+
+    // Once the close animation completes, the pinned pane unmounts cleanly.
+    finishCloseAnimation();
+    await flushAll();
+    expect(pinnedRightPane.getAttribute("data-state")).toBe("closed");
+    expect(document.querySelector('[data-testid="subagent-search-input"]')).toBeNull();
+  });
 });

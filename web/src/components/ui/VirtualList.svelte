@@ -498,6 +498,7 @@
 
   let latestItems: readonly T[] = [];
   let lastSyncedInst: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
+  let lastCount = -1;
   let lastStructureKey = "";
   let lastEstimateSize: ((index: number) => number) | null = null;
   let lastGetItemKey: ((item: T, index: number) => string | number) | null = null;
@@ -534,6 +535,7 @@
 
       virtualizer = instance;
       lastSyncedInst = instance;
+      lastCount = initialItems.length;
       lastEstimateSize = initialEstimateSize;
       lastGetItemKey = initialGetItemKey;
       lastOverscan = initialOverscan;
@@ -589,6 +591,7 @@
       }
       if (
         inst === lastSyncedInst &&
+        count === lastCount &&
         structureKey === lastStructureKey &&
         currentEstimateSize === lastEstimateSize &&
         currentGetItemKey === lastGetItemKey &&
@@ -597,6 +600,7 @@
         return;
       }
       lastSyncedInst = inst;
+      lastCount = count;
       lastStructureKey = structureKey;
       lastEstimateSize = currentEstimateSize;
       lastGetItemKey = currentGetItemKey;

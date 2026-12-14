@@ -193,7 +193,13 @@
   let searchToggleBtnEl = $state<HTMLButtonElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
 
-  const selectedStreamId = $derived(selectedRun?.stream.id ?? null);
+  const selectedStreamId = $derived(
+    active
+      ? (selectedRun?.stream.id ?? null)
+      : requestedId && session.subagentStreams.some((s) => s.id === requestedId)
+        ? requestedId
+        : null,
+  );
 
   $effect(() => {
     void selectedStreamId;

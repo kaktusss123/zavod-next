@@ -332,10 +332,6 @@ export class SessionStore {
     );
   });
 
-  rootPreparedHistory = $derived<PreparedStreamHistory | null>(
-    this.rootHistory.prepared,
-  );
-
   rootTurns = $derived.by<readonly XRayTurn[]>(() => {
     const root = this.rootStream;
     if (!root) {
