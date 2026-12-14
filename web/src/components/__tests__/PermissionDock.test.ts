@@ -1070,6 +1070,58 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     }
   });
 
+  it("shows MCP arguments as text and sends the verified one-time choice in one click", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>().mockImplementation(
+      async (_n, _s, requestId, commandId) => ({
+        commandId, requestId, replayed: false, state: "answered", deliveryState: "delivered",
+      }),
+    );
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 320, storage: null }), autoStart: false },
+    });
+    try {
+      const target = "zavod/zavod_visualize";
+      const html = "<div id='raw-html'>" + "a".repeat(62000) + "</div>";
+      const input = { ServerName: "zavod", ToolName: "zavod_visualize", Arguments: { html, mode: "wide" } };
+      const dialog = makeVerifiedPermission({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: { decision: { anyOf: [
+            { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+          ] } },
+          "x-zavod-permission": { actionKind: "mcp", target, summary: target },
+        },
+        payloadJson: {
+          toolCall: { name: "call_mcp_tool", kind: "execute", rawInput: input, args: input },
+          availableDecisions: ["approved"],
+        },
+      });
+      await openSnapshot(stores, { dialogs: [dialog] });
+      const card = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(card.querySelector('[data-testid="permission-action-kind"]')?.textContent).toContain("MCP");
+      expect(card.textContent).toContain(target);
+      expect(card.querySelector('[data-testid="permission-action-note"]')).toBeNull();
+      const args = card.querySelector<HTMLElement>('[data-testid="permission-mcp-arguments"]')!;
+      expect(args.textContent).toContain("wide");
+      const large = args.querySelector("details")!;
+      expect(large.open).toBe(false);
+      large.querySelector("summary")!.click();
+      await flushAll();
+      expect(large.textContent).toContain(html);
+      expect(card.querySelector("#raw-html")).toBeNull();
+      card.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][4]).toEqual({ decision: "approved" });
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("renders ambiguous toolCall conflict, non-command toolCall, legacy argv, and patch changes on 320px with exact spaces and safe confirm cancel", async () => {
     const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
     const stores = createTestStores({ respondDialog });

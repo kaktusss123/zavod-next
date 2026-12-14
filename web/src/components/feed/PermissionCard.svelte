@@ -149,7 +149,7 @@
     execute: "Выполнение команды",
     search: "Поиск",
     fetch: "Сетевой запрос",
-    mcp: "Вызов инструмента",
+    mcp: "Вызов инструмента MCP",
     other: "Разрешение",
   };
 
@@ -158,6 +158,8 @@
   );
   const targetDisplay = $derived.by(() => {
     if (!spec.target || spec.command) return null;
+    // Keep long MCP identifiers fully visible in the wrapping heading.
+    if (spec.actionKind === "mcp" && spec.target === spec.title) return null;
     if (
       spec.actionKind === "read" ||
       spec.actionKind === "edit" ||
@@ -323,6 +325,29 @@
           {/each}
         </div>
       </Tooltip>
+    {/if}
+
+    {#if spec.mcpArguments}
+      {#key spec.fingerprint}
+        <div
+          data-testid="permission-mcp-arguments"
+          class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
+        >
+          {#each Object.entries(spec.mcpArguments) as [key, value] (key)}
+            {@const text = formatJsonSafe(value)}
+            {#if text.length > 240 || text.split("\n", 5).length > 4}
+              <details>
+                <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
+                <pre class="m-0 whitespace-pre-wrap">{text}</pre>
+              </details>
+            {:else}
+              <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
+            {/if}
+          {:else}
+            <span class="text-[#9e9e97]">Без аргументов</span>
+          {/each}
+        </div>
+      {/key}
     {/if}
 
     {#if spec.command}

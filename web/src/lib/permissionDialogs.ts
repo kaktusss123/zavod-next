@@ -92,6 +92,7 @@ export interface PermissionDialogSpec {
   readonly command: string | null;
   readonly cwd: string | null;
   readonly actionDetails: Readonly<Record<string, unknown>> | null;
+  readonly mcpArguments: Readonly<Record<string, unknown>> | null;
   readonly permissionsPayload: Record<string, unknown> | null;
   readonly permissionMeta: PermissionMetadata | null;
   readonly options: readonly PermissionActionOption[];
@@ -309,9 +310,9 @@ function makeVerifiedOption(
         ? {
             duration: meta.kind === "allow_always" ? copy.disclosure.duration : "Только этот запрос",
             scope: meta.kind === "allow_always" ? copy.disclosure.scope : "Текущий запрос",
-            matchCondition: "Действие определяется исходными данными запроса выше",
+            matchCondition: "Действие определяется исходными данными запроса",
             unknownParts:
-              "Однозначная команда не подтверждена схемой, проверьте исходные данные перед подтверждением",
+              "Не удалось однозначно определить действие. Проверьте исходные данные в разделе «Детали»",
           }
         : copy.disclosure;
 
@@ -392,6 +393,7 @@ function buildSpec(
     command: null,
     cwd: null,
     actionDetails: null,
+    mcpArguments: null,
     permissionsPayload: null,
     permissionMeta: null,
     options: [],
@@ -431,6 +433,15 @@ function mergeUnavailableOptions(
     }
   }
   return out;
+}
+
+// Display only. The driver reconciles the two copies before supplying a target.
+function extractMcpArguments(payload: Record<string, unknown>): Record<string, unknown> | null {
+  const call = getOwnRecordValue(payload, "toolCall");
+  if (!isRecord(call)) return null;
+  const input = getOwnRecordValue(call, "rawInput") ?? getOwnRecordValue(call, "args");
+  const args = isRecord(input) ? getOwnRecordValue(input, "Arguments") : null;
+  return isRecord(args) ? args : null;
 }
 
 function inspectVerifiedConfirm(
@@ -488,7 +499,7 @@ function inspectVerifiedConfirm(
   const hasDiscrepancy = reconciled.hasDiscrepancy || ctx.conflictNote !== null;
   const actionNote =
     ctx.conflictNote === null && !hasVerifiedAction
-      ? "Однозначная команда не подтверждена схемой, проверьте исходные данные действия перед подтверждением."
+      ? "Не удалось однозначно определить действие. Проверьте исходные данные в разделе «Детали»."
       : null;
 
   return buildSpec("verified_confirm", heading.title, {
@@ -497,6 +508,9 @@ function inspectVerifiedConfirm(
     canUseRawJson: false,
     description: heading.description,
     actionKind: meta.actionKind ?? null,
+    mcpArguments: meta.actionKind === "mcp" && meta.target && !forceConfirmAllow
+      ? extractMcpArguments(payload)
+      : null,
     target: nonEmptyString(meta.target),
     command: ctx.command,
     cwd: ctx.cwd,
