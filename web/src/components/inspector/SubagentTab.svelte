@@ -27,6 +27,7 @@
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import StreamFeed from "../feed/StreamFeed.svelte";
+  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
@@ -677,12 +678,11 @@
                   </p>
                 {/if}
                 {#if displayedAgentActionLabels[run.stream.id]}
-                  <div
-                    data-testid="subagent-running-action"
-                    class="mt-0.5 truncate font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
-                  >
-                    {displayedAgentActionLabels[run.stream.id]}
-                  </div>
+                  <CrossfadeCaption
+                    text={displayedAgentActionLabels[run.stream.id]}
+                    testId="subagent-running-action"
+                    class="mt-0.5 font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
+                  />
                 {/if}
               </button>
             {/each}

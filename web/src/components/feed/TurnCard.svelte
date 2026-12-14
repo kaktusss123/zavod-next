@@ -1,7 +1,7 @@
 <script lang="ts">
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import Sparkles from "lucide-svelte/icons/sparkles";
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { AttachmentRef, Stream, StreamEvent } from "../../gen/client.js";
   import {
     ActiveSeriesLabelTracker,
@@ -38,6 +38,7 @@
     ReadingStreamAddress,
   } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
+  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import CompactionDivider from "./CompactionDivider.svelte";
@@ -48,7 +49,6 @@
   import UserMessageBubble from "./UserMessageBubble.svelte";
   import VisualizationFrame from "./VisualizationFrame.svelte";
 
-  const CAPTION_FADE_MS = 320;
   const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
 
   interface FoldPartition {
@@ -230,13 +230,6 @@
     return false;
   }
 
-  function prefersReducedMotion(): boolean {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return false;
-    }
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-
   interface Props {
     turn: XRayTurn;
     streams: readonly Stream[];
@@ -295,38 +288,8 @@
   let prevCanFoldWork = false;
   let prevHasExplicitlyExpandedPriorGroup = false;
 
-  let incomingCaptionEl = $state<HTMLSpanElement | null>(null);
-  let outgoingCaptionEl = $state<HTMLSpanElement | null>(null);
-  let outgoingCaption = $state<{ verb: string; detail: string } | null>(null);
-  let lastAnimatedLabel: string | null = null;
-  let captionFadeGen = 0;
-  let activeIncomingAnim: Animation | null = null;
-  let activeOutgoingAnim: Animation | null = null;
-
-  function cancelCaptionFade(): void {
-    captionFadeGen += 1;
-    if (activeIncomingAnim) {
-      try {
-        activeIncomingAnim.cancel();
-      } catch {
-        // Ignore already-finished animations.
-      }
-      activeIncomingAnim = null;
-    }
-    if (activeOutgoingAnim) {
-      try {
-        activeOutgoingAnim.cancel();
-      } catch {
-        // Ignore already-finished animations.
-      }
-      activeOutgoingAnim = null;
-    }
-    outgoingCaption = null;
-  }
-
   onDestroy(() => {
     clipboard.destroy();
-    cancelCaptionFade();
   });
 
   function toggleReadBatch(batchId: string): void {
@@ -554,81 +517,6 @@
       }, delay);
       return () => clearTimeout(timer);
     }
-  });
-
-  const displayedCaptionLabel = $derived(
-    activeSeriesSegmentId && displayedSeriesTool ? displayedSeriesTool.label : null,
-  );
-
-  // 320ms WAAPI cross-fade on real displayed caption text changes only
-  // (never on identical text or elapsed clock ticks; skipped under reduced motion).
-  $effect(() => {
-    const nextLabel = displayedCaptionLabel;
-    if (!nextLabel) {
-      untrack(() => {
-        lastAnimatedLabel = null;
-        cancelCaptionFade();
-      });
-      return;
-    }
-    if (lastAnimatedLabel === null) {
-      lastAnimatedLabel = nextLabel;
-      return;
-    }
-    if (lastAnimatedLabel === nextLabel) {
-      return;
-    }
-    const prevLabel = lastAnimatedLabel;
-    lastAnimatedLabel = nextLabel;
-
-    untrack(() => {
-      cancelCaptionFade();
-      if (prefersReducedMotion() || typeof incomingCaptionEl?.animate !== "function") {
-        return;
-      }
-      const gen = ++captionFadeGen;
-      outgoingCaption = splitActiveSeriesCaption(prevLabel);
-      void tick().then(() => {
-        if (gen !== captionFadeGen || !incomingCaptionEl) {
-          return;
-        }
-        if (typeof incomingCaptionEl.animate !== "function") {
-          outgoingCaption = null;
-          return;
-        }
-        activeIncomingAnim = incomingCaptionEl.animate(
-          [
-            { opacity: 0, offset: 0 },
-            { opacity: 0, offset: 0.26 },
-            { opacity: 1, offset: 1 },
-          ],
-          { duration: CAPTION_FADE_MS, easing: "linear" },
-        );
-        if (outgoingCaptionEl && typeof outgoingCaptionEl.animate === "function") {
-          activeOutgoingAnim = outgoingCaptionEl.animate(
-            [
-              { opacity: 1, offset: 0 },
-              { opacity: 0, offset: 0.52 },
-              { opacity: 0, offset: 1 },
-            ],
-            { duration: CAPTION_FADE_MS, easing: "linear", fill: "forwards" },
-          );
-        }
-        const clearOutgoing = () => {
-          if (gen === captionFadeGen) {
-            outgoingCaption = null;
-            activeIncomingAnim = null;
-            activeOutgoingAnim = null;
-          }
-        };
-        if (activeIncomingAnim && "onfinish" in activeIncomingAnim) {
-          activeIncomingAnim.onfinish = clearOutgoing;
-          activeIncomingAnim.oncancel = clearOutgoing;
-        } else {
-          clearOutgoing();
-        }
-      });
-    });
   });
 
   // Lightweight 1s ticker ONLY while a confirmed running tool is active online.
@@ -971,39 +859,25 @@
         </button>
 
         {#if isSeriesActive && segment.actions.length > 0 && displayedSeriesTool}
-          {@const caption = splitActiveSeriesCaption(displayedSeriesTool.label)}
           <div
             data-testid="active-tool-series"
             data-stale={isOffline ? "true" : "false"}
             class="zavod-active-series"
           >
-            <span
-              data-testid="active-series-label"
-              data-tool-id={displayedSeriesTool.id}
-              class="relative inline-grid min-w-0"
+            <CrossfadeCaption
+              text={displayedSeriesTool.label}
+              inline={true}
+              testId="active-series-label"
+              dataToolId={displayedSeriesTool.id}
             >
-              {#if outgoingCaption}
-                <span
-                  bind:this={outgoingCaptionEl}
-                  aria-hidden="true"
-                  class="col-start-1 row-start-1 min-w-0 truncate pointer-events-none"
-                >
-                  <span class="font-normal text-[#bdbeb8]">{outgoingCaption.verb}</span>
-                  {#if outgoingCaption.detail}
-                    <span class="ml-1 font-medium text-[#deded8]">{outgoingCaption.detail}</span>
-                  {/if}
-                </span>
-              {/if}
-              <span
-                bind:this={incomingCaptionEl}
-                class="col-start-1 row-start-1 min-w-0 truncate"
-              >
+              {#snippet renderText(encoded)}
+                {@const caption = splitActiveSeriesCaption(encoded)}
                 <span class="font-normal text-[#bdbeb8]">{caption.verb}</span>
                 {#if caption.detail}
                   <span class="ml-1 font-medium text-[#deded8]">{caption.detail}</span>
                 {/if}
-              </span>
-            </span>
+              {/snippet}
+            </CrossfadeCaption>
             {#if activeExtraRunningCount > 0}
               <span
                 data-testid="active-series-more"
