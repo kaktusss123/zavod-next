@@ -67,7 +67,6 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(desktopTitleTrigger.classList.contains("is-stacked")).toBe(true);
       expect(desktopTitleTrigger.contains(desktopNodeBadges[0])).toBe(true);
       expect(desktopNodeBadges[0].textContent?.trim()).toBe("work-mac");
-      expect(desktopNodeBadges[0].getAttribute("data-layout")).toBe("stacked");
       expect(desktopNodeBadges[0].getAttribute("title")).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
@@ -103,7 +102,6 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(phoneNodeBadges.length).toBe(1);
       expect(phoneTitleTrigger.classList.contains("is-stacked")).toBe(true);
       expect(phoneTitleTrigger.contains(phoneNodeBadges[0])).toBe(true);
-      expect(phoneNodeBadges[0].getAttribute("data-layout")).toBe("stacked");
       expect(phoneNodeBadges[0].textContent?.trim()).toBe("work-mac");
       expect(phoneNodeBadges[0].getAttribute("title")).toBeNull();
       expect(

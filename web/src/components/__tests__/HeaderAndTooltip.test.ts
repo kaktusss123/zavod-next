@@ -521,7 +521,24 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       flushSync();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Moving focus to another element BEFORE timers run clears window-return suppression immediately
+      // Once the window-focus macrotask timer fires, re-focusing the same button re-enables its tooltip
+      vi.advanceTimersByTime(0);
+      btn.blur();
+      flushSync();
+      btn.focus();
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Добавить материалы",
+      );
+
+      // Moving focus to another element BEFORE the macrotask timer runs also clears suppression immediately
+      window.dispatchEvent(new Event("blur"));
+      flushSync();
+      window.dispatchEvent(new Event("focus"));
+      btn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
       otherBtn.focus();
       flushSync();
       btn.focus();

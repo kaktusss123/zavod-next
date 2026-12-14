@@ -427,7 +427,6 @@
             </span>
             <span
               data-testid="header-node-badge"
-              data-layout="stacked"
               class="zavod-session-node-subtitle"
             >
               {nodeBadgeLabel}

@@ -321,15 +321,20 @@ function capitalizeInitialTitleWord(text: string): string {
   return upper === firstChar ? text : `${upper}${text.slice(1)}`;
 }
 
+function stripSingleTrailingPeriod(text: string): string {
+  return text.endsWith("...") ? text : text.replace(/\.$/, "");
+}
+
 function pickMeaningfulFirstSentence(text: string): string {
   if (Array.from(text).length <= FIRST_SENTENCE_SPLIT_THRESHOLD) {
-    return text.endsWith("...") ? text : text.replace(/\.$/, "");
+    return stripSingleTrailingPeriod(text);
   }
-  const match = /^(.{14,}?)([.!?])(?:\s+|$)/.exec(text);
+  // Split only when a real second sentence follows, and never break an ellipsis (`...`).
+  const match = /^(.{14,}?)((?<!\.)\.(?!\.)|[!?])\s+\S/.exec(text);
   if (match && Array.from(match[1]).length + 1 <= MAX_AUTO_TITLE_CHARS) {
     return match[2] === "." ? match[1].trimEnd() : `${match[1].trimEnd()}${match[2]}`;
   }
-  return text.endsWith("...") ? text : text.replace(/\.$/, "");
+  return stripSingleTrailingPeriod(text);
 }
 
 /**

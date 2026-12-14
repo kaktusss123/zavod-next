@@ -184,6 +184,23 @@ describe("Stage 5: deriveInitialSessionTitle meaningful auto-naming", () => {
       ),
     ).toBe("При добавлении файла у меня залипает подпись добавить материалы");
 
+    // Preserves trailing and mid-prompt ellipses (`...` / `./...`) in 59-120 char prompts.
+    expect(
+      deriveInitialSessionTitle(
+        "Проверь почему падает команда `go test ./internal/workspace/...`",
+      ),
+    ).toBe("Проверь почему падает команда go test ./internal/workspace/...");
+    expect(
+      deriveInitialSessionTitle(
+        "Хочу разобраться почему залипает подсказка добавить материалы...",
+      ),
+    ).toBe("Хочу разобраться почему залипает подсказка добавить материалы...");
+    expect(
+      deriveInitialSessionTitle(
+        "Почини залипающую подсказку... и проверь отображение заголовка на мобильном",
+      ),
+    ).toBe("Почини залипающую подсказку... и проверь отображение заголовка на мобильном");
+
     // Truncates very long single-sentence prompts (>120 chars) cleanly at a word boundary.
     const overLong =
       "Почини залипающую подсказку добавить материалы после выбора файла на мобильном браузере и проверь отображение очень длинного заголовка сессии в шапке";
