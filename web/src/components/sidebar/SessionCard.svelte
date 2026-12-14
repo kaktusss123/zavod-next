@@ -29,6 +29,7 @@
     sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
+  import { syncWaveAnimation } from "../../lib/waveSync.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
   import {
     buildSnoozePresets,
@@ -602,6 +603,11 @@
 
               {#if activityBars.kind === "active"}
                 <span
+                  use:syncWaveAnimation={{
+                    active: activityBars.animated,
+                    animationName: "zavod-activity-wave",
+                    count: barIndices.length,
+                  }}
                   data-testid="card-activity-bars"
                   data-activity-known-total={activityBars.knownTotal ? "true" : "false"}
                   data-activity-total={activityBars.total}
@@ -1520,34 +1526,12 @@
     color: #e2b376;
   }
 
-  @keyframes zavod-activity-wave {
-    0% {
-      opacity: 0.58;
-    }
-    5.5% {
-      opacity: 1;
-    }
-    12%,
-    100% {
-      opacity: 0.58;
-    }
-  }
-
-  .zavod-activity-bar-animated {
-    animation: zavod-activity-wave 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-    animation-delay: calc(var(--bar-index, 0) * 80ms);
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .zavod-session-card,
     .zavod-card-pips,
     .zavod-card-action,
     .zavod-card-action-btn {
       transition: none;
-    }
-    .zavod-activity-bar-animated {
-      animation: none !important;
-      opacity: 0.85;
     }
   }
 

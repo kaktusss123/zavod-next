@@ -26,6 +26,7 @@
     selectActiveSeriesEntry,
     type ActiveSeriesSelection,
   } from "../../lib/toolPresentation.js";
+  import { syncWaveAnimation } from "../../lib/waveSync.js";
   import {
     formatRussianStepCount,
     type XRayActionGroup,
@@ -659,55 +660,6 @@
     if (!streamId) return undefined;
     return streams.find((s) => s.id === streamId);
   }
-  function syncTickWave(
-    node: HTMLElement,
-    params: { readonly active: boolean; readonly count: number },
-  ): { update: (next: { readonly active: boolean; readonly count: number }) => void; destroy: () => void } {
-    let rafId: number | null = null;
-    const align = (active: boolean) => {
-      if (rafId !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      if (!active || typeof node.getAnimations !== "function") return;
-      const run = () => {
-        rafId = null;
-        if (!node.isConnected) return;
-        for (const anim of node.getAnimations({ subtree: true })) {
-          if (
-            !("animationName" in anim) ||
-            (anim as CSSAnimation).animationName !== "zavod-tick-wave"
-          ) {
-            continue;
-          }
-          try {
-            if (anim.startTime !== 0) {
-              anim.startTime = 0;
-            }
-          } catch {
-            // Ignore read-only animations in synthetic environments.
-          }
-        }
-      };
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(run);
-      } else {
-        queueMicrotask(run);
-      }
-    };
-    align(params.active);
-    return {
-      update(next) {
-        align(next.active);
-      },
-      destroy() {
-        if (rafId !== null && typeof cancelAnimationFrame === "function") {
-          cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-      },
-    };
-  }
 </script>
 
 <article
@@ -799,7 +751,11 @@
             : 'inline-flex bg-transparent px-0 py-0.5'}"
         >
           <span
-            use:syncTickWave={{ active: isGroupRunningOnline, count: stripTicks.length }}
+            use:syncWaveAnimation={{
+              active: isGroupRunningOnline,
+              animationName: "zavod-tick-wave",
+              count: stripTicks.length,
+            }}
             data-testid={isGroupRunningOnline ? "action-group-running-indicator" : undefined}
             data-active-wave={isGroupRunningOnline ? "true" : "false"}
             class="zavod-strip-ticks {isOffline ? 'is-offline' : ''}"
