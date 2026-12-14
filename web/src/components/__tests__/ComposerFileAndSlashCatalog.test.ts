@@ -223,12 +223,13 @@ describe("ComposerFileAndSlashCatalog", () => {
         ],
       });
 
-    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
-      inputId: "in-1",
-      mode: "send",
-      queueLength: 0,
-      turnId: "turn-1",
-    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    }));
     const stores = createTestStores({ searchSessionFiles, listHarnessCommands, submitInput });
     const sess = makeSession({ id: "sess-cat-2", harness: "agy" });
     activateSession(stores, [], sess);
@@ -433,12 +434,13 @@ describe("ComposerFileAndSlashCatalog", () => {
         ],
       });
 
-    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
-      inputId: "in-1",
-      mode: "send",
-      queueLength: 0,
-      turnId: "turn-1",
-    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    }));
     const stores = createTestStores({ searchSessionFiles, listHarnessCommands, submitInput });
     const sess = makeSession({ id: "sess-cat-stale", harness: "codex" });
     activateSession(stores, [], sess);
@@ -538,12 +540,13 @@ describe("ComposerFileAndSlashCatalog", () => {
           },
         ],
       });
-    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
-      inputId: "in-2",
-      mode: "send",
-      queueLength: 0,
-      turnId: "turn-2",
-    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, commandId, body) => ({
+      commandId,
+      mode: body.mode,
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    }));
     const stores = createTestStores({ listHarnessCommands, submitInput });
     const sess = makeSession({ id: "sess-cat-kbd", harness: "agy" });
     activateSession(stores, [], sess);
