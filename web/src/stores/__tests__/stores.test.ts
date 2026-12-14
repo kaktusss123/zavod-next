@@ -1870,6 +1870,118 @@ describe("Pilot session recovery", () => {
     expect(shell.isNodeCatalogConfirmed("vm")).toBe(true);
   });
 
+  it("refreshes node catalog when an outbound peer (role hub/local) transitions offline -> online so supportsUpdates and capabilities update without reload", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    let peerOnline = false;
+    let peerRole: Schemas["NodeInfo"]["role"] = "hub";
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(async (): Promise<Catalog> => ({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "sc-mac",
+          role: "local",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          supportsUpdates: true,
+          capabilities: [],
+        },
+        peerOnline
+          ? {
+              nodeId: "agent-dev",
+              name: "agent-dev",
+              role: peerRole,
+              state: "online",
+              nodeEpoch: "dev-e1",
+              supportsUpdates: true,
+              supportsNodeSettings: true,
+              capabilities: [
+                {
+                  harness: "codex",
+                  models: [{ id: "gpt-5.4", displayName: "GPT-5.4" }],
+                  permissionModes: ["workspace-write"],
+                  supportsSteer: true,
+                  supportsThinking: true,
+                  supportsNativeResume: true,
+                  supportsSubagents: true,
+                  dialogAnswerMode: "protocol_acked",
+                },
+              ],
+            }
+          : {
+              nodeId: "agent-dev",
+              name: "agent-dev",
+              role: peerRole,
+              state: "offline",
+              capabilities: [],
+            },
+      ],
+    }));
+
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    expect(shell.getNode("agent-dev")).toMatchObject({
+      role: "hub",
+      state: "offline",
+    });
+    expect(shell.getNode("agent-dev")?.supportsUpdates).toBeUndefined();
+
+    // Outbound tunnel finishes connecting after initial REST load -> WS pushes node.status(online, epoch)
+    peerOnline = true;
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "agent-dev",
+      state: "online",
+      nodeEpoch: "dev-e1",
+    });
+    expect(shell.isNodeCatalogConfirmed("agent-dev")).toBe(false);
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+
+    expect(shell.getNode("agent-dev")).toMatchObject({
+      role: "hub",
+      state: "online",
+      nodeEpoch: "dev-e1",
+      supportsUpdates: true,
+      supportsNodeSettings: true,
+    });
+    expect(shell.getNode("agent-dev")?.capabilities).toHaveLength(1);
+    expect(shell.isNodeCatalogConfirmed("agent-dev")).toBe(true);
+
+    // Also covers remote peer advertising role="local" (default zavod serve) recovering via shell.snapshot
+    peerRole = "local";
+    peerOnline = false;
+    await shell.loadNodes();
+    shell.handleFrame({ type: "node.status", nodeId: "agent-dev", state: "offline" });
+    expect(shell.getNode("agent-dev")?.state).toBe("offline");
+
+    peerOnline = true;
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "agent-dev",
+      nodeEpoch: "dev-e1",
+      seq: 1,
+      items: [],
+    });
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(4));
+    await Promise.resolve();
+    expect(shell.getNode("agent-dev")?.supportsUpdates).toBe(true);
+    expect(shell.getNode("agent-dev")?.role).toBe("local");
+
+    // Stale offline REST response must NOT falsely confirm catalog for an already-online WS node
+    peerOnline = false;
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "agent-dev",
+      state: "online",
+      nodeEpoch: "dev-e2",
+    });
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(5));
+    await Promise.resolve();
+    expect(shell.getNode("agent-dev")?.state).toBe("online");
+    expect(shell.isNodeCatalogConfirmed("agent-dev")).toBe(false);
+  });
+
   it("tracks workspaceRevision on terminal turns, terminal tool calls, and project mutations", () => {
     const transport = createFakeTransport();
     const session = new SessionStore(transport);

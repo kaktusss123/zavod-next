@@ -122,9 +122,10 @@ export class ShellStore {
             nodeEpoch: current.nodeEpoch ?? listed.nodeEpoch,
           };
           const epochDiverged =
-            listed.nodeEpoch !== undefined &&
-            current.nodeEpoch !== undefined &&
-            listed.nodeEpoch !== current.nodeEpoch;
+            (listed.nodeEpoch !== undefined &&
+              current.nodeEpoch !== undefined &&
+              listed.nodeEpoch !== current.nodeEpoch) ||
+            (current.state === "online" && listed.state !== "online");
           if (epochDiverged) {
             delete nextCatalogNodes[nodeId];
           }
@@ -188,9 +189,11 @@ export class ShellStore {
         ) {
           return;
         }
+        const existing = this.nodes[frame.nodeId];
         const prevEpoch = this.getNodeEpoch(frame.nodeId);
         const epochChanged =
           prevEpoch !== undefined && frame.nodeEpoch !== prevEpoch;
+        const becameOnline = existing !== undefined && existing.state !== "online";
         const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
         const removedIds = previous
           ? findRemovedSessionIds(previous, frame.items)
@@ -203,8 +206,13 @@ export class ShellStore {
         this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         this.nodeSummarySynced[frame.nodeId] = true;
-        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch, epochChanged);
-        if (epochChanged) {
+        this.updateLiveNode(
+          frame.nodeId,
+          "online",
+          frame.nodeEpoch,
+          epochChanged || becameOnline,
+        );
+        if (epochChanged || becameOnline) {
           void this.loadNodes();
         }
         if (removedIds.length > 0) {
@@ -258,11 +266,30 @@ export class ShellStore {
           frame.nodeEpoch !== undefined &&
           prevEpoch !== undefined &&
           frame.nodeEpoch !== prevEpoch;
+        const becameOnline =
+          frame.state === "online" && existing?.state !== "online";
+        const epochAppeared =
+          frame.nodeEpoch !== undefined && prevEpoch === undefined;
+        const isRemoteNode =
+          this.localNodeId !== null
+            ? frame.nodeId !== this.localNodeId
+            : existing?.role !== "local";
         if (frame.state !== "online" || epochChanged) {
           this.nodeSummarySynced[frame.nodeId] = false;
         }
-        this.updateLiveNode(frame.nodeId, frame.state, frame.nodeEpoch, epochChanged);
-        if (!existing || epochChanged || (frame.state === "online" && existing.role === "node")) {
+        this.updateLiveNode(
+          frame.nodeId,
+          frame.state,
+          frame.nodeEpoch,
+          epochChanged || becameOnline || epochAppeared,
+        );
+        if (
+          !existing ||
+          epochChanged ||
+          epochAppeared ||
+          becameOnline ||
+          (frame.state === "online" && isRemoteNode)
+        ) {
           void this.loadNodes();
         }
         return;

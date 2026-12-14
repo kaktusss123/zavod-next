@@ -146,6 +146,19 @@ func TestOutboundManagerConnectReloadOfflineAndDisconnect(t *testing.T) {
 	if len(offlineNodes) != 1 || offlineNodes[0].NodeID != "node-a" || offlineNodes[0].State != domain.NodeStateOffline || offlineNodes[0].Name != "Hub Alpha" {
 		t.Fatalf("expected offline node-a in ListPeerNodes, got: %+v", offlineNodes)
 	}
+	directOffline := mgr2.ListOfflineNodeInfos()
+	if len(directOffline) != 1 ||
+		!directOffline[0].SupportsCommandIntake ||
+		!directOffline[0].SupportsFirstSendRecovery ||
+		!directOffline[0].SupportsGuardedDelivery ||
+		!directOffline[0].SupportsGuardedResume ||
+		!directOffline[0].SupportsProjectDiscovery ||
+		!directOffline[0].SupportsServerSnooze ||
+		!directOffline[0].SupportsServerSearch ||
+		!directOffline[0].SupportsNodeSettings ||
+		!directOffline[0].SupportsAgySharedPermissions {
+		t.Fatalf("ListOfflineNodeInfos dropped remote capability flags: %+v", directOffline)
+	}
 
 	// Restart OutboundManager while Node A is OFFLINE (before any WS handshake):
 	// List() and ListOfflineNodeInfos() must still report the remote hub's name ("Hub Alpha"),
@@ -549,5 +562,61 @@ func TestOutboundManagerLearnsAndPersistsRemoteHubName(t *testing.T) {
 	offlineInfos := mgr2.ListOfflineNodeInfos()
 	if len(offlineInfos) != 1 || offlineInfos[0].Name != "Hub Alpha" {
 		t.Fatalf("expected offline NodeInfo name Hub Alpha, got %+v", offlineInfos)
+	}
+}
+
+func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
+	t.Parallel()
+
+	c := &Client{
+		remoteInfo: &domain.NodeInfo{
+			NodeID:                       "agent-dev",
+			Name:                         "agent-dev",
+			Role:                         domain.NodeRoleLocal,
+			NodeEpoch:                    "epoch-42",
+			SupportsCommandIntake:        true,
+			SupportsFirstSendRecovery:    true,
+			SupportsGuardedDelivery:      true,
+			SupportsGuardedResume:        true,
+			SupportsProjectDiscovery:     true,
+			SupportsServerSnooze:         true,
+			SupportsServerSearch:         true,
+			SupportsNodeSettings:         true,
+			SupportsAgySharedPermissions: true,
+			SupportsUpdates:              true,
+			Capabilities:                 []domain.Capabilities{{Harness: "agy"}},
+		},
+	}
+	mgr := &OutboundManager{
+		entries: []*outboundEntry{
+			{
+				cfg:    OutboundPeerConfig{ID: "p1", HubNodeID: "agent-dev", Name: "agent-dev", HubURL: "https://agent-dev.example"},
+				client: c,
+			},
+		},
+	}
+
+	got := mgr.ListOfflineNodeInfos()
+	if len(got) != 1 {
+		t.Fatalf("len(ListOfflineNodeInfos) = %d, want 1", len(got))
+	}
+	info := got[0]
+	if info.NodeID != "agent-dev" ||
+		info.Name != "agent-dev" ||
+		info.Role != domain.NodeRoleLocal ||
+		info.State != domain.NodeStateOffline ||
+		info.NodeEpoch != "epoch-42" ||
+		!info.SupportsCommandIntake ||
+		!info.SupportsFirstSendRecovery ||
+		!info.SupportsGuardedDelivery ||
+		!info.SupportsGuardedResume ||
+		!info.SupportsProjectDiscovery ||
+		!info.SupportsServerSnooze ||
+		!info.SupportsServerSearch ||
+		!info.SupportsNodeSettings ||
+		!info.SupportsAgySharedPermissions ||
+		!info.SupportsUpdates ||
+		len(info.Capabilities) != 1 {
+		t.Fatalf("ListOfflineNodeInfos dropped metadata/flags: %+v", info)
 	}
 }
