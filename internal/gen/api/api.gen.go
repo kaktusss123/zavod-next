@@ -4048,7 +4048,7 @@ type GetLocalDiffParams struct {
 
 // ReadSessionFileParams defines parameters for ReadSessionFile.
 type ReadSessionFileParams struct {
-	// Path Workspace path or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref.
+	// Path Absolute local file path (excluding protected secret storage), session-relative workspace path, or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref.
 	Path string `form:"path" json:"path"`
 
 	// Ref Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
@@ -5905,7 +5905,7 @@ type ServerInterface interface {
 	// GetLocalDiff Read local git diff across attached projects (paginated and size-bounded)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/diff)
 	GetLocalDiff(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetLocalDiffParams)
-	// ReadSessionFile Read an authorized workspace file or session visualization
+	// ReadSessionFile Read a local file on the owning node or a session visualization
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams)
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
@@ -6153,7 +6153,7 @@ func (_ Unimplemented) GetLocalDiff(w http.ResponseWriter, r *http.Request, node
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ReadSessionFile Read an authorized workspace file or session visualization
+// ReadSessionFile Read a local file on the owning node or a session visualization
 // (GET /api/nodes/{nodeId}/sessions/{id}/file)
 func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -14262,7 +14262,7 @@ type StrictServerInterface interface {
 	// GetLocalDiff Read local git diff across attached projects (paginated and size-bounded)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/diff)
 	GetLocalDiff(ctx context.Context, request GetLocalDiffRequestObject) (GetLocalDiffResponseObject, error)
-	// ReadSessionFile Read an authorized workspace file or session visualization
+	// ReadSessionFile Read a local file on the owning node or a session visualization
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(ctx context.Context, request ReadSessionFileRequestObject) (ReadSessionFileResponseObject, error)
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)

@@ -28,6 +28,11 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside\n"), 0o644); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
 	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.db"), store.WithNodeID("node-local"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -35,6 +40,17 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	ins := workspace.New(dataDir)
+	secretName, err := workspace.NewSecretStorageName()
+	if err != nil {
+		t.Fatalf("NewSecretStorageName: %v", err)
+	}
+	if err := ins.WriteSecretFile(ctx, secretName, []byte("secret-bytes")); err != nil {
+		t.Fatalf("WriteSecretFile: %v", err)
+	}
+	secretAbs, err := ins.VerifySecretFilePath(secretName)
+	if err != nil {
+		t.Fatalf("VerifySecretFilePath: %v", err)
+	}
 	eng, err := engine.New(engine.Config{
 		Store:     st,
 		Workspace: ins,
@@ -79,7 +95,9 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 		{name: "workspace ok", target: base + "/workspace", wantStatus: http.StatusOK},
 		{name: "diff ok", target: base + "/diff", wantStatus: http.StatusOK},
 		{name: "file ok", target: base + "/file?path=" + url.QueryEscape("repo/hello.txt"), wantStatus: http.StatusOK},
-		{name: "file forbidden outside root", target: base + "/file?path=" + url.QueryEscape("/etc/hosts"), wantStatus: http.StatusForbidden},
+		{name: "file ok outside root", target: base + "/file?path=" + url.QueryEscape(outsideFile), wantStatus: http.StatusOK},
+		{name: "file forbidden secret store", target: base + "/file?path=" + url.QueryEscape(secretAbs), wantStatus: http.StatusForbidden},
+		{name: "file forbidden traversal", target: base + "/file?path=" + url.QueryEscape("../outside.txt"), wantStatus: http.StatusForbidden},
 		{name: "diff forbidden missing project", target: base + "/diff?project=missing", wantStatus: http.StatusForbidden},
 		{name: "workspace missing session", target: "/api/nodes/node-local/sessions/nonexistent/workspace", wantStatus: http.StatusNotFound},
 	}

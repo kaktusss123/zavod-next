@@ -20,7 +20,7 @@ export type ParsedMarkdownHref =
   | { readonly kind: "unsafe" };
 
 export interface FileLinkCandidate {
-  readonly rootKind: "project" | "session";
+  readonly rootKind: "project" | "session" | "host";
   readonly projectName: string | null;
   readonly bindingId: string | null;
   readonly canonicalPath: string;
@@ -33,7 +33,6 @@ export interface FileLinkCandidate {
 export type FileLinkResolution =
   | { readonly status: "resolved"; readonly candidate: FileLinkCandidate }
   | { readonly status: "ambiguous"; readonly candidates: readonly FileLinkCandidate[] }
-  | { readonly status: "outside_roots"; readonly path: string }
   | { readonly status: "unavailable"; readonly reason: string };
 
 const DOUBLE_ENCODED_TRAVERSAL_RE = /%25(?:2e|2f|5c|00)/i;
@@ -201,10 +200,10 @@ function pathWithinRoot(absPath: string, rootPath: string): string | null {
 }
 
 /**
- * Resolves a parsed Markdown file link strictly against currently attached
- * projects and the session workspace directory. Never falls back to an
- * unapproved root; returns explicit candidates when a relative path is
- * ambiguous across multiple allowed roots.
+ * Resolves a parsed Markdown file link against attached projects and the
+ * session workspace directory, or opens any absolute local path directly on
+ * the owning node (`rootKind: "host"`). Returns explicit candidates when a
+ * relative path is ambiguous across multiple session roots.
  */
 export function resolveMarkdownFileTarget(
   parsed: Extract<ParsedMarkdownHref, { kind: "file" }>,
@@ -216,7 +215,7 @@ export function resolveMarkdownFileTarget(
     : null;
 
   if (parsed.isAbsolute) {
-    // Match the narrowest (longest canonicalPath) authorized root.
+    // Match the narrowest (longest canonicalPath) session root when present.
     let best: FileLinkCandidate | null = null;
     for (const proj of projects) {
       const rel = pathWithinRoot(parsed.path, proj.canonicalPath);
@@ -257,7 +256,19 @@ export function resolveMarkdownFileTarget(
     if (best) {
       return { status: "resolved", candidate: best };
     }
-    return { status: "outside_roots", path: parsed.path };
+    return {
+      status: "resolved",
+      candidate: {
+        rootKind: "host",
+        projectName: null,
+        bindingId: null,
+        canonicalPath: "/",
+        addedAt: null,
+        fullPath: parsed.path,
+        relativePath: parsed.path,
+        line: parsed.line,
+      },
+    };
   }
 
   // Relative path: check explicit `<projectName>/<subpath>` prefix first.

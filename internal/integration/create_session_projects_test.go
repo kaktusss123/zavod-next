@@ -138,27 +138,26 @@ func TestCreateSessionProjectsDisambiguationReplayReadAndDetach(t *testing.T) {
 		t.Fatalf("conflicting replay err = %v, want ErrConflict", err)
 	}
 
-	// Targeted reads succeed for attached folders and fail for outside/traversal paths.
+	// Targeted reads succeed for attached folders and ordinary absolute paths; traversal fails.
 	for _, tc := range []struct{ path, want string }{
 		{"repo/note.txt", "from-a"}, {"repo-3/note.txt", "from-b"},
 		{filepath.Join(dirA, "note.txt"), "from-a"}, {filepath.Join(dirB, "note.txt"), "from-b"},
+		{filepath.Join(outsideDir, "secret.txt"), "outside"},
 	} {
 		if fc, err := eng.ReadFile(ctx, created.Session.ID, tc.path); err != nil || fc.Content != tc.want {
 			t.Fatalf("ReadFile(%q) = (%q, %v), want %q", tc.path, fc.Content, err, tc.want)
 		}
 	}
-	for _, denied := range []string{filepath.Join(outsideDir, "secret.txt"), "../outside/repo/secret.txt"} {
-		if _, err := eng.ReadFile(ctx, created.Session.ID, denied); !errors.Is(err, domain.ErrForbidden) {
-			t.Fatalf("ReadFile(%q) err = %v, want ErrForbidden", denied, err)
-		}
+	if _, err := eng.ReadFile(ctx, created.Session.ID, "../outside/repo/secret.txt"); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ReadFile(traversal) err = %v, want ErrForbidden", err)
 	}
 
-	// Detaching repo-3 revokes dirB access while keeping repo readable.
+	// Detaching repo-3 removes relative project lookup while absolute host reads and repo keep working.
 	if err := eng.DetachProject(ctx, created.Session.ID, "repo-3"); err != nil {
 		t.Fatalf("DetachProject(repo-3): %v", err)
 	}
-	if _, err := eng.ReadFile(ctx, created.Session.ID, filepath.Join(dirB, "note.txt")); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("ReadFile(detached dirB) err = %v, want ErrForbidden", err)
+	if fc, err := eng.ReadFile(ctx, created.Session.ID, filepath.Join(dirB, "note.txt")); err != nil || fc.Content != "from-b" {
+		t.Fatalf("ReadFile(detached abs dirB) = (%q, %v), want from-b", fc.Content, err)
 	}
 	if _, err := eng.ReadFile(ctx, created.Session.ID, "repo-3/note.txt"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("ReadFile(detached repo-3) err = %v, want ErrNotFound", err)
@@ -266,15 +265,15 @@ func TestAttachProjectReattachDuplicateAndConcurrency(t *testing.T) {
 	}
 	assertSessionProjects(t, ctx, st, sessID, map[string]string{"repo": dirA, "repo-2": dirB})
 
-	// Detaching repo-2 revokes dirB while keeping dirA intact.
+	// Detaching repo-2 removes relative project lookup while keeping dirA and absolute host reads intact.
 	if err := eng.DetachProject(ctx, sessID, "repo-2"); err != nil {
 		t.Fatalf("DetachProject(repo-2 #2): %v", err)
 	}
 	if ev := readSessionEvent(t, sub); ev.Action != domain.SessionMutationProjectDetached || ev.ProjectName != "repo-2" {
 		t.Fatalf("second detach event = %+v, want project_detached repo-2", ev)
 	}
-	if _, err := eng.ReadFile(ctx, sessID, filepath.Join(dirB, "note.txt")); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("ReadFile(detached dirB) err = %v, want ErrForbidden", err)
+	if fc, err := eng.ReadFile(ctx, sessID, filepath.Join(dirB, "note.txt")); err != nil || fc.Content != "from-b" {
+		t.Fatalf("ReadFile(detached abs dirB) = (%q, %v), want from-b", fc.Content, err)
 	}
 	if _, err := eng.ReadFile(ctx, sessID, "repo-2/note.txt"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("ReadFile(detached repo-2) err = %v, want ErrNotFound", err)
@@ -368,8 +367,11 @@ func TestAttachProjectReattachDuplicateAndConcurrency(t *testing.T) {
 	if err := eng.DetachProject(ctx, sessID, nameByPath[dirC]); err != nil {
 		t.Fatalf("DetachProject(%q): %v", nameByPath[dirC], err)
 	}
-	if _, err := eng.ReadFile(ctx, sessID, filepath.Join(dirC, "note.txt")); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("ReadFile(detached dirC) err = %v, want ErrForbidden", err)
+	if _, err := eng.ReadFile(ctx, sessID, nameByPath[dirC]+"/note.txt"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("ReadFile(detached rel dirC) err = %v, want ErrNotFound", err)
+	}
+	if fc, err := eng.ReadFile(ctx, sessID, filepath.Join(dirC, "note.txt")); err != nil || fc.Content != "from-c" {
+		t.Fatalf("ReadFile(detached abs dirC) = (%q, %v), want from-c", fc.Content, err)
 	}
 	if fc, err := eng.ReadFile(ctx, sessID, nameByPath[dirB]+"/note.txt"); err != nil || fc.Content != "from-b" {
 		t.Fatalf("ReadFile(remaining dirB) = (%q, %v), want from-b", fc.Content, err)

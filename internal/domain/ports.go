@@ -225,7 +225,7 @@ type WorkspaceInspector interface {
 	CanonicalizeProject(rawPath string) (ProjectRef, error)
 	InspectWorkspace(ctx context.Context, projects []ProjectRef) (WorkspaceView, error)
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)
-	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // via os.OpenRoot (Go 1.24+)
+	ReadAuthorizedFile(ctx context.Context, sessionDir string, projects []ProjectRef, reqPath string) (FileContent, error) // reads local files within OS permissions while blocking protected secret storage
 	SaveUpload(ctx context.Context, sessionDir, filename, mimeType string, content io.Reader) (AttachmentRef, error)
 	PutUpload(ctx context.Context, sessionDir, attachmentID, filename, mimeType string, content io.Reader) (AttachmentRef, error)
 	GetUpload(ctx context.Context, sessionDir, attachmentID string) (AttachmentRef, error)

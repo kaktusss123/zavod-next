@@ -374,6 +374,19 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 		}
 		return page, nil
 	}
+	if filepath.IsAbs(reqPath) {
+		fc, err := e.workspace.ReadAuthorizedFile(ctx, sess.WorkspaceDir, nil, reqPath)
+		if err != nil {
+			return domain.FileContent{}, err
+		}
+		if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				e.forgetWorktreeScanCache(sessionID)
+			}
+			return domain.FileContent{}, err
+		}
+		return fc, nil
+	}
 	projects, err := e.store.ListProjects(ctx, sessionID)
 	if err != nil {
 		return domain.FileContent{}, err
@@ -390,8 +403,8 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 		return domain.FileContent{}, err
 	}
 
-	// Re-verify session existence and the specific root binding that authorized
-	// this read before returning file contents.
+	// Re-verify session existence and the specific root binding that resolved
+	// this relative read before returning file contents.
 	currentSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {

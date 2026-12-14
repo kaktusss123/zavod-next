@@ -114,6 +114,9 @@ function matchesRevokedRoot(
   ) {
     return false;
   }
+  if (revoked.nodeEpoch !== null && candidate.nodeEpoch !== revoked.nodeEpoch) {
+    return false;
+  }
   if (revoked.rootKind === "project") {
     if (revoked.bindingId && candidate.bindingId) {
       return candidate.bindingId === revoked.bindingId;

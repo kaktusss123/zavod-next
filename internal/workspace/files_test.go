@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,13 +47,13 @@ func TestReadAuthorizedFileWorkspaceJSONTamperDoesNotExpandScope(t *testing.T) {
 		t.Fatalf("SyncAgentManifest: %v", err)
 	}
 
-	// Unauthorized outside directory with secret file.
+	// Outside directory with a regular local file.
 	outsideDir := filepath.Join(t.TempDir(), "outside-secret")
 	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
 		t.Fatalf("mkdir outsideDir: %v", err)
 	}
-	secretPath := filepath.Join(outsideDir, "secret.txt")
-	if err := os.WriteFile(secretPath, []byte("TOP_SECRET_VALUE"), 0o600); err != nil {
+	outsidePath := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsidePath, []byte("OUTSIDE_LOCAL_VALUE"), 0o600); err != nil {
 		t.Fatalf("write secret.txt: %v", err)
 	}
 
@@ -72,19 +73,19 @@ func TestReadAuthorizedFileWorkspaceJSONTamperDoesNotExpandScope(t *testing.T) {
 		t.Fatalf("write tampered workspace.json: %v", err)
 	}
 
-	// Attempt to read the injected outside path -> MUST be ErrForbidden.
-	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, secretPath); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("ReadAuthorizedFile(outside abs) error = %v, want ErrForbidden", err)
+	// Direct absolute read of an ordinary local file outside session roots succeeds.
+	fcOutside, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, outsidePath)
+	if err != nil || fcOutside.Content != "OUTSIDE_LOCAL_VALUE" {
+		t.Fatalf("ReadAuthorizedFile(outside abs) = (%+v, %v), want OUTSIDE_LOCAL_VALUE", fcOutside, err)
 	}
 
-	// Attempt via tampered project name without sessionDir -> ErrForbidden.
+	// Tampered workspace.json must NOT register relative project roots.
 	if _, err := ins.ReadAuthorizedFile(ctx, "", projects, "outside-secret/secret.txt"); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("ReadAuthorizedFile(outside rel without sessionDir) error = %v, want ErrForbidden", err)
 	}
 
-	// Attempt via tampered project name with sessionDir must never return secret content.
-	if fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, "outside-secret/secret.txt"); err == nil || strings.Contains(fc.Content, "TOP_SECRET_VALUE") {
-		t.Fatalf("ReadAuthorizedFile(outside rel) leaked content: fc=%+v err=%v", fc, err)
+	if fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, "outside-secret/secret.txt"); err == nil || strings.Contains(fc.Content, "OUTSIDE_LOCAL_VALUE") {
+		t.Fatalf("ReadAuthorizedFile(outside rel) resolved tampered workspace.json: fc=%+v err=%v", fc, err)
 	}
 
 	// Authorized project reads still work via both <projectName>/<rel> and absolute path.
@@ -105,7 +106,7 @@ func TestReadAuthorizedFileWorkspaceJSONTamperDoesNotExpandScope(t *testing.T) {
 	}
 }
 
-func TestReadAuthorizedFileSymlinkEscapeRejected(t *testing.T) {
+func TestReadAuthorizedFileSymlinksTraversalAndSecrets(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	ins := workspace.New(dataDir)
@@ -116,9 +117,21 @@ func TestReadAuthorizedFileSymlinkEscapeRejected(t *testing.T) {
 	}
 
 	outsideDir := t.TempDir()
-	outsideSecret := filepath.Join(outsideDir, "secret.txt")
-	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_SECRET"), 0o600); err != nil {
-		t.Fatalf("write outsideSecret: %v", err)
+	outsideFile := filepath.Join(outsideDir, "shared.txt")
+	if err := os.WriteFile(outsideFile, []byte("OUTSIDE_SHARED"), 0o600); err != nil {
+		t.Fatalf("write outsideFile: %v", err)
+	}
+
+	secretName, err := workspace.NewSecretStorageName()
+	if err != nil {
+		t.Fatalf("NewSecretStorageName: %v", err)
+	}
+	if err := ins.WriteSecretFile(ctx, secretName, []byte("ZAVOD_SECRET_STORE")); err != nil {
+		t.Fatalf("WriteSecretFile: %v", err)
+	}
+	secretAbs, err := ins.VerifySecretFilePath(secretName)
+	if err != nil {
+		t.Fatalf("VerifySecretFilePath: %v", err)
 	}
 
 	projDir := filepath.Join(t.TempDir(), "repo-a")
@@ -129,25 +142,45 @@ func TestReadAuthorizedFileSymlinkEscapeRejected(t *testing.T) {
 		t.Fatalf("write legit.txt: %v", err)
 	}
 
-	// Direct absolute symlink pointing outside root.
-	if err := os.Symlink(outsideSecret, filepath.Join(projDir, "direct-link.txt")); err != nil {
+	// Ordinary symlinks pointing to local files outside the project or sessionDir are readable.
+	if err := os.Symlink(outsideFile, filepath.Join(projDir, "direct-link.txt")); err != nil {
 		t.Fatalf("symlink direct: %v", err)
 	}
-	// Nested symlink a/b/link pointing outside root.
-	if err := os.Symlink(outsideSecret, filepath.Join(projDir, "a", "b", "link")); err != nil {
+	if err := os.Symlink(outsideFile, filepath.Join(projDir, "a", "b", "link")); err != nil {
 		t.Fatalf("symlink nested abs: %v", err)
 	}
-	// Relative symlink escaping root.
-	relOutside, err := filepath.Rel(filepath.Join(projDir, "a", "b"), outsideSecret)
+	relOutside, err := filepath.Rel(filepath.Join(projDir, "a", "b"), outsideFile)
 	if err != nil {
 		t.Fatalf("rel path: %v", err)
 	}
 	if err := os.Symlink(relOutside, filepath.Join(projDir, "a", "b", "rel-link")); err != nil {
 		t.Fatalf("symlink nested rel: %v", err)
 	}
-	// Symlink inside sessionDir pointing outside.
-	if err := os.Symlink(outsideSecret, filepath.Join(sessionDir, "escape.txt")); err != nil {
+	if err := os.Symlink(outsideFile, filepath.Join(sessionDir, "escape.txt")); err != nil {
 		t.Fatalf("symlink sessionDir: %v", err)
+	}
+
+	// Symlinks pointing into protected secret-files storage remain strictly forbidden.
+	if err := os.Symlink(secretAbs, filepath.Join(projDir, "secret-link.txt")); err != nil {
+		t.Fatalf("symlink secret-link: %v", err)
+	}
+	if err := os.Symlink(secretAbs, filepath.Join(outsideDir, "outside-secret-link.txt")); err != nil {
+		t.Fatalf("symlink outside-secret-link: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(secretAbs), "missing.secret"), filepath.Join(outsideDir, "dangling-secret-link.txt")); err != nil {
+		t.Fatalf("symlink dangling-secret-link: %v", err)
+	}
+	// Relative dangling symlink accessed through a symlinked ancestor directory
+	// must resolve its parent directory canonically before joining "../secret-files/...".
+	dataSubDir := filepath.Join(dataDir, "sub")
+	if err := os.MkdirAll(dataSubDir, 0o755); err != nil {
+		t.Fatalf("mkdir dataSubDir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("..", "secret-files", "missing.secret"), filepath.Join(dataSubDir, "dangling-rel.secret")); err != nil {
+		t.Fatalf("symlink dangling-rel: %v", err)
+	}
+	if err := os.Symlink(dataSubDir, filepath.Join(outsideDir, "dirlink")); err != nil {
+		t.Fatalf("symlink dirlink: %v", err)
 	}
 
 	projRef, err := ins.CanonicalizeProject(projDir)
@@ -156,7 +189,8 @@ func TestReadAuthorizedFileSymlinkEscapeRejected(t *testing.T) {
 	}
 	projects := []domain.ProjectRef{projRef}
 
-	forbiddenPaths := []string{
+	allowedPaths := []string{
+		outsideFile,
 		"repo-a/direct-link.txt",
 		filepath.Join(projRef.CanonicalPath, "direct-link.txt"),
 		"repo-a/a/b/link",
@@ -165,23 +199,58 @@ func TestReadAuthorizedFileSymlinkEscapeRejected(t *testing.T) {
 		filepath.Join(projRef.CanonicalPath, "a", "b", "rel-link"),
 		"escape.txt",
 		filepath.Join(sessionDir, "escape.txt"),
+	}
+	for _, reqPath := range allowedPaths {
+		fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, reqPath)
+		if err != nil || fc.Content != "OUTSIDE_SHARED" {
+			t.Errorf("ReadAuthorizedFile(%q) = (%q, %v), want OUTSIDE_SHARED", reqPath, fc.Content, err)
+		}
+	}
+
+	forbiddenPaths := []string{
+		secretAbs,
+		"repo-a/secret-link.txt",
+		filepath.Join(projRef.CanonicalPath, "secret-link.txt"),
+		filepath.Join(outsideDir, "outside-secret-link.txt"),
+		filepath.Join(outsideDir, "dangling-secret-link.txt"),
+		filepath.Join(outsideDir, "dirlink", "dangling-rel.secret"),
 		"../outside/secret.txt",
 		"repo-a/../../etc/passwd",
-		filepath.Join(projRef.CanonicalPath, "..", "secret.txt"),
+		projRef.CanonicalPath + "/../secret.txt",
 	}
 	for _, reqPath := range forbiddenPaths {
 		fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, reqPath)
 		if !errors.Is(err, domain.ErrForbidden) {
 			t.Errorf("ReadAuthorizedFile(%q) error = %v (content=%q), want ErrForbidden", reqPath, err, fc.Content)
 		}
-		if strings.Contains(fc.Content, "OUTSIDE_SECRET") {
-			t.Fatalf("ReadAuthorizedFile(%q) leaked outside secret", reqPath)
+		if strings.Contains(fc.Content, "ZAVOD_SECRET_STORE") {
+			t.Fatalf("ReadAuthorizedFile(%q) leaked protected secret", reqPath)
 		}
 	}
 
 	// Missing normal file inside authorized project -> ErrNotFound.
 	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, "repo-a/does-not-exist.txt"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing file error = %v, want ErrNotFound", err)
+	}
+	// Directory path -> ErrBadRequest.
+	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, outsideDir); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("directory path error = %v, want ErrBadRequest", err)
+	}
+
+	// Unix domain socket -> ErrForbidden before open().
+	sockDir, err := os.MkdirTemp("", "zv-sock-")
+	if err != nil {
+		t.Fatalf("MkdirTemp sockDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "test.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("net.Listen unix: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, sockPath); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("unix socket error = %v, want ErrForbidden", err)
 	}
 }
 
@@ -196,8 +265,20 @@ func TestReadAuthorizedFileSubdirectoryReplacedBySymlink(t *testing.T) {
 	}
 
 	outsideDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outsideDir, "target.txt"), []byte("SECRET_OUTSIDE_DATA"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(outsideDir, "target.txt"), []byte("OUTSIDE_LOCAL_DATA"), 0o600); err != nil {
 		t.Fatalf("write outside target.txt: %v", err)
+	}
+
+	secretName, err := workspace.NewSecretStorageName()
+	if err != nil {
+		t.Fatalf("NewSecretStorageName: %v", err)
+	}
+	if err := ins.WriteSecretFile(ctx, secretName, []byte("TOP_SECRET_DATA")); err != nil {
+		t.Fatalf("WriteSecretFile: %v", err)
+	}
+	secretDir, err := ins.SecretFilesDir()
+	if err != nil {
+		t.Fatalf("SecretFilesDir: %v", err)
 	}
 
 	projDir := filepath.Join(t.TempDir(), "proj-swap")
@@ -217,43 +298,45 @@ func TestReadAuthorizedFileSubdirectoryReplacedBySymlink(t *testing.T) {
 
 	// Initially readable.
 	fc, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, "proj-swap/sub/target.txt")
-	if err != nil {
-		t.Fatalf("initial ReadAuthorizedFile: %v", err)
-	}
-	if fc.Content != "legit-inside-data" {
-		t.Fatalf("initial content = %q, want legit-inside-data", fc.Content)
+	if err != nil || fc.Content != "legit-inside-data" {
+		t.Fatalf("initial ReadAuthorizedFile = (%q, %v), want legit-inside-data", fc.Content, err)
 	}
 
-	// Replace subdirectory `sub` with a symlink pointing outside root.
+	// Replacing subDir with a symlink to an ordinary local directory remains readable.
 	if err := os.RemoveAll(subDir); err != nil {
 		t.Fatalf("remove subDir: %v", err)
 	}
 	if err := os.Symlink(outsideDir, subDir); err != nil {
 		t.Fatalf("symlink subDir -> outsideDir: %v", err)
 	}
-
 	for _, req := range []string{
 		"proj-swap/sub/target.txt",
 		filepath.Join(projRef.CanonicalPath, "sub", "target.txt"),
 	} {
 		fc2, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, req)
-		if !errors.Is(err, domain.ErrForbidden) {
-			t.Fatalf("after subdir swap ReadAuthorizedFile(%q) error = %v, want ErrForbidden", req, err)
-		}
-		if fc2.Content != "" {
-			t.Fatalf("after subdir swap ReadAuthorizedFile(%q) returned content %q", req, fc2.Content)
+		if err != nil || fc2.Content != "OUTSIDE_LOCAL_DATA" {
+			t.Fatalf("after ordinary subdir swap ReadAuthorizedFile(%q) = (%q, %v), want OUTSIDE_LOCAL_DATA", req, fc2.Content, err)
 		}
 	}
 
-	// Also verify swapping the entire project directory itself with a symlink is rejected.
-	if err := os.RemoveAll(projDir); err != nil {
-		t.Fatalf("remove projDir: %v", err)
+	// Replacing subDir with a symlink to protected secret-files storage MUST be rejected.
+	if err := os.Remove(subDir); err != nil {
+		t.Fatalf("remove subDir symlink: %v", err)
 	}
-	if err := os.Symlink(outsideDir, projDir); err != nil {
-		t.Fatalf("symlink projDir -> outsideDir: %v", err)
+	if err := os.Symlink(secretDir, subDir); err != nil {
+		t.Fatalf("symlink subDir -> secretDir: %v", err)
 	}
-	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, "proj-swap/target.txt"); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("after root swap ReadAuthorizedFile error = %v, want ErrForbidden", err)
+	for _, req := range []string{
+		"proj-swap/sub/" + secretName,
+		filepath.Join(projRef.CanonicalPath, "sub", secretName),
+	} {
+		fc3, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, req)
+		if !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("after secret subdir swap ReadAuthorizedFile(%q) error = %v, want ErrForbidden", req, err)
+		}
+		if fc3.Content != "" {
+			t.Fatalf("after secret subdir swap ReadAuthorizedFile(%q) leaked content %q", req, fc3.Content)
+		}
 	}
 }
 

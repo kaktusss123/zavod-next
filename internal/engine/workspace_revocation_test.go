@@ -85,14 +85,14 @@ func TestReadFileRejectsConcurrentProjectDetachAndRebind(t *testing.T) {
 		wantAllow bool
 	}{
 		{
-			name:    "absolute path detached mid-read",
+			name:    "absolute path survives project detach mid-read",
 			reqPath: "/srv/a/repo/file.txt",
 			mutate: func(t *testing.T, eng *engine.Engine, sessionID string) {
 				if err := eng.DetachProject(ctx, sessionID, "repo"); err != nil {
 					t.Fatalf("DetachProject: %v", err)
 				}
 			},
-			wantErr: domain.ErrForbidden,
+			wantAllow: true,
 		},
 		{
 			name:    "relative project path detached mid-read",
@@ -105,8 +105,8 @@ func TestReadFileRejectsConcurrentProjectDetachAndRebind(t *testing.T) {
 			wantErr: domain.ErrForbidden,
 		},
 		{
-			name:    "same-name rebind to different path mid-read",
-			reqPath: "/srv/a/repo/file.txt",
+			name:    "relative project path rebound to different path mid-read",
+			reqPath: "repo/file.txt",
 			mutate: func(t *testing.T, eng *engine.Engine, sessionID string) {
 				if err := eng.DetachProject(ctx, sessionID, "repo"); err != nil {
 					t.Fatalf("DetachProject: %v", err)
@@ -118,8 +118,8 @@ func TestReadFileRejectsConcurrentProjectDetachAndRebind(t *testing.T) {
 			wantErr: domain.ErrForbidden,
 		},
 		{
-			name:    "same path re-attached with new bindingId mid-read",
-			reqPath: "/srv/a/repo/file.txt",
+			name:    "relative project path re-attached with new bindingId mid-read",
+			reqPath: "repo/file.txt",
 			mutate: func(t *testing.T, eng *engine.Engine, sessionID string) {
 				if err := eng.DetachProject(ctx, sessionID, "repo"); err != nil {
 					t.Fatalf("DetachProject: %v", err)

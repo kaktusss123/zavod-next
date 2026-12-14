@@ -54,7 +54,7 @@ export interface FileRootIdentity {
   readonly nodeId: string;
   readonly nodeEpoch: string | null;
   readonly sessionId: string;
-  readonly rootKind: "project" | "session";
+  readonly rootKind: "project" | "session" | "host";
   readonly projectName: string | null;
   readonly bindingId: string | null;
   readonly canonicalPath: string | null;
@@ -171,6 +171,23 @@ export function buildSessionRootIdentity(
   };
 }
 
+export function buildHostRootIdentity(
+  nodeId: string,
+  nodeEpoch: string | null,
+  sessionId: string,
+): FileRootIdentity {
+  return {
+    nodeId,
+    nodeEpoch,
+    sessionId,
+    rootKind: "host",
+    projectName: null,
+    bindingId: null,
+    canonicalPath: null,
+    addedAt: null,
+  };
+}
+
 export function isSameFileRoot(a: FileRootIdentity, b: FileRootIdentity): boolean {
   return (
     a.nodeId === b.nodeId &&
@@ -228,6 +245,10 @@ export function isFileRootStillAuthorized(
       }
       return true;
     });
+  }
+
+  if (root.rootKind === "host") {
+    return true;
   }
 
   if (root.canonicalPath !== null && session.session.workspaceDir) {
@@ -568,6 +589,17 @@ export class InspectorStore {
     }
     if (bestProject) {
       return buildProjectRootIdentity(nodeId, liveEpoch, sessionId, bestProject);
+    }
+
+    const sessionDir = this.session.session?.workspaceDir
+      ? trimTrailingSlash(this.session.session.workspaceDir)
+      : null;
+    if (
+      requestedPath.startsWith("/") &&
+      (!sessionDir ||
+        (requestedPath !== sessionDir && !requestedPath.startsWith(`${sessionDir}/`)))
+    ) {
+      return buildHostRootIdentity(nodeId, liveEpoch, sessionId);
     }
 
     return buildSessionRootIdentity(

@@ -591,7 +591,11 @@
               {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="font-mono text-[0.6875rem] text-[#aaa9a2]">
-                  {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
+                  {root.rootKind === "project"
+                    ? (root.projectName ?? "project")
+                    : root.rootKind === "host"
+                      ? "host"
+                      : "session"}
                 </span>
               {/if}
               {#if file?.truncated}
@@ -686,7 +690,11 @@
               {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[0.6875rem] text-[#8e8e88]">
-                  {root.rootKind === "project" ? (root.projectName ?? "project") : "session"}
+                  {root.rootKind === "project"
+                    ? (root.projectName ?? "project")
+                    : root.rootKind === "host"
+                      ? "host"
+                      : "session"}
                 </span>
               {/if}
               {#if file?.truncated}
@@ -895,7 +903,9 @@
                       <span class="font-[550] text-[#ecebe6]">
                         {candidate.rootKind === "project"
                           ? candidate.projectName
-                          : "Каталог сессии"}
+                          : candidate.rootKind === "host"
+                            ? "Файловая система"
+                            : "Каталог сессии"}
                       </span>
                       <Badge tone="neutral" mono>{candidate.rootKind}</Badge>
                     </div>

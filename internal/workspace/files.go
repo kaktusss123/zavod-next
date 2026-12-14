@@ -14,9 +14,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-// ReadAuthorizedFile reads a file strictly within sessionDir or one of the attached
-// projects' CanonicalPath roots using os.OpenRoot for kernel-enforced TOCTOU protection.
-// It never reads workspace.json or AGENTS.md to discover additional roots.
+// ReadAuthorizedFile reads any regular local file accessible to the owning node
+// process by absolute path, or resolves relative paths against attached projects
+// and sessionDir. Access to the internal secret-files store is always rejected,
+// and workspace.json / AGENTS.md are never read back to discover relative roots.
 func (i *Inspector) ReadAuthorizedFile(
 	ctx context.Context,
 	sessionDir string,
@@ -37,55 +38,10 @@ func (i *Inspector) ReadAuthorizedFile(
 	}
 
 	if filepath.IsAbs(reqPath) {
-		return i.readAuthorizedAbs(ctx, sessionDir, projects, reqPath)
+		cleanReq := filepath.Clean(reqPath)
+		return i.readLocalFile(ctx, cleanReq, cleanReq, i.maxFileReadBytes)
 	}
 	return i.readAuthorizedRel(ctx, sessionDir, projects, reqPath)
-}
-
-func (i *Inspector) readAuthorizedAbs(
-	ctx context.Context,
-	sessionDir string,
-	projects []domain.ProjectRef,
-	reqPath string,
-) (domain.FileContent, error) {
-	cleanReq := filepath.Clean(reqPath)
-
-	roots := make([]string, 0, len(projects)+1)
-	if strings.TrimSpace(sessionDir) != "" && filepath.IsAbs(sessionDir) {
-		roots = append(roots, filepath.Clean(sessionDir))
-	}
-	for _, p := range projects {
-		if strings.TrimSpace(p.CanonicalPath) != "" && filepath.IsAbs(p.CanonicalPath) {
-			roots = append(roots, filepath.Clean(p.CanonicalPath))
-		}
-	}
-
-	var (
-		matchedRoot string
-		matchedRel  string
-	)
-	for _, rootDir := range roots {
-		rel, err := filepath.Rel(rootDir, cleanReq)
-		if err != nil {
-			continue
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
-		}
-		if len(rootDir) > len(matchedRoot) {
-			matchedRoot = rootDir
-			matchedRel = rel
-		}
-	}
-
-	if matchedRoot == "" {
-		return domain.FileContent{}, fmt.Errorf("%w: path is outside authorized workspace", domain.ErrForbidden)
-	}
-	if matchedRel == "." {
-		return domain.FileContent{}, fmt.Errorf("%w: path refers to a directory", domain.ErrBadRequest)
-	}
-
-	return i.readFileFromRoot(ctx, matchedRoot, matchedRel, cleanReq, i.maxFileReadBytes)
 }
 
 func (i *Inspector) readAuthorizedRel(
@@ -107,7 +63,7 @@ func (i *Inspector) readAuthorizedRel(
 			if p.Name == "" || p.CanonicalPath == "" || p.Name != firstSeg {
 				continue
 			}
-			res, err := i.readFileFromRoot(ctx, p.CanonicalPath, filepath.FromSlash(rest), cleanRel, i.maxFileReadBytes)
+			res, err := i.readLocalFile(ctx, filepath.Join(p.CanonicalPath, filepath.FromSlash(rest)), cleanRel, i.maxFileReadBytes)
 			if err == nil {
 				return res, nil
 			}
@@ -117,7 +73,7 @@ func (i *Inspector) readAuthorizedRel(
 			// If a project happens to share a name with a directory inside sessionDir,
 			// fall back to sessionDir only on ErrNotFound.
 			if strings.TrimSpace(sessionDir) != "" {
-				sessionRes, sessionErr := i.readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
+				sessionRes, sessionErr := i.readLocalFile(ctx, filepath.Join(sessionDir, filepath.FromSlash(cleanRel)), cleanRel, i.maxFileReadBytes)
 				if sessionErr == nil || !errors.Is(sessionErr, domain.ErrNotFound) {
 					return sessionRes, sessionErr
 				}
@@ -129,7 +85,7 @@ func (i *Inspector) readAuthorizedRel(
 	if strings.TrimSpace(sessionDir) == "" {
 		return domain.FileContent{}, fmt.Errorf("%w: path is outside authorized workspace", domain.ErrForbidden)
 	}
-	return i.readFileFromRoot(ctx, sessionDir, filepath.FromSlash(cleanRel), cleanRel, i.maxFileReadBytes)
+	return i.readLocalFile(ctx, filepath.Join(sessionDir, filepath.FromSlash(cleanRel)), cleanRel, i.maxFileReadBytes)
 }
 
 func hasTraversalSegment(p string) bool {
@@ -142,31 +98,61 @@ func hasTraversalSegment(p string) bool {
 	return false
 }
 
-func (i *Inspector) readFileFromRoot(
+func (i *Inspector) readLocalFile(
 	ctx context.Context,
-	rootDir, relPath, displayPath string,
+	absPath, displayPath string,
 	maxBytes int64,
 ) (domain.FileContent, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.FileContent{}, err
 	}
-	if i.isProtectedRootRel(rootDir, relPath) {
+	if strings.TrimSpace(absPath) == "" || !filepath.IsAbs(absPath) {
+		return domain.FileContent{}, fmt.Errorf("%w: path must be absolute", domain.ErrForbidden)
+	}
+	cleanPath := filepath.Clean(absPath)
+	if i.isProtectedSecretPath(cleanPath) {
 		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
 	}
 
-	root, err := openVerifiedRoot(rootDir)
+	resolved, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return domain.FileContent{}, mapRootError(err)
+	}
+	resolved = filepath.Clean(resolved)
+	if i.isProtectedSecretPath(resolved) {
+		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	lstatInfo, err := os.Lstat(resolved)
+	if err != nil {
+		return domain.FileContent{}, mapRootError(err)
+	}
+	if lstatInfo.IsDir() {
+		return domain.FileContent{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
+	}
+	if !lstatInfo.Mode().IsRegular() {
+		return domain.FileContent{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
+
+	parentDir := filepath.Dir(resolved)
+	baseName := filepath.Base(resolved)
+	if resolved == parentDir || baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+		return domain.FileContent{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
+	}
+
+	root, err := openVerifiedRoot(parentDir)
 	if err != nil {
 		return domain.FileContent{}, err
 	}
 	defer func() { _ = root.Close() }()
 
-	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(baseName, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return domain.FileContent{}, mapRootError(err)
 	}
 	defer func() { _ = f.Close() }()
 
-	if i.isProtectedRootRel(rootDir, relPath) {
+	if i.isProtectedRootRel(parentDir, baseName) || i.isProtectedSecretPath(cleanPath) {
 		return domain.FileContent{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
 	}
 
