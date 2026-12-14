@@ -223,7 +223,12 @@ describe("ComposerFileAndSlashCatalog", () => {
         ],
       });
 
-    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
+      inputId: "in-1",
+      mode: "message",
+      queueLength: 0,
+      turnId: "turn-1",
+    });
     const stores = createTestStores({ searchSessionFiles, listHarnessCommands, submitInput });
     const sess = makeSession({ id: "sess-cat-2", harness: "agy" });
     activateSession(stores, [], sess);
@@ -392,7 +397,7 @@ describe("ComposerFileAndSlashCatalog", () => {
     }
   });
 
-  it("clears stale @ matches before a new query resolves so Enter never inserts previous files, and matches Codex $skills via /", async () => {
+  it("clears stale @ matches before a new query resolves so Enter never inserts previous files, and matches Codex $skills via $", async () => {
     const searchSessionFiles = vi
       .fn<NonNullable<ZavodApi["searchSessionFiles"]>>()
       .mockImplementation((_nodeId, _sessionId, opts) => {
@@ -428,7 +433,12 @@ describe("ComposerFileAndSlashCatalog", () => {
         ],
       });
 
-    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
+      inputId: "in-1",
+      mode: "message",
+      queueLength: 0,
+      turnId: "turn-1",
+    });
     const stores = createTestStores({ searchSessionFiles, listHarnessCommands, submitInput });
     const sess = makeSession({ id: "sess-cat-stale", harness: "codex" });
     activateSession(stores, [], sess);
@@ -493,10 +503,117 @@ describe("ComposerFileAndSlashCatalog", () => {
       await flushAll();
       expect(textarea.value).toBe("Сделай через $simple-design ");
 
-      // 4. Non-matching `$100` does not keep popup open or block submission.
+      // 4. Non-matching `$100` does not keep popup open and allows Enter submission.
       typeInTextarea(textarea, "Цена $100");
       await flushAll();
       expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledWith(
+        "node-local",
+        "sess-cat-stale",
+        expect.any(String),
+        expect.objectContaining({ text: "Цена $100" }),
+      );
+    } finally {
+      unmount(comp);
+      stores.destroy();
+    }
+  });
+
+  it("keeps $skill popup dismissed after keyboard Enter/Tab insertion before punctuation or space so subsequent Enter submits", async () => {
+    const listHarnessCommands = vi
+      .fn<NonNullable<ZavodApi["listHarnessCommands"]>>()
+      .mockResolvedValue({
+        harness: "agy",
+        commands: [
+          {
+            name: "simple-design",
+            command: "/simple-design",
+            kind: "skill",
+            source: "user",
+            ownerLabel: "AGY",
+            actionHint: "навык",
+            description: "Simple software design",
+          },
+        ],
+      });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
+      inputId: "in-2",
+      mode: "message",
+      queueLength: 0,
+      turnId: "turn-2",
+    });
+    const stores = createTestStores({ listHarnessCommands, submitInput });
+    const sess = makeSession({ id: "sess-cat-kbd", harness: "agy" });
+    activateSession(stores, [], sess);
+    const nodeList = Object.values(stores.shell.nodes);
+
+    const comp = mount(Composer, {
+      target: host,
+      props: {
+        mode: "session",
+        nodeId: "node-local",
+        session: sess,
+        sessionStore: stores.session,
+        composer: stores.composer,
+        firstSend: stores.firstSend,
+        preferences: stores.preferences,
+        nodes: nodeList,
+        capabilities: nodeList[0]?.capabilities[0],
+        wsConnected: true,
+        onOpenPeers: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+
+      // Insert `$simple-design` before a comma using Enter, then release Enter (keyup).
+      typeInTextarea(textarea, "Проверь по $sim, пожалуйста", 15);
+      await vi.waitFor(() => {
+        expect(
+          document.body.querySelector('[data-testid="composer-popup-item"][data-item-kind="harness-skill"]'),
+        ).not.toBeNull();
+      });
+      await flushAll();
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("Проверь по $simple-design, пожалуйста");
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // Releasing Enter must NOT re-open the popup on the newly inserted `$simple-design` token.
+      textarea.setSelectionRange(25, 25);
+      textarea.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+      // Editing the token re-enables suggestions, and Tab before an existing space also stays dismissed.
+      typeInTextarea(textarea, "Проверь $sim потом", 12);
+      await flushAll();
+      expect(
+        document.body.querySelector('[data-testid="composer-popup-item"][data-item-kind="harness-skill"]'),
+      ).not.toBeNull();
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(textarea.value).toBe("Проверь $simple-design потом");
+      textarea.setSelectionRange(22, 22);
+      textarea.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+      // Pressing Enter now submits the message instead of looping on the popup.
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledWith(
+        "node-local",
+        "sess-cat-kbd",
+        expect.any(String),
+        expect.objectContaining({ text: "Проверь $simple-design потом" }),
+      );
     } finally {
       unmount(comp);
       stores.destroy();

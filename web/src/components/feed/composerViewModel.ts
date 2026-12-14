@@ -272,9 +272,6 @@ export function resolvePopupFooterNote(
     return UNAVAILABLE_COMMANDS_NOTE;
   }
   if (popupMode === "skill") {
-    if (catalogStatus === "loading") {
-      return "Загружаем навыки активной среды…";
-    }
     if (catalogStatus === "loaded") {
       return "↑↓ выбор · Tab/Enter вставить · Esc закрыть";
     }

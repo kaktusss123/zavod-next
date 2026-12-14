@@ -1056,6 +1056,7 @@
         end >= current.length || !/^[\s.,;:!?)\]}"']/.test(current[end] ?? "");
       const inserted = needsSpace ? `${item.value} ` : item.value;
       const replaced = replaceTextRange(current, start, end, inserted);
+      popup.dismissAt(replaced.text, replaced.cursor);
       setActiveDraftText(replaced.text);
       restoreTextareaCursor(replaced.cursor, true);
       return;
