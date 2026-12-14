@@ -418,6 +418,119 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     }
   });
 
+  it("allows free scrolling after opening a file at a target line or stepping an in-file search match", async () => {
+    const geometry = installReadingGeometryMock();
+    const lines = Array.from({ length: 160 }, (_, i) =>
+      i + 1 === 15 ? "const unique_needle = true;" : `const line_${i + 1} = ${i + 1};`,
+    );
+    const readSessionFile = vi.fn().mockResolvedValue({
+      path: "/tmp/session/journal.go",
+      content: lines.join("\n"),
+      binary: false,
+      sizeBytes: lines.join("\n").length,
+      truncated: false,
+    });
+    const stores = createTestStores({ readSessionFile });
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-04-10T10:00:00Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Inspect [journal.go](/tmp/session/journal.go#L102).",
+        },
+      },
+    ]);
+
+    const scrolledLines: string[] = [];
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      const lineNum = this.dataset?.lineNumber;
+      if (lineNum) {
+        scrolledLines.push(lineNum);
+        const scroller = this.closest<HTMLDivElement>(".zavod-file-scroll");
+        if (scroller) {
+          scroller.scrollTop = Number(lineNum) * 20;
+        }
+      }
+    };
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, autoStart: false },
+    });
+    try {
+      await flushAll();
+      await settleFrames();
+
+      const link = host.querySelector<HTMLAnchorElement>(".markdown-body a")!;
+      expect(link).not.toBeNull();
+      link.click();
+      await flushAll();
+
+      const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]')!;
+      const scrollContainer = modal.querySelector<HTMLDivElement>(".zavod-file-scroll")!;
+      expect(scrolledLines).toEqual(["102"]);
+      expect(scrollContainer.scrollTop).toBe(2040);
+
+      // Scrolling away from the target line must not snap back to line 102.
+      scrollContainer.scrollTop = 3200;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      await flushAll();
+      expect(scrolledLines).toEqual(["102"]);
+      expect(scrollContainer.scrollTop).toBe(3200);
+
+      // Unrelated viewer updates (e.g. stale banner on disconnect) must not snap back either.
+      stores.inspector.syncActiveSession(
+        stores.session.activeNodeId,
+        stores.session.activeSessionId,
+        stores.session.openGeneration,
+        true,
+        { nodeOnline: false },
+      );
+      await flushAll();
+      expect(scrolledLines).toEqual(["102"]);
+      expect(scrollContainer.scrollTop).toBe(3200);
+
+      // Searching inside the file jumps once to the active match, then allows scrolling away.
+      const searchBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="file-viewer-search-btn"]',
+      )!;
+      searchBtn.click();
+      await flushAll();
+      const searchInput = modal.querySelector<HTMLInputElement>(
+        '[data-testid="file-viewer-search-input"]',
+      )!;
+      searchInput.value = "unique_needle";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(scrolledLines).toEqual(["102", "15"]);
+
+      scrollContainer.scrollTop = 2600;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      await flushAll();
+      expect(scrolledLines).toEqual(["102", "15"]);
+      expect(scrollContainer.scrollTop).toBe(2600);
+
+      // Explicitly stepping the single match with Enter jumps back to line 15.
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(scrolledLines).toEqual(["102", "15", "15"]);
+      expect(scrollContainer.scrollTop).toBe(300);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      await unmount(component);
+      stores.destroy();
+      geometry.restore();
+    }
+  });
+
   it("routes agent artifact links through the session viewer and its root checks", async () => {
     const geometry = installReadingGeometryMock();
     const readSessionFile = vi.fn().mockResolvedValue({

@@ -128,6 +128,19 @@
   let localMatchIndex = $state(0);
   let preSearchFocusEl: HTMLElement | null = null;
   let appliedScrollFile: FileContent | null = null;
+  let appliedTargetScroll: {
+    file: FileContent;
+    lineNum: number;
+    container: HTMLDivElement;
+  } | null = null;
+  let appliedMatchScroll: {
+    file: FileContent;
+    query: string;
+    idx: number;
+    stepSeq: number;
+    container: HTMLDivElement;
+  } | null = null;
+  let matchStepSeq = $state(0);
 
   let lines = $derived(file?.content ? file.content.split("\n") : []);
 
@@ -264,6 +277,7 @@
       ((activeMatchIdx + delta) % inFileMatches.length + inFileMatches.length) %
       inFileMatches.length;
     localMatchIndex = nextIdx;
+    matchStepSeq += 1;
     onInFileSearchChange?.(localQuery, nextIdx);
   }
 
@@ -322,25 +336,81 @@
     });
   });
 
-  // Scroll to resolved target line when file loads.
+  // Scroll once to resolved target line when file or target line changes.
   $effect(() => {
+    const currentFile = file;
     const lineNum = resolvedTargetLine;
     const container = scrollEl;
-    if (!open || !file || !container || lineNum === null) return;
+    if (!open || !currentFile || loading || !container || lineNum === null) {
+      if (!open || !currentFile || lineNum === null) {
+        appliedTargetScroll = null;
+      }
+      return;
+    }
+    if (
+      appliedTargetScroll &&
+      appliedTargetScroll.file === currentFile &&
+      appliedTargetScroll.lineNum === lineNum &&
+      appliedTargetScroll.container === container
+    ) {
+      return;
+    }
+    appliedTargetScroll = { file: currentFile, lineNum, container };
     void tick().then(() => {
+      if (
+        !open ||
+        scrollEl !== container ||
+        file !== currentFile ||
+        resolvedTargetLine !== lineNum ||
+        !container.isConnected
+      ) {
+        return;
+      }
       const row = container.querySelector<HTMLElement>(`tr[data-line-number="${lineNum}"]`);
       row?.scrollIntoView?.({ block: "center" });
     });
   });
 
-  // Scroll to active in-file match when stepping.
+  // Scroll once to active in-file match when query, index, or explicit step changes.
   $effect(() => {
+    const currentFile = file;
+    const query = localQuery;
     const idx = activeMatchIdx;
+    const stepSeq = matchStepSeq;
     const container = scrollEl;
-    if (!open || !container || idx < 0) return;
+    if (!open || !currentFile || loading || !container || idx < 0) {
+      if (!open || !currentFile || idx < 0) {
+        appliedMatchScroll = null;
+      }
+      return;
+    }
     const target = inFileMatches[idx];
-    if (!target) return;
+    if (!target) {
+      appliedMatchScroll = null;
+      return;
+    }
+    if (
+      appliedMatchScroll &&
+      appliedMatchScroll.file === currentFile &&
+      appliedMatchScroll.query === query &&
+      appliedMatchScroll.idx === idx &&
+      appliedMatchScroll.stepSeq === stepSeq &&
+      appliedMatchScroll.container === container
+    ) {
+      return;
+    }
+    appliedMatchScroll = { file: currentFile, query, idx, stepSeq, container };
     void tick().then(() => {
+      if (
+        !open ||
+        scrollEl !== container ||
+        file !== currentFile ||
+        localQuery !== query ||
+        activeMatchIdx !== idx ||
+        !container.isConnected
+      ) {
+        return;
+      }
       const row = container.querySelector<HTMLElement>(
         `tr[data-line-number="${target.lineIdx + 1}"]`,
       );
@@ -797,7 +867,7 @@
       <div
         bind:this={scrollEl}
         onscroll={() => {
-          if (scrollEl) onScrollTopChange?.(scrollEl.scrollTop);
+          if (scrollEl && file && !loading) onScrollTopChange?.(scrollEl.scrollTop);
         }}
         class="flex-1 overflow-auto bg-[#10100f] py-3 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-file-scroll"
       >
