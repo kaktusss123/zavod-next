@@ -2321,7 +2321,7 @@ export interface components {
         /** @enum {string} */
         ChangeRequestState: "open" | "draft" | "merged" | "closed" | "unknown";
         /** @enum {string} */
-        ChangeRequestCIState: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped" | "unknown";
+        ChangeRequestCIState: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped" | "none" | "unknown";
         /** @enum {string} */
         ChangeRequestSource: "branch" | "event";
         ChangeRequest: {

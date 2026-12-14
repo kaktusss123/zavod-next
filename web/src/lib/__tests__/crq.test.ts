@@ -44,12 +44,36 @@ describe("crq helpers", () => {
     expect(summary?.ariaLabel).toContain("Ошибка");
   });
 
-  it("marks CI as passed only when every change request passed", () => {
+  it("marks CI as passed when every CRQ with CI passed, ignoring none/skipped but not unknown", () => {
     const allPassed = summarizeChangeRequests([
       makeCRQ({ number: 1, ciState: "passed" }),
       makeCRQ({ number: 2, ciState: "passed" }),
     ]);
     expect(allPassed?.ciState).toBe("passed");
+
+    const passedAndNone = summarizeChangeRequests([
+      makeCRQ({ number: 1, ciState: "passed" }),
+      makeCRQ({ number: 2, ciState: "none" }),
+    ]);
+    expect(passedAndNone?.ciState).toBe("passed");
+
+    const passedAndSkipped = summarizeChangeRequests([
+      makeCRQ({ number: 1, ciState: "passed" }),
+      makeCRQ({ number: 2, ciState: "skipped" }),
+    ]);
+    expect(passedAndSkipped?.ciState).toBe("passed");
+
+    const onlyNone = summarizeChangeRequests([
+      makeCRQ({ number: 1, ciState: "none" }),
+      makeCRQ({ number: 2, ciState: "none" }),
+    ]);
+    expect(onlyNone?.ciState).toBeNull();
+
+    const failedAndNone = summarizeChangeRequests([
+      makeCRQ({ number: 1, ciState: "failed" }),
+      makeCRQ({ number: 2, ciState: "none" }),
+    ]);
+    expect(failedAndNone?.ciState).toBe("failed");
 
     const oneUnknown = summarizeChangeRequests([
       makeCRQ({ number: 1, ciState: "passed" }),

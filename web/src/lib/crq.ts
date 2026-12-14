@@ -29,6 +29,7 @@ export const CHANGE_REQUEST_CI_LABELS: Readonly<Record<ChangeRequestCIState, str
   pending: "В очереди",
   cancelled: "Отменены",
   skipped: "Пропущены",
+  none: "Не настроены",
   unknown: "Нет данных",
 });
 
@@ -39,6 +40,7 @@ export const CHANGE_REQUEST_CI_ICONS: Readonly<Record<ChangeRequestCIState, Icon
   pending: "clock",
   cancelled: "ban",
   skipped: "minus",
+  none: "minus",
   unknown: "circle-help",
 });
 
@@ -110,11 +112,11 @@ export function formatRefreshChangeRequestsLabel(
 }
 
 /**
- * Aggregates a session's change requests for the compact sidebar badge following
- * the approved 4Zh / 6.html precedence:
+ * Aggregates a session's change requests for the compact sidebar badge:
  * - State color: open > draft > closed > merged > unknown
- * - CI badge: passed only when every CRQ passed; otherwise first present in
- *   [failed, running, pending, cancelled]; null when none apply.
+ * - CI badge: first present in [failed, running, pending, cancelled]; otherwise
+ *   passed when at least one CRQ passed and every remaining CRQ is passed, none,
+ *   or skipped (never when any CRQ is unknown); null otherwise.
  */
 export function summarizeChangeRequests(
   items: readonly ChangeRequest[] | null | undefined,
@@ -137,15 +139,23 @@ export function summarizeChangeRequests(
   }
 
   let ciState: ChangeRequestCIState | null = null;
-  if (items.every((item) => item.ciState === "passed")) {
-    ciState = "passed";
-  } else {
-    for (const candidate of ["failed", "running", "pending", "cancelled"] as const) {
-      if (items.some((item) => item.ciState === candidate)) {
-        ciState = candidate;
-        break;
-      }
+  for (const candidate of ["failed", "running", "pending", "cancelled"] as const) {
+    if (items.some((item) => item.ciState === candidate)) {
+      ciState = candidate;
+      break;
     }
+  }
+  if (
+    ciState === null &&
+    items.some((item) => item.ciState === "passed") &&
+    items.every(
+      (item) =>
+        item.ciState === "passed" ||
+        item.ciState === "none" ||
+        item.ciState === "skipped",
+    )
+  ) {
+    ciState = "passed";
   }
 
   const providerNames = providers.map(formatProviderDisplayName).join(" и ");

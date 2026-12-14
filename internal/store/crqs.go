@@ -317,9 +317,9 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	if merged.URL == "" {
 		merged.URL = prev.URL
 	}
-	// An authoritative API poll is allowed to transition State/CIState back to unknown (e.g. checks
-	// cleared or no head_pipeline). Unpolled event stubs and partial list items (Authoritative=false)
-	// preserve previously known state/CI fields instead of erasing them.
+	// An authoritative API poll is allowed to transition State/CIState back to unknown or none
+	// (e.g. checks cleared or no head_pipeline). Unpolled event stubs and partial list items
+	// (Authoritative=false) preserve previously known state/CI fields instead of erasing them.
 	if !incoming.Authoritative {
 		if incoming.State == domain.ChangeRequestStateUnknown && prev.State != domain.ChangeRequestStateUnknown {
 			merged.State = prev.State

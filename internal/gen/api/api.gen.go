@@ -88,6 +88,7 @@ func (e CapabilitiesAvailability) Valid() bool {
 const (
 	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
 	ChangeRequestCIStateFailed    ChangeRequestCIState = "failed"
+	ChangeRequestCIStateNone      ChangeRequestCIState = "none"
 	ChangeRequestCIStatePassed    ChangeRequestCIState = "passed"
 	ChangeRequestCIStatePending   ChangeRequestCIState = "pending"
 	ChangeRequestCIStateRunning   ChangeRequestCIState = "running"
@@ -101,6 +102,8 @@ func (e ChangeRequestCIState) Valid() bool {
 	case ChangeRequestCIStateCancelled:
 		return true
 	case ChangeRequestCIStateFailed:
+		return true
+	case ChangeRequestCIStateNone:
 		return true
 	case ChangeRequestCIStatePassed:
 		return true

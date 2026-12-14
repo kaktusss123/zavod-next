@@ -47,6 +47,7 @@ const (
 	ChangeRequestCIStatePending   ChangeRequestCIState = "pending"
 	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
 	ChangeRequestCIStateSkipped   ChangeRequestCIState = "skipped"
+	ChangeRequestCIStateNone      ChangeRequestCIState = "none"
 	ChangeRequestCIStateUnknown   ChangeRequestCIState = "unknown"
 )
 
