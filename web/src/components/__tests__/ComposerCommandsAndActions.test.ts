@@ -171,7 +171,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(composerRegion.contains(cmdPopup)).toBe(false);
       expect(cmdPopup.textContent).toContain("/model");
       expect(cmdPopup.textContent).toContain("Приложение:");
-      expect(cmdPopup.textContent).toContain("Каталог навыков среды недоступен");
+      expect(cmdPopup.textContent).toContain("Каталог команд среды недоступен");
 
       // Applying /model removes full /модель token, keeps remaining text, opens model menu, never submits
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));

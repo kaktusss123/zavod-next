@@ -36,6 +36,7 @@
   import {
     buildCommandPopupItems,
     buildMaterialPopupItems,
+    buildSkillPopupItems,
     formatBacktickPath,
     matchExactAppCommand,
     removeLeadingCommandToken,
@@ -191,7 +192,7 @@
   let harnessCatalogLoading = false;
   let harnessCatalogSeq = 0;
 
-  const popup = new ComposerPopupController(["@", "/"]);
+  const popup = new ComposerPopupController(["@", "/", "$"]);
   const fileDrop = new FileDropTracker();
   const transition = new ComposerTransitionController();
   const selectionCache = new TextareaSelectionCache();
@@ -621,6 +622,7 @@
     materialProjects.map((p) => p.path).join("\u0000"),
   );
   const isCommandPopup = $derived(popup.activeTrigger === "/");
+  const isSkillPopup = $derived(popup.activeTrigger === "$");
   const isAtTriggerPopup = $derived(
     popup.source === "trigger" && popup.activeTrigger === "@",
   );
@@ -634,35 +636,46 @@
           query: popup.query,
           harnessCommands,
         })
-      : buildMaterialPopupItems({
-          mode,
-          projects: materialProjects,
-          projectFiles: isAtTriggerPopup ? projectFileMatches : undefined,
-          query: popup.query,
-          canPickFile: !attachDisabled,
-          fileDisabledReason: modeView.attachDisabledReason,
-          openedByTrigger: popup.source === "trigger",
-          includeEmptyProjectRow: true,
-          includeSecretFiles: mode === "session" && Boolean(nodeId && activeSessionId),
-          canManageSecrets: sessionWriteDisabledReason === null,
-          secretsDisabledReason: sessionWriteDisabledReason ?? undefined,
-          selectedSecretCount: sessionDraft.selectedSecretFileIds.length,
-        }),
+      : isSkillPopup
+        ? buildSkillPopupItems({
+            query: popup.query,
+            harnessCommands,
+          })
+        : buildMaterialPopupItems({
+            mode,
+            projects: materialProjects,
+            projectFiles: isAtTriggerPopup ? projectFileMatches : undefined,
+            query: popup.query,
+            canPickFile: !attachDisabled,
+            fileDisabledReason: modeView.attachDisabledReason,
+            openedByTrigger: popup.source === "trigger",
+            includeEmptyProjectRow: true,
+            includeSecretFiles: mode === "session" && Boolean(nodeId && activeSessionId),
+            canManageSecrets: sessionWriteDisabledReason === null,
+            secretsDisabledReason: sessionWriteDisabledReason ?? undefined,
+            selectedSecretCount: sessionDraft.selectedSecretFileIds.length,
+          }),
   );
   const activePopupOpen = $derived(
     popup.isOpen(activePopupItems) ||
       (isAtTriggerPopup && projectFilesLoading) ||
-      (isCommandPopup && harnessCatalogStatus === "loading"),
+      ((isCommandPopup || isSkillPopup) && harnessCatalogStatus === "loading"),
   );
   const activePopupTitle = $derived(
-    isCommandPopup ? "Команды и навыки" : "Материалы",
+    isCommandPopup ? "Команды" : isSkillPopup ? "Навыки" : "Материалы",
   );
   const activePopupFooterNote = $derived.by(() => {
     if (isCommandPopup) {
       if (harnessCatalogStatus === "loaded") {
         return `${activePopupItems.length} шт. · ↑↓ выбор · Tab/Enter вставить · Esc закрыть`;
       }
-      return resolvePopupFooterNote(true, harnessCatalogStatus);
+      return resolvePopupFooterNote("command", harnessCatalogStatus);
+    }
+    if (isSkillPopup) {
+      if (harnessCatalogStatus === "loaded" && activePopupItems.length > 0) {
+        return `${activePopupItems.length} шт. · ↑↓ выбор · Tab/Enter вставить · Esc закрыть`;
+      }
+      return resolvePopupFooterNote("skill", harnessCatalogStatus);
     }
     if (isAtTriggerPopup && activePopupItems.length > 0) {
       return `${activePopupItems.length} шт. · ↑↓ выбор · Tab/Enter вставить · Esc закрыть`;
@@ -674,7 +687,9 @@
       ? "Поиск файлов…"
       : isCommandPopup && harnessCatalogStatus === "loading"
         ? "Загрузка команд среды…"
-        : "Ничего не найдено",
+        : isSkillPopup && harnessCatalogStatus === "loading"
+          ? "Загрузка навыков среды…"
+          : "Ничего не найдено",
   );
   const addButtonDisabled = $derived(editingPreview || (textareaReadonly && attachDisabled));
   const popupListId = "composer-material-listbox";
@@ -776,17 +791,17 @@
     });
   });
 
-  // Live `/` harness slash-command and skill discovery (cached per node/harness/project set).
+  // Live `/` command and `$` skill discovery (cached per node/harness/project set).
   // Uses plain non-reactive cache flags so status transitions never re-trigger this effect.
   $effect(() => {
-    const wantCommands = isCommandPopup;
+    const wantCatalog = isCommandPopup || isSkillPopup;
     const targetNodeId = catalogNodeId;
     const targetHarness = catalogHarness;
     const targetSessionId = mode === "session" ? activeSessionId : null;
     const pathsKey = catalogProjectPathsKey;
     const online = catalogNodeOnline;
 
-    if (!wantCommands) return;
+    if (!wantCatalog) return;
     if (!targetNodeId || !targetHarness || !online || !composer.hasHarnessCommandsCapability()) {
       untrack(() => {
         harnessCatalogSeq += 1;
@@ -1032,12 +1047,13 @@
       return;
     }
 
-    if (item.kind === "harness-command" && item.value) {
+    if ((item.kind === "harness-command" || item.kind === "harness-skill") && item.value) {
       if (textareaReadonly) return;
       const current = textareaValue;
       const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
       const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
-      const needsSpace = end >= current.length || !/^\s/.test(current[end] ?? "");
+      const needsSpace =
+        end >= current.length || !/^[\s.,;:!?)\]}"']/.test(current[end] ?? "");
       const inserted = needsSpace ? `${item.value} ` : item.value;
       const replaced = replaceTextRange(current, start, end, inserted);
       setActiveDraftText(replaced.text);
@@ -1378,7 +1394,7 @@
         projectPaths={materialProjects}
         {projectFileMatches}
         {projectFilesLoading}
-        wideMode={isCommandPopup || isAtTriggerPopup}
+        wideMode={isCommandPopup || isSkillPopup || isAtTriggerPopup}
         preferredSide={centered ? "bottom" : "top"}
         activeIndex={popup.activeIndex}
         anchorEl={popup.source === "button" ? addButtonEl : fieldBoxEl}
@@ -1508,12 +1524,12 @@
               data-testid="composer-add"
               disabled={addButtonDisabled}
               aria-haspopup="listbox"
-              aria-expanded={activePopupOpen && !isCommandPopup ? "true" : "false"}
+              aria-expanded={activePopupOpen && !isCommandPopup && !isSkillPopup ? "true" : "false"}
               aria-controls={activePopupOpen && activePopupItems.length > 0 ? popupListId : undefined}
               onclick={toggleMaterialMenu}
               onkeydown={(e) => handlePopupNavigationKey(e)}
               aria-label="Добавить материалы"
-              class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup
+              class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup && !isSkillPopup
                 ? 'bg-[#202020] text-white'
                 : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
             >

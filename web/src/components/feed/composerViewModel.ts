@@ -1,6 +1,6 @@
 import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import {
-  UNAVAILABLE_SKILLS_NOTE,
+  UNAVAILABLE_COMMANDS_NOTE,
   type BuildCommandItemsOptions,
 } from "../../lib/composerTriggers.js";
 import { validateLaunchDraft } from "../../lib/firstSendState.js";
@@ -50,7 +50,7 @@ export function buildDraftComposerView(
   const catalogKnown = Boolean(draftNode && draftNode.state === "online");
   const permissionModesCount = activeCapability?.permissionModes.length ?? 0;
 
-  let placeholder = "С чего начнём?";
+  let placeholder = "С чего начнём? · / команды, @ файлы, $ навыки";
   if (firstSend.isTextLocked) {
     placeholder = firstSend.busy
       ? "Отправка сообщения…"
@@ -180,7 +180,7 @@ export function buildSessionComposerView(
       ? `${opts.rawWriteDisabledReason}. Ввод станет доступен после загрузки сессии.`
       : "Загрузка сессии… Ввод станет доступен после получения снимка.";
   } else if (canWrite) {
-    placeholder = "Сообщение агенту";
+    placeholder = "Сообщение агенту · / команды, @ файлы, $ навыки";
   } else {
     placeholder = `${effectiveWriteDisabledReason}. Можно редактировать черновик.`;
   }
@@ -256,17 +256,28 @@ export function buildSessionComposerView(
 }
 
 export type HarnessCatalogStatus = "idle" | "loading" | "loaded" | "unavailable";
+export type ComposerPopupMode = "material" | "command" | "skill";
 
 export function resolvePopupFooterNote(
-  isCommandPopup: boolean,
+  popupMode: ComposerPopupMode,
   catalogStatus: HarnessCatalogStatus = "unavailable",
 ): string | undefined {
-  if (!isCommandPopup) return undefined;
-  if (catalogStatus === "loading") {
-    return "Загружаем команды и навыки активной среды…";
+  if (popupMode === "command") {
+    if (catalogStatus === "loading") {
+      return "Загружаем команды активной среды…";
+    }
+    if (catalogStatus === "loaded") {
+      return "↑↓ выбор · Tab/Enter вставить · Esc закрыть";
+    }
+    return UNAVAILABLE_COMMANDS_NOTE;
   }
-  if (catalogStatus === "loaded") {
-    return "↑↓ выбор · Tab/Enter вставить · Esc закрыть";
+  if (popupMode === "skill") {
+    if (catalogStatus === "loading") {
+      return "Загружаем навыки активной среды…";
+    }
+    if (catalogStatus === "loaded") {
+      return "↑↓ выбор · Tab/Enter вставить · Esc закрыть";
+    }
   }
-  return UNAVAILABLE_SKILLS_NOTE;
+  return undefined;
 }

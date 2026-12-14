@@ -30,7 +30,7 @@ describe("ComposerFileAndSlashCatalog", () => {
     vi.restoreAllMocks();
   });
 
-  it("autocompletes project files on @ trigger and inserts backtick path, and loads live harness / commands & skills", async () => {
+  it("autocompletes project files on @, harness commands/prompts on /, and uniform $skill mentions anywhere in text", async () => {
     const searchSessionFiles = vi
       .fn<NonNullable<ZavodApi["searchSessionFiles"]>>()
       .mockResolvedValue({
@@ -109,6 +109,7 @@ describe("ComposerFileAndSlashCatalog", () => {
       await flushAll();
       const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
       expect(textarea).not.toBeNull();
+      expect(textarea.placeholder).toBe("Сообщение агенту · / команды, @ файлы, $ навыки");
 
       // 1. Type `@diff` -> calls searchSessionFiles and shows diff.go in popup.
       typeInTextarea(textarea, "Проверь @diff");
@@ -131,8 +132,8 @@ describe("ComposerFileAndSlashCatalog", () => {
       await flushAll();
       expect(textarea.value).toBe("Проверь `internal/workspace/diff.go` ");
 
-      // 2. Type `/skill` at start -> loads live harness commands & skills and shows badge.
-      typeInTextarea(textarea, "/skill");
+      // 2. Leading `/` shows harness commands, NOT skills.
+      typeInTextarea(textarea, "/");
       await vi.waitFor(() => {
         expect(listHarnessCommands).toHaveBeenCalledWith("node-local", {
           harness: "pi",
@@ -141,16 +142,28 @@ describe("ComposerFileAndSlashCatalog", () => {
       });
       await flushAll();
 
+      const slashOptions = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[data-testid="composer-popup-item"]'),
+      );
+      expect(slashOptions.some((el) => el.textContent?.includes("/compact"))).toBe(true);
+      expect(slashOptions.some((el) => el.textContent?.includes("simple-design"))).toBe(false);
+
+      // 3. Inline `$sim` anywhere in text reuses cached catalog and inserts uniform `$simple-design`.
+      typeInTextarea(textarea, "Проверь по $sim, пожалуйста", 15);
+      await flushAll();
+      expect(listHarnessCommands).toHaveBeenCalledTimes(1);
+
       const skillOption = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-popup-item"][data-item-kind="harness-command"]',
+        '[data-testid="composer-popup-item"][data-item-kind="harness-skill"]',
       );
       expect(skillOption).not.toBeNull();
-      expect(skillOption!.textContent).toContain("/skill:simple-design");
-      expect(skillOption!.textContent).toContain("Pi · раскроет навык");
+      expect(skillOption!.textContent).toContain("$simple-design");
+      expect(skillOption!.textContent).toContain("Pi · навык");
+      expect(skillOption!.textContent).not.toContain("раскроет навык");
 
       skillOption!.click();
       await flushAll();
-      expect(textarea.value).toBe("/skill:simple-design ");
+      expect(textarea.value).toBe("Проверь по $simple-design, пожалуйста");
     } finally {
       unmount(comp);
       stores.destroy();
@@ -271,8 +284,8 @@ describe("ComposerFileAndSlashCatalog", () => {
       });
       await flushAll();
 
-      // 2. `/agy` matches `/agy-customizations` and does NOT match `/plan` merely via ownerLabel "AGY".
-      typeInTextarea(textarea, "/agy");
+      // 2. `/pla` matches AGY `/plan` command; `/agy` does NOT match `/plan` via ownerLabel nor include skills.
+      typeInTextarea(textarea, "/pla");
       await vi.waitFor(() => {
         expect(listHarnessCommands).toHaveBeenCalledTimes(1);
       });
@@ -282,8 +295,29 @@ describe("ComposerFileAndSlashCatalog", () => {
         document.body.querySelectorAll<HTMLButtonElement>('[data-testid="composer-popup-item"]'),
       );
       expect(slashItems.length).toBeGreaterThan(0);
-      expect(slashItems[0]!.textContent).toContain("/agy-customizations");
-      expect(slashItems.some((el) => el.textContent?.includes("/plan"))).toBe(false);
+      expect(slashItems[0]!.textContent).toContain("/plan");
+      expect(slashItems.some((el) => el.textContent?.includes("agy-customizations"))).toBe(false);
+
+      typeInTextarea(textarea, "/agy");
+      await flushAll();
+      const agySlashItems = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[data-testid="composer-popup-item"]'),
+      );
+      expect(agySlashItems.some((el) => el.textContent?.includes("/plan"))).toBe(false);
+
+      // 2b. `$agy` mid-phrase matches AGY skill and inserts uniform `$agy-customizations `.
+      typeInTextarea(textarea, "Используй $agy");
+      await flushAll();
+      const skillItems = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="composer-popup-item"][data-item-kind="harness-skill"]',
+        ),
+      );
+      expect(skillItems.length).toBe(1);
+      expect(skillItems[0]!.textContent).toContain("$agy-customizations");
+      skillItems[0]!.click();
+      await flushAll();
+      expect(textarea.value).toBe("Используй $agy-customizations ");
 
       // 3. `+ -> Файл из проекта` supports ArrowDown + Enter keyboard selection.
       typeInTextarea(textarea, "");
@@ -444,20 +478,25 @@ describe("ComposerFileAndSlashCatalog", () => {
       expect(textarea.value).toBe("Open @totally-new");
       expect(submitInput).not.toHaveBeenCalled();
 
-      // 3. Typing `/simple` in Codex matches `$simple-design` and inserts `$simple-design `.
-      typeInTextarea(textarea, "/simple");
+      // 3. Typing `$simple` mid-phrase in Codex matches `$simple-design` and inserts `$simple-design `.
+      typeInTextarea(textarea, "Сделай через $simple");
       await vi.waitFor(() => {
         expect(listHarnessCommands).toHaveBeenCalledTimes(1);
       });
       await flushAll();
       const codexSkill = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-popup-item"][data-item-kind="harness-command"]',
+        '[data-testid="composer-popup-item"][data-item-kind="harness-skill"]',
       );
       expect(codexSkill).not.toBeNull();
       expect(codexSkill!.textContent).toContain("$simple-design");
       codexSkill!.click();
       await flushAll();
-      expect(textarea.value).toBe("$simple-design ");
+      expect(textarea.value).toBe("Сделай через $simple-design ");
+
+      // 4. Non-matching `$100` does not keep popup open or block submission.
+      typeInTextarea(textarea, "Цена $100");
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
     } finally {
       unmount(comp);
       stores.destroy();
