@@ -1145,4 +1145,29 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(target.textContent).toContain("Final answer");
     unmount(card);
   });
+
+  it("keeps a registered mid-turn steer visible when completed turn work is folded", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "user", text: "Initial task", inputMode: "send", deliveryAttemptId: "att-main", deliveryState: "delivered" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read", status: "completed" }),
+      makeEvent(3, { kind: "message", role: "user", text: "Also remind me about ask", inputMode: "steer", deliveryAttemptId: "att-steer", deliveryState: "dispatching" }),
+      makeEvent(4, { kind: "turn", status: "started", deliveryAttemptId: "att-steer", deliveryEvidence: "acknowledged" }),
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-steer", deliveryState: "delivered" }),
+      makeEvent(6, { kind: "turn", status: "started", deliveryAttemptId: "att-steer", deliveryEvidence: "registered" }),
+      makeEvent(7, { kind: "tool_call", toolCallId: "tc-2", category: "edit", name: "edit", status: "completed" }),
+      makeEvent(8, { kind: "message", role: "assistant", text: "All done, and about ask...", messageId: "m-final" }),
+      makeEvent(9, { kind: "turn", status: "completed" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+    const fold = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    const steerBubble = target.querySelector('[data-delivery-attempt-id="att-steer"]');
+    expect(steerBubble).not.toBeNull();
+    expect(steerBubble?.textContent).toContain("Also remind me about ask");
+    expect(steerBubble?.closest("[data-fold-work-segment]")).toBeNull();
+    expect(target.textContent).toContain("All done, and about ask...");
+    unmount(card);
+  });
 });

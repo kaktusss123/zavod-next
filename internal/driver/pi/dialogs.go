@@ -26,6 +26,7 @@ type pendingDialog struct {
 	dialog  domain.Dialog
 	method  string
 	options []string
+	askV2   *askV2Select
 	// Delivery and publication state below is protected by Session.mu.
 	answerCancel context.CancelFunc
 	answerDone   chan struct{}
@@ -75,6 +76,49 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		return err
 	}
 
+	var parsedAskV2 *askV2Select
+	if header.Method == "select" {
+		if parsed, ok := parseAskV2Select(frame.Title, frame.Options); ok {
+			parsedAskV2 = parsed
+		}
+	}
+
+	if header.Method == "select" || header.Method == "input" {
+		s.mu.Lock()
+		stopping := s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
+		if stopping || s.sink == nil {
+			s.askV2Cont = nil
+			s.mu.Unlock()
+			s.respondNativeAsync(header.ID, map[string]any{"cancelled": true})
+			return nil
+		}
+		if s.askV2Cont != nil {
+			if s.askV2Cont.matches(header.Method, frame.Title, parsedAskV2) &&
+				(header.Method != "select" || slices.Contains(frame.Options, s.askV2Cont.steps[0].value)) {
+				autoValue := s.askV2Cont.steps[0].value
+				if len(s.askV2Cont.steps) == 1 {
+					s.askV2Cont = nil
+				} else {
+					s.askV2Cont.steps = s.askV2Cont.steps[1:]
+				}
+				s.mu.Unlock()
+				s.respondNativeAsync(header.ID, map[string]any{"value": autoValue})
+				return nil
+			}
+			s.askV2Cont = nil
+		}
+		if parsedAskV2 != nil && parsedAskV2.isReview && parsedAskV2.submitWire != "" {
+			seen := (parsedAskV2.invocationID != "" && s.askV2SeenInvocation == parsedAskV2.invocationID) ||
+				(parsedAskV2.invocationID == "" && s.askV2AnsweredAny)
+			if seen {
+				s.mu.Unlock()
+				s.respondNativeAsync(header.ID, map[string]any{"value": parsedAskV2.submitWire})
+				return nil
+			}
+		}
+		s.mu.Unlock()
+	}
+
 	var dialogKind string
 	payload := map[string]any{"title": frame.Title}
 	schema := map[string]any{"type": "object"}
@@ -85,11 +129,16 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		payload["availableDecisions"] = []string{"accept", "decline"}
 	case "select", "input":
 		dialogKind = "user_input"
-		question := map[string]any{"id": questionID, "header": frame.Title, "question": frame.Title}
-		if header.Method == "select" {
-			question["options"] = frame.Options
-		} else if frame.Placeholder != "" {
-			question["question"] = frame.Placeholder
+		var question map[string]any
+		if parsedAskV2 != nil {
+			question = parsedAskV2.questionPayload()
+		} else {
+			question = map[string]any{"id": questionID, "header": frame.Title, "question": frame.Title}
+			if header.Method == "select" {
+				question["options"] = frame.Options
+			} else if frame.Placeholder != "" {
+				question["question"] = frame.Placeholder
+			}
 		}
 		payload["questions"] = []any{question}
 	case "editor":
@@ -109,7 +158,7 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 	}
 
 	dialog := &pendingDialog{
-		wireID: header.ID, method: header.Method, options: frame.Options,
+		wireID: header.ID, method: header.Method, options: frame.Options, askV2: parsedAskV2,
 		dialog: domain.Dialog{
 			RequestID: id, SessionID: s.spec.SessionID, StreamID: "root", Kind: dialogKind,
 			SchemaJSON: schemaJSON, PayloadJSON: payloadJSON, State: domain.DialogStatePending,
@@ -161,7 +210,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	if dialog == nil {
 		return conflict("dialog_not_pending")
 	}
-	params, err := dialog.parseAnswer(answer)
+	params, nextCont, err := dialog.parseAnswer(answer)
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}
@@ -180,6 +229,12 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	dialog.answerDone = make(chan struct{})
 	s.mu.Unlock()
 
+	var (
+		installedAskV2 bool
+		prevCont       *askV2Continuation
+		prevInv        string
+		prevAny        bool
+	)
 	withAttempt := guard.WithWriteAttempt
 	guard.WithWriteAttempt = func(write func()) error {
 		s.mu.Lock()
@@ -187,10 +242,28 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		if s.closed || s.dialogs[requestID] != dialog {
 			return domain.ErrLaunchSuperseded
 		}
+		if dialog.askV2 != nil && params["cancelled"] == nil {
+			prevCont, prevInv, prevAny = s.askV2Cont, s.askV2SeenInvocation, s.askV2AnsweredAny
+			s.askV2Cont = nextCont
+			if !dialog.askV2.isReview {
+				s.askV2AnsweredAny = true
+				if dialog.askV2.invocationID != "" {
+					s.askV2SeenInvocation = dialog.askV2.invocationID
+				}
+			}
+			installedAskV2 = true
+		}
 		return withWriteAttempt(withAttempt, write)
 	}
 	written, err := s.rpc.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	s.mu.Lock()
+	if installedAskV2 && (!written || err != nil) {
+		if s.askV2Cont == nextCont {
+			s.askV2Cont = prevCont
+		}
+		s.askV2SeenInvocation = prevInv
+		s.askV2AnsweredAny = prevAny
+	}
 	if written {
 		dialog.answered = err == nil
 		if s.dialogs[requestID] == dialog {
@@ -204,44 +277,75 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	return deliveryOutcome(written, err)
 }
 
-func (d *pendingDialog) parseAnswer(raw []byte) (map[string]any, error) {
+func (d *pendingDialog) parseAnswer(raw []byte) (map[string]any, *askV2Continuation, error) {
 	var answer map[string]any
 	if json.Unmarshal(raw, &answer) != nil || len(answer) != 1 {
-		return nil, invalidInput("expected one Pi dialog answer field")
+		return nil, nil, invalidInput("expected one Pi dialog answer field")
 	}
 	if cancelled, exists := answer["cancelled"]; exists {
 		if cancelled != true {
-			return nil, invalidInput("cancelled must be true")
+			return nil, nil, invalidInput("cancelled must be true")
 		}
-		return map[string]any{"cancelled": true}, nil
+		return map[string]any{"cancelled": true}, nil, nil
 	}
 	if d.method == "confirm" {
 		switch answer["decision"] {
 		case "accept":
-			return map[string]any{"confirmed": true}, nil
+			return map[string]any{"confirmed": true}, nil, nil
 		case "decline":
-			return map[string]any{"confirmed": false}, nil
+			return map[string]any{"confirmed": false}, nil, nil
 		}
 		if confirmed, ok := answer["confirmed"].(bool); ok {
-			return map[string]any{"confirmed": confirmed}, nil
+			return map[string]any{"confirmed": confirmed}, nil, nil
 		}
-		return nil, invalidInput("invalid Pi confirmation decision")
+		return nil, nil, invalidInput("invalid Pi confirmation decision")
 	}
-	value, ok := answer["value"].(string)
+	var values []string
+	var ok bool
+	if value, strOK := answer["value"].(string); strOK {
+		values = []string{value}
+		ok = true
+	}
 	if answers, mapOK := answer["answers"].(map[string]any); mapOK && d.method != "editor" {
 		question, _ := answers[questionID].(map[string]any)
-		values, _ := question["answers"].([]any)
-		if len(answers) == 1 && len(question) == 1 && len(values) == 1 {
-			value, ok = values[0].(string)
+		rawValues, _ := question["answers"].([]any)
+		if len(answers) == 1 && len(question) == 1 && len(rawValues) >= 1 {
+			parsedValues := make([]string, 0, len(rawValues))
+			allStrings := true
+			for _, item := range rawValues {
+				s, isStr := item.(string)
+				if !isStr {
+					allStrings = false
+					break
+				}
+				parsedValues = append(parsedValues, s)
+			}
+			if allStrings {
+				values = parsedValues
+				ok = true
+			}
 		}
 	}
-	if !ok || (d.method == "select" && !slices.Contains(d.options, value)) {
-		return nil, invalidInput("invalid Pi dialog value")
+	if !ok {
+		return nil, nil, invalidInput("invalid Pi dialog value")
 	}
-	return map[string]any{"value": value}, nil
+	if d.askV2 != nil {
+		immediate, cont, err := d.askV2.resolveAnswers(values)
+		if err != nil {
+			return nil, nil, err
+		}
+		return map[string]any{"value": immediate}, cont, nil
+	}
+	if len(values) != 1 || (d.method == "select" && !slices.Contains(d.options, values[0])) {
+		return nil, nil, invalidInput("invalid Pi dialog value")
+	}
+	return map[string]any{"value": values[0]}, nil, nil
 }
 
 func (s *Session) takeDialogsLocked() []*pendingDialog {
+	s.askV2Cont = nil
+	s.askV2SeenInvocation = ""
+	s.askV2AnsweredAny = false
 	dialogs := make([]*pendingDialog, 0, len(s.dialogs))
 	for _, dialog := range s.dialogs {
 		s.retireDialogLocked(dialog)
@@ -256,6 +360,22 @@ func (s *Session) retireDialogLocked(dialog *pendingDialog) {
 	if dialog.answerCancel != nil {
 		dialog.answerCancel()
 	}
+}
+
+func (s *Session) respondNativeAsync(wireID string, params map[string]any) {
+	go func() {
+		<-s.ready
+		if s.rpc == nil {
+			return
+		}
+		frame, err := encodeFrame(wireID, "extension_ui_response", params)
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(s.closeCtx, s.cfg.InterruptTimeout)
+		defer cancel()
+		_, _ = s.rpc.stdio.WriteFrameGuarded(ctx, frame, domain.DeliveryGuard{})
+	}()
 }
 
 func (s *Session) cancelNativeAsync(dialog *pendingDialog) {

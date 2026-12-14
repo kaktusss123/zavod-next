@@ -270,6 +270,7 @@ export function extractUserInputQuestions(dialog: Dialog): UserInputQuestion[] {
       options,
       isOther: Boolean(item["isOther"]),
       isSecret: hasSecretFlag(item),
+      ...(item["multiSelect"] === true ? { multiSelect: true } : {}),
     });
   }
 

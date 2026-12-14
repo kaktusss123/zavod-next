@@ -518,3 +518,99 @@ func TestEvidencePublicationFailureStillIsolatesProcess(t *testing.T) {
 		t.Fatalf("expected reuse refusal despite sink error, got %+v", reused)
 	}
 }
+
+func TestSteerEmitsRegisteredOnUserMessageStart(t *testing.T) {
+	t.Run("text-and-image-after-primary", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t-reg", Text: "hold-with-primary"}, domain.DeliveryGuard{DeliveryAttemptID: "att-p"}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		_ = waitTurnStarted(t, sink, "t-reg")
+
+		// Use the same text as the primary prompt to verify primary message_start is never misattributed to steer.
+		got := s.Steer(t.Context(), domain.TurnInput{
+			TurnID: "t-reg",
+			Text:   "hold-with-primary",
+			Attachments: []domain.AttachmentRef{{
+				Name: "img.png", RelativePath: "uploads/img.png", MimeType: "image/png", SizeBytes: 3, Data: []byte{1, 2, 3},
+			}},
+		}, domain.DeliveryGuard{DeliveryAttemptID: "att-s"})
+		if got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("steer: %+v", got)
+		}
+
+		var ackIdx, regIdx, msgIdx = -1, -1, -1
+		regCount := 0
+		for i := 0; ; i++ {
+			ev := receive(t, sink.events)
+			if ev.Kind == domain.StreamEventKindMessage {
+				if msgIdx < 0 {
+					msgIdx = i
+				}
+				continue
+			}
+			if ev.Kind != domain.StreamEventKindTurn {
+				continue
+			}
+			p := decode[domain.TurnEventPayload](t, ev.PayloadJSON)
+			if p.DeliveryAttemptID == "att-s" {
+				switch p.DeliveryEvidence {
+				case domain.DeliveryEvidenceAcknowledged:
+					ackIdx = i
+				case domain.DeliveryEvidenceRegistered:
+					regCount++
+					regIdx = i
+				}
+			}
+			if p.Status == domain.TurnStatusCompleted {
+				break
+			}
+		}
+		if regCount != 1 {
+			t.Fatalf("registered count = %d, want 1", regCount)
+		}
+		if ackIdx < 0 || regIdx < 0 || msgIdx < 0 || !(ackIdx < regIdx && regIdx < msgIdx) {
+			t.Fatalf("expected order acknowledged(%d) < registered(%d) < assistant message(%d)", ackIdx, regIdx, msgIdx)
+		}
+		assertNeedsRestart(t, s, false)
+	})
+}
+
+func TestSteerWaiterUnblocksWhenTurnEndsWithoutReply(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	cfg.InterruptTimeout = 50 * time.Millisecond
+	sink := newTestSink()
+	s := startSession(t, New(cfg), launchSpec(t), sink)
+
+	if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t-drop", Text: "hold"}, domain.DeliveryGuard{DeliveryAttemptID: "att-p"}); got.State != domain.DeliveryStateDelivered {
+		t.Fatalf("send: %+v", got)
+	}
+	_ = waitTurnStarted(t, sink, "t-drop")
+
+	steerDone := make(chan domain.DeliveryOutcome, 1)
+	go func() {
+		steerDone <- s.Steer(t.Context(), domain.TurnInput{TurnID: "t-drop", Text: "drop-steer-reply-settle"}, domain.DeliveryGuard{DeliveryAttemptID: "att-s"})
+	}()
+
+	evidences, terminal := collectTurnUntilTerminal(t, sink, "t-drop")
+	if terminal.Status != domain.TurnStatusCompleted {
+		t.Fatalf("terminal: %+v", terminal)
+	}
+	var gotUncertain bool
+	for _, ev := range evidences {
+		if ev.DeliveryAttemptID == "att-s" && ev.DeliveryEvidence == domain.DeliveryEvidenceUncertain && ev.ErrorCode == errCodeSteerUncertain {
+			gotUncertain = true
+		}
+	}
+	if !gotUncertain {
+		t.Fatalf("expected uncertain evidence, got %+v", evidences)
+	}
+	got := receive(t, steerDone)
+	if got.State != domain.DeliveryStateUncertain {
+		t.Fatalf("expected Steer to unblock as uncertain when turn ends without reply, got %+v", got)
+	}
+	assertNeedsRestart(t, s, true)
+}

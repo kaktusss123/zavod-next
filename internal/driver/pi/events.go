@@ -278,9 +278,13 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	}
 	switch kind {
 	case "message_start":
-		if ev.Message.Role == "assistant" {
+		switch ev.Message.Role {
+		case "assistant":
+			turn.primaryUserSeen = true
 			turn.message = messageState{finished: make(map[int]bool)}
 			turn.messageUsageRecorded = false
+		case "user":
+			s.onUserMessageStart(turn, raw)
 		}
 	case "message_update":
 		s.updateMessage(turn, ev.AssistantEvent)
@@ -295,6 +299,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			s.endMessage(turn, frame.Message)
 		}
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		turn.primaryUserSeen = true
 		s.onTool(turn, kind, ev)
 	case "agent_end":
 		result := turn.attempt

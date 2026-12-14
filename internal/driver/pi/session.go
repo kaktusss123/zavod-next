@@ -41,6 +41,7 @@ type activeTurn struct {
 	attempt              turnResult
 	message              messageState
 	tools                map[string]domain.ToolCallEventPayload
+	primaryUserSeen      bool
 }
 
 // Session represents one Pi process and at most one active turn.
@@ -63,12 +64,15 @@ type Session struct {
 	closeCancel  context.CancelFunc
 
 	// mu never guards a blocking write or a callback to the engine.
-	mu               sync.Mutex
-	turn             *activeTurn
-	compactionTurnID *string
-	dialogs          map[string]*pendingDialog
-	closed           bool
-	closeReady       chan struct{}
+	mu                  sync.Mutex
+	turn                *activeTurn
+	compactionTurnID    *string
+	dialogs             map[string]*pendingDialog
+	askV2Cont           *askV2Continuation
+	askV2SeenInvocation string
+	askV2AnsweredAny    bool
+	closed              bool
+	closeReady          chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink) *Session {
@@ -115,7 +119,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return conflict("turn_in_flight")
 	}
 	turn := &activeTurn{
-		id: input.TurnID, ref: &rpcTurn{}, writes: make(map[*turnWrite]struct{}),
+		id: input.TurnID, ref: newRPCTurn(), writes: make(map[*turnWrite]struct{}),
 		tools: make(map[string]domain.ToolCallEventPayload),
 	}
 	s.turn = turn
@@ -173,7 +177,12 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 			s.mu.Unlock()
 			return rejection
 		}
-		steer = newSteerAttempt(turn.id, guard.DeliveryAttemptID, cancel)
+		steerText, _ := params["message"].(string)
+		steerImages := 0
+		if imgs, ok := params["images"].([]imageInput); ok {
+			steerImages = len(imgs)
+		}
+		steer = newSteerAttempt(turn.id, guard.DeliveryAttemptID, steerText, steerImages, cancel)
 		turn.steers = append(turn.steers, steer)
 	} else if s.closed || s.turn != turn || turn.stopping || s.needsRestart.Load() {
 		needsRestart := s.needsRestart.Load()
@@ -231,7 +240,8 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 		}
 	} else {
 		obs = &replyObserver{
-			turn: turn.ref,
+			turn:             turn.ref,
+			releaseOnTurnEnd: true,
 			fn: func(reply rpcReply, _ bool) {
 				s.handleSteerReply(steer, reply)
 			},
