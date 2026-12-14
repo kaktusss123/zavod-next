@@ -841,4 +841,41 @@ func TestLocalDiffCachesImmutableRangesAndSkipsCleanWorkingDiffs(t *testing.T) {
 	if thirdCommits.AheadCount != 2 || len(thirdCommits.Files) != 2 {
 		t.Fatalf("expected 2 commits and 2 files after new commit, got ahead=%d files=%d", thirdCommits.AheadCount, len(thirdCommits.Files))
 	}
+
+	// 5. Verify merge-base receives resolved commit SHAs (not mutable HEAD/ref names) and
+	// merge-base errors are never negatively cached in branchHistCache.
+	runGitTest(t, wtDir, "checkout", "--orphan", "orphan/no-base")
+	runGitTest(t, wtDir, "rm", "-rf", ".")
+	if err := os.WriteFile(filepath.Join(wtDir, "orphan.txt"), []byte("isolated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, wtDir, "add", ".")
+	runGitTest(t, wtDir, "commit", "-m", "orphan commit")
+
+	resetLog()
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeCommits,
+	}); err == nil {
+		t.Fatalf("expected merge-base error on orphan branch")
+	}
+	firstOrphanLogs := readLog()
+	if n := countLogMatching(firstOrphanLogs, func(s string) bool { return strings.Contains(s, " merge-base ") }); n != 1 {
+		t.Fatalf("expected 1 merge-base call on first orphan attempt, got %d:\n%s", n, strings.Join(firstOrphanLogs, "\n"))
+	}
+	if n := countLogMatching(firstOrphanLogs, func(s string) bool { return strings.Contains(s, " merge-base ") && strings.HasSuffix(strings.TrimSpace(s), " HEAD") }); n != 0 {
+		t.Fatalf("merge-base must receive resolved commit SHA instead of mutable HEAD:\n%s", strings.Join(firstOrphanLogs, "\n"))
+	}
+
+	resetLog()
+	if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeCommits,
+	}); err == nil {
+		t.Fatalf("expected merge-base error on second orphan attempt")
+	}
+	secondOrphanLogs := readLog()
+	if n := countLogMatching(secondOrphanLogs, func(s string) bool { return strings.Contains(s, " merge-base ") }); n != 1 {
+		t.Fatalf("merge-base failures must not be negatively cached; expected 1 retry call, got %d:\n%s", n, strings.Join(secondOrphanLogs, "\n"))
+	}
 }

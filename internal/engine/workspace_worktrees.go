@@ -245,22 +245,23 @@ func (e *Engine) resolveSessionWorktrees(
 				matchIdx := -1
 				matchCount := 0
 				for idx, c := range candidates {
-					if textMentionsAnyNeedle(normalized, c.needles) {
-						matchIdx = idx
-						matchCount++
-						if matchCount > 1 {
-							break
-						}
+					if !textMentionsAnyNeedle(normalized, c.needles) {
+						continue
+					}
+					ok, vErr := verifyCandidate(idx)
+					if vErr != nil {
+						return empty, vErr
+					}
+					if !ok {
+						continue
+					}
+					matchIdx = idx
+					matchCount++
+					if matchCount > 1 {
+						break
 					}
 				}
 				if matchCount != 1 {
-					continue
-				}
-				ok, vErr := verifyCandidate(matchIdx)
-				if vErr != nil {
-					return empty, vErr
-				}
-				if !ok {
 					continue
 				}
 				modTime := candidates[matchIdx].wt.DotGitModTime

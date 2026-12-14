@@ -23,7 +23,6 @@ type branchHistoryCacheKey struct {
 
 type cachedBranchHistory struct {
 	mergeBaseSHA string
-	mergeBaseErr error
 	aheadCount   int
 	commits      []domain.DiffCommit
 }
@@ -70,7 +69,9 @@ func (c *branchHistoryCache) set(key branchHistoryCacheKey, val cachedBranchHist
 	c.entries[key] = stored
 	for len(c.entries) > maxBranchHistoryCacheEntries && len(c.order) > 0 {
 		oldest := c.order[0]
-		c.order = c.order[1:]
+		copy(c.order, c.order[1:])
+		c.order[len(c.order)-1] = branchHistoryCacheKey{}
+		c.order = c.order[:len(c.order)-1]
 		delete(c.entries, oldest)
 	}
 }
@@ -169,7 +170,9 @@ func (c *rangeDiffCache) set(key rangeDiffCacheKey, val cachedRangeDiffPage) {
 	c.totalBytes += entryBytes
 	for len(c.entries) > 1 && (len(c.entries) > maxRangeDiffCacheEntries || c.totalBytes > maxRangeDiffCacheTotalBytes) {
 		c.totalBytes -= c.entries[0].bytes
-		c.entries = c.entries[1:]
+		copy(c.entries, c.entries[1:])
+		c.entries[len(c.entries)-1] = rangeDiffCacheEntry{}
+		c.entries = c.entries[:len(c.entries)-1]
 	}
 }
 

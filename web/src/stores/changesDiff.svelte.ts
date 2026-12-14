@@ -208,7 +208,8 @@ export function omitSessionEntries<T>(
  *
  * Heavy diff payloads are cached only within the active (nodeId, nodeEpoch, sessionId,
  * openGeneration) up to MAX_CACHED_SCOPES entries, and evicted on session switch,
- * generation reset, project filter change, or session deletion. Multi-page refreshes
+ * generation reset, project detach, or session deletion (project filter switches keep
+ * cached scopes because scope keys include projectFilter). Multi-page refreshes
  * reload pages 1..N from fresh cursors, preserve truncation/incompleteness flags from
  * every earlier page, and publish atomically; duplicate keys caused by numeric cursor
  * shift are never published.
@@ -220,7 +221,6 @@ export class ChangesDiffStore {
   private diffModeBySession = $state<Record<string, DiffMode>>({});
   private commitBySession = $state<Record<string, string>>({});
   private userChoseModeBySession = $state<Record<string, boolean>>({});
-  private autoSwitchedRevisionBySession = $state<Record<string, number>>({});
   private diffCache = $state.raw<readonly ActiveDiffEntry[]>([]);
   private activeScopeKey = $state<string | null>(null);
   private requestSeq = 0;
@@ -294,25 +294,6 @@ export class ChangesDiffStore {
     return Boolean(this.userChoseModeBySession[makeSessionKey(nodeId, sessionId)]);
   }
 
-  getAutoSwitchedRevision(nodeId: string | null, sessionId: string | null): number | null {
-    if (!nodeId || !sessionId) return null;
-    const rev = this.autoSwitchedRevisionBySession[makeSessionKey(nodeId, sessionId)];
-    return typeof rev === "number" ? rev : null;
-  }
-
-  setAutoSwitchedRevision(nodeId: string, sessionId: string, revision: number | null): void {
-    const key = makeSessionKey(nodeId, sessionId);
-    if (revision === null) {
-      if (!Object.prototype.hasOwnProperty.call(this.autoSwitchedRevisionBySession, key)) return;
-      const next = { ...this.autoSwitchedRevisionBySession };
-      delete next[key];
-      this.autoSwitchedRevisionBySession = next;
-      return;
-    }
-    if (this.autoSwitchedRevisionBySession[key] === revision) return;
-    this.autoSwitchedRevisionBySession = { ...this.autoSwitchedRevisionBySession, [key]: revision };
-  }
-
   setDiffMode(
     nodeId: string,
     sessionId: string,
@@ -323,7 +304,6 @@ export class ChangesDiffStore {
     const nextCommit = mode === "commit" ? (options?.commit ?? "").trim() : "";
     if (options?.userInitiated !== false) {
       this.userChoseModeBySession = { ...this.userChoseModeBySession, [key]: true };
-      this.setAutoSwitchedRevision(nodeId, sessionId, null);
     }
     if ((this.diffModeBySession[key] ?? "working") !== mode) {
       this.diffModeBySession = { ...this.diffModeBySession, [key]: mode };
@@ -485,7 +465,6 @@ export class ChangesDiffStore {
         delete nextCommits[key];
         this.commitBySession = nextCommits;
       }
-      this.setAutoSwitchedRevision(nodeId, sessionId, null);
     }
     // Scope keys already include projectFilter, so keep cached scopes across
     // project switches for instant back-and-forth navigation; detach/session
@@ -1096,14 +1075,6 @@ export class ChangesDiffStore {
     );
     if (nextUserChose) {
       this.userChoseModeBySession = nextUserChose;
-    }
-    const nextAutoSwitched = omitSessionEntries(
-      this.autoSwitchedRevisionBySession,
-      nodeId,
-      sessionIds,
-    );
-    if (nextAutoSwitched) {
-      this.autoSwitchedRevisionBySession = nextAutoSwitched;
     }
     for (const entry of this.diffCache) {
       if (entry.nodeId === nodeId && sessionIds.includes(entry.sessionId)) {

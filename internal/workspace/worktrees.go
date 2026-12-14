@@ -32,8 +32,9 @@ type porcelainWorktreeEntry struct {
 
 // ListLinkedWorktreeCandidates enumerates linked Git worktree metadata directly from
 // p's verified .git/worktrees directory without spawning `git worktree list` or running
-// full per-worktree reverse-ownership checks. Callers MUST verify any candidate via
-// VerifyLinkedWorktree before authorizing access to it.
+// full per-worktree reverse-ownership checks. HeadSHA is populated directly from HEAD
+// for detached worktrees (empty for branch-attached worktrees). Callers MUST verify any
+// candidate via VerifyLinkedWorktree before authorizing access to it.
 func (i *Inspector) ListLinkedWorktreeCandidates(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -217,7 +218,8 @@ func (i *Inspector) verifyLinkedWorktreeWithParent(
 
 // ListLinkedWorktrees returns verified linked Git worktrees belonging to p
 // (excluding p itself, protected secret paths, and any worktree whose
-// reverse gitdir or common-dir ownership check against p fails).
+// reverse gitdir or common-dir ownership check against p fails). HeadSHA is
+// populated for detached HEADs; branch-attached worktrees report Branch.
 func (i *Inspector) ListLinkedWorktrees(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

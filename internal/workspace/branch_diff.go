@@ -235,7 +235,6 @@ func (i *Inspector) resolveBranchBase(ctx context.Context, vp *verifiedProject, 
 	}
 	if cached, ok := i.branchHistCache.get(histKey); ok {
 		meta.mergeBaseSHA = cached.mergeBaseSHA
-		meta.mergeBaseErr = cached.mergeBaseErr
 		meta.aheadCount = cached.aheadCount
 		meta.commits = cached.commits
 		return resolvedBranchBase{meta: meta, baseSHA: baseSHA, complete: true}, nil
@@ -249,19 +248,26 @@ func (i *Inspector) resolveBranchBase(ctx context.Context, vp *verifiedProject, 
 		return resolvedBranchBase{meta: meta, baseSHA: baseSHA, complete: true}, nil
 	}
 
-	mbRes, mbErr := i.runGit(ctx, vp, maxGitFileBytes, "merge-base", meta.baseRef, "HEAD")
+	// Pass the resolved immutable SHAs rather than mutable ref names so concurrent ref
+	// movement cannot poison branchHistCache with a mismatched merge-base, and avoid
+	// negative-caching merge-base failures (which may be transient or resolved by unshallowing).
+	mergeBaseTarget := baseSHA
+	if mergeBaseTarget == "" {
+		mergeBaseTarget = meta.baseRef
+	}
+	mbRes, mbErr := i.runGit(ctx, vp, maxGitFileBytes, "merge-base", mergeBaseTarget, meta.headSHA)
 	if mbErr != nil {
 		if errors.Is(mbErr, domain.ErrForbidden) || ctx.Err() != nil {
 			return resolvedBranchBase{}, mbErr
 		}
 		meta.mergeBaseErr = fmt.Errorf("%w: cannot find common ancestor between %q and HEAD", domain.ErrBadRequest, meta.baseRef)
-		i.branchHistCache.set(histKey, cachedBranchHistory{
-			mergeBaseErr: meta.mergeBaseErr,
-		})
 		return resolvedBranchBase{meta: meta, baseSHA: baseSHA, complete: true}, nil
 	}
 	meta.mergeBaseSHA = strings.TrimSpace(string(mbRes.stdout))
-	if meta.mergeBaseSHA == "" || meta.mergeBaseSHA == meta.headSHA {
+	if meta.mergeBaseSHA == "" {
+		return resolvedBranchBase{meta: meta, baseSHA: baseSHA, complete: true}, nil
+	}
+	if meta.mergeBaseSHA == meta.headSHA {
 		i.branchHistCache.set(histKey, cachedBranchHistory{
 			mergeBaseSHA: meta.mergeBaseSHA,
 		})
@@ -542,7 +548,7 @@ func (i *Inspector) collectRangeDiffStreaming(
 	pag *diffPaginator,
 ) error {
 	cacheable := leftTree != "" && rightTree != "" &&
-		pag.seenIndex == 0 && len(pag.page) == 0 && !pag.pageFull && !pag.hasMore
+		pag.seenIndex == 0 && len(pag.page) == 0 && !pag.pageFull && !pag.hasMore && !pag.truncated
 	var cacheKey rangeDiffCacheKey
 	if cacheable {
 		cacheKey = rangeDiffCacheKey{
