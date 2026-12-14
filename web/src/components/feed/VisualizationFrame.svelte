@@ -15,15 +15,24 @@
     nodeId: string;
     sessionId: string;
     page: Visualization;
+    onToggleHeight?: (frame: HTMLIFrameElement, opening: boolean) => void;
   }
 
-  let { nodeId, sessionId, page }: Props = $props();
+  let { nodeId, sessionId, page, onToggleHeight }: Props = $props();
   const read = getContext<VisualizationReader>(visualizationReader);
+  const viewportId = $props.id();
   const path = $derived(page.path);
   const deferred = $derived(page.deferred);
   let attempt = $state(0);
   let restart = $state(0);
   let height = $state(240);
+  let windowHeight = $state(0);
+  let unfolded = $state(false);
+  const controlHeight = 56;
+  const previewHeight = $derived(Math.min(480, Math.max(240, Math.round(windowHeight / 2))));
+  const foldable = $derived(height > previewHeight + controlHeight);
+  const folded = $derived(foldable && !unfolded);
+  const visibleHeight = $derived(folded ? previewHeight : height + (foldable ? controlHeight : 0));
   let frame = $state<HTMLIFrameElement>();
   let panel = $state<HTMLDialogElement>();
   let expanded = $state(false);
@@ -47,9 +56,23 @@
 
   function onMessage(event: MessageEvent) {
     if (event.origin !== "null" || !frame?.contentWindow || event.source !== frame.contentWindow) return;
-    if (event.data?.type === "zavod-viz-height" && Number.isFinite(event.data.height) && !expanded) {
-      height = Math.max(64, Math.min(1200, Math.ceil(event.data.height)));
+    const next = event.data?.height;
+    if (event.data?.type === "zavod-viz-height" && Number.isFinite(next) && next >= 0 && !expanded) {
+      // Bound pathological reports from sandboxed scripts independently of the preview.
+      height = Math.max(64, Math.min(100_000, Math.ceil(next)));
     }
+  }
+
+  function toggleHeight() {
+    if (frame) onToggleHeight?.(frame, !unfolded);
+    unfolded = !unfolded;
+  }
+
+  // Browsers can scroll an overflow-hidden ancestor to focus a control below the fold.
+  function revealFocus(viewport: HTMLElement) {
+    if (!folded || expanded || !viewport.scrollTop) return;
+    if (document.activeElement === frame) unfolded = true;
+    else viewport.scrollTop = 0;
   }
 
   // Changing a dialog's mode keeps its iframe mounted, including edited fields.
@@ -66,9 +89,14 @@
   }
 </script>
 
-<svelte:window onmessage={onMessage} />
+<svelte:window bind:innerHeight={windowHeight} onmessage={onMessage} />
 
-<div class="visualization" style:--frame-height={height + "px"} class:expanded>
+<div
+  class="visualization"
+  style:--frame-height={height + "px"}
+  style:--visible-height={visibleHeight + "px"}
+  class:expanded
+>
   {#if content === null}
     <Button variant="ghost" class="min-h-10 max-w-full" onclick={() => attempt++}>
       <span class="truncate">Показать {page.title}</span>
@@ -108,16 +136,36 @@
             ><Icon name={expanded ? "minimize-2" : "maximize-2"} /></button>
           </Tooltip>
         </div>
-        {#key restart}
-          <iframe
-            bind:this={frame}
-            title={page.title}
-            sandbox="allow-scripts"
-            referrerpolicy="no-referrer"
-            loading="lazy"
-            srcdoc={source}
-          ></iframe>
-        {/key}
+        <div
+          class="viewport"
+          class:foldable
+          class:folded
+          onscroll={(event) => revealFocus(event.currentTarget)}
+        >
+          {#key restart}
+            <iframe
+              id={viewportId}
+              bind:this={frame}
+              title={page.title}
+              sandbox="allow-scripts"
+              referrerpolicy="no-referrer"
+              loading="lazy"
+              srcdoc={source}
+            ></iframe>
+          {/key}
+          {#if foldable && !expanded}
+            <button
+              type="button"
+              class="disclosure"
+              aria-controls={viewportId}
+              aria-expanded={unfolded}
+              onclick={toggleHeight}
+            >
+              {unfolded ? "Свернуть" : "Показать полностью"}
+              <Icon name="chevron-down" rotate={unfolded ? 180 : 0} />
+            </button>
+          {/if}
+        </div>
       </dialog>
     {:catch}
       <div role="status" class="flex min-h-10 items-center gap-2 text-xs text-text-muted">
@@ -134,7 +182,7 @@
     margin-block: 0.75rem;
   }
   .expanded {
-    height: calc(var(--frame-height) + 2.5rem);
+    height: calc(var(--visible-height) + 2.5rem);
   }
   dialog {
     position: static;
@@ -164,6 +212,65 @@
   dialog::backdrop {
     background: var(--zavod-bg-scrim);
   }
+  /* Clip the full-size document here, so wheel and touch scroll the conversation. */
+  .viewport {
+    position: relative;
+    height: var(--visible-height);
+    overflow: hidden;
+  }
+  .foldable {
+    transition: height var(--zavod-panel-duration) var(--zavod-panel-ease);
+  }
+  .foldable::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 120px;
+    background: linear-gradient(transparent, var(--zavod-bg-canvas) 85%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--zavod-panel-duration) ease;
+  }
+  .folded::after {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  button.disclosure {
+    overflow-anchor: none;
+    position: absolute;
+    z-index: 1;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    width: max-content;
+    height: 44px;
+    padding-inline: 1rem 0.75rem;
+    border: 1px solid var(--zavod-border-default);
+    border-radius: 999px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--zavod-text-secondary);
+    background: var(--zavod-bg-surface);
+  }
+  button.disclosure:is(:hover, :focus-visible) {
+    background: var(--zavod-bg-elevated);
+    border-color: var(--zavod-border-strong);
+  }
+  button.disclosure:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 2px;
+  }
+  dialog:modal .viewport {
+    flex: 1;
+    min-height: 0;
+    transition: none;
+  }
+  dialog:modal .viewport::after {
+    display: none;
+  }
   iframe {
     display: block;
     width: 100%;
@@ -171,8 +278,7 @@
     border: none;
   }
   dialog:modal iframe {
-    flex: 1;
-    min-height: 0;
+    height: 100%;
   }
   button {
     display: grid;

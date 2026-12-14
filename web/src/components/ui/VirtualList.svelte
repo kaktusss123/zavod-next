@@ -589,6 +589,7 @@
     const el = scrollElement;
 
     const grew = size > prevTotalSize || count > prevItemsLength;
+    const shrank = size < prevTotalSize || count < prevItemsLength;
     prevTotalSize = size;
     prevItemsLength = count;
 
@@ -596,7 +597,8 @@
 
     if (!pinned) {
       const contentHeight = Math.max(el.scrollHeight, size);
-      if (contentHeight <= el.clientHeight + 2) {
+      // An explicit unpin may precede the first frame of an expanding row.
+      if (shrank && contentHeight <= el.clientHeight + 2) {
         updatePinned(true);
         lastScrollTop = el.scrollTop;
       }

@@ -374,6 +374,18 @@
     }
   }
 
+  function handleVisualizationToggle(frame: HTMLIFrameElement, opening: boolean) {
+    if (!scrollEl) return;
+    controller.cancel({ captureAnchor: false });
+    const view = scrollEl.getBoundingClientRect();
+    if (opening) {
+      if (frame.getBoundingClientRect().bottom > view.bottom) virtualList?.setPinnedToBottom(false);
+    } else {
+      const delta = (frame.closest("dialog") ?? frame).getBoundingClientRect().top - view.top;
+      if (delta < 0) virtualList?.setProgrammaticScrollTop(scrollEl.scrollTop + delta);
+    }
+  }
+
   function handleMinimapJump(mark: MinimapMark): void {
     const vl = virtualList;
     if (!vl) return;
@@ -990,6 +1002,7 @@
                 {compact}
                 forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
                   planJumpTurnId === entry.turn.id}
+                onToggleVisualization={handleVisualizationToggle}
                 onFoldToggle={() => {
                   if (planJumpTurnId === entry.turn.id) {
                     planJumpTurnId = null;

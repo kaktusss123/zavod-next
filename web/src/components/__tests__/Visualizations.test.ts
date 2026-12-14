@@ -142,7 +142,7 @@ describe("visual replies", () => {
     expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
   });
 
-  it("accepts only a bounded height from the current opaque frame", async () => {
+  it("clips only the preview and preserves the full frame while toggling and resizing", async () => {
     await open(marker);
     const panel = host.querySelector<HTMLElement>(".visualization")!;
     const frame = panel.querySelector("iframe")!;
@@ -151,16 +151,39 @@ describe("visual replies", () => {
         source, origin, data: { type: "zavod-viz-height", height },
       }));
     }
+    const toggle = () => panel.querySelector<HTMLButtonElement>("button[aria-controls]");
     resize(frame.contentWindow!, 2000);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2000px");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle()?.textContent).toContain("Показать полностью");
+    expect(toggle()?.getAttribute("aria-controls")).toBe(frame.id);
+    toggle()!.click();
+    await settleFrames();
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle()?.textContent).toContain("Свернуть");
+    expect(panel.querySelector("iframe")).toBe(frame);
     resize(window, 140);
     resize(frame.contentWindow!, 180, location.origin);
     resize(frame.contentWindow!, Infinity);
+    resize(frame.contentWindow!, -1);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2000px");
+    resize(frame.contentWindow!, 3055.5);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("3056px");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    toggle()!.click();
+    await settleFrames();
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.querySelector("iframe")).toBe(frame);
+    expect(read).toHaveBeenCalledTimes(1);
+    resize(frame.contentWindow!, Number.MAX_VALUE);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("100000px");
     resize(frame.contentWindow!, 120);
     await settleFrames();
     expect(panel.style.getPropertyValue("--frame-height")).toBe("120px");
+    expect(toggle()).toBeNull();
   });
 });

@@ -251,6 +251,7 @@
     compact?: boolean;
     forceUnfold?: boolean;
     onFoldToggle?: (expanded: boolean) => void;
+    onToggleVisualization?: (frame: HTMLIFrameElement, opening: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
@@ -272,6 +273,7 @@
     compact = false,
     forceUnfold = false,
     onFoldToggle,
+    onToggleVisualization,
     onInspectSubagent,
     onOpenFileLink,
     resolveAttachmentUrl,
@@ -1249,6 +1251,7 @@
                   nodeId={streamAddress.nodeId}
                   sessionId={streamAddress.sessionId}
                   page={block}
+                  onToggleHeight={onToggleVisualization}
                 />
               {/key}
             {/if}
