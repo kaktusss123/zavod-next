@@ -164,6 +164,7 @@ export interface XRayCompactionSegment {
   running: boolean;
   tokensBefore?: number;
   tokensAfter?: number;
+  estimatedTokensAfter?: number;
   summary?: string;
 }
 
@@ -1141,7 +1142,7 @@ export function projectStreamTurns(
 
       case "compaction": {
         const turn = resolveTurn(ev);
-        const { compactionId, phase, tokensBefore, tokensAfter, summary } = payload;
+        const { compactionId, phase, tokensBefore, tokensAfter, estimatedTokensAfter, summary } = payload;
         const existing = turn.segments.find(
           (seg): seg is XRayCompactionSegment =>
             seg.kind === "compaction" &&
@@ -1156,7 +1157,7 @@ export function projectStreamTurns(
         // Older Codex histories can contain a bare marker followed by its details.
         const legacy = !phase && !compactionId && last?.kind === "compaction" &&
           !last.compactionId && last.tokensBefore === undefined &&
-          last.tokensAfter === undefined && !last.summary &&
+          last.tokensAfter === undefined && last.estimatedTokensAfter === undefined && !last.summary &&
           (tokensBefore !== undefined || tokensAfter !== undefined || summary)
             ? last : undefined;
         let segment = existing ?? legacy;
@@ -1174,6 +1175,7 @@ export function projectStreamTurns(
         if (phase !== "started") segment.running = false;
         if (tokensBefore !== undefined) segment.tokensBefore = tokensBefore;
         if (tokensAfter !== undefined) segment.tokensAfter = tokensAfter;
+        if (estimatedTokensAfter !== undefined) segment.estimatedTokensAfter = estimatedTokensAfter;
         if (summary) segment.summary = summary;
         break;
       }

@@ -4238,6 +4238,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        estimatedTokensAfter:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Harness estimate used only when tokensAfter is unavailable.
         summary:
           type: string
 

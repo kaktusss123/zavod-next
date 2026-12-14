@@ -2069,6 +2069,11 @@ export interface components {
             tokensBefore?: number;
             /** Format: int64 */
             tokensAfter?: number;
+            /**
+             * Format: int64
+             * @description Harness estimate used only when tokensAfter is unavailable.
+             */
+            estimatedTokensAfter?: number;
             summary?: string;
         };
         NodeCursor: {

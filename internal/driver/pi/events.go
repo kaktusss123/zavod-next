@@ -199,9 +199,10 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			Aborted      bool   `json:"aborted"`
 			ErrorMessage string `json:"errorMessage"`
 			Result       *struct {
-				TokensBefore *int64 `json:"tokensBefore"`
-				TokensAfter  *int64 `json:"tokensAfter"`
-				Summary      string `json:"summary"`
+				TokensBefore         *int64 `json:"tokensBefore"`
+				TokensAfter          *int64 `json:"tokensAfter"`
+				EstimatedTokensAfter *int64 `json:"estimatedTokensAfter"`
+				Summary              string `json:"summary"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(raw, &ce); err != nil {
@@ -235,6 +236,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 		if payload.Phase == domain.CompactionCompleted {
 			payload.TokensBefore = ce.Result.TokensBefore
 			payload.TokensAfter = ce.Result.TokensAfter
+			payload.EstimatedTokensAfter = ce.Result.EstimatedTokensAfter
 			if !domain.HasSecretMarkerJSON(raw) {
 				payload.Summary = strings.TrimSpace(ce.Result.Summary)
 			}

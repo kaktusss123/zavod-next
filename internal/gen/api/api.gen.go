@@ -2039,12 +2039,15 @@ type CommandRequest struct {
 // CompactionEventPayload Context compaction lifecycle. A missing phase means completed for older events.
 type CompactionEventPayload struct {
 	// CompactionId Harness item identifier for correlating updates within a turn, when available.
-	CompactionId *string                      `json:"compactionId,omitempty"`
-	Kind         CompactionEventPayloadKind   `json:"kind"`
-	Phase        *CompactionEventPayloadPhase `json:"phase,omitempty"`
-	Summary      *string                      `json:"summary,omitempty"`
-	TokensAfter  *int64                       `json:"tokensAfter,omitempty"`
-	TokensBefore *int64                       `json:"tokensBefore,omitempty"`
+	CompactionId *string `json:"compactionId,omitempty"`
+
+	// EstimatedTokensAfter Harness estimate used only when tokensAfter is unavailable.
+	EstimatedTokensAfter *int64                       `json:"estimatedTokensAfter,omitempty"`
+	Kind                 CompactionEventPayloadKind   `json:"kind"`
+	Phase                *CompactionEventPayloadPhase `json:"phase,omitempty"`
+	Summary              *string                      `json:"summary,omitempty"`
+	TokensAfter          *int64                       `json:"tokensAfter,omitempty"`
+	TokensBefore         *int64                       `json:"tokensBefore,omitempty"`
 }
 
 // CompactionEventPayloadKind defines model for CompactionEventPayload.Kind.

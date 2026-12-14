@@ -8,7 +8,8 @@
   const range = $derived.by(() => {
     if (compaction.running) return;
     const before = compaction.tokensBefore?.toLocaleString("ru-RU");
-    const after = compaction.tokensAfter?.toLocaleString("ru-RU");
+    const estimate = compaction.estimatedTokensAfter?.toLocaleString("ru-RU");
+    const after = compaction.tokensAfter?.toLocaleString("ru-RU") ?? (estimate && `≈${estimate}`);
     if (before && after) return `${before} → ${after}`;
     if (before) return `до ${before}`;
     if (after) return `после ${after}`;

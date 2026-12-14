@@ -1052,6 +1052,20 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     void unmount(done.card);
   });
 
+  it("marks harness estimates and prefers a reported count, including zero", () => {
+    const events = [
+      makeEvent(1, { kind: "compaction", phase: "completed", tokensBefore: 95000, estimatedTokensAfter: 24000 }),
+      makeEvent(2, { kind: "compaction", phase: "completed", tokensBefore: 95000, estimatedTokensAfter: 24000, tokensAfter: 0 }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+    const labels = Array.from(target.querySelectorAll('[data-testid="compaction-divider"]'),
+      (div) => div.textContent?.replace(/\s+/g, " ").trim());
+    expect(labels).toEqual(["Контекст сжат 95 000 → ≈24 000", "Контекст сжат 95 000 → 0"]);
+    void unmount(card);
+  });
+
   it("discards cancelled and interrupted compactions without losing completed ones", () => {
     const [turn] = projectStreamTurns([
       makeEvent(1, { kind: "compaction", phase: "started" }),

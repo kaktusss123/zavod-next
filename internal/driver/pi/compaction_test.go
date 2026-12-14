@@ -66,7 +66,7 @@ func TestPiCompactionLifecycle(t *testing.T) {
 			{"start", `{}`, domain.CompactionStarted},
 			{"end", `{"errorMessage":"failed"}`, domain.CompactionCancelled},
 			{"start", `{}`, domain.CompactionStarted},
-			{"end", `{"result":{"tokensBefore":1000}}`, domain.CompactionCompleted},
+			{"end", `{"result":{"tokensBefore":1000,"estimatedTokensAfter":200}}`, domain.CompactionCompleted},
 		} {
 			if err := sess.handleEvent(prefix+"compaction_"+e.kind, json.RawMessage(e.raw)); err != nil {
 				t.Fatal(err)
@@ -74,6 +74,9 @@ func TestPiCompactionLifecycle(t *testing.T) {
 			var p domain.CompactionEventPayload
 			if len(sink.events) != 1 || json.Unmarshal(sink.events[0].PayloadJSON, &p) != nil || p.Phase != e.phase {
 				t.Fatalf("expected %s for %scompaction_%s, got %+v", e.phase, prefix, e.kind, sink.events)
+			}
+			if e.phase == domain.CompactionCompleted && (p.TokensAfter != nil || p.EstimatedTokensAfter == nil || *p.EstimatedTokensAfter != 200) {
+				t.Fatalf("expected a separate token estimate, got %+v", p)
 			}
 			sink.events = nil
 		}
