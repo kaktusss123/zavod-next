@@ -33,7 +33,7 @@
   const ciAria = $derived(
     `${providerName} ${numberLabel} · CI · ${ciLabel}${ciHref ? ` · Открыть запуск${crq.ciRunId ? ` #${crq.ciRunId}` : ""} в новой вкладке` : ""}`,
   );
-  const showCI = $derived(crq.ciState !== "unknown" || Boolean(ciHref));
+  const showCI = $derived((crq.ciState !== "unknown" && crq.ciState !== "none") || Boolean(ciHref));
 </script>
 
 <span

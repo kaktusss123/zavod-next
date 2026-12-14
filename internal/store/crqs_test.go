@@ -257,4 +257,53 @@ func TestStoreSessionChangeRequestsLifecycle(t *testing.T) {
 	if got99 == nil || got99.State != domain.ChangeRequestStateOpen || got99.CIState != domain.ChangeRequestCIStatePassed {
 		t.Fatalf("expected cached authoritative result to populate unknown stub #99, got %+v", got99)
 	}
+
+	// Authoritative none replaces unknown/passed and survives a subsequent non-authoritative unknown stub.
+	tNone := stubTime.Add(time.Minute)
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        99,
+			URL:           "https://github.com/kaktusss123/zavod-next/pull/99",
+			State:         domain.ChangeRequestStateMerged,
+			CIState:       domain.ChangeRequestCIStateNone,
+			Source:        domain.ChangeRequestSourceBranch,
+			UpdatedAt:     tNone,
+			Authoritative: true,
+		},
+	}); err != nil {
+		t.Fatalf("upsert authoritative none #99: %v", err)
+	}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{
+		{
+			Provider:      domain.ForgeProviderGitHub,
+			Host:          "github.com",
+			RepoPath:      "kaktusss123/zavod-next",
+			Number:        99,
+			URL:           "https://github.com/kaktusss123/zavod-next/pull/99",
+			State:         domain.ChangeRequestStateUnknown,
+			CIState:       domain.ChangeRequestCIStateUnknown,
+			Source:        domain.ChangeRequestSourceEvent,
+			UpdatedAt:     tNone.Add(time.Second),
+			Authoritative: false,
+		},
+	}); err != nil {
+		t.Fatalf("upsert non-authoritative stub after none #99: %v", err)
+	}
+	list, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil {
+		t.Fatalf("ListSessionChangeRequests after none: %v", err)
+	}
+	got99 = nil
+	for i := range list {
+		if list[i].Number == 99 {
+			got99 = &list[i]
+			break
+		}
+	}
+	if got99 == nil || got99.State != domain.ChangeRequestStateMerged || got99.CIState != domain.ChangeRequestCIStateNone {
+		t.Fatalf("expected authoritative none to persist across unknown stub, got %+v", got99)
+	}
 }

@@ -140,6 +140,87 @@ describe("CRQ badges & Forge integrations UI", () => {
     expect(popover?.textContent).toContain("CI");
   });
 
+  it("shows passed CI badge on SessionCard when one PR passed and another repo has no CI (none), without rendering a CI chip on the none row", async () => {
+    const item = makeSessionSummary({
+      id: "sess-crq-none",
+      changeRequests: [
+        {
+          provider: "github",
+          host: "github.com",
+          repoPath: "kaktusss123/zavod-next",
+          number: 63,
+          projectName: "zavod-next",
+          title: "Fix Pi steering",
+          url: "https://github.com/kaktusss123/zavod-next/pull/63",
+          state: "merged",
+          ciState: "passed",
+          ciUrl: "https://github.com/kaktusss123/zavod-next/actions/runs/49328749484",
+          ciRunId: "49328749484",
+          source: "branch",
+          updatedAt: "2026-12-14T16:13:00Z",
+        },
+        {
+          provider: "github",
+          host: "github.com",
+          repoPath: "kaktusss123/agent-kit",
+          number: 113,
+          projectName: "agent-kit",
+          title: "Remove review screen",
+          url: "https://github.com/kaktusss123/agent-kit/pull/113",
+          state: "merged",
+          ciState: "none",
+          source: "branch",
+          updatedAt: "2026-12-14T15:52:00Z",
+        },
+      ],
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const component = mount(SessionCard, {
+      target: host,
+      props: {
+        item,
+        node: {
+          nodeId: "node-local",
+          name: "Mac",
+          role: "local",
+          state: "online",
+          capabilities: [],
+        },
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: false,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs: Date.now(),
+        inFlight: false,
+        reconciling: false,
+        onSelect: vi.fn(),
+        onArchive: vi.fn(),
+        onRestore: vi.fn(),
+        onDismissError: vi.fn(),
+      },
+    });
+    mounted.push({ component, host });
+    await flushMicrotasks();
+
+    const btn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="session-crq-btn-node-local-sess-crq-none"]',
+    );
+    expect(btn?.getAttribute("data-crq-state")).toBe("merged");
+    expect(btn?.getAttribute("data-crq-ci")).toBe("passed");
+
+    btn?.click();
+    await flushMicrotasks();
+    const rowWithCI = document.querySelector('[data-testid="crq-badge-github-63"]');
+    const rowWithoutCI = document.querySelector('[data-testid="crq-badge-github-113"]');
+    expect(rowWithCI?.textContent).toContain("CI");
+    expect(rowWithoutCI?.textContent).not.toContain("CI");
+  });
+
   it("loads per-host forge status and submits token login via guided form", async () => {
     const initialStatus: Schemas["NodeForgeStatusResponse"] = {
       checkedAt: "2026-12-11T10:00:00Z",

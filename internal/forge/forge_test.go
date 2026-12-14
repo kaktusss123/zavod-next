@@ -178,6 +178,55 @@ func TestGitHubChecksPriorityAndExactFailingURL(t *testing.T) {
 	if st2 != domain.ChangeRequestCIStatePassed || u2 != "https://github.com/org/repo/actions/runs/4718" || id2 != "4718" {
 		t.Fatalf("allGreen got (%s, %q, %q)", st2, u2, id2)
 	}
+
+	if stNone, uNone, idNone := summarizeGitHubChecks(nil); stNone != domain.ChangeRequestCIStateNone || uNone != "" || idNone != "" {
+		t.Fatalf("empty checks got (%s, %q, %q), want none", stNone, uNone, idNone)
+	}
+
+	unrecognized := []ghCheckItemEntry{{Typename: "CheckRun", Status: "MYSTERY"}}
+	if stUnk, _, _ := summarizeGitHubChecks(unrecognized); stUnk != domain.ChangeRequestCIStateUnknown {
+		t.Fatalf("unrecognized check got %s, want unknown", stUnk)
+	}
+}
+
+func TestGitLabNoPipelineDetailVsUnfetchedList(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	runner := &fakeRunner{
+		bins: map[string]string{"glab": "/opt/homebrew/bin/glab"},
+		handler: func(req ExecRequest) ExecResult {
+			joined := strings.Join(req.Args, " ")
+			if strings.Contains(joined, "source_branch=") {
+				return ExecResult{Stdout: []byte(`[
+					{"iid":10,"title":"Latest without CI","state":"merged","web_url":"https://git.example/org/repo/-/merge_requests/10","source_branch":"feat/x"},
+					{"iid":9,"title":"Older merged","state":"merged","web_url":"https://git.example/org/repo/-/merge_requests/9","source_branch":"feat/x"}
+				]`)}
+			}
+			if strings.Contains(joined, "merge_requests/10") {
+				return ExecResult{Stdout: []byte(`{"iid":10,"title":"Latest without CI","state":"merged","web_url":"https://git.example/org/repo/-/merge_requests/10","source_branch":"feat/x","head_pipeline":null}`)}
+			}
+			return ExecResult{}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithClock(func() time.Time { return now }), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.knownGitLab["git.example"] = struct{}{}
+
+	items, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.example", "org/repo", "feat/x", false)
+	if err != nil {
+		t.Fatalf("QueryByBranch: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("got %d items, want 2", len(items))
+	}
+	if items[0].CIState != domain.ChangeRequestCIStateNone || !items[0].Authoritative {
+		t.Fatalf("detailed MR without head_pipeline = (%s, authoritative=%v), want (none, true)", items[0].CIState, items[0].Authoritative)
+	}
+	if items[1].CIState != domain.ChangeRequestCIStateUnknown || items[1].Authoritative {
+		t.Fatalf("unfetched list MR = (%s, authoritative=%v), want (unknown, false)", items[1].CIState, items[1].Authoritative)
+	}
 }
 
 func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {

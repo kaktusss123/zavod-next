@@ -341,6 +341,7 @@ func (c *Client) queryGitLabByBranch(
 		}
 		crq := gitlabMRToDomain(host, repoPath, detailed, domain.ChangeRequestSourceBranch, now)
 		if !hasDetail {
+			crq.CIState = domain.ChangeRequestCIStateUnknown
 			crq.Authoritative = false
 		}
 		out = append(out, crq)
@@ -452,9 +453,10 @@ var ghRunIDRe = regexp.MustCompile(`/actions/runs/([0-9]+)`)
 
 // summarizeGitHubChecks computes aggregate CI state and exact run link with strict priority:
 // failed > running > pending > cancelled > passed (all non-skipped checks green) > skipped > unknown.
+// An empty check rollup from an authoritative PR query reports "none" (no CI configured/reported).
 func summarizeGitHubChecks(items []ghCheckItemEntry) (domain.ChangeRequestCIState, string, string) {
 	if len(items) == 0 {
-		return domain.ChangeRequestCIStateUnknown, "", ""
+		return domain.ChangeRequestCIStateNone, "", ""
 	}
 
 	var (
@@ -575,7 +577,7 @@ func gitlabMRToDomain(
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(mr.Title)), "draft:") ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(mr.Title)), "wip:")
 	state := normalizeGitLabMRState(mr.State, isDraft)
-	ciState := domain.ChangeRequestCIStateUnknown
+	ciState := domain.ChangeRequestCIStateNone
 	ciURL := ""
 	ciRunID := ""
 	if mr.HeadPipeline != nil {

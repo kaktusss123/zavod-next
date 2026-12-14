@@ -4740,7 +4740,7 @@ components:
 
     ChangeRequestCIState:
       type: string
-      enum: [passed, failed, running, pending, cancelled, skipped, unknown]
+      enum: [passed, failed, running, pending, cancelled, skipped, none, unknown]
 
     ChangeRequestSource:
       type: string
