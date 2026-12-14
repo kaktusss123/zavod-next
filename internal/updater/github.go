@@ -21,9 +21,10 @@ const (
 	DefaultRepo       = "kaktusss123/zavod-next"
 	DefaultAPIBaseURL = "https://api.github.com"
 
-	maxMetadataBytes = 1 << 20   // 1 MiB for release-meta.json / SHA256SUMS
-	maxBinaryBytes   = 256 << 20 // 256 MiB safety cap for executable download
-	ghTokenTimeout   = 2 * time.Second
+	maxMetadataBytes    = 1 << 20   // 1 MiB for release-meta.json / SHA256SUMS
+	maxReleaseListBytes = 4 << 20   // 4 MiB for /releases?per_page=30 fallback list
+	maxBinaryBytes      = 256 << 20 // 256 MiB safety cap for executable download
+	ghTokenTimeout      = 2 * time.Second
 )
 
 type githubRelease struct {
@@ -160,11 +161,17 @@ func (g *githubClient) fetchRelease(
 
 	switch channel {
 	case domain.UpdateChannelStable:
-		if rel.Draft || rel.Prerelease {
-			return nil, newETag, fmt.Errorf("latest release %q is draft or prerelease", rel.TagName)
-		}
-		if _, ok := ParseStableVersion(rel.TagName); !ok {
-			return nil, newETag, fmt.Errorf("latest release tag %q is not strict vMAJOR.MINOR.PATCH", rel.TagName)
+		if !isValidStableRelease(rel) {
+			fallbackRel, found, fallbackErr := g.findLatestStableFromList(ctx, token)
+			if fallbackErr == nil && found {
+				rel = fallbackRel
+				// Never reuse /releases/latest ETag when the chosen release came from /releases fallback.
+				newETag = ""
+			} else if rel.Draft || rel.Prerelease {
+				return nil, newETag, fmt.Errorf("latest release %q is draft or prerelease", rel.TagName)
+			} else {
+				return nil, newETag, fmt.Errorf("latest release tag %q is not strict vMAJOR.MINOR.PATCH", rel.TagName)
+			}
 		}
 	case domain.UpdateChannelEdge:
 		if rel.TagName != "edge" {
@@ -203,6 +210,80 @@ func (g *githubClient) fetchRelease(
 		meta:    meta,
 		info:    info,
 	}, newETag, nil
+}
+
+func isValidStableRelease(rel githubRelease) bool {
+	if rel.Draft || rel.Prerelease {
+		return false
+	}
+	_, ok := ParseStableVersion(rel.TagName)
+	return ok
+}
+
+func (g *githubClient) findLatestStableFromList(
+	ctx context.Context,
+	token string,
+) (githubRelease, bool, error) {
+	base := strings.TrimRight(g.apiBaseURL, "/")
+	repo := strings.Trim(g.repo, "/")
+	if base == "" || repo == "" {
+		return githubRelease{}, false, fmt.Errorf("invalid update repository configuration")
+	}
+	endpoint := base + "/repos/" + repo + "/releases?per_page=30"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return githubRelease{}, false, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "zavod-updater")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := g.metaClient.Do(req)
+	if err != nil {
+		return githubRelease{}, false, fmt.Errorf("list GitHub releases: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return githubRelease{}, false, formatGitHubHTTPError(resp)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseListBytes+1))
+	if err != nil {
+		return githubRelease{}, false, fmt.Errorf("read GitHub releases list: %w", err)
+	}
+	if len(body) > maxReleaseListBytes {
+		return githubRelease{}, false, fmt.Errorf("GitHub releases list exceeds size limit")
+	}
+
+	var releases []githubRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return githubRelease{}, false, fmt.Errorf("decode GitHub releases list JSON: %w", err)
+	}
+
+	var (
+		best    githubRelease
+		bestVer StableVersion
+		found   bool
+	)
+	for _, cand := range releases {
+		if cand.Draft || cand.Prerelease {
+			continue
+		}
+		v, ok := ParseStableVersion(cand.TagName)
+		if !ok {
+			continue
+		}
+		if !found || CompareStableVersions(v, bestVer) > 0 {
+			best = cand
+			bestVer = v
+			found = true
+		}
+	}
+	return best, found, nil
 }
 
 func (g *githubClient) getReleaseJSON(

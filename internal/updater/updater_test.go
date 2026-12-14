@@ -441,11 +441,107 @@ func TestStableChannelSemverAndPrereleaseRejection(t *testing.T) {
 		t.Fatalf("prerelease check = (%+v, %v), want error", st, err)
 	}
 
-	// Prerelease suffix tag -> rejected.
+	// Prerelease suffix tag with no valid stable fallback -> rejected.
 	setRelease("v1.4.0-rc.1", false, false)
 	st, err = newStable("v1.2.3").CheckNow(context.Background())
 	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
 		t.Fatalf("rc-tag check = (%+v, %v), want error", st, err)
+	}
+}
+
+func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing.T) {
+	t.Parallel()
+
+	var srvURL string
+	var listCalls atomic.Int32
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/latest":
+			// Simulate a hyphenated prerelease tag published with prerelease=false.
+			w.Header().Set("ETag", `"etag-rc1"`)
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "v1.4.0-rc.1",
+				Draft:      false,
+				Prerelease: false,
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-rc"},
+				},
+			})
+		case "/repos/org/repo/releases":
+			listCalls.Add(1)
+			_ = json.NewEncoder(w).Encode([]githubRelease{
+				{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-edge"}},
+				},
+				{
+					TagName:    "v1.4.0-rc.1",
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-rc"}},
+				},
+				{
+					TagName:    "v1.5.0",
+					Draft:      true,
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-draft"}},
+				},
+				{
+					TagName:    "v1.2.9",
+					Prerelease: false,
+					Assets:     []githubAsset{{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-129"}},
+				},
+				{
+					TagName:    "v1.3.0",
+					Prerelease: false,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-130"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums-130"},
+						{Name: "zavod-darwin-arm64", BrowserDownloadURL: srvURL + "/bin-130"},
+					},
+				},
+			})
+		case "/meta-130":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "v1.3.0", Version: "v1.3.0", Commit: commitNew})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	execPath := makeFakeExec(t, "stable-bin")
+	newStable := func(ver string) *Service {
+		s := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: ver,
+				Commit:  commitOld,
+				OS:      "darwin",
+				Arch:    "arm64",
+			},
+			HTTPClient:        httpClient,
+			TokenResolver:     func(context.Context) string { return "" },
+			InitialCheckDelay: -1,
+		})
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+
+	// Older stable node discovers v1.3.0 despite v1.4.0-rc.1 sitting at /releases/latest.
+	st, err := newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
+		t.Fatalf("fallback upgrade check = (%+v, %v), want available v1.3.0", st, err)
+	}
+	if listCalls.Load() != 1 {
+		t.Fatalf("listCalls = %d, want 1", listCalls.Load())
+	}
+
+	// Already on v1.3.0 -> stays idle (no error state).
+	stSame, err := newStable("v1.3.0").CheckNow(context.Background())
+	if err != nil || stSame.State != domain.UpdateStateIdle || stSame.Available != nil {
+		t.Fatalf("fallback same-version check = (%+v, %v), want idle", stSame, err)
 	}
 }
 
