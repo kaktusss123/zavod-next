@@ -251,7 +251,7 @@
     compact?: boolean;
     forceUnfold?: boolean;
     onFoldToggle?: (expanded: boolean) => void;
-    onToggleVisualization?: (frame: HTMLIFrameElement, opening: boolean) => void;
+    onToggleVisualization?: (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;

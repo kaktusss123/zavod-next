@@ -69,6 +69,10 @@ document.addEventListener("DOMContentLoaded", () => {
   new ResizeObserver(reportHeight).observe(document.body);
   // The content may have changed in fullscreen without reflowing on return.
   window.addEventListener("resize", reportHeight);
+  document.addEventListener("focusin", (event) => {
+    const bottom = event.target.getBoundingClientRect().bottom;
+    parent.postMessage({type:"zavod-viz-focus", bottom}, "*");
+  });
 });
 </script></head><body>${html}</body></html>`;
 }

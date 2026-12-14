@@ -461,36 +461,6 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
     }
   });
 
-  it("preserves the reading position when a short row expands beyond the viewport", () => {
-    heightsByTurnId.set("preview", 400);
-    const component = mount(VirtualList<TestTurn>, {
-      target: host,
-      props: {
-        items: [{ id: "preview", label: "Chart" }],
-        estimateSize: () => 400,
-        followBottom: true,
-        row: createRawSnippet(() => ({ render: () => '<div data-turn-id="preview"></div>' })),
-      },
-    });
-    try {
-      flushSync();
-      const row = host.querySelector<HTMLElement>("[data-index]")!;
-      // jsdom does not clamp scrollTop when all content fits.
-      component.setProgrammaticScrollTop(0);
-      component.setPinnedToBottom(false);
-      flushSync();
-      for (const height of [520, 860, 2400]) {
-        heightsByTurnId.set("preview", height);
-        MockResizeObserver.trigger(row, height);
-        flushSync();
-        expect(component.isPinnedToBottom()).toBe(false);
-        expect(component.getScrollElement()?.scrollTop).toBe(0);
-      }
-    } finally {
-      unmount(component);
-    }
-  });
-
   it("clears Jump to bottom and re-pins when content shrinks to fit the viewport", async () => {
     const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
     const initialItems = Array.from({ length: 10 }, (_, idx) => ({

@@ -142,6 +142,32 @@ describe("visual replies", () => {
     expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
   });
 
+  it("reveals a focused control beneath the fade only for the active frame", async () => {
+    await open(marker);
+    const frame = host.querySelector("iframe")!;
+    const toggle = () => host.querySelector("button[aria-controls]")?.getAttribute("aria-expanded");
+    function send(data: object) {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: frame.contentWindow, origin: "null", data,
+      }));
+    }
+    send({ type: "zavod-viz-height", height: 3000 });
+    await settleFrames();
+    const panel = host.querySelector<HTMLElement>(".visualization")!;
+    const preview = parseInt(panel.style.getPropertyValue("--visible-height"));
+    send({ type: "zavod-viz-focus", bottom: 1600 });
+    await settleFrames();
+    expect(toggle()).toBe("false");
+    frame.focus();
+    send({ type: "zavod-viz-focus", bottom: 80 });
+    send({ type: "zavod-viz-focus", bottom: 5000 });
+    await settleFrames();
+    expect(toggle()).toBe("false");
+    send({ type: "zavod-viz-focus", bottom: preview - 40 });
+    await settleFrames();
+    expect(toggle()).toBe("true");
+  });
+
   it("clips only the preview and preserves the full frame while toggling and resizing", async () => {
     await open(marker);
     const panel = host.querySelector<HTMLElement>(".visualization")!;
@@ -152,9 +178,14 @@ describe("visual replies", () => {
       }));
     }
     const toggle = () => panel.querySelector<HTMLButtonElement>("button[aria-controls]");
-    resize(frame.contentWindow!, 2000);
+    resize(frame.contentWindow!, 2048);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("2000px");
+    expect(panel.style.getPropertyValue("--visible-height")).toBe("2048px");
+    expect(toggle()).toBeNull();
+    resize(frame.contentWindow!, 2049);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2049px");
+    expect(parseInt(panel.style.getPropertyValue("--visible-height"))).toBeLessThanOrEqual(560);
     expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
     expect(toggle()?.textContent).toContain("Показать полностью");
     expect(toggle()?.getAttribute("aria-controls")).toBe(frame.id);
@@ -168,10 +199,11 @@ describe("visual replies", () => {
     resize(frame.contentWindow!, Infinity);
     resize(frame.contentWindow!, -1);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("2000px");
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2049px");
     resize(frame.contentWindow!, 3055.5);
     await settleFrames();
     expect(panel.style.getPropertyValue("--frame-height")).toBe("3056px");
+    expect(parseInt(panel.style.getPropertyValue("--visible-height"))).toBeGreaterThanOrEqual(3056);
     expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
     toggle()!.click();
     await settleFrames();
@@ -184,6 +216,7 @@ describe("visual replies", () => {
     resize(frame.contentWindow!, 120);
     await settleFrames();
     expect(panel.style.getPropertyValue("--frame-height")).toBe("120px");
+    expect(panel.style.getPropertyValue("--visible-height")).toBe("120px");
     expect(toggle()).toBeNull();
   });
 });

@@ -15,7 +15,7 @@
     nodeId: string;
     sessionId: string;
     page: Visualization;
-    onToggleHeight?: (frame: HTMLIFrameElement, opening: boolean) => void;
+    onToggleHeight?: (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
   }
 
   let { nodeId, sessionId, page, onToggleHeight }: Props = $props();
@@ -28,9 +28,12 @@
   let height = $state(240);
   let windowHeight = $state(0);
   let unfolded = $state(false);
+  let viewport = $state<HTMLDivElement>();
+  const foldThreshold = 2048;
   const controlHeight = 56;
-  const previewHeight = $derived(Math.min(480, Math.max(240, Math.round(windowHeight / 2))));
-  const foldable = $derived(height > previewHeight + controlHeight);
+  const fadeHeight = 120;
+  const previewHeight = $derived(Math.min(560, Math.max(320, Math.round(windowHeight / 2))));
+  const foldable = $derived(height > foldThreshold);
   const folded = $derived(foldable && !unfolded);
   const visibleHeight = $derived(folded ? previewHeight : height + (foldable ? controlHeight : 0));
   let frame = $state<HTMLIFrameElement>();
@@ -55,24 +58,20 @@
   const content = $derived(attempt === 0 && deferred ? null : load(nodeId, sessionId, path));
 
   function onMessage(event: MessageEvent) {
-    if (event.origin !== "null" || !frame?.contentWindow || event.source !== frame.contentWindow) return;
-    const next = event.data?.height;
-    if (event.data?.type === "zavod-viz-height" && Number.isFinite(next) && next >= 0 && !expanded) {
+    if (expanded || event.origin !== "null" || !frame?.contentWindow || event.source !== frame.contentWindow) return;
+    const { type, height: next, bottom } = event.data ?? {};
+    if (type === "zavod-viz-height" && Number.isFinite(next) && next >= 0) {
       // Bound pathological reports from sandboxed scripts independently of the preview.
       height = Math.max(64, Math.min(100_000, Math.ceil(next)));
+    } else if (type === "zavod-viz-focus" && folded && document.activeElement === frame &&
+      Number.isFinite(bottom) && bottom > previewHeight - fadeHeight && bottom <= height) {
+      toggleHeight(bottom);
     }
   }
 
-  function toggleHeight() {
-    if (frame) onToggleHeight?.(frame, !unfolded);
+  function toggleHeight(focusBottom?: number) {
     unfolded = !unfolded;
-  }
-
-  // Browsers can scroll an overflow-hidden ancestor to focus a control below the fold.
-  function revealFocus(viewport: HTMLElement) {
-    if (!folded || expanded || !viewport.scrollTop) return;
-    if (document.activeElement === frame) unfolded = true;
-    else viewport.scrollTop = 0;
+    if (viewport) onToggleHeight?.(viewport, unfolded, focusBottom);
   }
 
   // Changing a dialog's mode keeps its iframe mounted, including edited fields.
@@ -95,6 +94,7 @@
   class="visualization"
   style:--frame-height={height + "px"}
   style:--visible-height={visibleHeight + "px"}
+  style:--fade-height={fadeHeight + "px"}
   class:expanded
 >
   {#if content === null}
@@ -140,7 +140,7 @@
           class="viewport"
           class:foldable
           class:folded
-          onscroll={(event) => revealFocus(event.currentTarget)}
+          bind:this={viewport}
         >
           {#key restart}
             <iframe
@@ -159,7 +159,7 @@
               class="disclosure"
               aria-controls={viewportId}
               aria-expanded={unfolded}
-              onclick={toggleHeight}
+              onclick={() => toggleHeight()}
             >
               {unfolded ? "Свернуть" : "Показать полностью"}
               <Icon name="chevron-down" rotate={unfolded ? 180 : 0} />
@@ -216,7 +216,7 @@
   .viewport {
     position: relative;
     height: var(--visible-height);
-    overflow: hidden;
+    overflow: clip;
   }
   .foldable {
     transition: height var(--zavod-panel-duration) var(--zavod-panel-ease);
@@ -225,7 +225,7 @@
     content: "";
     position: absolute;
     inset: auto 0 0;
-    height: 120px;
+    height: var(--fade-height);
     background: linear-gradient(transparent, var(--zavod-bg-canvas) 85%);
     opacity: 0;
     pointer-events: none;

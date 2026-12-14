@@ -374,15 +374,34 @@
     }
   }
 
-  function handleVisualizationToggle(frame: HTMLIFrameElement, opening: boolean) {
-    if (!scrollEl) return;
+  let openingPreview = $state<HTMLElement | null>(null);
+
+  async function handleVisualizationToggle(viewport: HTMLElement, opening: boolean, focusBottom?: number) {
+    const list = virtualList;
+    const el = scrollEl;
+    if (!el || !list) return;
     controller.cancel({ captureAnchor: false });
-    const view = scrollEl.getBoundingClientRect();
-    if (opening) {
-      if (frame.getBoundingClientRect().bottom > view.bottom) virtualList?.setPinnedToBottom(false);
-    } else {
-      const delta = (frame.closest("dialog") ?? frame).getBoundingClientRect().top - view.top;
-      if (delta < 0) virtualList?.setProgrammaticScrollTop(scrollEl.scrollTop + delta);
+    // Tab can scroll past the clipped preview before the frame reports focus.
+    if (!opening || focusBottom !== undefined) {
+      const delta = (viewport.closest("dialog") ?? viewport).getBoundingClientRect().top - el.getBoundingClientRect().top;
+      if (delta < 0) list.setProgrammaticScrollTop(el.scrollTop + delta);
+    }
+    if (!opening) {
+      openingPreview = null;
+      return;
+    }
+
+    // Pause automatic following while the row grows, even if it initially fits.
+    openingPreview = viewport;
+    list.setPinnedToBottom(false);
+    await tick();
+    const animations = viewport.getAnimations?.() ?? [];
+    await Promise.allSettled(animations.map((animation) => animation.finished));
+    if (openingPreview !== viewport) return;
+    openingPreview = null;
+    if (focusBottom !== undefined && viewport.isConnected && viewport.contains(document.activeElement)) {
+      const delta = viewport.getBoundingClientRect().top + focusBottom - el.getBoundingClientRect().bottom;
+      if (delta > 0) list.setProgrammaticScrollTop(el.scrollTop + delta + 64);
     }
   }
 
@@ -960,7 +979,7 @@
         estimateSize={estimateRowSize}
         getItemKey={(item) => item.id}
         overscan={5}
-        followBottom={true}
+        followBottom={!openingPreview}
         {initialPinnedToBottom}
         {isPhone}
         onPinnedChange={(pinned) => controller.onPinnedChange(pinned)}
