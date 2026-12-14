@@ -194,6 +194,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	catalogGen := d.catalogGeneration()
 	s := newSession(d.cfg, spec, sink, d.cfg.journalDirectory())
 	runCwd := effectiveAgyCwd(spec)
 	tr, err := d.startTransport(ctx, runCwd, spec.WorkspaceDir, spec.Projects, s, onSpawned)
@@ -211,8 +212,9 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 
 	initCtx, cancel := context.WithTimeout(ctx, d.cfg.InitTimeout)
 	defer cancel()
-	err = s.open(initCtx, tr)
+	openedCatalog, err := s.open(initCtx, tr)
 	if err == nil {
+		d.recordOpenedCatalog(catalogGen, openedCatalog)
 		return s, nil
 	}
 	s.beginClose()
@@ -265,9 +267,9 @@ func initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) (bool,
 	return result.AgentCapabilities.Auth.Status != nil, nil
 }
 
-func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
+func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport) (catalog, error) {
 	if _, err := initialize(ctx, tr); err != nil {
-		return err
+		return catalog{}, err
 	}
 	var metadata sessionMetadata
 	nativeID := s.spec.NativeSessionID
@@ -279,7 +281,7 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	if s.spec.WorkspaceDir != "" {
 		mcp, err := transport.SessionMCP(s.spec.WorkspaceDir)
 		if err != nil {
-			return err
+			return catalog{}, err
 		}
 		params.MCPServers = []mcpServer{{MCPCommand: mcp, Name: "zavod", Env: []struct{}{}}}
 	}
@@ -287,21 +289,22 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 		var rpcErr *transport.RPCError
 		if nativeID != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32002 &&
 			strings.HasPrefix(rpcErr.Message, "Session not found:") {
-			return fmt.Errorf("%w: %w", domain.ErrNativeSessionNotFound, err)
+			return catalog{}, fmt.Errorf("%w: %w", domain.ErrNativeSessionNotFound, err)
 		}
-		return err
+		return catalog{}, err
 	}
 	if nativeID != "" && metadata.SessionID != "" && metadata.SessionID != nativeID {
-		return fmt.Errorf("agy session/load returned a different sessionId")
+		return catalog{}, fmt.Errorf("agy session/load returned a different sessionId")
 	}
 	if nativeID == "" {
 		nativeID = metadata.SessionID
 	}
 	if nativeID == "" || len(nativeID) > maxSessionIDBytes {
-		return fmt.Errorf("agy %s returned an invalid sessionId", method)
+		return catalog{}, fmt.Errorf("agy %s returned an invalid sessionId", method)
 	}
 
 	opts := metadata.options()
+	openedCatalog := metadata.catalog()
 	initialObserved := observedFromOptions(opts, metadata.Models.CurrentModelID, metadata.Modes.CurrentModeID)
 	modeUseConfigOption := len(metadata.Modes.AvailableModes) == 0 && opts.mode.ID != ""
 	s.mu.Lock()
@@ -314,16 +317,19 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	s.baselineParentChildDiscovery(nativeID)
 	model, err := s.applyInitialOptions(ctx, tr, metadata, opts)
 	if err != nil {
-		return err
+		return catalog{}, err
 	}
 	if s.sink == nil {
-		return nil
+		return openedCatalog, nil
 	}
-	return s.sink.OnStreamUpsert(ctx, domain.Stream{
+	if err := s.sink.OnStreamUpsert(ctx, domain.Stream{
 		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
 		Title: "Main", Harness: HarnessName, ModelID: model,
 		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
-	})
+	}); err != nil {
+		return catalog{}, err
+	}
+	return openedCatalog, nil
 }
 
 func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {

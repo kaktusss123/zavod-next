@@ -728,8 +728,11 @@ func TestSelfUpdateCapabilityChecks(t *testing.T) {
 	if st.CanSelfUpdate || st.DisabledReason != "dev_build" || st.Channel != domain.UpdateChannelDev {
 		t.Fatalf("dev status = %+v", st)
 	}
-	if _, err := devSvc.ApplyUpdate(context.Background()); !errors.Is(err, domain.ErrBadRequest) {
+	if _, err := devSvc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("ApplyUpdate on dev err = %v, want ErrBadRequest", err)
+	}
+	if _, err := devSvc.SetUpdateChannel(context.Background(), domain.UpdateChannelStable); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("SetUpdateChannel on dev err = %v, want ErrBadRequest", err)
 	}
 
 	// 2. Unsupported platform
@@ -849,7 +852,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		if _, err := svc.CheckNow(context.Background()); err != nil {
 			t.Fatalf("CheckNow: %v", err)
 		}
-		applyStatus, err := svc.ApplyUpdate(context.Background())
+		applyStatus, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{})
 		if err != nil {
 			t.Fatalf("ApplyUpdate: %v", err)
 		}
@@ -858,7 +861,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		}
 
 		// Concurrent ApplyUpdate must fail with ErrConflict.
-		if _, err := svc.ApplyUpdate(context.Background()); !errors.Is(err, domain.ErrConflict) {
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); !errors.Is(err, domain.ErrConflict) {
 			t.Fatalf("concurrent ApplyUpdate err = %v, want ErrConflict", err)
 		}
 
@@ -919,7 +922,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		if _, err := svc.CheckNow(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		waitUntil(t, 5*time.Second, func() bool {
@@ -961,7 +964,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		if _, err := svc.CheckNow(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		waitUntil(t, 5*time.Second, func() bool {
@@ -1004,7 +1007,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		if _, err := svc.CheckNow(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ApplyUpdate(context.Background()); err != nil {
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		waitUntil(t, 5*time.Second, func() bool {
@@ -1131,16 +1134,202 @@ func TestDefaultVerifyBinarySubprocess(t *testing.T) {
 	t.Parallel()
 
 	script := filepath.Join(t.TempDir(), "fake-zavod")
-	body := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"edge\",\"commit\":\"%s\",\"builtAt\":\"2026-06-01T00:00:00Z\"}\\n'\n  exit 0\nfi\nexit 1\n", commitNew)
+	body := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"edge\",\"commit\":\"%s\",\"builtAt\":\"2026-06-01T00:00:00Z\",\"schemaVersion\":21}\\n'\n  exit 0\nfi\nexit 1\n", commitNew)
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := defaultVerifyBinary(context.Background(), script, commitNew); err != nil {
-		t.Fatalf("defaultVerifyBinary(match): %v", err)
+	info, err := defaultVerifyBinaryInfo(context.Background(), script, commitNew)
+	if err != nil || info.SchemaVersion != 21 {
+		t.Fatalf("defaultVerifyBinaryInfo(match) = (%+v, %v), want schemaVersion=21", info, err)
 	}
-	if err := defaultVerifyBinary(context.Background(), script, commitOld); err == nil {
-		t.Fatalf("expected commit mismatch error from defaultVerifyBinary")
+	if _, err := defaultVerifyBinaryInfo(context.Background(), script, commitOld); err == nil {
+		t.Fatalf("expected commit mismatch error from defaultVerifyBinaryInfo")
+	}
+}
+
+func TestSetUpdateChannelPersistenceNoStableAndO1DowngradeSchemaGuard(t *testing.T) {
+	t.Parallel()
+
+	stagedOlderSchemaBin := []byte(fmt.Sprintf(
+		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":19}\\n'\n  exit 0\nfi\nexit 1\n",
+		commitNew,
+	))
+	stagedMatchingSchemaBin := []byte(fmt.Sprintf(
+		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":21}\\n'\n  exit 0\nfi\nexit 1\n",
+		commitNew,
+	))
+
+	var (
+		mu             sync.Mutex
+		hasStable      = false
+		stableBuiltAt  = "2026-05-01T00:00:00Z"
+		stableBinBytes = stagedOlderSchemaBin
+		srvURL         string
+	)
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		stableReady := hasStable
+		built := stableBuiltAt
+		binPayload := stableBinBytes
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "edge",
+				Prerelease: true,
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-edge"},
+					{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+					{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+				},
+			})
+		case "/repos/org/repo/releases/latest":
+			if !stableReady {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v1.0.0",
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta-stable"},
+					{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+					{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin", Size: int64(len(binPayload))},
+				},
+			})
+		case "/repos/org/repo/releases":
+			if !stableReady {
+				_ = json.NewEncoder(w).Encode([]githubRelease{{TagName: "edge", Prerelease: true}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]githubRelease{{TagName: "v1.0.0"}})
+		case "/meta-edge":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitOld, BuiltAt: "2026-06-01T12:00:00Z"})
+		case "/meta-stable":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "v1.0.0", Version: "v1.0.0", Commit: commitNew, BuiltAt: built})
+		case "/sums":
+			_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", sha256Hex(binPayload))
+		case "/bin":
+			_, _ = w.Write(binPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srvURL = baseURL
+
+	dataDir := t.TempDir()
+	execPath := makeFakeExec(t, "edge-bin")
+	clock := newFakeClock(time.Date(2026, 6, 1, 12, 10, 0, 0, time.UTC))
+	planCh := make(chan *RestartPlan, 1)
+
+	newSvc := func() *Service {
+		return New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			DataDir:    dataDir,
+			ExecPath:   execPath,
+			Current: domain.UpdateBuildInfo{
+				Version: "edge",
+				Commit:  commitOld,
+				BuiltAt: "2026-06-01T12:00:00Z",
+				OS:      "linux",
+				Arch:    "amd64",
+			},
+			HTTPClient:        httpClient,
+			TokenResolver:     func(context.Context) string { return "" },
+			SchemaVersionFunc: func(context.Context) (int64, error) { return 21, nil },
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			Clock:              clock.Now,
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+	}
+
+	svc := newSvc()
+	defer func() { _ = svc.Close() }()
+	wantNext := *mustStatus(t, svc).NextCheckAt
+
+	// 1. Switch edge -> stable when zero stable releases exist -> idle + NoStableReleases=true, nextCheckAt unchanged.
+	st, err := svc.SetUpdateChannel(context.Background(), domain.UpdateChannelStable)
+	if err != nil {
+		t.Fatalf("SetUpdateChannel(stable): %v", err)
+	}
+	if st.Channel != domain.UpdateChannelStable || st.State != domain.UpdateStateIdle || !st.NoStableReleases || st.Available != nil {
+		t.Fatalf("no-stable status = %+v, want stable/idle/noStableReleases", st)
+	}
+	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(wantNext) {
+		t.Fatalf("SetUpdateChannel altered NextCheckAt: got %v, want %v", st.NextCheckAt, wantNext)
+	}
+
+	// Persistence survives process restart.
+	svcReloaded := newSvc()
+	defer func() { _ = svcReloaded.Close() }()
+	if reloaded := mustStatus(t, svcReloaded); reloaded.Channel != domain.UpdateChannelStable {
+		t.Fatalf("reloaded channel = %q, want stable", reloaded.Channel)
+	}
+
+	// 2. Older stable v1.0.0 appears -> marks IsDowngrade=true, keeps State=idle, blocks normal ApplyUpdate.
+	mu.Lock()
+	hasStable = true
+	mu.Unlock()
+	stDown, err := svc.CheckNow(context.Background())
+	if err != nil {
+		t.Fatalf("CheckNow(older stable): %v", err)
+	}
+	if stDown.State != domain.UpdateStateIdle || stDown.NoStableReleases || stDown.Available == nil || !stDown.Available.IsDowngrade {
+		t.Fatalf("older stable status = %+v, want idle + available.isDowngrade=true", stDown)
+	}
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("ApplyUpdate without AllowDowngrade err = %v, want ErrBadRequest", err)
+	}
+
+	// 3. Explicit downgrade with older DB schema v19 (< current v21) aborts cleanly BEFORE OnRestartReady.
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, old schema): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		return mustStatus(t, svc).State == domain.UpdateStateError
+	})
+	if stErr := mustStatus(t, svc); !strings.Contains(stErr.LastError, "DB schema v19") {
+		t.Fatalf("schema mismatch LastError = %q, want DB schema v19 error", stErr.LastError)
+	}
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire when staged binary schema is older than current DB")
+	default:
+	}
+
+	// 4. Explicit downgrade with matching DB schema v21 succeeds and hands off RestartPlan.
+	mu.Lock()
+	stableBinBytes = stagedMatchingSchemaBin
+	mu.Unlock()
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, matching schema): %v", err)
+	}
+	select {
+	case plan := <-planCh:
+		plan.Cleanup()
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for OnRestartReady on compatible-schema rollback")
+	}
+
+	// 5. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available).
+	mu.Lock()
+	stableBuiltAt = "2026-06-02T12:00:00Z"
+	mu.Unlock()
+	svcForward := newSvc()
+	defer func() { _ = svcForward.Close() }()
+	stForward, err := svcForward.CheckNow(context.Background())
+	if err != nil {
+		t.Fatalf("CheckNow(newer stable): %v", err)
+	}
+	if stForward.State != domain.UpdateStateAvailable || stForward.Available == nil || stForward.Available.IsDowngrade {
+		t.Fatalf("newer stable status = %+v, want available + isDowngrade=false", stForward)
 	}
 }
 

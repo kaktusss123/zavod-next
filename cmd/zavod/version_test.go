@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/buildinfo"
+	"github.com/kaktusss123/zavod-next/migrations"
 )
 
 func TestVersion(t *testing.T) {
@@ -31,7 +32,9 @@ func TestVersion(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got != info {
-		t.Fatalf("version --json = %+v, want %+v", got, info)
+	wantJSON := info
+	wantJSON.SchemaVersion = migrations.LatestVersion()
+	if got != wantJSON || got.SchemaVersion < 21 {
+		t.Fatalf("version --json = %+v, want %+v", got, wantJSON)
 	}
 }

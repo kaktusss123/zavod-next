@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"time"
@@ -1557,6 +1558,24 @@ func (e SessionSubscriptionErrorFrameType) Valid() bool {
 	}
 }
 
+// Defines values for SetNodeUpdateChannelRequestChannel.
+const (
+	SetNodeUpdateChannelRequestChannelEdge   SetNodeUpdateChannelRequestChannel = "edge"
+	SetNodeUpdateChannelRequestChannelStable SetNodeUpdateChannelRequestChannel = "stable"
+)
+
+// Valid indicates whether the value is a known member of the SetNodeUpdateChannelRequestChannel enum.
+func (e SetNodeUpdateChannelRequestChannel) Valid() bool {
+	switch e {
+	case SetNodeUpdateChannelRequestChannelEdge:
+		return true
+	case SetNodeUpdateChannelRequestChannelStable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ShellDeltaFrameType.
 const (
 	ShellDeltaFrameTypeShellDelta ShellDeltaFrameType = "shell.delta"
@@ -1986,6 +2005,11 @@ type AgySharedPermissions struct {
 	Ask     []string `json:"ask"`
 	Deny    []string `json:"deny"`
 	Version string   `json:"version"`
+}
+
+// ApplyNodeUpdateRequest defines model for ApplyNodeUpdateRequest.
+type ApplyNodeUpdateRequest struct {
+	AllowDowngrade *bool `json:"allowDowngrade,omitempty"`
 }
 
 // ArchiveBlockReason Confirmed reason why archiving the session is currently blocked in the snapshot.
@@ -2814,17 +2838,18 @@ type NodeUpdateFrameType string
 
 // NodeUpdateStatus defines model for NodeUpdateStatus.
 type NodeUpdateStatus struct {
-	Activity       UpdateActivity  `json:"activity"`
-	Available      *UpdateRelease  `json:"available,omitempty"`
-	CanSelfUpdate  bool            `json:"canSelfUpdate"`
-	Channel        UpdateChannel   `json:"channel"`
-	Current        UpdateBuildInfo `json:"current"`
-	DisabledReason *string         `json:"disabledReason,omitempty"`
-	LastCheckedAt  *time.Time      `json:"lastCheckedAt,omitempty"`
-	LastError      *string         `json:"lastError,omitempty"`
-	NextCheckAt    *time.Time      `json:"nextCheckAt,omitempty"`
-	Progress       *UpdateProgress `json:"progress,omitempty"`
-	State          UpdateState     `json:"state"`
+	Activity         UpdateActivity  `json:"activity"`
+	Available        *UpdateRelease  `json:"available,omitempty"`
+	CanSelfUpdate    bool            `json:"canSelfUpdate"`
+	Channel          UpdateChannel   `json:"channel"`
+	Current          UpdateBuildInfo `json:"current"`
+	DisabledReason   *string         `json:"disabledReason,omitempty"`
+	LastCheckedAt    *time.Time      `json:"lastCheckedAt,omitempty"`
+	LastError        *string         `json:"lastError,omitempty"`
+	NextCheckAt      *time.Time      `json:"nextCheckAt,omitempty"`
+	NoStableReleases *bool           `json:"noStableReleases,omitempty"`
+	Progress         *UpdateProgress `json:"progress,omitempty"`
+	State            UpdateState     `json:"state"`
 }
 
 // PatchSessionCommand defines model for PatchSessionCommand.
@@ -3446,6 +3471,14 @@ type SessionSummary struct {
 	UpdatedAt    time.Time     `json:"updatedAt"`
 }
 
+// SetNodeUpdateChannelRequest defines model for SetNodeUpdateChannelRequest.
+type SetNodeUpdateChannelRequest struct {
+	Channel SetNodeUpdateChannelRequestChannel `json:"channel"`
+}
+
+// SetNodeUpdateChannelRequestChannel defines model for SetNodeUpdateChannelRequest.Channel.
+type SetNodeUpdateChannelRequestChannel string
+
 // SetSessionChangeRequestLinkRequest defines model for SetSessionChangeRequestLinkRequest.
 type SetSessionChangeRequestLinkRequest struct {
 	Linked *bool  `json:"linked"`
@@ -3791,6 +3824,7 @@ type UpdateRelease struct {
 	BuiltAt     *string    `json:"builtAt,omitempty"`
 	Commit      string     `json:"commit"`
 	HtmlUrl     *string    `json:"htmlUrl,omitempty"`
+	IsDowngrade *bool      `json:"isDowngrade,omitempty"`
 	Prerelease  *bool      `json:"prerelease,omitempty"`
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	Tag         string     `json:"tag"`
@@ -4154,6 +4188,12 @@ type PutSessionUploadMultipartRequestBody PutSessionUploadMultipartBody
 
 // UpdateNodeSettingsJSONRequestBody defines body for UpdateNodeSettings for application/json ContentType.
 type UpdateNodeSettingsJSONRequestBody = UpdateNodeSettingsRequest
+
+// ApplyNodeUpdateJSONRequestBody defines body for ApplyNodeUpdate for application/json ContentType.
+type ApplyNodeUpdateJSONRequestBody = ApplyNodeUpdateRequest
+
+// SetNodeUpdateChannelJSONRequestBody defines body for SetNodeUpdateChannel for application/json ContentType.
+type SetNodeUpdateChannelJSONRequestBody = SetNodeUpdateChannelRequest
 
 // AsCreateSessionCommand returns the union data inside the CommandRequest as a CreateSessionCommand
 func (t CommandRequest) AsCreateSessionCommand() (CreateSessionCommand, error) {
@@ -5977,6 +6017,9 @@ type ServerInterface interface {
 	// ApplyNodeUpdate Start downloading, verifying, and applying an available update on the owning node
 	// (POST /api/nodes/{nodeId}/update/apply)
 	ApplyNodeUpdate(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// SetNodeUpdateChannel Persist a new release channel (edge or stable) on the owning node and immediately check for updates
+	// (PUT /api/nodes/{nodeId}/update/channel)
+	SetNodeUpdateChannel(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// CheckNodeUpdate Trigger an immediate on-demand update check on the owning node without changing its scheduled check cadence
 	// (POST /api/nodes/{nodeId}/update/check)
 	CheckNodeUpdate(w http.ResponseWriter, r *http.Request, nodeId NodeId)
@@ -6294,6 +6337,12 @@ func (_ Unimplemented) GetNodeUpdate(w http.ResponseWriter, r *http.Request, nod
 // ApplyNodeUpdate Start downloading, verifying, and applying an available update on the owning node
 // (POST /api/nodes/{nodeId}/update/apply)
 func (_ Unimplemented) ApplyNodeUpdate(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SetNodeUpdateChannel Persist a new release channel (edge or stable) on the owning node and immediately check for updates
+// (PUT /api/nodes/{nodeId}/update/channel)
+func (_ Unimplemented) SetNodeUpdateChannel(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8511,6 +8560,32 @@ func (siw *ServerInterfaceWrapper) ApplyNodeUpdate(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// SetNodeUpdateChannel operation middleware
+func (siw *ServerInterfaceWrapper) SetNodeUpdateChannel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetNodeUpdateChannel(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CheckNodeUpdate operation middleware
 func (siw *ServerInterfaceWrapper) CheckNodeUpdate(w http.ResponseWriter, r *http.Request) {
 
@@ -8692,6 +8767,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/update/check", wrapper.CheckNodeUpdate)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/update/channel", wrapper.SetNodeUpdateChannel)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/update/apply", wrapper.ApplyNodeUpdate)
@@ -13976,6 +14054,7 @@ func (response GetNodeUpdate503JSONResponse) VisitGetNodeUpdateResponse(w http.R
 
 type ApplyNodeUpdateRequestObject struct {
 	NodeId NodeId `json:"nodeId"`
+	Body   *ApplyNodeUpdateJSONRequestBody
 }
 
 type ApplyNodeUpdateResponseObject interface {
@@ -14071,6 +14150,115 @@ func (response ApplyNodeUpdate502JSONResponse) VisitApplyNodeUpdateResponse(w ht
 type ApplyNodeUpdate503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response ApplyNodeUpdate503JSONResponse) VisitApplyNodeUpdateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannelRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *SetNodeUpdateChannelJSONRequestBody
+}
+
+type SetNodeUpdateChannelResponseObject interface {
+	VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error
+}
+
+type SetNodeUpdateChannel200JSONResponse NodeUpdateStatus
+
+func (response SetNodeUpdateChannel200JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetNodeUpdateChannel400JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SetNodeUpdateChannel401JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetNodeUpdateChannel404JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel409JSONResponse struct{ ConflictJSONResponse }
+
+func (response SetNodeUpdateChannel409JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SetNodeUpdateChannel502JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetNodeUpdateChannel503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SetNodeUpdateChannel503JSONResponse) VisitSetNodeUpdateChannelResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -14334,6 +14522,9 @@ type StrictServerInterface interface {
 	// ApplyNodeUpdate Start downloading, verifying, and applying an available update on the owning node
 	// (POST /api/nodes/{nodeId}/update/apply)
 	ApplyNodeUpdate(ctx context.Context, request ApplyNodeUpdateRequestObject) (ApplyNodeUpdateResponseObject, error)
+	// SetNodeUpdateChannel Persist a new release channel (edge or stable) on the owning node and immediately check for updates
+	// (PUT /api/nodes/{nodeId}/update/channel)
+	SetNodeUpdateChannel(ctx context.Context, request SetNodeUpdateChannelRequestObject) (SetNodeUpdateChannelResponseObject, error)
 	// CheckNodeUpdate Trigger an immediate on-demand update check on the owning node without changing its scheduled check cadence
 	// (POST /api/nodes/{nodeId}/update/check)
 	CheckNodeUpdate(ctx context.Context, request CheckNodeUpdateRequestObject) (CheckNodeUpdateResponseObject, error)
@@ -15917,6 +16108,16 @@ func (sh *strictHandler) ApplyNodeUpdate(w http.ResponseWriter, r *http.Request,
 
 	request.NodeId = nodeId
 
+	var body ApplyNodeUpdateJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ApplyNodeUpdate(ctx, request.(ApplyNodeUpdateRequestObject))
 	}
@@ -15930,6 +16131,39 @@ func (sh *strictHandler) ApplyNodeUpdate(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ApplyNodeUpdateResponseObject); ok {
 		if err := validResponse.VisitApplyNodeUpdateResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetNodeUpdateChannel operation middleware
+func (sh *strictHandler) SetNodeUpdateChannel(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request SetNodeUpdateChannelRequestObject
+
+	request.NodeId = nodeId
+
+	var body SetNodeUpdateChannelJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetNodeUpdateChannel(ctx, request.(SetNodeUpdateChannelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetNodeUpdateChannel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetNodeUpdateChannelResponseObject); ok {
+		if err := validResponse.VisitSetNodeUpdateChannelResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

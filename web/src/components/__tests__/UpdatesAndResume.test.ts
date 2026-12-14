@@ -63,7 +63,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     vi.restoreAllMocks();
   });
 
-  it("hides sidebar updates button when idle, shows it only when update is available or busy, and opens UpdatesModal", async () => {
+  it("always renders the compact icon-only sidebar updates button (gray when idle/downgrade, blue when available or busy) and opens UpdatesModal", async () => {
     const stores = createTestStores();
     stores.shell.nodes["node-local"] = {
       ...stores.shell.nodes["node-local"]!,
@@ -78,20 +78,40 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     try {
       await flushAll();
 
-      // Strictly hidden while idle
+      // Always rendered next to Settings as icon-only gray button while idle
       expect(host.querySelector('[data-testid="sidebar-settings-btn"]')).not.toBeNull();
-      expect(host.querySelector('[data-testid="sidebar-updates-btn"]')).toBeNull();
+      const btn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-updates-btn"]',
+      )!;
+      expect(btn).not.toBeNull();
+      expect(btn.textContent?.trim()).toBe("");
+      expect(btn.getAttribute("data-has-update")).toBe("false");
+      expect(btn.getAttribute("data-busy")).toBe("false");
+      expect(btn.getAttribute("aria-label")).toBe("Обновления");
+      expect(btn.querySelector("svg")?.getAttribute("class")).toContain("text-text-muted");
 
-      // Idle frame still keeps button hidden
+      // Idle frame and downgrade-only candidate both keep the icon calm gray
       stores.updates.handleFrame({
         type: "node.update",
         nodeId: "node-local",
-        status: makeUpdateStatus({ state: "idle" }),
+        status: makeUpdateStatus({
+          channel: "stable",
+          state: "idle",
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "3333333000000000000000000000000000000000",
+            isDowngrade: true,
+          },
+        }),
       });
       await flushAll();
-      expect(host.querySelector('[data-testid="sidebar-updates-btn"]')).toBeNull();
+      expect(btn.getAttribute("data-has-update")).toBe("false");
+      expect(btn.getAttribute("data-busy")).toBe("false");
+      expect(btn.getAttribute("aria-label")).toBe("Обновления");
+      expect(btn.querySelector("svg")?.getAttribute("class")).toContain("text-text-muted");
 
-      // Available update makes button visible
+      // Normal available update highlights icon in blue (text-accent)
       stores.updates.handleFrame({
         type: "node.update",
         nodeId: "node-local",
@@ -106,13 +126,12 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
         }),
       });
       await flushAll();
-      const btn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="sidebar-updates-btn"]',
-      )!;
-      expect(btn).not.toBeNull();
-      expect(btn.textContent).toContain("Обновление");
+      expect(btn.textContent?.trim()).toBe("");
+      expect(btn.getAttribute("data-has-update")).toBe("true");
+      expect(btn.getAttribute("aria-label")).toBe("Доступно обновление");
+      expect(btn.querySelector("svg")?.getAttribute("class")).toContain("text-accent");
 
-      // Second node with update switches label to count
+      // Second node with update updates accessible tooltip label to count
       stores.updates.handleFrame({
         type: "node.update",
         nodeId: "node-peer",
@@ -126,7 +145,19 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
         }),
       });
       await flushAll();
-      expect(btn.textContent).toContain("Обновления · 2");
+      expect(btn.getAttribute("aria-label")).toBe("Обновления · 2");
+
+      // Busy state shows spinning blue loader icon
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-local",
+        status: makeUpdateStatus({ state: "downloading" }),
+      });
+      await flushAll();
+      expect(btn.getAttribute("data-busy")).toBe("true");
+      expect(btn.getAttribute("aria-label")).toBe("Обновление…");
+      expect(btn.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
+      expect(btn.querySelector("svg")?.getAttribute("class")).toContain("text-accent");
 
       // Clicking opens UpdatesModal
       btn.click();
@@ -799,6 +830,198 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       });
     } finally {
       unmount(header);
+    }
+  });
+
+  it("supports per-node channel switching, noStableReleases, explicit downgrade rollback, and mixed-channel compatibility warning in UpdatesModal", async () => {
+    const setNodeUpdateChannel = vi.fn(async (_nodeId: string, channel: "edge" | "stable") =>
+      makeUpdateStatus({
+        channel,
+        state: "idle",
+        noStableReleases: channel === "stable",
+      }),
+    );
+    const applyNodeUpdate = vi.fn(async () =>
+      makeUpdateStatus({ channel: "stable", state: "downloading" }),
+    );
+    const api = createMockApi({ setNodeUpdateChannel, applyNodeUpdate });
+    const updates = new UpdatesStore(api, {
+      getLocalNodeId: () => "node-hub",
+      fetchHealth: vi.fn(),
+      reload: vi.fn(),
+    });
+
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-hub",
+        name: "work-mac",
+        role: "local",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-peer",
+        name: "agent-dev",
+        role: "node",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+    ];
+
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-hub",
+      status: makeUpdateStatus({
+        channel: "stable",
+        state: "idle",
+        current: {
+          version: "edge",
+          commit: "abc1234000000000000000000000000000000000",
+          os: "darwin",
+          arch: "arm64",
+        },
+        available: {
+          tag: "v1.0.0",
+          version: "v1.0.0",
+          commit: "9999999000000000000000000000000000000000",
+          isDowngrade: true,
+        },
+      }),
+    });
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-peer",
+      status: makeUpdateStatus({
+        channel: "edge",
+        state: "idle",
+        current: {
+          version: "edge",
+          commit: "abc1234000000000000000000000000000000000",
+          os: "linux",
+          arch: "amd64",
+        },
+      }),
+    });
+
+    const component = mount(UpdatesModal, {
+      target: host,
+      props: {
+        open: true,
+        updates,
+        nodes,
+        localNodeId: "node-hub",
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+
+      const modal = document.body.querySelector<HTMLElement>(
+        '[data-testid="updates-modal"]',
+      )!;
+      expect(modal).not.toBeNull();
+
+      // Hub on stable + remote peer on edge surfaces specific Hub-behind warning
+      const mixedNotice = modal.querySelector<HTMLElement>(
+        '[data-testid="updates-mixed-channels-notice"]',
+      )!;
+      expect(mixedNotice).not.toBeNull();
+      expect(mixedNotice.textContent).toContain("Hub на stable");
+
+      // Downgrade-only candidate does NOT count toward "Доступно" or render "Обновить все"
+      expect(modal.textContent).not.toContain("Доступно:");
+      expect(modal.querySelector('[data-testid="updates-apply-all-btn"]')).toBeNull();
+
+      // Hub row still shows its real running build label (edge · abc1234) and explicit rollback control + notice
+      const hubRow = modal.querySelector<HTMLElement>(
+        '[data-testid="update-node-row-node-hub"]',
+      )!;
+      expect(hubRow.textContent).toContain("edge · abc1234");
+      expect(hubRow.textContent).toContain("v1.0.0");
+      expect(
+        modal.querySelector('[data-testid="update-downgrade-notice-node-hub"]')?.textContent,
+      ).toContain("схемы БД");
+
+      const rollbackBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="update-rollback-btn-node-hub"]',
+      )!;
+      expect(rollbackBtn).not.toBeNull();
+      expect(rollbackBtn.textContent).toContain("Откатить на v1.0.0");
+      rollbackBtn.click();
+      await flushAll();
+      expect(applyNodeUpdate).toHaveBeenCalledWith("node-hub", {
+        allowDowngrade: true,
+      });
+
+      // Switching remote peer from edge -> stable calls API and displays calm noStableReleases message
+      const peerStableBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="update-channel-btn-node-peer-stable"]',
+      )!;
+      peerStableBtn.click();
+      await flushAll();
+      expect(setNodeUpdateChannel).toHaveBeenCalledWith("node-peer", "stable");
+      expect(
+        modal.querySelector('[data-testid="update-no-stable-node-peer"]')?.textContent,
+      ).toContain("Стабильных релизов пока нет");
+      // Mixed-channel warning disappears once both nodes are on stable
+      expect(modal.querySelector('[data-testid="updates-mixed-channels-notice"]')).toBeNull();
+    } finally {
+      updates.destroy();
+      unmount(component);
+    }
+  });
+
+  it("explains launch_unavailable delivery failure on UpdateResumeDivider instead of showing a blank reason", async () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-resume-launch-fail",
+        createdAt: "2026-12-14T10:00:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "update_resume",
+          text: "INTERNAL_RESUME",
+          deliveryAttemptId: "att-launch-1",
+          deliveryState: "dispatching",
+          inputMode: "send",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "turn-resume-launch-fail",
+        createdAt: "2026-12-14T10:00:01Z",
+        payload: {
+          kind: "turn",
+          status: "failed",
+          deliveryAttemptId: "att-launch-1",
+          deliveryState: "not_sent",
+          errorCode: "launch_unavailable",
+        },
+      },
+    ];
+    const turns = projectStreamTurns(events, "stream-root", { sessionId: "sess-1" });
+    const card = mount(TurnCard, {
+      target: host,
+      props: { turn: turns[0]!, streams: [], allEvents: events },
+    });
+    try {
+      await flushAll();
+      const note = host.querySelector<HTMLElement>(
+        '[data-testid="update-resume-delivery-note"]',
+      )!;
+      expect(note).not.toBeNull();
+      expect(note.textContent).toContain("Сообщение не принято");
+      expect(note.textContent).toContain("Не удалось запустить исполнителя.");
+    } finally {
+      unmount(card);
     }
   });
 });

@@ -219,6 +219,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/update/channel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Persist a new release channel (edge or stable) on the owning node and immediately check for updates */
+        put: operations["setNodeUpdateChannel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/update/apply": {
         parameters: {
             query?: never;
@@ -2512,6 +2529,7 @@ export interface components {
             publishedAt?: string;
             htmlUrl?: string;
             prerelease?: boolean;
+            isDowngrade?: boolean;
         };
         UpdateProgress: {
             phase: string;
@@ -2533,6 +2551,7 @@ export interface components {
             state: components["schemas"]["UpdateState"];
             canSelfUpdate: boolean;
             disabledReason?: string;
+            noStableReleases?: boolean;
             current: components["schemas"]["UpdateBuildInfo"];
             available?: components["schemas"]["UpdateRelease"];
             progress?: components["schemas"]["UpdateProgress"];
@@ -2542,6 +2561,13 @@ export interface components {
             /** Format: date-time */
             nextCheckAt?: string;
             lastError?: string;
+        };
+        SetNodeUpdateChannelRequest: {
+            /** @enum {string} */
+            channel: "edge" | "stable";
+        };
+        ApplyNodeUpdateRequest: {
+            allowDowngrade?: boolean;
         };
     };
     responses: {
@@ -3063,6 +3089,39 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    setNodeUpdateChannel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetNodeUpdateChannelRequest"];
+            };
+        };
+        responses: {
+            /** @description Refreshed software update status after switching the release channel */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeUpdateStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     applyNodeUpdate: {
         parameters: {
             query?: never;
@@ -3073,7 +3132,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApplyNodeUpdateRequest"];
+            };
+        };
         responses: {
             /** @description Updated software update status after starting the apply workflow */
             200: {

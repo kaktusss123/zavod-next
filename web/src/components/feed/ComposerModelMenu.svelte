@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { harnessNotice } from "../../lib/harnessAvailability.js";
   import { Popover } from "bits-ui";
   import type { Capabilities } from "../../gen/client.js";
@@ -26,6 +27,8 @@
     thinkingState?: ParamFieldState;
     runtimeComparison?: SessionLaunchComparison | null;
     restartAvailability?: ProcessRestartAvailability;
+    refreshingModels?: boolean;
+    onRefreshModels?: () => void | Promise<void>;
     isPhone?: boolean;
     onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
@@ -45,6 +48,8 @@
     thinkingState = EMPTY_PARAM_FIELD_STATE,
     runtimeComparison = null,
     restartAvailability,
+    refreshingModels = false,
+    onRefreshModels,
     isPhone = false,
     onRequestApplyRestart,
     onSelectHarness,
@@ -193,6 +198,9 @@
       ),
   );
 
+  const AUTO_REFRESH_COOLDOWN_MS = 10_000;
+  let lastAutoRefreshMs = 0;
+
   $effect(() => {
     const isOpen = open;
     const currentHarness = harness;
@@ -200,6 +208,22 @@
       trackedSearchHarness = currentHarness;
       modelSearch = "";
     }
+  });
+
+  $effect(() => {
+    if (!open || !onRefreshModels) return;
+    const needsRefresh =
+      models.length === 0 ||
+      activeCapability?.availability === "auth_required" ||
+      activeCapability?.availability === "unavailable";
+    if (!needsRefresh) return;
+    untrack(() => {
+      if (refreshingModels) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshMs < AUTO_REFRESH_COOLDOWN_MS) return;
+      lastAutoRefreshMs = now;
+      void onRefreshModels();
+    });
   });
 
   const triggerAriaLabel = $derived(
@@ -465,19 +489,42 @@
                       {/if}
                       <span>Список моделей временно не загружен</span>
                     </div>
-                    {#if canClearModel}
-                      <div>
-                        <button
-                          type="button"
-                          data-testid="composer-model-clear"
-                          disabled={disabled || modelSaving}
-                          onclick={() => handleClear("modelId")}
-                          class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
-                            ? 'min-h-[44px] px-3 text-xs'
-                            : ''}"
-                        >
-                          Использовать модель среды по умолчанию
-                        </button>
+                    {#if onRefreshModels || canClearModel}
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        {#if onRefreshModels}
+                          <button
+                            type="button"
+                            data-testid="composer-model-refresh"
+                            disabled={refreshingModels}
+                            onclick={() => {
+                              lastAutoRefreshMs = Date.now();
+                              void onRefreshModels();
+                            }}
+                            class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                              ? 'min-h-[44px] px-3 text-xs'
+                              : ''}"
+                          >
+                            <Icon
+                              name="refresh-cw"
+                              size={12}
+                              class={refreshingModels ? "animate-spin" : ""}
+                            />
+                            <span>{refreshingModels ? "Обновление…" : "Обновить список"}</span>
+                          </button>
+                        {/if}
+                        {#if canClearModel}
+                          <button
+                            type="button"
+                            data-testid="composer-model-clear"
+                            disabled={disabled || modelSaving}
+                            onclick={() => handleClear("modelId")}
+                            class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                              ? 'min-h-[44px] px-3 text-xs'
+                              : ''}"
+                          >
+                            Использовать модель среды по умолчанию
+                          </button>
+                        {/if}
                       </div>
                     {/if}
                   </div>

@@ -837,6 +837,33 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 			t.Fatalf("launch must surface auth error: %v", err)
 		}
 	})
+	t.Run("live session open refreshes cached auth failure immediately", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "legacy")
+		cfg.ModelListFailureCooldown = time.Hour
+		d := New(cfg)
+		// Seed a cached auth_required failure as if startup probed while proxy was down.
+		d.catalogCache.mu.Lock()
+		d.catalogCache.result = fallbackCatalog()
+		d.catalogCache.result.availability = domain.HarnessAuthRequired
+		d.catalogCache.expires = time.Now().Add(time.Hour)
+		d.catalogCache.mu.Unlock()
+
+		before, err := d.Capabilities(t.Context())
+		if err != nil || before.Availability != domain.HarnessAuthRequired || len(before.Models) != 0 {
+			t.Fatalf("before open = (%+v, %v), want auth_required + empty models", before, err)
+		}
+
+		sess, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { _ = sess.Close(t.Context()) }()
+
+		after, err := d.Capabilities(t.Context())
+		if err != nil || after.Availability != domain.HarnessReady || len(after.Models) == 0 {
+			t.Fatalf("after open = (%+v, %v), want ready + populated models", after, err)
+		}
+	})
 	t.Run("missing binary", func(t *testing.T) {
 		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), CloseGrace: 25 * time.Millisecond})
 		caps, err := d.Capabilities(t.Context())

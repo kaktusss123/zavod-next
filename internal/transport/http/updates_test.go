@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -17,10 +18,13 @@ import (
 )
 
 type stubHTTPUpdater struct {
-	getStatus   domain.NodeUpdateStatus
-	checkStatus domain.NodeUpdateStatus
-	applyStatus domain.NodeUpdateStatus
-	applyErr    error
+	getStatus        domain.NodeUpdateStatus
+	checkStatus      domain.NodeUpdateStatus
+	setChannelStatus domain.NodeUpdateStatus
+	applyStatus      domain.NodeUpdateStatus
+	applyErr         error
+	lastChannel      domain.UpdateChannel
+	lastApplyOpts    domain.ApplyUpdateOptions
 }
 
 func (u *stubHTTPUpdater) GetUpdateStatus(context.Context) (domain.NodeUpdateStatus, error) {
@@ -29,7 +33,12 @@ func (u *stubHTTPUpdater) GetUpdateStatus(context.Context) (domain.NodeUpdateSta
 func (u *stubHTTPUpdater) CheckForUpdates(context.Context) (domain.NodeUpdateStatus, error) {
 	return u.checkStatus, nil
 }
-func (u *stubHTTPUpdater) ApplyUpdate(context.Context) (domain.NodeUpdateStatus, error) {
+func (u *stubHTTPUpdater) SetUpdateChannel(_ context.Context, ch domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	u.lastChannel = ch
+	return u.setChannelStatus, nil
+}
+func (u *stubHTTPUpdater) ApplyUpdate(_ context.Context, opts domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
+	u.lastApplyOpts = opts
 	return u.applyStatus, u.applyErr
 }
 func (u *stubHTTPUpdater) SubscribeUpdates(context.Context) (domain.UpdateSubscription, error) {
@@ -38,12 +47,15 @@ func (u *stubHTTPUpdater) SubscribeUpdates(context.Context) (domain.UpdateSubscr
 
 type stubUpdatePeerRouter struct {
 	PeerRouter
-	nodes       []domain.NodeInfo
-	getStatus   domain.NodeUpdateStatus
-	checkStatus domain.NodeUpdateStatus
-	applyStatus domain.NodeUpdateStatus
-	getErr      error
-	applyErr    error
+	nodes            []domain.NodeInfo
+	getStatus        domain.NodeUpdateStatus
+	checkStatus      domain.NodeUpdateStatus
+	setChannelStatus domain.NodeUpdateStatus
+	applyStatus      domain.NodeUpdateStatus
+	getErr           error
+	applyErr         error
+	lastChannel      domain.UpdateChannel
+	lastApplyOpts    domain.ApplyUpdateOptions
 }
 
 func (p *stubUpdatePeerRouter) ListPeerCatalogs(context.Context) ([]domain.NodeInfo, error) {
@@ -58,7 +70,12 @@ func (p *stubUpdatePeerRouter) GetUpdateStatus(_ context.Context, nodeID string)
 func (p *stubUpdatePeerRouter) CheckForUpdates(context.Context, string) (domain.NodeUpdateStatus, error) {
 	return p.checkStatus, nil
 }
-func (p *stubUpdatePeerRouter) ApplyUpdate(context.Context, string) (domain.NodeUpdateStatus, error) {
+func (p *stubUpdatePeerRouter) SetUpdateChannel(_ context.Context, _ string, ch domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	p.lastChannel = ch
+	return p.setChannelStatus, nil
+}
+func (p *stubUpdatePeerRouter) ApplyUpdate(_ context.Context, _ string, opts domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
+	p.lastApplyOpts = opts
 	return p.applyStatus, p.applyErr
 }
 
@@ -85,6 +102,13 @@ func TestHTTPNodeUpdateEndpointsLocalAndRemote(t *testing.T) {
 			CanSelfUpdate: true,
 			Current:       domain.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", OS: "linux", Arch: "amd64"},
 			Available:     &domain.UpdateRelease{Tag: "edge", Version: "edge", Commit: "2222222222222222222222222222222222222222"},
+		},
+		setChannelStatus: domain.NodeUpdateStatus{
+			Channel:          domain.UpdateChannelStable,
+			State:            domain.UpdateStateIdle,
+			CanSelfUpdate:    true,
+			NoStableReleases: true,
+			Current:          domain.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", OS: "linux", Arch: "amd64"},
 		},
 		applyStatus: domain.NodeUpdateStatus{
 			Channel:       domain.UpdateChannelEdge,
@@ -120,6 +144,12 @@ func TestHTTPNodeUpdateEndpointsLocalAndRemote(t *testing.T) {
 		},
 		checkStatus: domain.NodeUpdateStatus{
 			Channel:       domain.UpdateChannelStable,
+			State:         domain.UpdateStateAvailable,
+			CanSelfUpdate: true,
+			Current:       domain.UpdateBuildInfo{Version: "v1.0.0", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", OS: "darwin", Arch: "arm64"},
+		},
+		setChannelStatus: domain.NodeUpdateStatus{
+			Channel:       domain.UpdateChannelEdge,
 			State:         domain.UpdateStateAvailable,
 			CanSelfUpdate: true,
 			Current:       domain.UpdateBuildInfo{Version: "v1.0.0", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", OS: "darwin", Arch: "arm64"},
@@ -198,5 +228,33 @@ func TestHTTPNodeUpdateEndpointsLocalAndRemote(t *testing.T) {
 	offlineRec := doReq(http.MethodGet, "/api/nodes/offline-node/update")
 	if offlineRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("offline GET status=%d, want 503", offlineRec.Code)
+	}
+
+	// Local & remote PUT /update/channel + POST /update/apply with allowDowngrade.
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	chLocal := doJSON(http.MethodPut, "/api/nodes/local/update/channel", `{"channel":"stable"}`)
+	if chLocal.Code != http.StatusOK || localUpd.lastChannel != domain.UpdateChannelStable {
+		t.Fatalf("local PUT channel status=%d lastChannel=%q body=%s", chLocal.Code, localUpd.lastChannel, chLocal.Body.String())
+	}
+	var chLocalResp api.NodeUpdateStatus
+	if err := json.Unmarshal(chLocal.Body.Bytes(), &chLocalResp); err != nil || chLocalResp.NoStableReleases == nil || !*chLocalResp.NoStableReleases {
+		t.Fatalf("local channel response = (%+v, %v), want noStableReleases=true", chLocalResp, err)
+	}
+
+	chRem := doJSON(http.MethodPut, "/api/nodes/remote-mac/update/channel", `{"channel":"edge"}`)
+	if chRem.Code != http.StatusOK || peers.lastChannel != domain.UpdateChannelEdge {
+		t.Fatalf("remote PUT channel status=%d lastChannel=%q body=%s", chRem.Code, peers.lastChannel, chRem.Body.String())
+	}
+
+	applyDown := doJSON(http.MethodPost, "/api/nodes/local/update/apply", `{"allowDowngrade":true}`)
+	if applyDown.Code != http.StatusOK || !localUpd.lastApplyOpts.AllowDowngrade {
+		t.Fatalf("local POST apply allowDowngrade status=%d opts=%+v", applyDown.Code, localUpd.lastApplyOpts)
 	}
 }

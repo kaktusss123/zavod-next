@@ -181,7 +181,14 @@ export interface ZavodApi extends AgySharedApi {
   ): Promise<Schemas["NodeSettingsResponse"]>;
   getNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
   checkNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
-  applyNodeUpdate?(nodeId: string): Promise<NodeUpdateStatus>;
+  setNodeUpdateChannel?(
+    nodeId: string,
+    channel: "edge" | "stable",
+  ): Promise<NodeUpdateStatus>;
+  applyNodeUpdate?(
+    nodeId: string,
+    options?: { readonly allowDowngrade?: boolean },
+  ): Promise<NodeUpdateStatus>;
   getHarnessLaunchConfig?(
     nodeId: string,
   ): Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -730,11 +737,25 @@ export function createZavodApi(
       );
     },
 
-    applyNodeUpdate(nodeId) {
+    setNodeUpdateChannel(nodeId, channel) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/update/channel", {
+            params: { path: { nodeId } },
+            body: { channel },
+          }),
+        ),
+      );
+    },
+
+    applyNodeUpdate(nodeId, options) {
       return run(async () =>
         unwrap(
           await client.POST("/api/nodes/{nodeId}/update/apply", {
             params: { path: { nodeId } },
+            ...(options?.allowDowngrade
+              ? { body: { allowDowngrade: true } }
+              : {}),
           }),
         ),
       );

@@ -201,6 +201,19 @@ func (s *Store) Close() error {
 	return errors.Join(errs...)
 }
 
+// CurrentSchemaVersion returns the highest applied Goose migration version recorded in SQLite.
+func (s *Store) CurrentSchemaVersion(ctx context.Context) (int64, error) {
+	var version int64
+	err := s.readers.QueryRowContext(
+		ctx,
+		"SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1",
+	).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("read current schema version: %w", err)
+	}
+	return version, nil
+}
+
 // NodeMeta returns the persistent node identity and epoch metadata.
 func (s *Store) NodeMeta(ctx context.Context) (domain.NodeMeta, error) {
 	q := db.New(s.readers)

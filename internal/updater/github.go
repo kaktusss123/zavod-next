@@ -27,7 +27,10 @@ const (
 	ghTokenTimeout      = 2 * time.Second
 )
 
-var errGitHubNotFound = errors.New("GitHub release not found (HTTP 404)")
+var (
+	errGitHubNotFound  = errors.New("GitHub release not found (HTTP 404)")
+	errNoStableRelease = errors.New("no stable vMAJOR.MINOR.PATCH release found")
+)
 
 type githubRelease struct {
 	TagName     string        `json:"tag_name"`
@@ -148,7 +151,24 @@ func (g *githubClient) fetchRelease(
 
 	rel, newETag, notModified, err := g.getReleaseJSON(ctx, endpoint, token, etag)
 	if err != nil {
-		return nil, etag, err
+		if channel == domain.UpdateChannelStable && errors.Is(err, errGitHubNotFound) {
+			fallbackRel, found, fallbackErr := g.findLatestStableFromList(ctx, token)
+			switch {
+			case fallbackErr == nil && found:
+				rel = fallbackRel
+				newETag = ""
+				err = nil
+			case fallbackErr == nil && !found:
+				return nil, "", errNoStableRelease
+			case fallbackErr != nil && !errors.Is(fallbackErr, errGitHubNotFound):
+				return nil, etag, fallbackErr
+			default:
+				return nil, etag, err
+			}
+		}
+		if err != nil {
+			return nil, etag, err
+		}
 	}
 	if notModified {
 		if cached != nil {
@@ -170,6 +190,8 @@ func (g *githubClient) fetchRelease(
 				rel = fallbackRel
 				// Never reuse /releases/latest ETag when the chosen release came from /releases fallback.
 				newETag = ""
+			case fallbackErr == nil && !found:
+				return nil, "", errNoStableRelease
 			case fallbackErr != nil && !errors.Is(fallbackErr, errGitHubNotFound):
 				return nil, newETag, fallbackErr
 			case rel.Draft || rel.Prerelease:

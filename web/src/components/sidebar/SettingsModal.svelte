@@ -2828,10 +2828,7 @@
                             <div class="hintM flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                               {#if nodeUpdateStatus}
                                 <span class="monoM">
-                                  {formatBuildLabel(
-                                    nodeUpdateStatus.current,
-                                    nodeUpdateStatus.channel,
-                                  )}
+                                  {formatBuildLabel(nodeUpdateStatus.current)}
                                 </span>
                               {/if}
                               {#if lastCheckedLabel}

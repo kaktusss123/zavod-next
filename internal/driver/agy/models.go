@@ -298,6 +298,47 @@ type catalogCache struct {
 	inflight   *catalogFetch
 }
 
+func (d *Driver) catalogGeneration() uint64 {
+	cache := &d.catalogCache
+	cache.mu.Lock()
+	gen := cache.generation
+	cache.mu.Unlock()
+	return gen
+}
+
+// recordOpenedCatalog refreshes the cached model catalog after a live session opens
+// cleanly (for instance after a temporary proxy outage caused an auth_required probe).
+func (d *Driver) recordOpenedCatalog(gen uint64, opened catalog) {
+	if d.cfg.Models != nil {
+		return
+	}
+	cache := &d.catalogCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.generation != gen {
+		return
+	}
+	if len(opened.models) > 0 {
+		next := opened.clone()
+		if len(next.modes) == 0 {
+			next.modes = fallbackCatalog().modes
+		}
+		next.availability = domain.HarnessReady
+		cache.generation++
+		cache.result = next
+		cache.expires = time.Now().Add(d.cfg.ModelListCacheTTL)
+		cache.inflight = nil
+		return
+	}
+	// If open succeeded without returning a full model list, clear any cached failure cooldown
+	// so the next Capabilities probe immediately retries.
+	if cache.result.availability != domain.HarnessReady {
+		cache.generation++
+		cache.expires = time.Time{}
+		cache.inflight = nil
+	}
+}
+
 func (d *Driver) invalidateCatalogCache() {
 	cache := &d.catalogCache
 	cache.mu.Lock()

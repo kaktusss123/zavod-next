@@ -15,10 +15,11 @@ func TestNodeUpdateStatusAndMessageOriginConversion(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	next := now.Add(30 * time.Minute)
 	st := domain.NodeUpdateStatus{
-		Channel:        domain.UpdateChannelEdge,
-		State:          domain.UpdateStateDownloading,
-		CanSelfUpdate:  true,
-		DisabledReason: "",
+		Channel:          domain.UpdateChannelEdge,
+		State:            domain.UpdateStateDownloading,
+		CanSelfUpdate:    true,
+		DisabledReason:   "",
+		NoStableReleases: true,
 		Current: domain.UpdateBuildInfo{
 			Version: "edge",
 			Commit:  "1111111111111111111111111111111111111111",
@@ -34,6 +35,7 @@ func TestNodeUpdateStatusAndMessageOriginConversion(t *testing.T) {
 			PublishedAt: &now,
 			HTMLURL:     "https://github.com/org/repo/releases/tag/edge",
 			Prerelease:  true,
+			IsDowngrade: true,
 		},
 		Progress: &domain.UpdateProgress{
 			Phase:           "downloading",
@@ -53,7 +55,10 @@ func TestNodeUpdateStatusAndMessageOriginConversion(t *testing.T) {
 	if got.Channel != api.UpdateChannelEdge || got.State != api.UpdateStateDownloading || !got.CanSelfUpdate {
 		t.Fatalf("converted status = %+v", got)
 	}
-	if got.Available == nil || got.Available.Commit != st.Available.Commit || got.Available.Prerelease == nil || !*got.Available.Prerelease {
+	if got.NoStableReleases == nil || !*got.NoStableReleases {
+		t.Fatalf("converted noStableReleases = %v, want true", got.NoStableReleases)
+	}
+	if got.Available == nil || got.Available.Commit != st.Available.Commit || got.Available.Prerelease == nil || !*got.Available.Prerelease || got.Available.IsDowngrade == nil || !*got.Available.IsDowngrade {
 		t.Fatalf("converted available = %+v", got.Available)
 	}
 	if got.Progress == nil || got.Progress.BytesDownloaded == nil || *got.Progress.BytesDownloaded != 1024 || *got.Progress.BytesTotal != 4096 {

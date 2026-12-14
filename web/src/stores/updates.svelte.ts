@@ -112,6 +112,7 @@ export class UpdatesStore {
   statusByNode = $state<Record<string, NodeUpdateStatus>>({});
   loadingByNode = $state<Record<string, boolean>>({});
   checkingByNode = $state<Record<string, boolean>>({});
+  switchingChannelByNode = $state<Record<string, boolean>>({});
   applyingByNode = $state<Record<string, boolean>>({});
   errorByNode = $state<Record<string, string>>({});
   checkingAll = $state(false);
@@ -180,10 +181,6 @@ export class UpdatesStore {
       .map(([nodeId]) => nodeId),
   );
 
-  showFooterButton = $derived(
-    this.availableNodeIds.length > 0 || this.busyNodeIds.length > 0,
-  );
-
   isAvailable(status?: NodeUpdateStatus | null): boolean {
     return isUpdateAvailable(status);
   }
@@ -226,6 +223,7 @@ export class UpdatesStore {
         delete this.statusByNode[nodeId];
         delete this.loadingByNode[nodeId];
         delete this.checkingByNode[nodeId];
+        delete this.switchingChannelByNode[nodeId];
         delete this.applyingByNode[nodeId];
         delete this.errorByNode[nodeId];
         delete this.stateSeqByNode[nodeId];
@@ -271,6 +269,7 @@ export class UpdatesStore {
           this.destroyed ||
           (this.stateSeqByNode[nodeId] ?? 0) !== startSeq ||
           this.checkingByNode[nodeId] ||
+          this.switchingChannelByNode[nodeId] ||
           this.applyingByNode[nodeId]
         ) {
           return null;
@@ -283,6 +282,7 @@ export class UpdatesStore {
           !this.destroyed &&
           (this.stateSeqByNode[nodeId] ?? 0) === startSeq &&
           !this.checkingByNode[nodeId] &&
+          !this.switchingChannelByNode[nodeId] &&
           !this.applyingByNode[nodeId]
         ) {
           this.errorByNode[nodeId] = formatActionError(
@@ -312,6 +312,7 @@ export class UpdatesStore {
         !this.statusByNode[node.nodeId] &&
         !this.fetchInFlight[node.nodeId] &&
         !this.checkingByNode[node.nodeId] &&
+        !this.switchingChannelByNode[node.nodeId] &&
         !this.applyingByNode[node.nodeId],
     );
     if (targets.length === 0) return;
@@ -325,6 +326,7 @@ export class UpdatesStore {
         node.state === "online" &&
         node.supportsUpdates === true &&
         !this.checkingByNode[node.nodeId] &&
+        !this.switchingChannelByNode[node.nodeId] &&
         !this.applyingByNode[node.nodeId],
     );
     if (targets.length === 0) return;
@@ -368,6 +370,7 @@ export class UpdatesStore {
       (node) =>
         node.state === "online" &&
         node.supportsUpdates === true &&
+        !this.switchingChannelByNode[node.nodeId] &&
         !this.applyingByNode[node.nodeId] &&
         !isUpdateBusy(this.statusByNode[node.nodeId]),
     );
@@ -382,7 +385,57 @@ export class UpdatesStore {
     }
   }
 
-  async applyNode(nodeId: string): Promise<NodeUpdateStatus | null> {
+  async setChannel(
+    nodeId: string,
+    channel: "edge" | "stable",
+  ): Promise<NodeUpdateStatus | null> {
+    if (
+      this.destroyed ||
+      !this.api.setNodeUpdateChannel ||
+      this.checkingByNode[nodeId] ||
+      this.switchingChannelByNode[nodeId] ||
+      this.applyingByNode[nodeId] ||
+      isUpdateBusy(this.statusByNode[nodeId])
+    ) {
+      return null;
+    }
+    if (this.statusByNode[nodeId]?.channel === channel) {
+      return this.statusByNode[nodeId];
+    }
+
+    const startWsSeq = this.wsSeqByNode[nodeId] ?? 0;
+    this.bumpNodeSeq(nodeId);
+    this.switchingChannelByNode[nodeId] = true;
+    delete this.errorByNode[nodeId];
+    try {
+      const status = await this.api.setNodeUpdateChannel(nodeId, channel);
+      if (this.destroyed) return null;
+      this.bumpNodeSeq(nodeId);
+      const wsChanged = (this.wsSeqByNode[nodeId] ?? 0) !== startWsSeq;
+      if (!isStaleCheckResponse(this.statusByNode[nodeId], status, wsChanged)) {
+        this.recordStatus(nodeId, status);
+      }
+      return this.statusByNode[nodeId] ?? status;
+    } catch (err) {
+      if (!this.destroyed) {
+        this.bumpNodeSeq(nodeId);
+        this.errorByNode[nodeId] = formatActionError(
+          err,
+          "Не удалось переключить канал обновлений.",
+        );
+      }
+      return null;
+    } finally {
+      if (!this.destroyed) {
+        delete this.switchingChannelByNode[nodeId];
+      }
+    }
+  }
+
+  async applyNode(
+    nodeId: string,
+    options?: { readonly allowDowngrade?: boolean },
+  ): Promise<NodeUpdateStatus | null> {
     if (this.destroyed || !this.api.applyNodeUpdate) return null;
     const isLocal = this.isLocalNode(nodeId);
     if (isLocal) {
@@ -399,7 +452,7 @@ export class UpdatesStore {
     this.applyingByNode[nodeId] = true;
     delete this.errorByNode[nodeId];
     try {
-      const status = await this.api.applyNodeUpdate(nodeId);
+      const status = await this.api.applyNodeUpdate(nodeId, options);
       if (this.destroyed) return null;
       this.bumpNodeSeq(nodeId);
       const wsChanged = (this.wsSeqByNode[nodeId] ?? 0) !== startWsSeq;

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/migrations"
 )
 
 func TestUpdateResumeExcludedFromFTS5AndPersistsOrigin(t *testing.T) {
@@ -181,5 +182,25 @@ func TestCountUpdateActivityAndPendingDeliveries(t *testing.T) {
 	hasPending, err = st.SessionHasPendingOrUncertainDelivery(ctx, runningID)
 	if err != nil || !hasPending {
 		t.Fatalf("uncertain SessionHasPendingOrUncertainDelivery = (%v, %v), want (true, nil)", hasPending, err)
+	}
+}
+
+func TestCurrentSchemaVersionMatchesEmbeddedMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "schema-ver.sqlite"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	got, err := st.CurrentSchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("CurrentSchemaVersion: %v", err)
+	}
+	want := migrations.LatestVersion()
+	if got != want || got < 21 {
+		t.Fatalf("CurrentSchemaVersion() = %d, want %d (>= 21)", got, want)
 	}
 }

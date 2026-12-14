@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/kaktusss123/zavod-next/internal/buildinfo"
+	"github.com/kaktusss123/zavod-next/migrations"
 )
 
 func runVersion(args []string, stdout, stderr io.Writer) error {
@@ -29,6 +30,7 @@ func runVersion(args []string, stdout, stderr io.Writer) error {
 	}
 
 	info := buildinfo.Current()
+	info.SchemaVersion = migrations.LatestVersion()
 	if *asJSON {
 		return json.NewEncoder(stdout).Encode(info)
 	}

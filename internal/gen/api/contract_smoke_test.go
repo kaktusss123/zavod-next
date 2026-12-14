@@ -135,6 +135,14 @@ func (s *stubTransportServer) CheckNodeUpdate(context.Context, api.CheckNodeUpda
 	}, nil
 }
 
+func (s *stubTransportServer) SetNodeUpdateChannel(context.Context, api.SetNodeUpdateChannelRequestObject) (api.SetNodeUpdateChannelResponseObject, error) {
+	return api.SetNodeUpdateChannel200JSONResponse{
+		Channel: api.UpdateChannelStable,
+		State:   api.UpdateStateIdle,
+		Current: api.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", Os: "linux", Arch: "amd64"},
+	}, nil
+}
+
 func (s *stubTransportServer) ApplyNodeUpdate(context.Context, api.ApplyNodeUpdateRequestObject) (api.ApplyNodeUpdateResponseObject, error) {
 	return api.ApplyNodeUpdate200JSONResponse{
 		Channel: api.UpdateChannelEdge,
