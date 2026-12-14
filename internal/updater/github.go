@@ -27,6 +27,8 @@ const (
 	ghTokenTimeout      = 2 * time.Second
 )
 
+var errGitHubNotFound = errors.New("GitHub release not found (HTTP 404)")
+
 type githubRelease struct {
 	TagName     string        `json:"tag_name"`
 	HTMLURL     string        `json:"html_url"`
@@ -163,13 +165,16 @@ func (g *githubClient) fetchRelease(
 	case domain.UpdateChannelStable:
 		if !isValidStableRelease(rel) {
 			fallbackRel, found, fallbackErr := g.findLatestStableFromList(ctx, token)
-			if fallbackErr == nil && found {
+			switch {
+			case fallbackErr == nil && found:
 				rel = fallbackRel
 				// Never reuse /releases/latest ETag when the chosen release came from /releases fallback.
 				newETag = ""
-			} else if rel.Draft || rel.Prerelease {
+			case fallbackErr != nil && !errors.Is(fallbackErr, errGitHubNotFound):
+				return nil, newETag, fallbackErr
+			case rel.Draft || rel.Prerelease:
 				return nil, newETag, fmt.Errorf("latest release %q is draft or prerelease", rel.TagName)
-			} else {
+			default:
 				return nil, newETag, fmt.Errorf("latest release tag %q is not strict vMAJOR.MINOR.PATCH", rel.TagName)
 			}
 		}
@@ -341,7 +346,7 @@ func formatGitHubHTTPError(resp *http.Response) error {
 		return fmt.Errorf("GitHub API rate limit exceeded (HTTP 403)")
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("GitHub release not found (HTTP 404)")
+		return errGitHubNotFound
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return fmt.Errorf("GitHub API authorization failed (HTTP %d)", resp.StatusCode)

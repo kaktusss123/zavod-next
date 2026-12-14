@@ -454,9 +454,13 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 
 	var srvURL string
 	var listCalls atomic.Int32
+	var listFailStatus atomic.Int32
+	var lastIfNoneMatch atomic.Value
+	lastIfNoneMatch.Store("")
 	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/org/repo/releases/latest":
+			lastIfNoneMatch.Store(r.Header.Get("If-None-Match"))
 			// Simulate a hyphenated prerelease tag published with prerelease=false.
 			w.Header().Set("ETag", `"etag-rc1"`)
 			_ = json.NewEncoder(w).Encode(githubRelease{
@@ -469,6 +473,10 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 			})
 		case "/repos/org/repo/releases":
 			listCalls.Add(1)
+			if code := int(listFailStatus.Load()); code != 0 {
+				w.WriteHeader(code)
+				return
+			}
 			_ = json.NewEncoder(w).Encode([]githubRelease{
 				{
 					TagName:    "edge",
@@ -530,7 +538,8 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 	}
 
 	// Older stable node discovers v1.3.0 despite v1.4.0-rc.1 sitting at /releases/latest.
-	st, err := newStable("v1.2.3").CheckNow(context.Background())
+	svc123 := newStable("v1.2.3")
+	st, err := svc123.CheckNow(context.Background())
 	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
 		t.Fatalf("fallback upgrade check = (%+v, %v), want available v1.3.0", st, err)
 	}
@@ -538,10 +547,29 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 		t.Fatalf("listCalls = %d, want 1", listCalls.Load())
 	}
 
+	// Second check on the same service must NOT send stale /releases/latest ETag ("etag-rc1").
+	st2, err := svc123.CheckNow(context.Background())
+	if err != nil || st2.State != domain.UpdateStateAvailable || st2.Available == nil || st2.Available.Tag != "v1.3.0" {
+		t.Fatalf("second fallback check = (%+v, %v), want available v1.3.0", st2, err)
+	}
+	if got := lastIfNoneMatch.Load().(string); got != "" {
+		t.Fatalf("second check sent If-None-Match = %q, want empty after fallback", got)
+	}
+	if listCalls.Load() != 2 {
+		t.Fatalf("listCalls after second check = %d, want 2", listCalls.Load())
+	}
+
 	// Already on v1.3.0 -> stays idle (no error state).
 	stSame, err := newStable("v1.3.0").CheckNow(context.Background())
 	if err != nil || stSame.State != domain.UpdateStateIdle || stSame.Available != nil {
 		t.Fatalf("fallback same-version check = (%+v, %v), want idle", stSame, err)
+	}
+
+	// Non-404 error from /releases fallback surfaces directly instead of being masked.
+	listFailStatus.Store(http.StatusInternalServerError)
+	stErr, err := newStable("v1.2.3").CheckNow(context.Background())
+	if err != nil || stErr.State != domain.UpdateStateError || !strings.Contains(stErr.LastError, "HTTP 500") {
+		t.Fatalf("fallback HTTP 500 check = (%+v, %v), want error mentioning HTTP 500", stErr, err)
 	}
 }
 
