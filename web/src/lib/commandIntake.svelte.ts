@@ -56,6 +56,7 @@ export interface IntakeNotice {
   readonly canCheck: boolean;
   readonly isDirectInput: boolean;
   readonly isFinalClose: boolean;
+  readonly deliveryState?: IntakeReceipt["deliveryState"];
 }
 
 interface AwaitingReceipt {
@@ -131,6 +132,7 @@ export class CommandIntake {
         canCheck,
         isDirectInput: isDirectInput(entry.descriptor, entry.receipt),
         isFinalClose: isFinalCloseStatus(entry.status),
+        deliveryState: entry.receipt?.deliveryState,
       });
     }
     return result;

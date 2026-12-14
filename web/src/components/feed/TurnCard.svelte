@@ -246,6 +246,7 @@
     getStreamEvents?: (streamId: string) => readonly StreamEvent[];
     isFirstTurn?: boolean;
     isActiveTurn?: boolean;
+    hideWaitingPlaceholder?: boolean;
     isOffline?: boolean;
     serverTimeOffsetMs?: number;
     ancestorStreamIds?: ReadonlySet<string>;
@@ -268,6 +269,7 @@
     getStreamEvents,
     isFirstTurn = true,
     isActiveTurn = false,
+    hideWaitingPlaceholder = false,
     isOffline = false,
     serverTimeOffsetMs = 0,
     ancestorStreamIds,
@@ -1138,10 +1140,13 @@
     {/if}
   {/each}
 
-  {#if isActiveTurn && !hasAgentActivity && !isOffline}
-    <div class="zavod-active-series" role="status">
+  {#if isActiveTurn && !hasAgentActivity && !isOffline && !hideWaitingPlaceholder}
+    {@const waitingDelivery = turn.deliveryState ?? turn.userMessages[0]?.deliveryState ?? null}
+    <div class="zavod-active-series" data-testid="turn-waiting-status" role="status">
       <span class="h-[0.4375rem] w-[0.4375rem] shrink-0 rounded-full bg-[#4fd69c] animate-pulse" aria-hidden="true"></span>
-      <span class="font-normal text-[#bdbeb8]">Думаю</span>
+      <span class="font-normal text-[#bdbeb8]">
+        {waitingDelivery === "dispatching" ? "Передача сообщения…" : "Ожидание ответа…"}
+      </span>
     </div>
   {/if}
 

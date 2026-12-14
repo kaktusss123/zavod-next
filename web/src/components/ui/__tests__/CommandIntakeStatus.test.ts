@@ -94,7 +94,7 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
       // Single notice has a visible count signal and live region outside collapsed panel.
       const live = toggle.querySelector('[aria-live="polite"]');
       expect(live).not.toBeNull();
-      expect(live?.textContent).toContain("Сверка команд");
+      expect(live?.textContent).toContain("Остановка задачи");
       expect(live?.textContent).toContain("1");
       expect(root.querySelector("#command-intake-panel")).toBeNull();
 
@@ -164,15 +164,16 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
         b.textContent?.includes("Повторить:"),
       );
       expect(repeatButtons).toHaveLength(2);
-      expect(repeatButtons[0].textContent).toContain("Отправка ввода");
+      expect(repeatButtons[0].textContent).toContain("Отправка сообщения");
       expect(repeatButtons[0].textContent).toContain("Deploy API");
       expect(repeatButtons[1].textContent).toContain("Остановка задачи");
       expect(repeatButtons[1].textContent).toContain("задача 34567890");
 
-      // Repeating first command settles as applied direct input -> honest CLI write message.
+      // Repeating first command settles as applied direct input -> honest agent-delivery message.
       repeatButtons[0].click();
       await vi.waitFor(() => {
-        expect(host.textContent).toContain("запись ввода в CLI");
+        expect(host.textContent).toContain("Сообщение передано агенту");
+        expect(host.textContent).toContain("фактическое исполнение зависит от него");
       });
     } finally {
       unmount(component);
@@ -244,8 +245,8 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
         await flushAll();
 
         const text = host.textContent ?? "";
-        expect(text).toContain("Поколение владельца изменилось, квитанции по старому адресу нет.");
-        expect(text).toContain("не отменяет работу у владельца");
+        expect(text).toContain("Машина перезапустилась во время отправки — проверить статус нельзя.");
+        expect(text).toContain("не отменяет работу на машине");
         const buttons = Array.from(host.querySelectorAll("#command-intake-panel button")).map(
           (b) => b.textContent?.trim(),
         );
@@ -482,7 +483,7 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
       await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
       expect(postUrls).toHaveLength(1);
       expect(postUrls[0]).toContain("/api/nodes/owner-node/commands/epoch-1/");
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Поколение владельца изменилось");
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Машина перезапустилась");
       // Lost-invite notice stays visible for retry after catalog loads.
       expect(intake.notices[0]?.lostInviteId).toBe("inv-epoch-check");
 
@@ -580,12 +581,69 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
 
       await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
       const alertText = host.querySelector('[role="alert"]')?.textContent ?? "";
-      expect(alertText).not.toContain("Поколение владельца изменилось");
+      expect(alertText).not.toContain("Машина перезапустилась");
       expect(alertText).toContain("Не удалось отозвать приглашение");
       expect(intake.notices[0]?.lostInviteId).toBe("inv-conflict-409");
     } finally {
       unmount(component);
       intake.destroy();
+    }
+  });
+
+  it("auto-dismisses delivered direct input for the currently open live session and hides Open Task for the active session", async () => {
+    const intake = new CommandIntake(() => node, () => "Current task");
+    const submit = vi.fn()
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new Error("offline"));
+    const lookup = vi.fn().mockResolvedValueOnce({
+      ...addr1,
+      operation: "steer_session",
+      sessionId: "sess-open",
+      state: "applied",
+      replayed: false,
+      deliveryAttemptId: "att-steer-1",
+      deliveryState: "delivered",
+    } satisfies IntakeReceipt);
+    intake.configure({ submit, lookup, errorStatus: () => 0 });
+
+    await expect(intake.submit("work", {
+      operation: "steer_session",
+      sessionId: "sess-open",
+      body: { expectedTurnId: "turn-1", text: "followup" },
+    }, addr1.commandId)).rejects.toThrow("timeout");
+
+    await expect(intake.submit("work", {
+      operation: "stop_session",
+      sessionId: "sess-open",
+    }, addr2.commandId)).rejects.toThrow("offline");
+
+    // Reconcile steer_session -> settles as applied + delivered.
+    await intake.reconcile(addr1);
+    expect(intake.notices.some((n) => n.address.commandId === addr1.commandId)).toBe(true);
+
+    const component = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake,
+        activeNodeId: "work",
+        activeSessionId: "sess-open",
+        activeSessionOnline: true,
+        onOpenSession: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      // Delivered direct input for the currently viewed live session was auto-cleared.
+      expect(intake.notices.some((n) => n.address.commandId === addr1.commandId)).toBe(false);
+      // Unresolved stop_session remains visible, without redundant "Открыть задачу" button or raw UUID tail.
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      const text = host.textContent ?? "";
+      expect(text).toContain("Остановка задачи");
+      expect(text).not.toContain("Открыть задачу");
+      expect(text).not.toContain("#745b6032");
+    } finally {
+      unmount(component);
     }
   });
 });

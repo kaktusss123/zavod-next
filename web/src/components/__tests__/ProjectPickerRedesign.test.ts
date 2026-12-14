@@ -101,7 +101,7 @@ describe("Project Picker Redesign: chips, discovery, inline FS browse, path auto
       "work/app",
       "fleet",
     ]);
-    expect(suggestionChips[0].className).toContain("border-dashed");
+    expect(suggestionChips[0].className).not.toContain("border-dashed");
 
     // 1-click adds first chip -> becomes dense selected chip; 2nd click builds multi-project task
     suggestionChips[0].click();
@@ -112,7 +112,7 @@ describe("Project Picker Redesign: chips, discovery, inline FS browse, path auto
       host.querySelectorAll<HTMLElement>('[data-testid="draft-project-selected-chip"]'),
     );
     expect(selectedChips).toHaveLength(1);
-    expect(selectedChips[0].className).toContain("bg-[#262626]");
+    expect(selectedChips[0].className).toContain("bg-bg-surface");
 
     // Add 2nd and 3rd projects via chips -> at 3 selected, suggestion chips hide
     host

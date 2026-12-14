@@ -1070,6 +1070,7 @@
                 {getStreamEvents}
                 isFirstTurn={entry.turnIndex === 0}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
+                hideWaitingPlaceholder={Boolean(!nested && startupSteps && startupSteps.length > 0 && entry.turnIndex === 0)}
                 {isOffline}
                 serverTimeOffsetMs={serverTimeOffsetMs}
                 ancestorStreamIds={effectiveAncestorStreamIds}
