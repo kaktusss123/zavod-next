@@ -76,6 +76,13 @@ export function syncWaveAnimation(
 
   return {
     update(next) {
+      if (
+        next.active === current.active &&
+        next.animationName === current.animationName &&
+        next.count === current.count
+      ) {
+        return;
+      }
       current = next;
       scheduleAlign();
     },
