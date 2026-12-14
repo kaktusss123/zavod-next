@@ -28,6 +28,7 @@
   import CommandIntakeStatus from "./components/ui/CommandIntakeStatus.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
+  import ChangeRequestLinkDialog from "./components/ui/ChangeRequestLinkDialog.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
   import {
     buildSentAttachmentPreviewTarget,
@@ -37,6 +38,7 @@
     BackgroundNotificationTracker,
     dispatchBrowserNotification,
   } from "./lib/backgroundNotifications.js";
+  import { changeRequestEditor, type ChangeRequestEdit, type ChangeRequestEditor } from "./lib/crq.js";
   import {
     hasActiveDialogPopup,
     hasActivePermissionSurface,
@@ -127,6 +129,7 @@
   let peersModalOpen = $state(false);
   let settingsModalOpen = $state(false);
   let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
+  let changeRequestEdit = $state.raw<ChangeRequestEdit | null>(null);
   let feedPreviewTriggerEl: HTMLElement | null = null;
   let settingsInitialSection = $state<SettingsSectionId>("delivery");
   let settingsInitialField = $state<string | null>(null);
@@ -202,6 +205,7 @@
     settingsModalOpen ||
     paletteOpen ||
     feedPreviewTarget !== null ||
+    changeRequestEdit !== null ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
 
@@ -790,12 +794,13 @@
     });
   });
 
-  // Reset local search when switching to a different session/openGeneration.
-  let lastSearchSessionKey = "";
+  // Discard transient controls when switching sessions, even on reopening the same address.
+  let lastSessionKey = "";
   $effect(() => {
     const key = `${app.session.activeNodeId ?? ""}:${app.session.activeSessionId ?? ""}:${app.session.openGeneration}`;
-    if (key !== lastSearchSessionKey) {
-      lastSearchSessionKey = key;
+    if (key !== lastSessionKey) {
+      lastSessionKey = key;
+      changeRequestEdit = null;
       if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {
         preSearchFocusEl = null;
         localSearchOpen = false;
@@ -933,6 +938,36 @@
         )
       : undefined,
   );
+  let activeChangeRequests = $derived.by(() => {
+    // Overrides for a session opened before its first summary must not leak into the next one.
+    void app.session.openGeneration;
+    return activeSessionSummary ? activeSessionSummary.changeRequests ?? [] : undefined;
+  });
+  const linkDisabledReason = $derived(
+    effectiveSessionWriteDisabledReason ??
+      (!hasActiveSession || !app.api.setSessionChangeRequestLink ? "Управление связями недоступно" : null),
+  );
+  setContext<ChangeRequestEditor>(changeRequestEditor, {
+    get disabledReason() { return linkDisabledReason; },
+    open(edit) {
+      if (!linkDisabledReason) changeRequestEdit = edit;
+    },
+  });
+
+  async function saveChangeRequestLink(url: string, linked: boolean): Promise<void> {
+    const { activeNodeId, activeSessionId, openGeneration } = app.session;
+    const edit = changeRequestEdit;
+    const summary = activeSessionSummary;
+    if (!edit || linkDisabledReason || !activeNodeId || !activeSessionId || !app.api.setSessionChangeRequestLink) return;
+    const result = await app.api.setSessionChangeRequestLink(activeNodeId, activeSessionId, { url, linked });
+    if (changeRequestEdit !== edit || app.session.openGeneration !== openGeneration) return;
+    // A new shell frame may have already published a newer complete list.
+    if (summary === activeSessionSummary) {
+      if (summary) summary.changeRequests = result.changeRequests;
+      else activeChangeRequests = result.changeRequests;
+    }
+    changeRequestEdit = null;
+  }
   const sidebarSignals = $derived(
     computeSidebarSignals(
       app.shell.nodeList,
@@ -2392,7 +2427,7 @@
         asSheet={layout.detailsAsSheet}
         rightOpen={layout.rightOpen}
         {hasActiveSession}
-        sessionChangeRequests={activeSessionSummary?.changeRequests}
+        sessionChangeRequests={activeChangeRequests}
         onTabChange={(tab) => (inspectorTab = tab)}
         onClose={() => togglePanel("right")}
         onJumpToPlanEntry={(entryId, stepTitle) => {
@@ -2407,6 +2442,15 @@
     {/key}
   </SidePanel>
 </div>
+
+{#if changeRequestEdit}
+  <ChangeRequestLinkDialog
+    edit={changeRequestEdit}
+    disabledReason={linkDisabledReason}
+    onSave={saveChangeRequestLink}
+    onCancel={() => (changeRequestEdit = null)}
+  />
+{/if}
 
 {#if hasActiveSession && inspectorTab === "changes" && layout.rightOpen}
   {@const changesDismissSuppressed = hasOpenModal()}

@@ -44,6 +44,7 @@
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import CompactionDivider from "./CompactionDivider.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
+  import MessageChangeRequestAction from "./MessageChangeRequestAction.svelte";
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
@@ -1083,6 +1084,7 @@
           ></span>
         {:else if msg.text}
           <div class="msg-tools" data-copy-state={copyState}>
+            <MessageChangeRequestAction text={msg.text} markdown />
             <button
               type="button"
               data-testid="assistant-copy-btn"

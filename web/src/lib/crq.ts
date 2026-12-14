@@ -6,6 +6,24 @@ export type ForgeProvider = Schemas["ForgeProvider"];
 export type ChangeRequestState = Schemas["ChangeRequestState"];
 export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
 
+export const changeRequestEditor = Symbol("changeRequestEditor");
+export type ChangeRequestEdit = { trigger: HTMLElement } & (
+  | { urls: readonly string[] }
+  | { unlink: ChangeRequest }
+);
+export interface ChangeRequestEditor {
+  readonly disabledReason: string | null;
+  open(edit: ChangeRequestEdit): void;
+}
+
+export const CHANGE_REQUEST_SOURCE_LABELS: Record<ChangeRequest["source"], string> = {
+  manual: "Связано вручную",
+  branch: "Найдено по ветке",
+  action: "Связано по действию агента",
+  message: "Ссылка из сообщения пользователя",
+  event: "Ссылка из истории сессии",
+};
+
 export const CHANGE_REQUEST_STATE_PRIORITY: readonly ChangeRequestState[] = Object.freeze([
   "open",
   "draft",
@@ -65,6 +83,21 @@ export function safeExternalHttpUrl(raw?: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+// Only send the request URL. Tabs, fragments and signed query parameters
+// belong to the original navigation link and are not part of the identity.
+export function changeRequestUrl(raw: string): string | null {
+  const input = raw.trim();
+  if (!/^https?:\/\/[^/]/i.test(input) || /[\s\\]/.test(input)) return null;
+  const href = safeExternalHttpUrl(input);
+  if (!href) return null;
+  const url = new URL(href);
+  if (url.username || url.password) return null;
+  const path = url.pathname.match(
+    /^\/(?:[\w.-]+\/[\w.-]+\/pull|[\w.-]+(?:\/[\w.-]+)+\/merge_requests)\/[1-9]\d*(?=\/|$)/,
+  );
+  return path ? url.origin + path[0] : null;
 }
 
 export function formatChangeRequestNumber(crq: Pick<ChangeRequest, "provider" | "number">): string {
