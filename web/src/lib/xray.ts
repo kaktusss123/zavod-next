@@ -254,13 +254,13 @@ interface ActionSummaryStats {
   hasFailedAction: boolean;
 }
 
-export function formatRussianActionCount(n: number): string {
+export function formatRussianStepCount(n: number): string {
   const mod100 = Math.abs(n) % 100;
   const mod10 = mod100 % 10;
-  if (mod100 >= 11 && mod100 <= 19) return `${n} действий`;
-  if (mod10 === 1) return `${n} действие`;
-  if (mod10 >= 2 && mod10 <= 4) return `${n} действия`;
-  return `${n} действий`;
+  if (mod100 >= 11 && mod100 <= 19) return `${n} шагов`;
+  if (mod10 === 1) return `${n} шаг`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} шага`;
+  return `${n} шагов`;
 }
 
 function formatRussianThinkingCount(n: number): string {
@@ -301,7 +301,7 @@ function summarizeActions(actions: readonly XRayActionItem[]): ActionSummaryStat
 
   let actionSummary = "";
   if (toolCalls > 0) {
-    const label = formatRussianActionCount(toolCalls);
+    const label = formatRussianStepCount(actions.length);
     actionSummary =
       categoryOrder.length > 0 ? `${label} · ${categoryOrder.join(", ")}` : label;
   } else if (thinking > 0) {

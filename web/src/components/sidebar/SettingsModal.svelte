@@ -1459,7 +1459,7 @@
                 <i class="exTickBrightM"></i>
                 <i></i>
               </span>
-              <span class="exCountStrongM">2 действия</span>
+              <span class="exCountStrongM">2 шага</span>
               <span class="exToolsM">· bash, read</span>
               <Icon
                 name={expandedPreview ? "chevron-down" : "chevron-right"}
@@ -1490,7 +1490,7 @@
               <span aria-hidden="true" class="exTicksM">
                 <i class="exTickBrightM"></i>
               </span>
-              <span>1 действие</span>
+              <span>1 шаг</span>
               <span class="exToolsM">· bash</span>
               <Icon
                 name={expandedPreview ? "chevron-down" : "chevron-right"}
