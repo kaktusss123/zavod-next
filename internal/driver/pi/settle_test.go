@@ -572,7 +572,7 @@ func TestSteerEmitsRegisteredOnUserMessageStart(t *testing.T) {
 		if regCount != 1 {
 			t.Fatalf("registered count = %d, want 1", regCount)
 		}
-		if ackIdx < 0 || regIdx < 0 || msgIdx < 0 || !(ackIdx < regIdx && regIdx < msgIdx) {
+		if ackIdx < 0 || regIdx < 0 || msgIdx < 0 || ackIdx >= regIdx || regIdx >= msgIdx {
 			t.Fatalf("expected order acknowledged(%d) < registered(%d) < assistant message(%d)", ackIdx, regIdx, msgIdx)
 		}
 		assertNeedsRestart(t, s, false)
