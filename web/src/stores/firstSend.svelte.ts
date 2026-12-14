@@ -147,6 +147,8 @@ function loadPersistedDraft(
       thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
       permissionMode: readOptionalString(rawDraft.permissionMode),
       permissionModeKind,
+      inheritedPermissionPreference: rawDraft.inheritedPermissionPreference === null ||
+        typeof rawDraft.inheritedPermissionPreference === "string" ? rawDraft.inheritedPermissionPreference : undefined,
       title: typeof rawDraft.title === "string" ? rawDraft.title : "",
     };
     const pendingAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
@@ -467,6 +469,7 @@ export class FirstSendStore {
       ...this.draft,
       permissionMode,
       permissionModeKind: getPermissionModeKind(cap.permissionModeKinds, permissionMode),
+      inheritedPermissionPreference: undefined,
     };
     this.persistDraft();
   }

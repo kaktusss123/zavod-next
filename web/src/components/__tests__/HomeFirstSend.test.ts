@@ -437,6 +437,12 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await mountApp(stores);
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')!;
     expect(trigger.getAttribute("aria-label")).toContain("Авто");
+    stores.preferences.setHarnessDefaultMode("agy", "zavod-auto-approve");
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBe("zavod-auto-approve");
+    stores.preferences.setHarnessDefaultMode("agy", "");
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBe("auto");
     for (const [mode, label] of [["zavod-auto-approve", "Автоподтверждение"], ["plan", "План"]]) {
       trigger.click();
       await flushAll();
@@ -449,6 +455,9 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       expect(trigger.dataset.elevated).toBe(mode === "plan" ? "false" : "true");
       expect(stores.preferences.harnessDefaultModes).toEqual({});
     }
+    stores.preferences.setHarnessDefaultMode("agy", "zavod-auto-approve");
+    await flushAll();
+    expect(stores.firstSend.draft.permissionMode).toBe("plan");
   });
 
   it("handles elevated never access, capability conflict banner, send button contrast, and 320px phone controls", async () => {

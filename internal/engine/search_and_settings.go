@@ -152,15 +152,13 @@ func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domai
 }
 
 func (e *Engine) automaticPermissionDecision(sess domain.Session, dialog domain.Dialog) string {
-	if rules, ok := e.permissionRulesForHarness(sess.Harness); ok {
-		if decision, _ := matchPermissionDialogAgainstRules(dialog, rules); decision != "" {
-			return decision
-		}
+	dialog.AutoApproveOnce = dialog.AutoApproveOnce && sess.Harness == "agy" && sess.PermissionMode == domain.PermissionModeZavodAutoApprove
+	rules, ok := e.permissionRulesForHarness(sess.Harness)
+	if !ok && !dialog.AutoApproveOnce {
+		return ""
 	}
-	if sess.Harness == "agy" && sess.PermissionMode == domain.PermissionModeZavodAutoApprove && dialog.AutoApproveOnce {
-		return "approved"
-	}
-	return ""
+	decision, _ := matchPermissionDialogAgainstRules(dialog, rules)
+	return decision
 }
 
 var (
@@ -209,7 +207,9 @@ func matchPermissionDialogAgainstRules(
 ) (string, string) {
 	var schema permissionSchemaDescriptor
 	if len(dialog.SchemaJSON) > 0 {
-		_ = json.Unmarshal(dialog.SchemaJSON, &schema)
+		if err := json.Unmarshal(dialog.SchemaJSON, &schema); err != nil && dialog.AutoApproveOnce {
+			return "", ""
+		}
 	}
 
 	var payload struct {
@@ -333,6 +333,11 @@ func matchPermissionDialogAgainstRules(
 	}
 
 	verdict, rule := domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Deny: rules.Deny}, denyCandidates)
+	// Only a successful evaluation with no matching deny may fall through
+	// to one-time approval. Invalid descriptors must never grant access.
+	if verdict == "" && dialog.AutoApproveOnce {
+		return "approved", ""
+	}
 	if verdict == "" {
 		var allowCandidates []string
 		switch {

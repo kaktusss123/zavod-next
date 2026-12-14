@@ -10,6 +10,26 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
+func TestAutoApprovalRequiresIdentifiableAction(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		want bool
+	}{
+		{`{"toolCallId":"tc","kind":"execute","title":"Run a command"}`, false},
+		{`{"toolCallId":"tc","kind":"read","title":"Read file"}`, false},
+		{`{"toolCallId":"tc","kind":"execute","rawInput":{"CommandLine":"git status"}}`, true},
+		{`{"toolCallId":"tc","kind":"read","title":"Read file","rawInput":{"Path":"docs/a.md"}}`, true},
+	} {
+		params := json.RawMessage(`{"sessionId":"native-1","toolCall":` + tc.tool + `,
+			"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}`)
+		req := parseServerRequest(permissionMethod, params)
+		d, ok := buildPermissionDialog(&pendingDialog{}, "turn", req)
+		if !ok || d.AutoApproveOnce != tc.want {
+			t.Errorf("%s: valid=%v eligible=%v, want valid and eligible=%v", tc.tool, ok, d.AutoApproveOnce, tc.want)
+		}
+	}
+}
+
 func decodePermissionSchema(t *testing.T, raw json.RawMessage) (domain.PermissionMetadata, []domain.PermissionDecisionOption) {
 	t.Helper()
 	var env struct {

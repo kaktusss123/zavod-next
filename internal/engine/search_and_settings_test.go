@@ -31,6 +31,23 @@ func TestAgyApprovalRequiresBothLiveAndPersistedMode(t *testing.T) {
 	}
 }
 
+func TestAgyApprovalRequiresReadableDenyCandidates(t *testing.T) {
+	e := &Engine{}
+	e.nodeSettings.PermissionRules = map[string]domain.HarnessPermissionRules{
+		"agy": {Deny: []string{"*"}},
+	}
+	sess := domain.Session{Harness: "agy", PermissionMode: domain.PermissionModeZavodAutoApprove}
+	for _, payload := range []string{
+		`{"toolCall":{"kind":"execute","title":42,"rawInput":{"CommandLine":"git status"}}}`,
+		`{"toolCall":{"kind":"execute","rawInput":{"CommandLine":"git status","n":1e400}}}`,
+	} {
+		d := domain.Dialog{Kind: "confirm", AutoApproveOnce: true, PayloadJSON: json.RawMessage(payload)}
+		if got := e.automaticPermissionDecision(sess, d); got != "" {
+			t.Fatalf("unreadable rule candidates must remain manual, got %q", got)
+		}
+	}
+}
+
 func TestMatchPermissionDialogAgainstRules(t *testing.T) {
 	rules := domain.HarnessPermissionRules{
 		Allow: []string{"git status*", "read(*)"},
