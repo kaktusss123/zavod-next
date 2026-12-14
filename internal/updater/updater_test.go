@@ -1237,8 +1237,8 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 				OS:      "linux",
 				Arch:    "amd64",
 			},
-			HTTPClient:        httpClient,
-			TokenResolver:     func(context.Context) string { return "" },
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
 			SchemaVersionFunc: func(context.Context) (int64, error) {
 				mu.Lock()
 				err := schemaReadErr
