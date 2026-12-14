@@ -149,9 +149,8 @@ func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
 		if !failed || len(d.catalog.result.models) == 0 {
 			d.catalog.result = fetched
 		}
-		// The RPC catalog is filtered by configured providers. It does not
-		// authenticate a request against any of those providers.
-		d.catalog.result.availability = domain.HarnessUnverified
+		// A non-empty RPC model catalog is sufficient to mark Pi ready.
+		d.catalog.result.availability = domain.HarnessReady
 		if failed {
 			d.catalog.result.availability = transport.ProbeFailure(err)
 		}

@@ -384,7 +384,6 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ catalog, err error) {
 	if err != nil {
 		return catalog{}, err
 	}
-	availability := domain.HarnessUnverified
 	if supportsAuthStatus {
 		var status struct {
 			State string `json:"state"`
@@ -392,11 +391,8 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ catalog, err error) {
 		if err := call(probeCtx, tr, "auth/status", struct{}{}, &status); err != nil {
 			return catalog{}, err
 		}
-		switch status.State {
-		case "unauthenticated":
+		if status.State == "unauthenticated" {
 			return catalog{}, transport.ErrAuthRequired
-		case "authenticated", "not_required":
-			availability = domain.HarnessReady
 		}
 	}
 	var opened sessionMetadata
@@ -410,9 +406,9 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ catalog, err error) {
 	defer cancelClose()
 	_ = call(closeCtx, tr, "session/close", sessionRef{opened.SessionID}, nil)
 	result := opened.catalog()
-	result.availability = availability
 	if len(result.models) == 0 {
 		return catalog{}, fmt.Errorf("agy session/new returned no models")
 	}
+	result.availability = domain.HarnessReady
 	return result, nil
 }
