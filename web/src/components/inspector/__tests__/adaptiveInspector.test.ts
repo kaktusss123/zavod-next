@@ -1160,7 +1160,9 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     const closeAnimationDone = new Promise<void>((resolve) => {
       finishCloseAnimation = resolve;
     });
-    pinnedRightPane.getAnimations = () => [{ finished: closeAnimationDone } as Animation];
+    pinnedRightPane.getAnimations = () => [
+      { finished: closeAnimationDone } as unknown as Animation,
+    ];
 
     layout.closeRight();
     await flushAll();
