@@ -1,7 +1,7 @@
 <script lang="ts">
   import AlertCircle from "lucide-svelte/icons/circle-alert";
   import X from "lucide-svelte/icons/x";
-  import { tick, untrack } from "svelte";
+  import { setContext, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
@@ -18,6 +18,7 @@
     type MinimapMark,
   } from "../../lib/minimap.js";
   import { formatSyncAge } from "../../lib/sessionList.js";
+  import { visualizationToggle, type VisualizationToggle } from "../../lib/visualization.js";
   import {
     clearSearchHighlights,
     highlightLiteralMatchesInElement,
@@ -371,6 +372,42 @@
       for (const id of next) {
         inViewTurnIds.add(id);
       }
+    }
+  }
+
+  let openingPreview = $state<HTMLElement | null>(null);
+
+  // Inline subagent replies share the outer feed's scroll container.
+  if (!untrack(() => nested)) {
+    setContext<VisualizationToggle>(visualizationToggle, handleVisualizationToggle);
+  }
+
+  async function handleVisualizationToggle(viewport: HTMLElement, opening: boolean, focusBottom?: number) {
+    const list = virtualList;
+    const el = scrollEl;
+    if (!el || !list) return;
+    controller.cancel({ captureAnchor: false });
+    // Tab can scroll past the clipped preview before the frame reports focus.
+    if (!opening || focusBottom !== undefined) {
+      const delta = (viewport.closest("dialog") ?? viewport).getBoundingClientRect().top - el.getBoundingClientRect().top;
+      if (delta < 0) list.setProgrammaticScrollTop(el.scrollTop + delta);
+    }
+    if (!opening) {
+      openingPreview = null;
+      return;
+    }
+
+    // Pause automatic following while the row grows, even if it initially fits.
+    openingPreview = viewport;
+    list.setPinnedToBottom(false);
+    await tick();
+    const animations = viewport.getAnimations?.() ?? [];
+    await Promise.allSettled(animations.map((animation) => animation.finished));
+    if (openingPreview !== viewport) return;
+    openingPreview = null;
+    if (focusBottom !== undefined && viewport.isConnected && viewport.contains(document.activeElement)) {
+      const delta = viewport.getBoundingClientRect().top + focusBottom - el.getBoundingClientRect().bottom;
+      if (delta > 0) list.setProgrammaticScrollTop(el.scrollTop + delta + 64);
     }
   }
 
@@ -948,7 +985,7 @@
         estimateSize={estimateRowSize}
         getItemKey={(item) => item.id}
         overscan={5}
-        followBottom={true}
+        followBottom={!openingPreview}
         {initialPinnedToBottom}
         {isPhone}
         onPinnedChange={(pinned) => controller.onPinnedChange(pinned)}

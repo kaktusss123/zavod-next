@@ -2,8 +2,8 @@ import { mount, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import StreamFeed from "../feed/StreamFeed.svelte";
-import type { FileContent } from "../../gen/client.js";
-import { visualizationReader, type VisualizationReader } from "../../lib/visualization.js";
+import type { FileContent, StreamEvent } from "../../gen/client.js";
+import { visualizationReader, visualizationToggle, type VisualizationReader } from "../../lib/visualization.js";
 import { buildSixtyParagraphEvents, settleFrames } from "./readingFixtures.js";
 import { makeRootStream } from "./shellFixtures.js";
 
@@ -21,24 +21,30 @@ const page = (path: string): FileContent => ({
 describe("visual replies", () => {
   const host = document.createElement("div");
   const read = vi.fn<VisualizationReader>(async (_, _s, path) => page(path));
+  const onToggle = vi.fn();
   let cleanup: () => void;
 
   async function open(text: string, streaming = false, end?: "failed" | "interrupted" | "uncertain" | "completed") {
-    document.body.appendChild(host);
-    const address = new SvelteMap([["node", "node-local"]]);
     const events = buildSixtyParagraphEvents("sess-1");
     events[0].payload = { kind: "message", role: "user", text: marker };
     events[1].payload = { kind: "message", role: "assistant", text, delta: streaming, messageId: "reply" };
     if (end) events[2].payload = { kind: "turn", status: end };
     else if (streaming) events.pop();
+    return mountFeed(events);
+  }
+
+  async function mountFeed(initial: StreamEvent[]) {
+    document.body.appendChild(host);
+    const address = new SvelteMap([["node", "node-local"]]);
+    const feed = new SvelteMap([["events", initial]]);
     const component = mount(StreamFeed, {
       target: host,
-      context: new Map([[visualizationReader, read]]),
+      context: new Map<symbol, unknown>([[visualizationReader, read], [visualizationToggle, onToggle]]),
       props: {
         get nodeId() { return address.get("node"); },
         sessionId: "sess-1",
         streamId: "stream-root",
-        events,
+        get events() { return feed.get("events")!; },
         streams: [makeRootStream()],
         nested: true,
       },
@@ -48,12 +54,13 @@ describe("visual replies", () => {
       host.remove();
     };
     await settleFrames();
-    return address;
+    return { address, feed };
   }
 
   afterEach(() => {
     cleanup();
     read.mockReset();
+    onToggle.mockReset();
   });
 
   it("keeps two isolated frames in the requested order within assistant Markdown", async () => {
@@ -132,7 +139,7 @@ describe("visual replies", () => {
   it("ignores a late reply from a previous node with the same session and file IDs", async () => {
     let resolveOld!: (file: FileContent) => void;
     read.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
-    const address = await open(marker);
+    const { address } = await open(marker);
     expect(host.textContent).toContain("Загружаем визуализацию");
     address.set("node", "node-other");
     await settleFrames();
@@ -142,7 +149,48 @@ describe("visual replies", () => {
     expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
   });
 
-  it("accepts only a bounded height from the current opaque frame", async () => {
+  it("keeps the live frame loaded when a trailing compaction moves into completed work", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[1].payload = { kind: "message", role: "assistant", text: marker, messageId: "reply" };
+    const end = events.pop()!;
+    events.push({ ...end, payload: { kind: "compaction", phase: "completed", tokensAfter: 32000 } });
+    const { feed } = await mountFeed(events);
+    const contentWindow = host.querySelector("iframe")!.contentWindow!;
+    expect(host.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
+    feed.set("events", [...events, { ...end, seq: end.seq + 1 }]);
+    await settleFrames();
+    expect(host.querySelector('[data-testid="compaction-divider"]')).toBeNull();
+    expect(host.querySelector("iframe")?.contentWindow === contentWindow).toBe(true);
+  });
+
+  it("reveals a focused control beneath the fade only for the active frame", async () => {
+    await open(marker);
+    const frame = host.querySelector("iframe")!;
+    const toggle = () => host.querySelector("button[aria-controls]")?.getAttribute("aria-expanded");
+    function send(data: object) {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: frame.contentWindow, origin: "null", data,
+      }));
+    }
+    send({ type: "zavod-viz-height", height: 3000 });
+    await settleFrames();
+    const panel = host.querySelector<HTMLElement>(".visualization")!;
+    const preview = parseInt(panel.style.getPropertyValue("--visible-height"));
+    send({ type: "zavod-viz-focus", bottom: 1600 });
+    await settleFrames();
+    expect(toggle()).toBe("false");
+    frame.focus();
+    send({ type: "zavod-viz-focus", bottom: 80 });
+    send({ type: "zavod-viz-focus", bottom: 5000 });
+    await settleFrames();
+    expect(toggle()).toBe("false");
+    send({ type: "zavod-viz-focus", bottom: preview - 40 });
+    await settleFrames();
+    expect(toggle()).toBe("true");
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, true, preview - 40);
+  });
+
+  it("clips only the preview and preserves the full frame while toggling and resizing", async () => {
     await open(marker);
     const panel = host.querySelector<HTMLElement>(".visualization")!;
     const frame = panel.querySelector("iframe")!;
@@ -151,16 +199,48 @@ describe("visual replies", () => {
         source, origin, data: { type: "zavod-viz-height", height },
       }));
     }
-    resize(frame.contentWindow!, 2000);
+    const toggle = () => panel.querySelector<HTMLButtonElement>("button[aria-controls]");
+    resize(frame.contentWindow!, 2048);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    expect(panel.style.getPropertyValue("--visible-height")).toBe("2048px");
+    expect(toggle()).toBeNull();
+    resize(frame.contentWindow!, 2049);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2049px");
+    expect(parseInt(panel.style.getPropertyValue("--visible-height"))).toBeLessThanOrEqual(560);
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle()?.textContent).toContain("Показать полностью");
+    expect(toggle()?.getAttribute("aria-controls")).toBe(frame.id);
+    toggle()!.click();
+    await settleFrames();
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle()?.textContent).toContain("Свернуть");
+    expect(panel.querySelector("iframe")).toBe(frame);
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, true, undefined);
     resize(window, 140);
     resize(frame.contentWindow!, 180, location.origin);
     resize(frame.contentWindow!, Infinity);
+    resize(frame.contentWindow!, -1);
     await settleFrames();
-    expect(panel.style.getPropertyValue("--frame-height")).toBe("1200px");
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("2049px");
+    resize(frame.contentWindow!, 3055.5);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("3056px");
+    expect(parseInt(panel.style.getPropertyValue("--visible-height"))).toBeGreaterThanOrEqual(3056);
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    toggle()!.click();
+    await settleFrames();
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.querySelector("iframe")).toBe(frame);
+    expect(onToggle).toHaveBeenCalledWith(frame.parentElement, false, undefined);
+    expect(read).toHaveBeenCalledTimes(1);
+    resize(frame.contentWindow!, Number.MAX_VALUE);
+    await settleFrames();
+    expect(panel.style.getPropertyValue("--frame-height")).toBe("100000px");
     resize(frame.contentWindow!, 120);
     await settleFrames();
     expect(panel.style.getPropertyValue("--frame-height")).toBe("120px");
+    expect(panel.style.getPropertyValue("--visible-height")).toBe("120px");
+    expect(toggle()).toBeNull();
   });
 });

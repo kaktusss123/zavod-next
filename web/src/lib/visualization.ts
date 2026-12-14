@@ -6,6 +6,8 @@ import type { ZavodApi } from "./api.js";
 
 export const visualizationReader = Symbol("visualizationReader");
 export type VisualizationReader = ZavodApi["readSessionFile"];
+export const visualizationToggle = Symbol("visualizationToggle");
+export type VisualizationToggle = (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
 
 const theme = {
   background: "--zavod-bg-canvas",
@@ -60,9 +62,19 @@ document.addEventListener("DOMContentLoaded", () => {
     const name = el.dataset.lucide;
     if (Object.hasOwn(icons, name)) el.outerHTML = icons[name];
   }
-  new ResizeObserver(() => {
-    parent.postMessage({type:"zavod-viz-height", height:document.body.offsetHeight}, "*");
-  }).observe(document.body);
+  function reportHeight() {
+    const body = document.body;
+    const rect = body.getBoundingClientRect();
+    const height = window.scrollY + rect.bottom + parseFloat(getComputedStyle(body).marginBottom);
+    parent.postMessage({type:"zavod-viz-height", height}, "*");
+  }
+  new ResizeObserver(reportHeight).observe(document.body);
+  // The content may have changed in fullscreen without reflowing on return.
+  window.addEventListener("resize", reportHeight);
+  document.addEventListener("focusin", (event) => {
+    const bottom = event.target.getBoundingClientRect().bottom;
+    parent.postMessage({type:"zavod-viz-focus", bottom}, "*");
+  });
 });
 </script></head><body>${html}</body></html>`;
 }

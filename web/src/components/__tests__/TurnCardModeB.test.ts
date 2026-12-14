@@ -1078,63 +1078,71 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(turn.segments).toMatchObject([{ kind: "compaction", seq: 1, running: false, tokensAfter: 0 }]);
   });
 
-  it("omits turn-fold-divider when compaction already directly precedes the final answer, and restores it after post-compaction work on expand", () => {
-    // 1. Mid-turn compaction followed by more work: collapsed shows only compaction (no duplicate fold-divider);
-    // expanded keeps compaction outside the fold rail and renders fold-divider after the post-compaction tool group.
-    const midCompactionEvents: StreamEvent[] = [
-      makeEvent(1, { kind: "turn", status: "started" }),
-      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
-      makeEvent(3, { kind: "compaction", tokensBefore: 140000, tokensAfter: 32000 }),
-      makeEvent(4, { kind: "tool_call", toolCallId: "tc-2", name: "edit", category: "edit", status: "completed", summary: "a.ts" }),
-      makeEvent(5, { kind: "message", role: "assistant", text: "Final answer after compaction", messageId: "m-final" }),
-      makeEvent(6, { kind: "turn", status: "completed" }),
-    ];
-    const [midTurn] = projectStreamTurns(midCompactionEvents, "sess-1:root", { sessionId: "sess-1" });
-    const midComp = mount(TurnCard, {
-      target,
-      props: { turn: midTurn, streams: [makeStream()], allEvents: midCompactionEvents },
+  it.each(["before", "after"])("keeps a rejected follow-up visible when compaction arrives %s the answer", (order) => {
+    const compact = (seq: number) => makeEvent(seq, { kind: "compaction", phase: "completed", tokensAfter: 32000 });
+    const follow = (seq: number) => makeEvent(seq, {
+      kind: "message", role: "user", text: "Follow-up", inputMode: "steer", deliveryAttemptId: "extra", deliveryState: "dispatching",
     });
-    flushSync();
-
-    const midFoldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
-    expect(midFoldBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(target.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
-    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
-
-    midFoldBtn.click();
-    flushSync();
-    expect(midFoldBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(target.querySelector('[data-testid="compaction-divider"]')?.closest('[data-fold-work-segment="true"]')).toBeNull();
-    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(2);
-    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
-    unmount(midComp);
-
-    // 2. Compaction as the last prior segment before the final answer: fold-divider is omitted in both collapsed and expanded states.
-    const trailingCompactionEvents: StreamEvent[] = [
-      makeEvent(1, { kind: "turn", status: "started" }),
-      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", name: "read", category: "read", status: "completed", summary: "a.ts" }),
-      makeEvent(3, { kind: "compaction", tokensBefore: 140000, tokensAfter: 32000 }),
-      makeEvent(4, { kind: "message", role: "assistant", text: "Final answer right after compaction", messageId: "m-final" }),
+    const answer = (seq: number) => makeEvent(seq, { kind: "message", role: "assistant", text: "Answer" });
+    const events = [
+      makeEvent(1, { kind: "message", role: "user", text: "Question", inputMode: "send", deliveryAttemptId: "initial", deliveryState: "delivered" }),
+      ...(order === "before" ? [compact(2), follow(3), answer(4)] : [
+        makeEvent(2, { kind: "tool_call", toolCallId: "read", category: "read", name: "read", status: "completed" }),
+        answer(3), follow(4),
+      ]),
       makeEvent(5, { kind: "turn", status: "completed" }),
+      makeEvent(6, { kind: "turn", status: "started", deliveryAttemptId: "extra", deliveryEvidence: "rejected", errorCode: "turn_ended" }),
     ];
-    const [trailingTurn] = projectStreamTurns(trailingCompactionEvents, "sess-1:root", { sessionId: "sess-1" });
-    const trailingComp = mount(TurnCard, {
-      target,
-      props: { turn: trailingTurn, streams: [makeStream()], allEvents: trailingCompactionEvents },
+    if (order === "after") events.push(compact(7));
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+    const followUp = target.querySelector('[data-delivery-attempt-id="extra"]');
+    expect(followUp?.textContent).toContain("Follow-up");
+    expect(followUp?.textContent).toContain("Исполнитель отклонил сообщение");
+    expect(target.querySelector('[data-testid="compaction-divider"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-fold-work-segment] [data-testid="compaction-divider"]')).not.toBeNull();
+    expect(followUp?.closest("[data-fold-work-segment]")).toBeNull();
+    unmount(card);
+  });
+
+  it.each([
+    { order: "between actions", steps: ["read", "compact", "edit", "answer"], work: ["action_group", "compaction", "action_group"] },
+    { order: "right before the answer", steps: ["read", "compact", "answer"], work: ["action_group", "compaction"] },
+    { order: "as the only work", steps: ["compact", "answer"], work: ["compaction"] },
+    { order: "reported after the answer", steps: ["answer", "compact"], work: ["compaction"] },
+  ])("keeps compaction $order inside the work fold", ({ steps, work }) => {
+    const events = steps.map((step, index) => {
+      const seq = index + 1;
+      if (step === "compact") return makeEvent(seq, { kind: "compaction", tokensBefore: 140000, tokensAfter: 32000 });
+      if (step === "answer") return makeEvent(seq, { kind: "message", role: "assistant", text: "Final answer", messageId: "m-final" });
+      return makeEvent(seq, { kind: "tool_call", toolCallId: step, category: step === "edit" ? "edit" : "read", name: step, status: "completed" });
     });
+    events.push(makeEvent(events.length + 1, { kind: "turn", status: "completed" }));
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
     flushSync();
+    const fold = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    const compact = () => target.querySelector('[data-testid="compaction-divider"]');
+    const separator = () => target.querySelector('[data-testid="turn-fold-divider"]');
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(compact()).toBeNull();
+    expect(separator()).not.toBeNull();
+    expect(target.textContent).toContain("Final answer");
 
-    const trailingFoldBtn = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
-    expect(trailingFoldBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(target.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
-    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
-
-    trailingFoldBtn.click();
+    fold.click();
     flushSync();
-    expect(trailingFoldBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(target.querySelector('[data-testid="compaction-divider"]')?.closest('[data-fold-work-segment="true"]')).toBeNull();
-    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(1);
-    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
-    unmount(trailingComp);
+    expect(compact()?.closest('[data-fold-work-segment="true"]')).toBeTruthy();
+    expect(separator() !== null).toBe(work.at(-1) !== "compaction");
+    const segments = Array.from(target.querySelectorAll("[data-segment-kind]"), el => el.getAttribute("data-segment-kind"));
+    expect(segments).toEqual([...work, "assistant_message"]);
+
+    fold.click();
+    flushSync();
+    expect(compact()).toBeNull();
+    expect(target.textContent).toContain("Final answer");
+    unmount(card);
   });
 });
