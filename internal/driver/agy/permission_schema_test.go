@@ -588,8 +588,12 @@ func TestMCPToolPermissionAndHistory(t *testing.T) {
 	}
 	var snapshot toolSnapshot
 	snapshot.apply(update, nil)
-	snapshot.apply(toolUpdate{ID: update.ID, Status: "completed"}, nil)
-	if snapshot.payload.Category != domain.ToolCallCategoryOther || snapshot.payload.Name != target {
+	if snapshot.payload.Summary != target {
+		t.Errorf("initial summary = %q, want %q", snapshot.payload.Summary, target)
+	}
+	snapshot.apply(toolUpdate{ID: update.ID, Status: "completed", Title: "Updated tool title"}, nil)
+	if snapshot.payload.Category != domain.ToolCallCategoryOther ||
+		snapshot.payload.Name != target || snapshot.payload.Summary != target {
 		t.Errorf("unexpected tool history: %+v", snapshot.payload)
 	}
 }

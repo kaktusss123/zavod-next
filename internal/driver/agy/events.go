@@ -410,21 +410,23 @@ func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage
 		// A status-only update must keep the last resolved target.
 		input, hasInput, inputErr := domain.DecodeJSONObjectWithNumbers(update.RawInput)
 		args, hasArgs, argsErr := domain.DecodeJSONObjectWithNumbers(update.Args)
-		if inputErr != nil || argsErr != nil {
+		switch {
+		case inputErr != nil || argsErr != nil:
 			p.Name = t.nativeName
-		} else if hasInput || hasArgs {
+		case hasInput || hasArgs:
 			p.Name = firstText(mcpToolTarget(input, args), t.nativeName)
-		} else if p.Name == "" {
+		case p.Name == "":
 			p.Name = t.nativeName
 		}
+		p.Summary = p.Name
 	} else {
 		p.Name = firstText(t.nativeName, p.Name, update.Title, update.Kind, "tool")
 		p.Category = toolCategory(p.Name, t.kind)
-	}
-	if update.Title != "" {
-		p.Summary = boundedText(update.Title, 4096)
-	} else if p.Summary == "" && len(update.Locations) > 0 {
-		p.Summary = boundedText(update.Locations[0].Path, 4096)
+		if update.Title != "" {
+			p.Summary = boundedText(update.Title, 4096)
+		} else if p.Summary == "" && len(update.Locations) > 0 {
+			p.Summary = boundedText(update.Locations[0].Path, 4096)
+		}
 	}
 	if trackStartTime {
 		switch update.Status {
