@@ -205,6 +205,11 @@ export interface ZavodApi extends AgySharedApi {
     nodeId: string,
     sessionId: string,
   ): Promise<Schemas["RefreshSessionChangeRequestsResponse"]>;
+  setSessionChangeRequestLink?(
+    nodeId: string,
+    sessionId: string,
+    body: Schemas["SetSessionChangeRequestLinkRequest"],
+  ): Promise<Schemas["RefreshSessionChangeRequestsResponse"]>;
   getSessionUpload(
     nodeId: string,
     sessionId: string,
@@ -772,6 +777,17 @@ export function createZavodApi(
         unwrap(
           await client.POST("/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", {
             params: { path: { nodeId, id: sessionId } },
+          }),
+        ),
+      );
+    },
+
+    setSessionChangeRequestLink(nodeId, sessionId, body) {
+      return run(async () =>
+        unwrap(
+          await client.PUT("/api/nodes/{nodeId}/sessions/{id}/crqs/link", {
+            params: { path: { nodeId, id: sessionId } },
+            body,
           }),
         ),
       );

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,26 @@ const maxInputBodyBytes = 32 << 20
 type inputBodyLimiter struct {
 	api.ServerInterface
 	maxBytes int64
+}
+
+// Reject duplicate keys and trailing data before the generated handler decodes
+// a state change. Never echo malformed request contents in errors.
+func validateStrictJSONBody(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64, message string) bool {
+	if r.Body == nil {
+		convert.WriteError(w, domain.ErrBadRequest)
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if int64(len(raw)) > maxBytes {
+		convert.WriteError(w, domain.ErrPayloadTooLarge)
+		return false
+	}
+	if err != nil || json.Unmarshal(raw, dst, json.RejectUnknownMembers(true)) != nil {
+		convert.WriteError(w, fmt.Errorf("%w: %s", domain.ErrBadRequest, message))
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return true
 }
 
 func (l inputBodyLimiter) AcceptCommand(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, nodeEpoch api.IntakeNodeEpoch, commandID api.IntakeCommandId) {

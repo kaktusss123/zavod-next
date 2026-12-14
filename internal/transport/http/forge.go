@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -176,6 +178,55 @@ func (s *Server) RefreshSessionChangeRequests(
 		return nil, err
 	}
 	return api.RefreshSessionChangeRequests200JSONResponse{
+		ChangeRequests: convert.ChangeRequestsToAPI(items),
+	}, nil
+}
+
+type changeRequestLinkPeerRouter interface {
+	SetSessionChangeRequestLink(ctx context.Context, nodeID, sessionID, url string, linked bool) ([]domain.ChangeRequest, error)
+}
+
+func (l inputBodyLimiter) SetSessionChangeRequestLink(w http.ResponseWriter, r *http.Request, nodeID api.NodeId, id api.SessionId) {
+	const maxLinkBodyBytes = 256 * 1024
+	var req api.SetSessionChangeRequestLinkRequest
+	if validateStrictJSONBody(w, r, &req, maxLinkBodyBytes, "invalid change request link payload") {
+		l.ServerInterface.SetSessionChangeRequestLink(w, r, nodeID, id)
+	}
+}
+
+func (s *Server) SetSessionChangeRequestLink(
+	ctx context.Context,
+	req api.SetSessionChangeRequestLinkRequestObject,
+) (api.SetSessionChangeRequestLinkResponseObject, error) {
+	if req.Body == nil || req.Body.Linked == nil || strings.TrimSpace(req.Body.Url) == "" {
+		return nil, fmt.Errorf("%w: url and linked are required", domain.ErrBadRequest)
+	}
+	local, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var items []domain.ChangeRequest
+	if local {
+		svc, ok := s.engine.(domain.ChangeRequestLinkService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		items, err = svc.SetSessionChangeRequestLink(ctx, req.Id, req.Body.Url, *req.Body.Linked)
+	} else {
+		if s.peers == nil {
+			return nil, domain.ErrNodeOffline
+		}
+		peers, ok := s.peers.(changeRequestLinkPeerRouter)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		items, err = peers.SetSessionChangeRequestLink(ctx, req.NodeId, req.Id, req.Body.Url, *req.Body.Linked)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.SetSessionChangeRequestLink200JSONResponse{
 		ChangeRequests: convert.ChangeRequestsToAPI(items),
 	}, nil
 }

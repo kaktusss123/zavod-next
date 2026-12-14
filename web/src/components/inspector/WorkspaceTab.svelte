@@ -4,10 +4,12 @@
   import Circle from "lucide-svelte/icons/circle";
   import CircleDot from "lucide-svelte/icons/circle-dot";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
+  import Link2 from "lucide-svelte/icons/link-2";
   import Minus from "lucide-svelte/icons/minus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import Unlink2 from "lucide-svelte/icons/unlink-2";
   import X from "lucide-svelte/icons/x";
-  import { onDestroy, untrack } from "svelte";
+  import { getContext, onDestroy, untrack } from "svelte";
   import type { Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
@@ -18,8 +20,12 @@
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
   import {
+    CHANGE_REQUEST_SOURCE_LABELS,
+    changeRequestEditor,
+    formatChangeRequestNumber,
     formatRefreshChangeRequestsLabel,
     formatRelatedChangeRequestsHeading,
+    type ChangeRequestEditor,
   } from "../../lib/crq.js";
   import type {
     KnownProjectsCatalog,
@@ -79,6 +85,7 @@
   }: Props = $props();
 
   let canWrite = $derived(writeDisabledReason === null);
+  const editor = getContext<ChangeRequestEditor | undefined>(changeRequestEditor);
   let isStale = $derived(
     session.isOfflineSnapshot ||
       session.subscriptionError === "node_offline" ||
@@ -306,31 +313,16 @@
     return `${c.provider}:${c.host.toLowerCase()}:${c.repoPath.toLowerCase()}:${c.number}`;
   }
 
-  // Merge live shell SessionSummary.changeRequests with workspace snapshot so background
-  // CRQ/CI updates pushed over WebSocket appear immediately without reopening the panel.
+  // A summary is a complete list, including after the last unlink. An older
+  // workspace may supply fresher CI data, but must not resurrect removed links.
   let workspaceCRQs = $derived.by<readonly ChangeRequest[]>(() => {
-    const byKey: Record<string, ChangeRequest> = Object.create(null);
-    const order: string[] = [];
-    for (const c of workspace?.changeRequests ?? []) {
-      const k = crqKey(c);
-      if (!byKey[k]) order.push(k);
-      byKey[k] = c;
-    }
-    for (const c of sessionChangeRequests ?? []) {
-      const k = crqKey(c);
-      const prev = byKey[k];
-      if (!prev) {
-        order.push(k);
-        byKey[k] = c;
-      } else {
-        const nextTs = Date.parse(c.updatedAt);
-        const prevTs = Date.parse(prev.updatedAt);
-        if (Number.isNaN(prevTs) || nextTs >= prevTs) {
-          byKey[k] = c;
-        }
-      }
-    }
-    return order.map((k) => byKey[k]!);
+    const snapshot = workspace?.changeRequests ?? [];
+    if (!sessionChangeRequests) return snapshot;
+    const byKey = new Map(snapshot.map((c) => [crqKey(c), c]));
+    return sessionChangeRequests.map((c) => {
+      const inspected = byKey.get(crqKey(c));
+      return inspected && Date.parse(inspected.updatedAt) > Date.parse(c.updatedAt) ? inspected : c;
+    });
   });
 
   let workspaceForgeIssues = $derived(workspace?.forgeIssues ?? []);
@@ -690,6 +682,44 @@
   }
 </script>
 
+{#snippet linkButton()}
+  {#if editor}
+    {@const label = "Связать PR или MR с сессией"}
+    <Tooltip text={label} detail={editor.disabledReason ?? undefined} placement="left">
+      <button
+        type="button"
+        data-testid="workspace-crq-link-btn"
+        aria-label={label}
+        disabled={!!editor.disabledReason}
+        onclick={(e) => editor.open({ trigger: e.currentTarget, urls: [] })}
+        class="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[0.3125rem] border border-border-default px-1.5 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <Link2 size={14} /> PR/MR
+      </button>
+    </Tooltip>
+  {/if}
+{/snippet}
+
+{#snippet linkedRequest(crq: ChangeRequest)}
+  <span class="group/crq inline-flex shrink-0 items-center gap-1">
+    <ChangeRequestBadgeRow {crq} compact />
+    {#if editor}
+      {@const label = `Отвязать ${crq.repoPath} ${formatChangeRequestNumber(crq)} от сессии`}
+      <Tooltip text={label} detail={editor.disabledReason ?? CHANGE_REQUEST_SOURCE_LABELS[crq.source]} placement="left">
+        <button
+          type="button"
+          aria-label={label}
+          disabled={!!editor.disabledReason}
+          onclick={(e) => editor.open({ trigger: e.currentTarget, unlink: crq })}
+          class="inline-flex size-6 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 transition-opacity group-hover/crq:opacity-100 hover:bg-bg-hover hover:text-text-primary focus-visible:opacity-100 active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-11 pointer-coarse:opacity-100"
+        >
+          <Unlink2 size={13} />
+        </button>
+      </Tooltip>
+    {/if}
+  </span>
+{/snippet}
+
 {#snippet workspaceProjectPicker(fromEmpty: boolean)}
   <ProjectPickerPopover
     bind:open={
@@ -879,6 +909,7 @@
             </Tooltip>
           {/if}
           {#if !(pickerOpen && pickerOpenedFromEmpty)}
+            {@render linkButton()}
             {@render workspaceProjectPicker(false)}
           {/if}
         </div>
@@ -1012,7 +1043,7 @@
                   class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
                 >
                   {#each crqBuckets.byProject[item.project.bindingId ?? item.project.name] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                    <ChangeRequestBadgeRow {crq} compact={true} />
+                    {@render linkedRequest(crq)}
                   {/each}
                 </div>
               {/if}
@@ -1086,7 +1117,7 @@
                         class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
                       >
                         {#each crqBuckets.byWorktree[wt.path] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-                          <ChangeRequestBadgeRow {crq} compact={true} />
+                          {@render linkedRequest(crq)}
                         {/each}
                       </div>
                     {/if}
@@ -1163,7 +1194,7 @@
               <span class="truncate text-[#b7bab5]">
                 {crq.projectName || crq.repoPath}
               </span>
-              <ChangeRequestBadgeRow {crq} compact={true} />
+              {@render linkedRequest(crq)}
             </div>
           {/each}
         </div>
@@ -1263,8 +1294,9 @@
     {/if}
 
     {#if showEmptyPicker}
-      <div class="pt-1">
+      <div class="flex flex-wrap items-center gap-1 pt-1">
         {@render workspaceProjectPicker(true)}
+        {@render linkButton()}
       </div>
     {/if}
   </div>

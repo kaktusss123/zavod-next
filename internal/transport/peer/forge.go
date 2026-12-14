@@ -59,12 +59,28 @@ func (h *Hub) LogoutForgeHost(ctx context.Context, nodeID string, cmd domain.For
 }
 
 func (h *Hub) RefreshSessionChangeRequests(ctx context.Context, nodeID, sessionID string) ([]domain.ChangeRequest, error) {
+	return h.sessionChangeRequestsRPC(ctx, nodeID, MethodRefreshSessionCRQs, sessionIDReq{SessionID: sessionID})
+}
+
+type setSessionCRQLinkReq struct {
+	SessionID string `json:"sessionId"`
+	URL       string `json:"url"`
+	Linked    *bool  `json:"linked"`
+}
+
+func (h *Hub) SetSessionChangeRequestLink(ctx context.Context, nodeID, sessionID, url string, linked bool) ([]domain.ChangeRequest, error) {
+	return h.sessionChangeRequestsRPC(ctx, nodeID, MethodSetSessionCRQLink, setSessionCRQLinkReq{
+		SessionID: sessionID, URL: url, Linked: &linked,
+	})
+}
+
+func (h *Hub) sessionChangeRequestsRPC(ctx context.Context, nodeID, method string, req any) ([]domain.ChangeRequest, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return nil, domain.ErrNodeOffline
 	}
 	var resp []domain.ChangeRequest
-	if err := h.callStrictRPCOnPeer(ctx, pc, MethodRefreshSessionCRQs, sessionIDReq{SessionID: sessionID}, nil, &resp); err != nil {
+	if err := h.callStrictRPCOnPeer(ctx, pc, method, req, nil, &resp); err != nil {
 		return nil, err
 	}
 	if resp == nil {

@@ -718,6 +718,39 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/crqs/link:
+    put:
+      operationId: setSessionChangeRequestLink
+      summary: Link or unlink a GitHub PR or GitLab MR by URL for a session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetSessionChangeRequestLinkRequest'
+      responses:
+        '200':
+          description: Updated list of change requests linked to the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshSessionChangeRequestsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/creation-receipts/{commandId}:
     get:
       operationId: getCreationReceipt
@@ -4744,7 +4777,7 @@ components:
 
     ChangeRequestSource:
       type: string
-      enum: [branch, event]
+      enum: [branch, event, manual, action, message]
 
     ChangeRequest:
       type: object
@@ -4897,6 +4930,19 @@ components:
           $ref: '#/components/schemas/ForgeProvider'
         host:
           type: string
+
+    SetSessionChangeRequestLinkRequest:
+      type: object
+      additionalProperties: false
+      required: [url, linked]
+      properties:
+        url:
+          type: string
+          minLength: 1
+        linked:
+          type: boolean
+          # Distinguish an explicit unlink from a missing or null field.
+          x-go-type: '*bool'
 
     RefreshSessionChangeRequestsResponse:
       type: object

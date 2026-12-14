@@ -156,40 +156,143 @@ func (s *Store) UpsertSessionChangeRequests(
 	if sessionID == "" || len(items) == 0 {
 		return 0, false, nil
 	}
+	return s.withSessionCRQsTx(ctx, sessionID, func(tx *sql.Tx) (bool, error) {
+		return s.upsertSessionCRQsTx(ctx, tx, sessionID, items)
+	})
+}
 
-	var (
-		seq     int64
-		changed bool
-	)
+const sessionCRQKeyFilter = "session_id = ? AND provider = ? AND host = ? AND repo_path = ? AND number = ?"
 
+// SetSessionChangeRequestLink records an explicit decision for one session. Even
+// if the link is already gone, an unlink must block in-flight automatic updates.
+func (s *Store) SetSessionChangeRequestLink(
+	ctx context.Context,
+	sessionID string,
+	item domain.ChangeRequest,
+	linked bool,
+) (int64, bool, error) {
+	item = normalizeStoredCRQ(item, s.now())
+	if !validCRQKey(item) {
+		return 0, false, fmt.Errorf("%w: invalid change request key", domain.ErrBadRequest)
+	}
+	return s.withSessionCRQsTx(ctx, sessionID, func(tx *sql.Tx) (bool, error) {
+		key := []any{sessionID, item.Provider, item.Host, item.RepoPath, item.Number}
+		if linked {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM session_crq_exclusions WHERE "+sessionCRQKeyFilter, key...); err != nil {
+				return false, mapSQLiteErr(err, "clear session crq exclusion")
+			}
+			item.Source = domain.ChangeRequestSourceManual
+			return s.upsertSessionCRQsTx(ctx, tx, sessionID, []domain.ChangeRequest{item})
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_crq_exclusions (session_id, provider, host, repo_path, number)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+		`, key...); err != nil {
+			return false, mapSQLiteErr(err, "exclude session crq")
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM session_crqs WHERE "+sessionCRQKeyFilter, key...)
+		if err != nil {
+			return false, mapSQLiteErr(err, "unlink session crq")
+		}
+		n, err := result.RowsAffected()
+		return n > 0, err
+	})
+}
+
+// PruneLegacySessionChangeRequests discards only links that still lack stronger evidence.
+// New branch or session activity may link these requests again.
+func (s *Store) PruneLegacySessionChangeRequests(
+	ctx context.Context,
+	sessionID string,
+	discard []domain.ChangeRequest,
+) (int64, bool, error) {
+	if len(discard) == 0 {
+		return 0, false, nil
+	}
+	return s.withSessionCRQsTx(ctx, sessionID, func(tx *sql.Tx) (bool, error) {
+		changed := false
+		for _, in := range discard {
+			item := normalizeStoredCRQ(in, s.now())
+			result, err := tx.ExecContext(ctx, "DELETE FROM session_crqs WHERE "+sessionCRQKeyFilter+" AND source = ?",
+				sessionID, item.Provider, item.Host, item.RepoPath, item.Number, domain.ChangeRequestSourceEvent)
+			if err != nil {
+				return false, mapSQLiteErr(err, "prune legacy session crq")
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return false, fmt.Errorf("count pruned session crqs: %w", err)
+			}
+			changed = changed || n > 0
+		}
+		return changed, nil
+	})
+}
+
+func (s *Store) withSessionCRQsTx(ctx context.Context, sessionID string, edit func(*sql.Tx) (bool, error)) (int64, bool, error) {
+	var seq int64
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionByID(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "validate crq session")
 		}
-
-		existingRows, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
-		if err != nil {
+		changed, err := edit(tx)
+		if err != nil || !changed {
 			return err
 		}
-		existingByKey := make(map[string]domain.ChangeRequest, len(existingRows))
-		for _, item := range existingRows {
-			existingByKey[crqCompositeKey(item)] = item
+		seq, err = q.IncrementLastSeq(ctx)
+		if err != nil {
+			return fmt.Errorf("increment last seq for crq update: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	if seq != 0 {
+		s.hasCRQs.Store(true)
+	}
+	return seq, seq != 0, nil
+}
+
+func (s *Store) upsertSessionCRQsTx(ctx context.Context, tx *sql.Tx, sessionID string, items []domain.ChangeRequest) (bool, error) {
+	existingRows, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	existingByKey := make(map[string]domain.ChangeRequest, len(existingRows))
+	for _, item := range existingRows {
+		existingByKey[crqCompositeKey(item)] = item
+	}
+
+	changed := false
+	now := s.now()
+	for _, in := range items {
+		norm := normalizeStoredCRQ(in, now)
+		if !validCRQKey(norm) {
+			continue
+		}
+		key := crqCompositeKey(norm)
+		prev, exists := existingByKey[key]
+		if !exists {
+			// A late QueryByNumber response cannot establish a link on its own.
+			if norm.Source == domain.ChangeRequestSourceEvent && norm.Authoritative {
+				continue
+			}
+			var excluded bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_crq_exclusions WHERE "+sessionCRQKeyFilter+")",
+				sessionID, norm.Provider, norm.Host, norm.RepoPath, norm.Number).Scan(&excluded); err != nil {
+				return false, mapSQLiteErr(err, "check session crq exclusion")
+			}
+			if excluded {
+				continue
+			}
+		}
+		merged := mergeChangeRequest(prev, norm, exists)
+		if exists && changeRequestEqual(prev, merged) {
+			continue
 		}
 
-		now := s.now()
-		for _, in := range items {
-			norm := normalizeStoredCRQ(in, now)
-			if norm.Provider == "" || norm.Host == "" || norm.RepoPath == "" || norm.Number <= 0 {
-				continue
-			}
-			key := crqCompositeKey(norm)
-			prev, exists := existingByKey[key]
-			merged := mergeChangeRequest(prev, norm, exists)
-			if exists && changeRequestEqual(prev, merged) {
-				continue
-			}
-
-			if _, err := tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 				INSERT INTO session_crqs (
 					session_id, provider, host, repo_path, number,
 					project_name, branch, title, url, state, ci_state, ci_url, ci_run_id, source, updated_at
@@ -206,48 +309,37 @@ func (s *Store) UpsertSessionChangeRequests(
 					source       = excluded.source,
 					updated_at   = excluded.updated_at
 			`,
-				sessionID,
-				string(merged.Provider),
-				merged.Host,
-				merged.RepoPath,
-				merged.Number,
-				merged.ProjectName,
-				merged.Branch,
-				merged.Title,
-				merged.URL,
-				string(merged.State),
-				string(merged.CIState),
-				merged.CIURL,
-				merged.CIRunID,
-				string(merged.Source),
-				formatTime(merged.UpdatedAt),
-			); err != nil {
-				return mapSQLiteErr(err, "upsert session crq")
-			}
-			existingByKey[key] = merged
-			changed = true
+			sessionID,
+			string(merged.Provider),
+			merged.Host,
+			merged.RepoPath,
+			merged.Number,
+			merged.ProjectName,
+			merged.Branch,
+			merged.Title,
+			merged.URL,
+			string(merged.State),
+			string(merged.CIState),
+			merged.CIURL,
+			merged.CIRunID,
+			string(merged.Source),
+			formatTime(merged.UpdatedAt),
+		); err != nil {
+			return false, mapSQLiteErr(err, "upsert session crq")
 		}
+		existingByKey[key] = merged
+		changed = true
+	}
 
-		if changed {
-			nextSeq, err := q.IncrementLastSeq(ctx)
-			if err != nil {
-				return fmt.Errorf("increment last seq for crq update: %w", err)
-			}
-			seq = nextSeq
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, false, err
-	}
-	if changed {
-		s.hasCRQs.Store(true)
-	}
-	return seq, changed, nil
+	return changed, nil
 }
 
 func crqCompositeKey(c domain.ChangeRequest) string {
 	return domain.ChangeRequestKey(c.Provider, c.Host, c.RepoPath, c.Number)
+}
+
+func validCRQKey(item domain.ChangeRequest) bool {
+	return item.Provider != "" && item.Host != "" && item.RepoPath != "" && item.Number > 0
 }
 
 func normalizeStoredCRQ(in domain.ChangeRequest, now time.Time) domain.ChangeRequest {
@@ -279,6 +371,9 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	if !exists {
 		return incoming
 	}
+	if prev.Source.Priority() > incoming.Source.Priority() {
+		incoming.Source = prev.Source
+	}
 	// Never let a strictly older cached observation clobber fresher persisted status/CI fields.
 	// An unpolled event stub (both State and CIState unknown) has no observation yet and must
 	// still accept a cached authoritative poll result even if cached slightly earlier.
@@ -298,9 +393,7 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 		if merged.URL == "" {
 			merged.URL = incoming.URL
 		}
-		if incoming.Source == domain.ChangeRequestSourceBranch {
-			merged.Source = domain.ChangeRequestSourceBranch
-		}
+		merged.Source = incoming.Source
 		return merged
 	}
 	merged := incoming
@@ -321,6 +414,10 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 	// (e.g. checks cleared or no head_pipeline). Unpolled event stubs and partial list items
 	// (Authoritative=false) preserve previously known state/CI fields instead of erasing them.
 	if !incoming.Authoritative {
+		// A stronger link alone cannot advance the last observed status timestamp.
+		if prevHasObservation && incoming.State == domain.ChangeRequestStateUnknown && incoming.CIState == domain.ChangeRequestCIStateUnknown {
+			merged.UpdatedAt = prev.UpdatedAt
+		}
 		if incoming.State == domain.ChangeRequestStateUnknown && prev.State != domain.ChangeRequestStateUnknown {
 			merged.State = prev.State
 		}
@@ -329,10 +426,6 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 			merged.CIURL = prev.CIURL
 			merged.CIRunID = prev.CIRunID
 		}
-	}
-	// Prefer branch provenance once verified against a local repository branch.
-	if prev.Source == domain.ChangeRequestSourceBranch && merged.Source == domain.ChangeRequestSourceEvent {
-		merged.Source = domain.ChangeRequestSourceBranch
 	}
 	return merged
 }
