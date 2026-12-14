@@ -330,9 +330,7 @@
 
   const turnHasObservedExecution = $derived(
     hasAgentActivity ||
-      turn.segments.some(
-        (seg) => seg.kind === "dialog_series" || seg.kind === "compaction",
-      ),
+      turn.segments.some((seg) => seg.kind === "dialog_series"),
   );
 
   const foldPartition = $derived.by<FoldPartition | null>(() => {

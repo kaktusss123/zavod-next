@@ -1621,4 +1621,192 @@ describe("Feed delivery rendering and steer placement", () => {
       unmount(component);
     }
   });
+
+  it("applies the same activity guardrails to UpdateResumeDivider, compaction-only turns, and turnless messages", () => {
+    const events: StreamEvent[] = [
+      // Turn 1: update_resume with agent output -> historical uncertain notice suppressed.
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "update_resume",
+          text: "ZAVOD server restarted to apply an update...",
+          inputMode: "send",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:02Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Continuing after restart.",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryEvidence: "uncertain",
+          errorCode: "agy_prompt_cancelled",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:04Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+      // Turn 2: compaction-only turn (e.g. turnless auto-compaction attached to current turn) must NOT suppress uncertain notice.
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Prompt followed only by compaction",
+          inputMode: "send",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:23:02Z",
+        payload: {
+          kind: "compaction",
+          summary: "Auto-compacted",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryEvidence: "uncertain",
+          errorCode: "transport_closed",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:04Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+      // Turn 3: turnless message + assistant text must NOT suppress uncertain notice.
+      {
+        seq: 11,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:24:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Turnless uncertain prompt",
+          inputMode: "send",
+          deliveryAttemptId: "att-turnless",
+          deliveryState: "uncertain",
+        },
+      },
+      {
+        seq: 12,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:24:01Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Turnless reply",
+        },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "interrupted",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+
+      const resumeSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-resume-ok"]')!;
+      expect(resumeSeg).not.toBeNull();
+      expect(resumeSeg.querySelector('[data-delivery-notice="true"]')).toBeNull();
+
+      const compactionSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-compaction-only"]')!;
+      expect(compactionSeg).not.toBeNull();
+      const compactionNotice = compactionSeg.querySelector('[data-delivery-notice="true"]');
+      expect(compactionNotice).not.toBeNull();
+      expect(compactionNotice?.textContent).toContain("Соединение с процессом исполнителя закрылось.");
+
+      const turnlessSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-turnless"]')!;
+      expect(turnlessSeg).not.toBeNull();
+      expect(turnlessSeg.querySelector('[data-delivery-notice="true"]')).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });
