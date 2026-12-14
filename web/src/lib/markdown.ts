@@ -596,6 +596,9 @@ export function answerBlocks(source: string): AnswerBlock[] {
   return blocks;
 }
 
+const MARKDOWN_HTML_CACHE_MAX = 256;
+const markdownHtmlCache = new Map<string, string>();
+
 /**
  * Renders GFM Markdown into sanitized HTML safe for injection into the DOM.
  * External http(s) links always open in a new tab with rel="noopener noreferrer".
@@ -607,8 +610,22 @@ export function renderMarkdown(source: MarkdownSource): string {
   if (!activePurifier) {
     return escapeHtml(typeof source === "string" ? source : source.map((t) => t.raw).join(""));
   }
-  const rawHtml = typeof source === "string"
-    ? markdownParser.parse(source, { async: false })
-    : markdownParser.parser(source);
+  if (typeof source === "string") {
+    const cached = markdownHtmlCache.get(source);
+    if (cached !== undefined) {
+      markdownHtmlCache.delete(source);
+      markdownHtmlCache.set(source, cached);
+      return cached;
+    }
+    const rawHtml = markdownParser.parse(source, { async: false });
+    const sanitized = activePurifier.sanitize(rawHtml, SANITIZE_CONFIG);
+    markdownHtmlCache.set(source, sanitized);
+    if (markdownHtmlCache.size > MARKDOWN_HTML_CACHE_MAX) {
+      const oldest = markdownHtmlCache.keys().next().value;
+      if (oldest !== undefined) markdownHtmlCache.delete(oldest);
+    }
+    return sanitized;
+  }
+  const rawHtml = markdownParser.parser(source);
   return activePurifier.sanitize(rawHtml, SANITIZE_CONFIG);
 }

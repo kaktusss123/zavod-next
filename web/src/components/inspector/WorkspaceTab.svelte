@@ -93,22 +93,35 @@
   );
 
   const rootPlan = $derived(
-    session.rootStream
-      ? projectStreamPlan(session.events, session.rootStream.id, {
-          ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-          prepared: session.rootPreparedHistory,
-        })
-      : null,
+    !active
+      ? null
+      : session.rootPlan !== undefined
+        ? session.rootPlan
+        : session.rootStream
+          ? projectStreamPlan(
+              session.rootRelevantEvents ?? session.events,
+              session.rootStream.id,
+              {
+                ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+              },
+            )
+          : null,
   );
 
   const runningAgentSummaries = $derived.by(() => {
-    if (isStale) return [];
+    if (!active || isStale) return [];
     const running = session.subagentStreams.filter((s) => s.status === "running");
     if (running.length === 0) return [];
-    const outcomes = collectChildOutcomes(
-      session.events,
-      session.activeSessionId ?? undefined,
-    );
+    const useCached = typeof session.resolveChildSummary === "function";
+    if (useCached) {
+      return running.map((stream) => session.resolveChildSummary(stream, isStale));
+    }
+    const outcomes =
+      session.childOutcomesMap ??
+      collectChildOutcomes(
+        session.childOutcomeEvents ?? session.events,
+        session.activeSessionId ?? undefined,
+      );
     return running.map((stream) =>
       resolveChildRunSummary(stream, session.events, session.streams, {
         ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),

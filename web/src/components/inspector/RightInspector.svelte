@@ -93,7 +93,7 @@
   const usageSummary = $derived(
     hasActiveSession && visibleTab !== "usage"
       ? projectSessionUsage(
-          session.events,
+          session.usageTurnEvents ?? session.events,
           session.streams,
           session.rootStream?.id ?? null,
           {
@@ -226,7 +226,7 @@
           {nodeDisplayName}
           {isPhone}
           {writeDisabledReason}
-          active={activeTab === "workspace"}
+          active={visibleTab === "workspace"}
           {sessionChangeRequests}
           onInspectSubagent={(id) => {
             session.selectSubagent(id);
@@ -243,12 +243,12 @@
           bind:this={subagentTabRef}
           {session}
           {readingState}
-          active={activeTab === "subagent"}
+          active={visibleTab === "subagent"}
         />
       </Tabs.Content>
 
       <Tabs.Content value="usage" class="min-h-0 flex-1 overflow-hidden">
-        <UsageTab {session} />
+        <UsageTab {session} active={visibleTab === "usage"} />
       </Tabs.Content>
 
       {#if visibleTab !== "usage" && (usageSummary?.context || footerCostLabel)}

@@ -90,7 +90,6 @@
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { visualizationReader } from "./lib/visualization.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
-  import { projectStreamPlan, projectStreamTurns } from "./lib/xray.js";
   import {
     applyNodeAliasesToList,
   } from "./stores/preferences.svelte.js";
@@ -984,26 +983,8 @@
   const archiveConfirmInvalidation = $derived(
     app.archive.getPendingConfirmInvalidation(),
   );
-  const rootTurns = $derived(
-    app.session.rootStream
-      ? projectStreamTurns(app.session.events, app.session.rootStream.id, {
-          prepared: app.session.rootPreparedHistory,
-          ...(app.session.activeSessionId
-            ? { sessionId: app.session.activeSessionId }
-            : {}),
-        })
-      : [],
-  );
-  const rootPlan = $derived(
-    app.session.rootStream
-      ? projectStreamPlan(app.session.events, app.session.rootStream.id, {
-          prepared: app.session.rootPreparedHistory,
-          ...(app.session.activeSessionId
-            ? { sessionId: app.session.activeSessionId }
-            : {}),
-        })
-      : null,
-  );
+  const rootTurns = $derived(app.session.rootTurns);
+  const rootPlan = $derived(app.session.rootPlan);
   const lastKnownTurnLaunchSettings = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
     const sessionId = app.session.activeSessionId;
@@ -1041,7 +1022,7 @@
       cursor: activeSessionCursor,
       capabilities: activeCapabilities,
       streams: app.session.streams,
-      events: app.session.events,
+      events: app.session.rootRelevantEvents,
       queue: app.session.queue,
       rootTurns,
       queueStore: app.queue,
@@ -1111,8 +1092,7 @@
     if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const q = app.session.queue;
-    const dlgs = app.session.dialogs;
-    const evs = app.session.events;
+    const evs = app.session.rootRelevantEvents;
     const streamId = app.session.rootStream?.id ?? "";
     const paused = Boolean(session.queuePaused);
     const cursor = activeSessionCursor ?? undefined;
@@ -1142,15 +1122,40 @@
         cursor,
         snapshotReady,
       );
-      app.composer.reconcileWithSession(nodeId, sessionId, q, evs);
+      app.composer.reconcileWithSession(nodeId, sessionId, q, app.session.events);
+    });
+  });
+
+  let lastReconciledDialogSnapshot = { key: "", rev: -1 };
+  $effect.pre(() => {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const session = app.session.session;
+    if (!nodeId || !sessionId || !session || session.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const dlgs = app.session.dialogs;
+    const dialogEvs = app.session.dialogEvents;
+    const snapRev = app.session.snapshotRevision;
+    const hasSnapshotForAddress =
+      app.session.snapshotAddressKey === key && snapRev > 0;
+    const isFreshSnapshot =
+      hasSnapshotForAddress &&
+      (lastReconciledDialogSnapshot.key !== key ||
+        lastReconciledDialogSnapshot.rev !== snapRev);
+    const snapshotReady = hasAuthoritativeSnapshot;
+    if (isFreshSnapshot) {
+      lastReconciledDialogSnapshot = { key, rev: snapRev };
+    }
+    const dialogAnswerMode = activeCapabilities?.dialogAnswerMode;
+    untrack(() => {
       app.dialogs.reconcileWithSession(
         nodeId,
         sessionId,
         dlgs,
-        evs,
+        dialogEvs,
         isFreshSnapshot,
         snapshotReady,
-        activeCapabilities?.dialogAnswerMode,
+        dialogAnswerMode,
       );
     });
   });
@@ -2142,7 +2147,9 @@
                 readingState={app.readingState}
                 streamId={app.session.rootStream?.id ?? ""}
                 projectedTurns={rootTurns}
-                events={app.session.events}
+                projectedPlan={rootPlan}
+                events={app.session.rootRelevantEvents}
+                getStreamEvents={(id) => app.session.getStreamRelevantEvents(id)}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}
                 queueFeed={feedQueue}

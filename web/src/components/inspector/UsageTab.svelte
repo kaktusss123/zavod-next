@@ -4,14 +4,24 @@
     formatCostUsd,
     projectSessionUsage,
     type ContextBand,
+    type SessionUsageProjection,
   } from "../../lib/usageMetrics.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
 
+  const EMPTY_USAGE: SessionUsageProjection = {
+    root: null,
+    children: [],
+    rootIncludesSessionScope: false,
+    context: null,
+    hasAnyData: false,
+  };
+
   interface Props {
     session: SessionStore;
+    active?: boolean;
   }
 
-  let { session }: Props = $props();
+  let { session, active = true }: Props = $props();
 
   const isStale = $derived(
     session.isOfflineSnapshot ||
@@ -21,11 +31,18 @@
 
   const activeStreamId = $derived(session.rootStream?.id ?? null);
 
-  const usage = $derived(
-    projectSessionUsage(session.events, session.streams, activeStreamId, {
-      ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-      isStale,
-    }),
+  const usage = $derived<SessionUsageProjection>(
+    active
+      ? projectSessionUsage(
+          session.usageTurnEvents ?? session.events,
+          session.streams,
+          activeStreamId,
+          {
+            ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+            isStale,
+          },
+        )
+      : EMPTY_USAGE,
   );
 
   function contextColor(band: ContextBand): string {

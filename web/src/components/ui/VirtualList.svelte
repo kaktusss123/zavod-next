@@ -496,12 +496,21 @@
     }
   });
 
+  let latestItems: readonly T[] = [];
+  let lastSyncedInst: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
+  let lastCount = -1;
+  let lastStructureKey = "";
+  let lastEstimateSize: ((index: number) => number) | null = null;
+  let lastGetItemKey: ((item: T, index: number) => string | number) | null = null;
+  let lastOverscan = -1;
+
   $effect(() => {
     const el = scrollElement;
     if (!el) return;
 
     return untrack(() => {
       const initialItems = items;
+      latestItems = initialItems;
       const initialEstimateSize = estimateSize;
       const initialGetItemKey = getItemKey;
       const initialOverscan = overscan;
@@ -511,7 +520,7 @@
         getScrollElement: () => el,
         estimateSize: (index) => initialEstimateSize(index),
         getItemKey: (index) => {
-          const item = initialItems[index];
+          const item = latestItems[index];
           return item !== undefined ? initialGetItemKey(item, index) : index;
         },
         overscan: initialOverscan,
@@ -525,6 +534,14 @@
       });
 
       virtualizer = instance;
+      lastSyncedInst = instance;
+      lastCount = initialItems.length;
+      lastEstimateSize = initialEstimateSize;
+      lastGetItemKey = initialGetItemKey;
+      lastOverscan = initialOverscan;
+      lastStructureKey = initialItems
+        .map((item, idx) => String(initialGetItemKey(item, idx)))
+        .join("\u0000");
       lastClientWidth = el.clientWidth;
       lastClientHeight = el.clientHeight;
       let sizeObserver: ResizeObserver | null = null;
@@ -566,12 +583,35 @@
     if (!inst) return;
 
     untrack(() => {
+      latestItems = currentItems;
+      let structureKey = "";
+      for (let i = 0; i < count; i += 1) {
+        if (i > 0) structureKey += "\u0000";
+        structureKey += String(currentGetItemKey(currentItems[i], i));
+      }
+      if (
+        inst === lastSyncedInst &&
+        count === lastCount &&
+        structureKey === lastStructureKey &&
+        currentEstimateSize === lastEstimateSize &&
+        currentGetItemKey === lastGetItemKey &&
+        currentOverscan === lastOverscan
+      ) {
+        return;
+      }
+      lastSyncedInst = inst;
+      lastCount = count;
+      lastStructureKey = structureKey;
+      lastEstimateSize = currentEstimateSize;
+      lastGetItemKey = currentGetItemKey;
+      lastOverscan = currentOverscan;
+
       inst.setOptions({
         ...inst.options,
         count,
         estimateSize: (index) => currentEstimateSize(index),
         getItemKey: (index) => {
-          const item = currentItems[index];
+          const item = latestItems[index];
           return item !== undefined ? currentGetItemKey(item, index) : index;
         },
         overscan: currentOverscan,

@@ -60,6 +60,7 @@ export type SecretFileRef = Schemas["SecretFileRef"];
 export interface ProjectStreamTurnsOptions {
   readonly sessionId?: string;
   readonly prepared?: PreparedStreamHistory | null;
+  readonly skipSyntheticChildLaunches?: boolean;
 }
 
 export interface XRayPlanEntry {
@@ -183,6 +184,12 @@ export type XRayTurnSegment =
       message: XRayMessage;
     };
 
+export interface XRayTurnEventMeta {
+  readonly earliestEventAtMs: number | null;
+  readonly completedEventAtMs: number | null;
+  readonly hasOpenDialog: boolean;
+}
+
 export interface XRayTurn {
   id: string;
   turnId?: string;
@@ -205,6 +212,7 @@ export interface XRayTurn {
   actionSummary: string;
   hasRunningAction: boolean;
   hasFailedAction: boolean;
+  eventMeta?: XRayTurnEventMeta;
 }
 
 export function inferToolCategory(name: string): ToolCallCategory {
@@ -413,19 +421,15 @@ export function isSubagentLaunchTool(
   return tool.category === "subagent" || Boolean(tool.childStreamId);
 }
 
+const EMPTY_LAUNCHES = new Map<number, ToolCallEventPayload>();
+const EMPTY_CHILD_BY_TOOL = new Map<string, string>();
+
 // Codex can report a child stream without a matching spawn tool call. Index
 // the whole scoped history first so a delayed receipt wins over the fallback.
 function childLaunches(events: readonly StreamEvent[], parentId: string) {
   const children = new Map<string, { seq: number; stream: Stream }>();
-  const tools = new Set<string>();
-  const linkedChildren = new Set<string>();
   for (const { seq, streamId, payload } of events) {
-    if (payload.kind === "tool_call" && streamId === parentId) {
-      tools.add(payload.toolCallId);
-      if (payload.childStreamId && isSubagentLaunchTool(payload)) {
-        linkedChildren.add(payload.childStreamId);
-      }
-    } else if (payload.kind === "stream") {
+    if (payload.kind === "stream") {
       const { stream } = payload;
       if (
         stream.role === "subagent" && stream.id === streamId &&
@@ -433,6 +437,19 @@ function childLaunches(events: readonly StreamEvent[], parentId: string) {
         !children.has(stream.id)
       ) {
         children.set(stream.id, { seq, stream });
+      }
+    }
+  }
+  if (children.size === 0) {
+    return { launches: EMPTY_LAUNCHES, childByTool: EMPTY_CHILD_BY_TOOL };
+  }
+  const tools = new Set<string>();
+  const linkedChildren = new Set<string>();
+  for (const { streamId, payload } of events) {
+    if (payload.kind === "tool_call" && streamId === parentId) {
+      tools.add(payload.toolCallId);
+      if (payload.childStreamId && isSubagentLaunchTool(payload)) {
+        linkedChildren.add(payload.childStreamId);
       }
     }
   }
@@ -459,6 +476,266 @@ function childLaunches(events: readonly StreamEvent[], parentId: string) {
     });
   }
   return { launches, childByTool };
+}
+
+export interface IncrementalTurnsState {
+  readonly resetEpoch: number;
+  readonly streamId: string;
+  readonly sessionId?: string;
+  readonly events: readonly StreamEvent[];
+  readonly turns: XRayTurn[];
+  readonly lastTurnStartIdx: number;
+  readonly earlierChildToolCallIds: ReadonlySet<string> | null;
+  readonly earlierChildStreamIds: ReadonlySet<string> | null;
+}
+
+function eventDeliveryAttemptId(ev: StreamEvent): string | undefined {
+  if (ev.payload.kind === "message" || ev.payload.kind === "turn") {
+    return ev.payload.deliveryAttemptId;
+  }
+  return undefined;
+}
+
+interface SafeTailMeta {
+  readonly startIdx: number;
+  readonly earlierChildToolCallIds: ReadonlySet<string> | null;
+  readonly earlierChildStreamIds: ReadonlySet<string> | null;
+}
+
+const UNSAFE_TAIL: SafeTailMeta = {
+  startIdx: -1,
+  earlierChildToolCallIds: null,
+  earlierChildStreamIds: null,
+};
+
+function computeSafeTailMeta(
+  events: readonly StreamEvent[],
+  streamId: string,
+  turns: readonly XRayTurn[],
+): SafeTailMeta {
+  if (turns.length === 0) return UNSAFE_TAIL;
+  const lastTurn = turns[turns.length - 1];
+  const lastTurnId = lastTurn.turnId;
+  if (!lastTurnId) return UNSAFE_TAIL;
+
+  // Collect every deliveryAttemptId and user message seq associated with the last turn.
+  const lastTurnAttemptIds = new Set<string>();
+  const lastTurnUserMsgSeqs = new Set<number>();
+  if (lastTurn.deliveryAttemptId) {
+    lastTurnAttemptIds.add(lastTurn.deliveryAttemptId);
+  }
+  for (const msg of lastTurn.userMessages) {
+    lastTurnUserMsgSeqs.add(msg.seq);
+    if (msg.deliveryAttemptId) {
+      lastTurnAttemptIds.add(msg.deliveryAttemptId);
+    }
+    if (msg.delivery?.attemptId) {
+      lastTurnAttemptIds.add(msg.delivery.attemptId);
+    }
+  }
+
+  // Locate the earliest event belonging to the last turn.
+  let startIdx = -1;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    const matchesTurn = ev.turnId === lastTurnId;
+    const attemptId = eventDeliveryAttemptId(ev);
+    const matchesAttempt =
+      attemptId !== undefined && lastTurnAttemptIds.has(attemptId);
+    const matchesUserMsgSeq =
+      ev.streamId === streamId && lastTurnUserMsgSeqs.has(ev.seq);
+    if (matchesTurn || matchesAttempt || matchesUserMsgSeq) {
+      startIdx = i;
+      break;
+    }
+  }
+  if (startIdx < 0) return UNSAFE_TAIL;
+
+  // Inspect earlier history for cross-turn state that full projectStreamTurns carries into the tail:
+  // 1) Earlier child stream launches for `streamId` (only hazardous if a tail tool_call references them).
+  // 2) Delivery attempt IDs shared with the tail (same-stream duplicate IDs or cross-stream receipt ambiguity).
+  // 3) Addressed-question dialog request IDs reused in the tail (firstSeq & in-place entry updates).
+  let earlierChildToolCallIds: Set<string> | null = null;
+  let earlierChildStreamIds: Set<string> | null = null;
+  const earlierAttemptIds = new Set<string>();
+  const earlierDialogRequestIds = new Set<string>();
+  for (let i = 0; i < startIdx; i += 1) {
+    const ev = events[i];
+    if (ev.payload.kind === "stream") {
+      const { stream } = ev.payload;
+      if (
+        stream.role === "subagent" &&
+        stream.id === ev.streamId &&
+        stream.parentStreamId === streamId &&
+        stream.parentToolCallId
+      ) {
+        if (!earlierChildToolCallIds) earlierChildToolCallIds = new Set();
+        if (!earlierChildStreamIds) earlierChildStreamIds = new Set();
+        earlierChildToolCallIds.add(stream.parentToolCallId);
+        earlierChildStreamIds.add(stream.id);
+      }
+    }
+    const attemptId = eventDeliveryAttemptId(ev);
+    if (attemptId !== undefined) {
+      if (lastTurnAttemptIds.has(attemptId)) return UNSAFE_TAIL;
+      earlierAttemptIds.add(attemptId);
+    }
+    if (ev.streamId === streamId && ev.payload.kind === "dialog") {
+      earlierDialogRequestIds.add(ev.payload.dialog.requestId);
+    }
+  }
+
+  // Ensure the tail slice is completely self-contained.
+  let sawNonDeltaInlineUser = false;
+  for (let i = startIdx; i < events.length; i += 1) {
+    const ev = events[i];
+    const attemptId = eventDeliveryAttemptId(ev);
+    if (attemptId !== undefined && earlierAttemptIds.has(attemptId)) {
+      return UNSAFE_TAIL;
+    }
+    if (ev.streamId !== streamId) {
+      // Allow streamless receipts only if they unambiguously belong to this turn's attempt.
+      if (
+        ev.streamId === "" &&
+        ev.payload.kind === "turn" &&
+        attemptId !== undefined &&
+        lastTurnAttemptIds.has(attemptId)
+      ) {
+        continue;
+      }
+      return UNSAFE_TAIL;
+    }
+    if (ev.turnId && ev.turnId !== lastTurnId) return UNSAFE_TAIL;
+    if (ev.payload.kind === "stream" || ev.payload.kind === "session") return UNSAFE_TAIL;
+    if (
+      ev.payload.kind === "tool_call" &&
+      ((earlierChildToolCallIds !== null &&
+        earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
+        (earlierChildStreamIds !== null &&
+          ev.payload.childStreamId !== undefined &&
+          earlierChildStreamIds.has(ev.payload.childStreamId)))
+    ) {
+      return UNSAFE_TAIL;
+    }
+    if (
+      ev.payload.kind === "dialog" &&
+      earlierDialogRequestIds.has(ev.payload.dialog.requestId)
+    ) {
+      return UNSAFE_TAIL;
+    }
+    if (
+      ev.payload.kind === "message" &&
+      ev.payload.role === "user" &&
+      !ev.payload.deliveryAttemptId
+    ) {
+      if (ev.payload.delta && !sawNonDeltaInlineUser) {
+        return UNSAFE_TAIL;
+      }
+      if (!ev.payload.delta) {
+        sawNonDeltaInlineUser = true;
+      }
+    }
+  }
+  return {
+    startIdx,
+    earlierChildToolCallIds,
+    earlierChildStreamIds,
+  };
+}
+
+/**
+ * Projects stream turns incrementally when newly appended events only extend
+ * the active tail turn on `streamId`. Preserves exact `XRayTurn` object
+ * references for all preceding turns so UI virtualizers and cards skip
+ * unchanged turns. Falls back to full `projectStreamTurns` on any structural
+ * change, cross-turn event, dialog update, delivery receipt, or reset.
+ */
+export function projectStreamTurnsIncremental(
+  prev: IncrementalTurnsState | null,
+  events: readonly StreamEvent[],
+  streamId: string,
+  resetEpoch: number,
+  options?: ProjectStreamTurnsOptions,
+): IncrementalTurnsState {
+  const sessionId = options?.sessionId;
+  if (
+    prev !== null &&
+    prev.resetEpoch === resetEpoch &&
+    prev.streamId === streamId &&
+    prev.sessionId === sessionId &&
+    prev.lastTurnStartIdx >= 0 &&
+    prev.turns.length > 0 &&
+    events.length >= prev.events.length &&
+    (prev.events.length === 0 ||
+      events[prev.events.length - 1] === prev.events[prev.events.length - 1])
+  ) {
+    if (events.length === prev.events.length) {
+      return prev;
+    }
+    const lastTurn = prev.turns[prev.turns.length - 1];
+    const lastTurnId = lastTurn.turnId;
+    let canUseTailFastPath = lastTurnId !== undefined;
+    if (canUseTailFastPath) {
+      for (let i = prev.events.length; i < events.length; i += 1) {
+        const ev = events[i];
+        if (
+          ev.streamId !== streamId ||
+          ev.turnId !== lastTurnId ||
+          ev.payload.kind === "stream" ||
+          ev.payload.kind === "dialog" ||
+          ev.payload.kind === "session" ||
+          (ev.payload.kind === "message" && ev.payload.role === "user") ||
+          (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined) ||
+          (ev.payload.kind === "tool_call" &&
+            ((prev.earlierChildToolCallIds !== null &&
+              prev.earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
+              (prev.earlierChildStreamIds !== null &&
+                ev.payload.childStreamId !== undefined &&
+                prev.earlierChildStreamIds.has(ev.payload.childStreamId))))
+        ) {
+          canUseTailFastPath = false;
+          break;
+        }
+      }
+    }
+
+    if (canUseTailFastPath) {
+      const tailEvents = events.slice(prev.lastTurnStartIdx);
+      const tailTurns = projectStreamTurns(tailEvents, streamId, {
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(options?.skipSyntheticChildLaunches
+          ? { skipSyntheticChildLaunches: true }
+          : {}),
+      });
+      if (tailTurns.length === 1 && tailTurns[0].id === lastTurn.id) {
+        const nextTurns = prev.turns.slice(0, -1);
+        nextTurns.push(tailTurns[0]);
+        return {
+          resetEpoch,
+          streamId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          events,
+          turns: nextTurns,
+          lastTurnStartIdx: prev.lastTurnStartIdx,
+          earlierChildToolCallIds: prev.earlierChildToolCallIds,
+          earlierChildStreamIds: prev.earlierChildStreamIds,
+        };
+      }
+    }
+  }
+
+  const turns = projectStreamTurns(events, streamId, options);
+  const tailMeta = computeSafeTailMeta(events, streamId, turns);
+  return {
+    resetEpoch,
+    streamId,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    events,
+    turns,
+    lastTurnStartIdx: tailMeta.startIdx,
+    earlierChildToolCallIds: tailMeta.earlierChildToolCallIds,
+    earlierChildStreamIds: tailMeta.earlierChildStreamIds,
+  };
 }
 
 export function projectStreamTurns(
@@ -635,8 +912,54 @@ export function projectStreamTurns(
     entry.emitted = true;
   };
 
-  const { launches, childByTool } = childLaunches(scopedEvents, streamId);
+  const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
+  const turnEventMetaAcc = new Map<
+    string,
+    {
+      earliestEventAtMs: number | null;
+      completedEventAtMs: number | null;
+      dialogStates: Record<string, string> | null;
+    }
+  >();
+
+  const { launches, childByTool } = options?.skipSyntheticChildLaunches
+    ? { launches: EMPTY_LAUNCHES, childByTool: EMPTY_CHILD_BY_TOOL }
+    : childLaunches(scopedEvents, streamId);
   for (const ev of scopedEvents) {
+    if (ev.streamId === streamId && ev.turnId) {
+      let acc = turnEventMetaAcc.get(ev.turnId);
+      if (!acc) {
+        acc = {
+          earliestEventAtMs: null,
+          completedEventAtMs: null,
+          dialogStates: null,
+        };
+        turnEventMetaAcc.set(ev.turnId, acc);
+      }
+      if (ev.createdAt) {
+        const ms = Date.parse(ev.createdAt);
+        if (Number.isFinite(ms)) {
+          if (acc.earliestEventAtMs === null || ms < acc.earliestEventAtMs) {
+            acc.earliestEventAtMs = ms;
+          }
+          if (
+            ev.payload.kind === "turn" &&
+            ev.payload.status === "completed" &&
+            !ev.payload.deliveryAttemptId &&
+            (acc.completedEventAtMs === null || ms > acc.completedEventAtMs)
+          ) {
+            acc.completedEventAtMs = ms;
+          }
+        }
+      }
+      if (ev.payload.kind === "dialog") {
+        if (!acc.dialogStates) {
+          acc.dialogStates = Object.create(null) as Record<string, string>;
+        }
+        acc.dialogStates[ev.payload.dialog.requestId] = ev.payload.dialog.state;
+      }
+    }
+
     const launch = ev.payload.kind === "stream" ? launches.get(ev.seq) : undefined;
     if (!launch && ev.streamId !== streamId && !deliveries.registeredAtSeq.has(ev.seq)) {
       continue;
@@ -1234,6 +1557,30 @@ export function projectStreamTurns(
       if (segment.kind === "action_group") {
         Object.assign(segment, summarizeActions(segment.actions));
       }
+    }
+
+    const metaAcc = turn.turnId ? turnEventMetaAcc.get(turn.turnId) : undefined;
+    if (metaAcc) {
+      let hasOpenDialog = false;
+      if (metaAcc.dialogStates) {
+        for (const state of Object.values(metaAcc.dialogStates)) {
+          if (OPEN_DIALOG_STATES.has(state)) {
+            hasOpenDialog = true;
+            break;
+          }
+        }
+      }
+      turn.eventMeta = {
+        earliestEventAtMs: metaAcc.earliestEventAtMs,
+        completedEventAtMs: metaAcc.completedEventAtMs,
+        hasOpenDialog,
+      };
+    } else {
+      turn.eventMeta = {
+        earliestEventAtMs: null,
+        completedEventAtMs: null,
+        hasOpenDialog: false,
+      };
     }
   }
 

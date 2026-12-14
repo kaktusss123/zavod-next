@@ -81,9 +81,11 @@
     serverTimeOffsetMs?: number;
     ancestorStreamIds?: ReadonlySet<string>;
     readingState?: ReadingStateStore;
-    projectedTurns?: XRayTurn[];
+    projectedTurns?: readonly XRayTurn[];
+    projectedPlan?: XRayPlan | null;
     streamId: string;
     events: readonly StreamEvent[];
+    getStreamEvents?: (streamId: string) => readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
     queueFeed?: FeedQueueView | null;
@@ -116,8 +118,10 @@
     ancestorStreamIds,
     readingState,
     projectedTurns,
+    projectedPlan,
     streamId,
     events,
+    getStreamEvents,
     streams,
     sessionStatus,
     queueFeed = null,
@@ -166,18 +170,20 @@
   );
 
   const rootPlan = $derived<XRayPlan | null>(
-    !nested && isRootStream && streamId
-      ? projectStreamPlan(events, streamId, {
-          ...(sessionId ? { sessionId } : {}),
-        })
-      : null,
+    projectedPlan !== undefined
+      ? projectedPlan
+      : !nested && isRootStream && streamId
+        ? projectStreamPlan(events, streamId, {
+            ...(sessionId ? { sessionId } : {}),
+          })
+        : null,
   );
 
   const offlineAgeLabel = $derived(
     offlineSnapshotAt !== null ? formatSyncAge(offlineSnapshotAt) : null,
   );
 
-  let turns = $derived<XRayTurn[]>(
+  let turns = $derived<readonly XRayTurn[]>(
     projectedTurns ??
       (streamId
         ? projectStreamTurns(events, streamId, {
@@ -206,6 +212,11 @@
     return saved ? saved.followBottom : true;
   });
 
+  let prevTurnRowsById: Record<
+    string,
+    Extract<FeedRow, { kind: "turn" }>
+  > = Object.create(null);
+
   const feedRows = $derived.by<FeedRow[]>(() => {
     const transitions: Array<TurnSettingsTransition | undefined> = isRootStream
       ? turns.map((turn, index) =>
@@ -217,13 +228,30 @@
             : undefined,
         )
       : [];
-    const rows: FeedRow[] = turns.map((turn, turnIndex) => ({
-      kind: "turn",
-      id: turn.id,
-      turn,
-      turnIndex,
-      settingsTransition: transitions[turnIndex],
-    }));
+    const nextById: Record<
+      string,
+      Extract<FeedRow, { kind: "turn" }>
+    > = Object.create(null);
+    const rows: FeedRow[] = turns.map((turn, turnIndex) => {
+      const transition = transitions[turnIndex];
+      const prev = prevTurnRowsById[turn.id];
+      const row: Extract<FeedRow, { kind: "turn" }> =
+        prev &&
+        prev.turn === turn &&
+        prev.turnIndex === turnIndex &&
+        prev.settingsTransition === transition
+          ? prev
+          : {
+              kind: "turn",
+              id: turn.id,
+              turn,
+              turnIndex,
+              settingsTransition: transition,
+            };
+      nextById[turn.id] = row;
+      return row;
+    });
+    prevTurnRowsById = nextById;
     if (!nested && startupSteps && startupSteps.length > 0) {
       rows.push({
         kind: "startup_checklist",
@@ -318,9 +346,31 @@
     };
   });
 
-  const minimapMarks = $derived<readonly MinimapMark[]>(
-    !nested ? buildMinimapMarks(turns) : [],
-  );
+  let prevMinimapMarks: readonly MinimapMark[] = [];
+  const minimapMarks = $derived.by<readonly MinimapMark[]>(() => {
+    if (nested) {
+      prevMinimapMarks = [];
+      return prevMinimapMarks;
+    }
+    const next = buildMinimapMarks(turns);
+    if (
+      next.length === prevMinimapMarks.length &&
+      next.every((m, idx) => {
+        const p = prevMinimapMarks[idx];
+        return (
+          p !== undefined &&
+          p.turnId === m.turnId &&
+          p.turnIndex === m.turnIndex &&
+          p.question === m.question &&
+          p.answer === m.answer
+        );
+      })
+    ) {
+      return prevMinimapMarks;
+    }
+    prevMinimapMarks = next;
+    return next;
+  });
 
   function syncMinimapGeometry(): void {
     const wrap = wrapperEl;
@@ -913,6 +963,7 @@
         {turn}
         {streams}
         allEvents={events}
+        {getStreamEvents}
         isFirstTurn={index === 0}
         isActiveTurn={isTurnActive(turn, index)}
         {isOffline}
@@ -1016,6 +1067,7 @@
                 turn={entry.turn}
                 {streams}
                 allEvents={events}
+                {getStreamEvents}
                 isFirstTurn={entry.turnIndex === 0}
                 isActiveTurn={isTurnActive(entry.turn, entry.turnIndex)}
                 {isOffline}

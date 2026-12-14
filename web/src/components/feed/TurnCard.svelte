@@ -68,7 +68,7 @@
 
   function hasOpenDialogInTurn(
     turn: XRayTurn,
-    allEvents: readonly StreamEvent[],
+    allEvents?: readonly StreamEvent[],
     streamId?: string,
   ): boolean {
     for (const seg of turn.segments) {
@@ -79,7 +79,11 @@
       }
     }
 
-    if (turn.turnId && allEvents.length > 0) {
+    if (turn.eventMeta !== undefined) {
+      return turn.eventMeta.hasOpenDialog;
+    }
+
+    if (turn.turnId && allEvents && allEvents.length > 0) {
       const latestStateByRequest = Object.create(null) as Record<string, string>;
       for (const ev of allEvents) {
         if (ev.payload.kind !== "dialog") continue;
@@ -97,27 +101,30 @@
 
   function computeTurnDurationSeconds(
     turn: XRayTurn,
-    allEvents: readonly StreamEvent[],
+    allEvents: readonly StreamEvent[] | undefined,
     workStartIndex: number,
     streamId?: string,
   ): number | null {
     let startMs = parseTimestampMs(turn.startedAt);
     let endMs: number | null = null;
 
-    const recordStart = (ts?: string) => {
-      const ms = parseTimestampMs(ts);
+    const recordStartMs = (ms: number | null) => {
       if (ms !== null && (startMs === null || ms < startMs)) {
         startMs = ms;
       }
     };
-    const recordEnd = (ts?: string) => {
-      const ms = parseTimestampMs(ts);
+    const recordEndMs = (ms: number | null) => {
       if (ms !== null && (endMs === null || ms > endMs)) {
         endMs = ms;
       }
     };
+    const recordStart = (ts?: string) => recordStartMs(parseTimestampMs(ts));
+    const recordEnd = (ts?: string) => recordEndMs(parseTimestampMs(ts));
 
-    if (turn.turnId && allEvents.length > 0) {
+    if (turn.eventMeta !== undefined) {
+      recordStartMs(turn.eventMeta.earliestEventAtMs);
+      recordEndMs(turn.eventMeta.completedEventAtMs);
+    } else if (turn.turnId && allEvents && allEvents.length > 0) {
       for (const ev of allEvents) {
         if (ev.turnId !== turn.turnId) continue;
         if (streamId && ev.streamId !== streamId) continue;
@@ -236,6 +243,7 @@
     turn: XRayTurn;
     streams: readonly Stream[];
     allEvents: readonly StreamEvent[];
+    getStreamEvents?: (streamId: string) => readonly StreamEvent[];
     isFirstTurn?: boolean;
     isActiveTurn?: boolean;
     isOffline?: boolean;
@@ -257,6 +265,7 @@
     turn,
     streams,
     allEvents,
+    getStreamEvents,
     isFirstTurn = true,
     isActiveTurn = false,
     isOffline = false,
@@ -313,7 +322,15 @@
 
   const foldPartition = $derived.by<FoldPartition | null>(() => {
     if (turn.status !== "completed" || isActiveTurn) return null;
-    if (hasOpenDialogInTurn(turn, allEvents, streamAddress?.streamId)) return null;
+    if (
+      hasOpenDialogInTurn(
+        turn,
+        turn.eventMeta !== undefined ? undefined : allEvents,
+        streamAddress?.streamId,
+      )
+    ) {
+      return null;
+    }
 
     let finalAssistantIndex = -1;
     for (let i = turn.segments.length - 1; i >= 0; i -= 1) {
@@ -435,7 +452,7 @@
     if (!foldPartition) return "";
     const durationSec = computeTurnDurationSeconds(
       turn,
-      allEvents,
+      turn.eventMeta !== undefined ? undefined : allEvents,
       foldPartition.workStartIndex,
       streamAddress?.streamId,
     );
@@ -1029,7 +1046,8 @@
                       {isOffline}
                       ancestorStreamIds={nextAncestorStreamIds}
                       {readingState}
-                      events={allEvents}
+                      events={getStreamEvents ? getStreamEvents(childId) : allEvents}
+                      {getStreamEvents}
                       {streams}
                       nested={true}
                       {onInspectSubagent}
@@ -1183,32 +1201,39 @@
     width: 3px;
     border-radius: 1px;
     flex-shrink: 0;
-    --tick-base: 1;
+    /* Encode per-kind base alpha into background-color so the running wave
+       animates compositor-only `opacity` without main-thread style recalc. */
     background-color: #5a5852;
-    opacity: calc(var(--tick-base) * var(--wave, 1));
   }
 
   .zavod-tick.is-think {
-    --tick-base: 0.5;
-    background-color: #85837b;
+    background-color: rgb(133 131 123 / 0.5);
   }
 
   .zavod-tick.is-agent {
-    --tick-base: 0.6;
-    background-color: var(--lamp-run, #4fd69c);
+    background-color: color-mix(in srgb, var(--lamp-run, #4fd69c) 60%, transparent);
   }
 
   .zavod-tick.is-failed {
-    --tick-base: 0.92;
-    background-color: #a6544d;
+    background-color: rgb(166 84 77 / 0.92);
   }
 
   .zavod-strip-ticks.is-offline .zavod-tick {
     animation: none;
+    background-color: #5a5852;
     opacity: 0.48;
   }
 
+  .zavod-strip-ticks.is-offline .zavod-tick.is-think {
+    background-color: #85837b;
+  }
+
+  .zavod-strip-ticks.is-offline .zavod-tick.is-agent {
+    background-color: var(--lamp-run, #4fd69c);
+  }
+
   .zavod-strip-ticks.is-offline .zavod-tick.is-failed {
+    background-color: #a6544d;
     opacity: 0.72;
   }
 
@@ -1483,7 +1508,7 @@
     }
     .zavod-tick.is-failed {
       animation: none;
-      opacity: 0.92;
+      opacity: 1;
     }
   }
 </style>
