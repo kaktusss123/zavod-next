@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -32,8 +33,11 @@ const (
 type steerAttempt struct {
 	turnID       string
 	attemptID    string
+	text         string
+	imageCount   int
 	cancel       context.CancelFunc
 	writeStarted bool
+	registered   bool
 	done         chan struct{}
 	closed       bool
 	outcome      steerOutcome
@@ -44,12 +48,14 @@ type steerRef struct {
 	attemptID string
 }
 
-func newSteerAttempt(turnID, attemptID string, cancel context.CancelFunc) *steerAttempt {
+func newSteerAttempt(turnID, attemptID, text string, imageCount int, cancel context.CancelFunc) *steerAttempt {
 	return &steerAttempt{
-		turnID:    turnID,
-		attemptID: attemptID,
-		cancel:    cancel,
-		done:      make(chan struct{}),
+		turnID:     turnID,
+		attemptID:  attemptID,
+		text:       text,
+		imageCount: imageCount,
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
 }
 
@@ -75,6 +81,84 @@ func (t *activeTurn) hasPossibleSteerLocked() bool {
 		}
 	}
 	return false
+}
+
+func (s *Session) onUserMessageStart(turn *activeTurn, raw json.RawMessage) {
+	if !turn.primaryUserSeen {
+		turn.primaryUserSeen = true
+		return
+	}
+	text, imageCount, ok := extractUserMessageContent(raw)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	var matched *steerAttempt
+	var slashCandidate *steerAttempt
+	eligibleCount := 0
+	for _, st := range turn.steers {
+		if st.registered || !st.writeStarted || st.outcome == steerNotSent || st.outcome == steerRejected {
+			continue
+		}
+		eligibleCount++
+		if st.text == text && st.imageCount == imageCount {
+			matched = st
+			break
+		}
+		if strings.HasPrefix(st.text, "/") && st.imageCount == imageCount {
+			slashCandidate = st
+		}
+	}
+	if matched == nil && eligibleCount == 1 && slashCandidate != nil {
+		matched = slashCandidate
+	}
+	if matched != nil {
+		matched.registered = true
+	}
+	s.mu.Unlock()
+	if matched != nil {
+		s.emitDeliveryEvidence(matched.turnID, matched.attemptID, domain.DeliveryEvidenceRegistered, "")
+	}
+}
+
+func extractUserMessageContent(raw json.RawMessage) (string, int, bool) {
+	var frame struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return "", 0, false
+	}
+	trimmed := bytes.TrimSpace(frame.Message.Content)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", 0, false
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return "", 0, false
+		}
+		return text, 0, true
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(trimmed, &blocks); err != nil {
+		return "", 0, false
+	}
+	var text strings.Builder
+	images := 0
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			text.WriteString(b.Text)
+		case "image":
+			images++
+		}
+	}
+	return text.String(), images, true
 }
 
 func (s *Session) handleSteerReply(attempt *steerAttempt, reply rpcReply) {

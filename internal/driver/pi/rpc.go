@@ -20,11 +20,17 @@ import (
 type rpcTurn struct {
 	started bool
 	ended   bool
+	endedCh chan struct{}
+}
+
+func newRPCTurn() *rpcTurn {
+	return &rpcTurn{endedCh: make(chan struct{})}
 }
 
 type replyObserver struct {
-	turn *rpcTurn
-	fn   func(rpcReply, bool)
+	turn             *rpcTurn
+	releaseOnTurnEnd bool
+	fn               func(rpcReply, bool)
 }
 
 type rpcCall struct {
@@ -159,7 +165,11 @@ func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params m
 		c.mu.Unlock()
 		return rpcCallResult{written: written, partialWrite: written, err: err}
 	}
-	response, err := c.waitReply(ctx, id, reply)
+	var turnEnded <-chan struct{}
+	if obs != nil && obs.releaseOnTurnEnd && obs.turn != nil {
+		turnEnded = obs.turn.endedCh
+	}
+	response, err := c.waitReply(ctx, id, reply, turnEnded)
 	if err != nil {
 		return rpcCallResult{written: true, err: err}
 	}
@@ -178,7 +188,7 @@ func (c *rpcClient) call(ctx, writeCtx context.Context, command string, params m
 	return rpcCallResult{data: response.Data, written: true}
 }
 
-func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpcReply) (rpcReply, error) {
+func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpcReply, turnEnded <-chan struct{}) (rpcReply, error) {
 	var err error
 	select {
 	case reply := <-replies:
@@ -187,6 +197,8 @@ func (c *rpcClient) waitReply(ctx context.Context, id string, replies <-chan rpc
 		err = ctx.Err()
 	case <-c.stdio.Done():
 		err = transport.ErrTransportClosed
+	case <-turnEnded:
+		err = errTurnSettled
 	}
 	// Consume a delivered reply or detach the waiter under the delivery lock.
 	c.mu.Lock()
@@ -232,7 +244,12 @@ func (c *rpcClient) onTurnEnded(turn *rpcTurn) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	turn.ended = true
+	if !turn.ended {
+		turn.ended = true
+		if turn.endedCh != nil {
+			close(turn.endedCh)
+		}
+	}
 	if c.closed {
 		return
 	}

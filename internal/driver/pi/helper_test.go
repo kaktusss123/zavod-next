@@ -254,6 +254,25 @@ func fakePi() int {
 				send(map[string]any{"type": "agent_settled", "aborted": false})
 				time.Sleep(150 * time.Millisecond)
 				respond(req, nil, "")
+			case "drop-steer-reply-settle":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "register-steer-and-finish", "hold-with-primary":
+				respond(req, nil, "")
+				content := []any{map[string]any{"type": "text", "text": req.Message}}
+				for _, img := range req.Images {
+					content = append(content, map[string]any{"type": "image", "mimeType": img.MIMEType, "data": img.Data})
+				}
+				userMsg := map[string]any{"role": "user", "content": content}
+				send(map[string]any{"type": "message_start", "message": userMsg})
+				send(map[string]any{"type": "message_end", "message": userMsg})
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				send(map[string]any{"type": "message_end", "message": map[string]any{
+					"role": "assistant", "stopReason": "stop",
+					"content": []any{map[string]any{"type": "text", "text": "applied steer"}},
+				}})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
 			case "settle-before-late-ack":
 				time.Sleep(40 * time.Millisecond)
 				send(map[string]any{"type": "agent_end", "willRetry": false})
@@ -294,7 +313,63 @@ func fakePi() int {
 				dialog("cancel", "input", map[string]any{"title": "Cancel me"})
 			case "reject-dialog":
 				dialog("rejected", "input", map[string]any{"title": "Do not publish"})
+			case "ask-v2-single":
+				dialog("ask-q1", "select", map[string]any{
+					"title": "Need a Git task?",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"task_identity","invocationId":"inv-s","i":0,"n":1}`,
+						`{"v":1,"kind":"option","label":"Ticketless","desc":"Work without ticket","rec":true}`,
+						`{"v":1,"kind":"option","label":"Use ticket","desc":"Provide ticket"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
+			case "ask-v2-other":
+				dialog("ask-o1", "select", map[string]any{
+					"title": "Enter ticket",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"ticket","invocationId":"inv-o","i":0,"n":1}`,
+						`{"v":1,"kind":"option","label":"None"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
+			case "ask-v2-multi":
+				dialog("ask-m1", "select", map[string]any{
+					"title": "Pick checks",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"checks","invocationId":"inv-m","i":0,"n":1,"multi":true}`,
+						`{"v":1,"kind":"option","label":"Alpha"}`,
+						`{"v":1,"kind":"option","label":"Beta"}`,
+						`{"v":1,"kind":"done","label":"✓ Done selecting"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
+			case "ask-v2-unsolicited-review":
+				dialog("ask-unsol-rev", "select", map[string]any{
+					"title": "Review your answers",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2 review","qid":"review","invocationId":"inv-unsol","i":1,"n":1}`,
+						`{"v":1,"kind":"revise-q","label":"Revise Q1","desc":"1/1 [q] A","q":0,"qid":"q"}`,
+						`{"v":1,"kind":"submit","label":"Submit answers"}`,
+						`{"v":1,"kind":"revise-all","label":"Revise answers"}`,
+					},
+				})
+			case "ask-v2-unexpected-followup":
+				dialog("ask-unexp1", "select", map[string]any{
+					"title": "Enter ticket",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"ticket","invocationId":"inv-u","i":0,"n":1}`,
+						`{"v":1,"kind":"option","label":"None"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
 			case "park", "hold":
+			case "hold-with-primary":
+				primaryMsg := map[string]any{
+					"role":    "user",
+					"content": []any{map[string]any{"type": "text", "text": req.Message}},
+				}
+				send(map[string]any{"type": "message_start", "message": primaryMsg})
+				send(map[string]any{"type": "message_end", "message": primaryMsg})
 			case "legacy":
 				send(map[string]any{"type": "agent_end"})
 			case "observed":
@@ -332,6 +407,59 @@ func fakePi() int {
 			case "editor":
 				dialog("dismissed", "confirm", map[string]any{"title": "Dismiss"})
 				send(map[string]any{"type": "extension_ui_dismiss", "id": "dismissed"})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-q1":
+				dialog("ask-review", "select", map[string]any{
+					"title": "Review your answers",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2 review","qid":"review","invocationId":"inv-s","i":1,"n":1}`,
+						`{"v":1,"kind":"revise-q","label":"Revise Q1","desc":"1/1 [task_identity] Ticketless","q":0,"qid":"task_identity"}`,
+						`{"v":1,"kind":"submit","label":"Submit answers"}`,
+						`{"v":1,"kind":"revise-all","label":"Revise answers"}`,
+					},
+				})
+			case "ask-review":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-o1":
+				dialog("ask-other-input", "input", map[string]any{"title": "Enter ticket"})
+			case "ask-other-input":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-m1":
+				dialog("ask-m2", "select", map[string]any{
+					"title": "Pick checks",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"checks","invocationId":"inv-m","i":0,"n":1,"multi":true,"checked":["Alpha"]}`,
+						`{"v":1,"kind":"option","label":"Alpha"}`,
+						`{"v":1,"kind":"option","label":"Beta"}`,
+						`{"v":1,"kind":"done","label":"✓ Done selecting"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
+			case "ask-m2":
+				dialog("ask-m3", "select", map[string]any{
+					"title": "Pick checks",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"checks","invocationId":"inv-m","i":0,"n":1,"multi":true,"checked":["Alpha","Beta"]}`,
+						`{"v":1,"kind":"option","label":"Alpha"}`,
+						`{"v":1,"kind":"option","label":"Beta"}`,
+						`{"v":1,"kind":"done","label":"✓ Done selecting"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
+			case "ask-m3":
+				dialog("ask-m-input", "input", map[string]any{"title": "Pick checks"})
+			case "ask-m-input":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-unsol-rev":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-unexp1":
+				dialog("ask-unexp2", "input", map[string]any{"title": "Different question"})
+			case "ask-unexp2":
 				send(map[string]any{"type": "agent_end", "willRetry": false})
 				send(map[string]any{"type": "agent_settled", "aborted": false})
 			case "rejected":

@@ -127,6 +127,44 @@ describe("dialogs helpers", () => {
       expect("text" in answer).toBe(false);
     });
 
+    it("preserves multiSelect on user_input questions and combines checked options with otherText", () => {
+      const dialog = makeDialog({
+        kind: "user_input",
+        schemaJson: { type: "object" },
+        payloadJson: {
+          title: "Which checks?",
+          questions: [
+            {
+              id: "value",
+              header: "Checks",
+              question: "Which checks?",
+              options: [
+                { label: "Unit", description: "Fast unit suite" },
+                { label: "Race", description: "Go race detector" },
+              ],
+              isOther: true,
+              multiSelect: true,
+            },
+          ],
+        },
+      });
+
+      const questions = extractUserInputQuestions(dialog);
+      expect(questions).toHaveLength(1);
+      expect(questions[0].multiSelect).toBe(true);
+      expect(questions[0].isOther).toBe(true);
+
+      const values = {
+        value: { selectedValues: ["Unit", "Race"], otherText: "Smoke check" },
+      };
+      expect(validateUserInputAnswers(questions, values)).toBeNull();
+      expect(buildUserInputAnswer(questions, values)).toEqual({
+        answers: {
+          value: { answers: ["Unit", "Race", "Smoke check"] },
+        },
+      });
+    });
+
     it("blocks user_input dialogs containing any isSecret question from plaintext submission", () => {
       const dialog = makeDialog({
         kind: "user_input",
