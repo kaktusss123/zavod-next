@@ -25,6 +25,7 @@
   import SettingsModal from "./components/sidebar/SettingsModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import UndoToast from "./components/sidebar/UndoToast.svelte";
+  import UpdatesModal from "./components/sidebar/UpdatesModal.svelte";
   import CommandIntakeStatus from "./components/ui/CommandIntakeStatus.svelte";
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
@@ -127,6 +128,7 @@
 
   let peersModalOpen = $state(false);
   let settingsModalOpen = $state(false);
+  let updatesModalOpen = $state(false);
   let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
   let changeRequestEdit = $state.raw<ChangeRequestEdit | null>(null);
   let feedPreviewTriggerEl: HTMLElement | null = null;
@@ -196,12 +198,14 @@
   let leftCreateBtn = $state<HTMLButtonElement | null>(null);
   let leftPeersBtn = $state<HTMLButtonElement | null>(null);
   let leftSettingsBtn = $state<HTMLButtonElement | null>(null);
+  let leftUpdatesBtn = $state<HTMLButtonElement | null>(null);
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
   const hasOpenModal = () =>
     peersModalOpen ||
     settingsModalOpen ||
+    updatesModalOpen ||
     paletteOpen ||
     feedPreviewTarget !== null ||
     changeRequestEdit !== null ||
@@ -234,6 +238,7 @@
     getLeftCreateBtn: () => leftCreateBtn,
     getLeftPeersBtn: () => leftPeersBtn,
     getLeftSettingsBtn: () => leftSettingsBtn,
+    getLeftUpdatesBtn: () => leftUpdatesBtn,
     getRightOpenBtn: () => rightOpenBtn,
     getRightCloseBtn: () => rightCloseBtn,
   });
@@ -266,6 +271,15 @@
   ): void {
     shellFocus.rememberModalOpen(source, triggerEl, "peers");
     peersModalOpen = true;
+    if (source === "sidebar") layout.closeOverlay();
+  }
+
+  function openUpdatesModal(
+    source: "sidebar" | "canvas",
+    triggerEl?: HTMLElement | null,
+  ): void {
+    shellFocus.rememberModalOpen(source, triggerEl, "updates");
+    updatesModalOpen = true;
     if (source === "sidebar") layout.closeOverlay();
   }
 
@@ -1875,6 +1889,13 @@
       });
       return;
     }
+    if (item.kind === "command") {
+      if (item.commandId === "check_updates") {
+        void app.updates.checkAll(app.shell.nodeList);
+        openUpdatesModal("canvas", null);
+      }
+      return;
+    }
     openSettingsModal(undefined, item.sectionId, item.fieldId, true);
   }
 
@@ -1972,11 +1993,13 @@
       archive={app.archive}
       snooze={app.snooze}
       preferences={app.preferences}
+      updates={app.updates}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
       onOpenCommandPalette={() => openCommandPalette()}
       onOpenPeers={(triggerEl) => openPeersModal("sidebar", triggerEl)}
       onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
+      onOpenUpdates={(triggerEl) => openUpdatesModal("sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
       onCollapse={() => togglePanel("left")}
       onUndoArchive={() => void shellFocus.runUndoAction()}
@@ -1985,6 +2008,7 @@
       bind:createButtonEl={leftCreateBtn}
       bind:peersButtonEl={leftPeersBtn}
       bind:settingsButtonEl={leftSettingsBtn}
+      bind:updatesButtonEl={leftUpdatesBtn}
     />
   </SidePanel>
 
@@ -2556,6 +2580,8 @@
     navigation.returnToSearch();
   }}
   onOpenPeers={() => openPeersModal("canvas", null)}
+  onOpenUpdates={() => openUpdatesModal("canvas", null)}
+  updates={app.updates}
   onRefreshNodes={() => app.shell.loadNodes()}
   onLoadHarnessLaunchConfig={app.api.getHarnessLaunchConfig
     ? (nodeId) => app.api.getHarnessLaunchConfig!(nodeId)
@@ -2582,6 +2608,17 @@
     ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
+  onAfterClose={() => shellFocus.handleModalAfterClose()}
+/>
+
+<UpdatesModal
+  bind:open={updatesModalOpen}
+  updates={app.updates}
+  nodes={app.shell.nodeList}
+  localNodeId={app.shell.localNodeId}
+  preferences={app.preferences}
+  isPhone={layout.isPhone}
+  onClose={() => (updatesModalOpen = false)}
   onAfterClose={() => shellFocus.handleModalAfterClose()}
 />
 

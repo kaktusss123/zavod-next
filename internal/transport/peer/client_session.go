@@ -294,6 +294,27 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.UpdateAgySharedPermissions(ctx, req)
 
+	case MethodGetUpdateStatus:
+		svc, ok := eng.(domain.NodeUpdateService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.GetUpdateStatus(ctx)
+
+	case MethodCheckUpdates:
+		svc, ok := eng.(domain.NodeUpdateService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.CheckForUpdates(ctx)
+
+	case MethodApplyUpdate:
+		svc, ok := eng.(domain.NodeUpdateService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.ApplyUpdate(ctx)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {
@@ -701,6 +722,49 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 		defer wg.Done()
 		s.runShellSub(subCtx, entry)
 	}()
+	if updSvc, ok := s.engine.(domain.NodeUpdateService); ok {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.runUpdateSub(subCtx, updSvc)
+		}()
+	}
+}
+
+func (s *localResponder) runUpdateSub(subCtx context.Context, svc domain.NodeUpdateService) {
+	sub, err := svc.SubscribeUpdates(subCtx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	send := func(status domain.NodeUpdateStatus) bool {
+		raw, mErr := marshalPayload(status)
+		if mErr != nil {
+			return false
+		}
+		return s.writeEnvelope(subCtx, Envelope{
+			Type:    FrameNodeUpdate,
+			Payload: raw,
+		}) == nil
+	}
+
+	if !send(sub.Initial()) {
+		return
+	}
+	for {
+		select {
+		case <-subCtx.Done():
+			return
+		case status, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !send(status) {
+				return
+			}
+		}
+	}
 }
 
 const peerShellResyncDelay = 100 * time.Millisecond

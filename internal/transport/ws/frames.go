@@ -83,6 +83,18 @@ func encodeNodeStatus(nodeID string, state domain.NodeState, nodeEpoch string) (
 	return json.Marshal(frame)
 }
 
+func encodeNodeUpdate(nodeID string, status domain.NodeUpdateStatus) ([]byte, error) {
+	var frame api.WSServerFrame
+	if err := frame.FromNodeUpdateFrame(api.NodeUpdateFrame{
+		Type:   api.NodeUpdateFrameTypeNodeUpdate,
+		NodeId: nodeID,
+		Status: convert.NodeUpdateStatusToAPI(status),
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(frame)
+}
+
 func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([]byte, error) {
 	state, err := convert.SessionSnapshotStateToAPI(snap)
 	if err != nil {

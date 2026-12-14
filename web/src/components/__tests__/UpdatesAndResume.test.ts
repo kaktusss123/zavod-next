@@ -1,0 +1,804 @@
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App.svelte";
+import type {
+  NodeInfo,
+  NodeUpdateStatus,
+  StreamEvent,
+} from "../../gen/client.js";
+import { buildMinimapMarks } from "../../lib/minimap.js";
+import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
+import { searchSessionTurns } from "../../lib/sessionSearch.js";
+import { projectStreamTurns } from "../../lib/xray.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import { UpdatesStore } from "../../stores/updates.svelte.js";
+import SessionHeader from "../feed/SessionHeader.svelte";
+import TurnCard from "../feed/TurnCard.svelte";
+import SettingsModal from "../sidebar/SettingsModal.svelte";
+import UpdatesModal from "../sidebar/UpdatesModal.svelte";
+import {
+  activateSession,
+  createMockApi,
+  createTestStores,
+  flushAll,
+  makeSession,
+} from "./shellFixtures.js";
+
+function makeUpdateStatus(
+  overrides: Partial<NodeUpdateStatus> = {},
+): NodeUpdateStatus {
+  return {
+    channel: "edge",
+    state: "idle",
+    canSelfUpdate: true,
+    current: {
+      version: "edge",
+      commit: "abc1234000000000000000000000000000000000",
+      os: "darwin",
+      arch: "arm64",
+    },
+    activity: {
+      runningSessions: 0,
+      waitingInputSessions: 0,
+      otherBlockingSessions: 0,
+    },
+    lastCheckedAt: "2026-12-14T14:00:00Z",
+    nextCheckAt: "2026-12-14T14:30:00Z",
+    ...overrides,
+  };
+}
+
+describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Resume feed divider", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.history.replaceState(null, "", "/");
+  });
+
+  afterEach(() => {
+    host.remove();
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("hides sidebar updates button when idle, shows it only when update is available or busy, and opens UpdatesModal", async () => {
+    const stores = createTestStores();
+    stores.shell.nodes["node-local"] = {
+      ...stores.shell.nodes["node-local"]!,
+      supportsUpdates: true,
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Strictly hidden while idle
+      expect(host.querySelector('[data-testid="sidebar-settings-btn"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-updates-btn"]')).toBeNull();
+
+      // Idle frame still keeps button hidden
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-local",
+        status: makeUpdateStatus({ state: "idle" }),
+      });
+      await flushAll();
+      expect(host.querySelector('[data-testid="sidebar-updates-btn"]')).toBeNull();
+
+      // Available update makes button visible
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-local",
+        status: makeUpdateStatus({
+          state: "available",
+          available: {
+            tag: "edge",
+            version: "edge",
+            commit: "def5678000000000000000000000000000000000",
+            htmlUrl: "https://github.com/example/zavod/releases/tag/edge",
+          },
+        }),
+      });
+      await flushAll();
+      const btn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-updates-btn"]',
+      )!;
+      expect(btn).not.toBeNull();
+      expect(btn.textContent).toContain("Обновление");
+
+      // Second node with update switches label to count
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-peer",
+        status: makeUpdateStatus({
+          state: "available",
+          available: {
+            tag: "edge",
+            version: "edge",
+            commit: "def5678000000000000000000000000000000000",
+          },
+        }),
+      });
+      await flushAll();
+      expect(btn.textContent).toContain("Обновления · 2");
+
+      // Clicking opens UpdatesModal
+      btn.click();
+      await flushAll();
+      const modal = document.body.querySelector('[data-testid="updates-modal"]');
+      expect(modal).not.toBeNull();
+      expect(modal?.textContent).toContain("Обновления");
+      expect(modal?.textContent).toContain("Завод");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders UpdatesModal sections, saved aliases, activity warnings, progress bar, disabled reasons, and Hub-last applyAll", async () => {
+    const applyOrder: string[] = [];
+    const applyNodeUpdate = vi.fn(async (nodeId: string) => {
+      applyOrder.push(nodeId);
+      return makeUpdateStatus({
+        state: "downloading",
+        progress: { phase: "download", bytesDownloaded: 42, bytesTotal: 100 },
+      });
+    });
+    const checkNodeUpdate = vi.fn(async () => makeUpdateStatus({ state: "idle" }));
+    const api = createMockApi({ applyNodeUpdate, checkNodeUpdate });
+    const updates = new UpdatesStore(api, {
+      getLocalNodeId: () => "node-hub",
+      fetchHealth: vi.fn(),
+      reload: vi.fn(),
+    });
+    const stores = createTestStores();
+    stores.preferences.setNodeAlias("node-hub", "Мой Mac", "work-mac");
+
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-peer",
+        name: "homelab",
+        role: "node",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-hub",
+        name: "work-mac",
+        role: "local",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-dev",
+        name: "dev-box",
+        role: "node",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+    ];
+
+    const availableRelease = {
+      tag: "edge",
+      version: "edge",
+      commit: "def5678999999999999999999999999999999999",
+      htmlUrl: "https://github.com/example/zavod/releases/tag/edge",
+    };
+
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-hub",
+      status: makeUpdateStatus({
+        state: "available",
+        available: availableRelease,
+        activity: {
+          runningSessions: 2,
+          waitingInputSessions: 1,
+          otherBlockingSessions: 0,
+        },
+      }),
+    });
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-peer",
+      status: makeUpdateStatus({
+        channel: "stable",
+        state: "available",
+        current: { version: "v1.2.0", commit: "1111111", os: "linux", arch: "amd64" },
+        available: {
+          tag: "v1.3.0",
+          version: "v1.3.0",
+          commit: "2222222",
+          htmlUrl: "javascript:alert(1)",
+        },
+      }),
+    });
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-dev",
+      status: makeUpdateStatus({
+        channel: "dev",
+        state: "idle",
+        canSelfUpdate: false,
+        disabledReason: "dev_build",
+        current: { version: "dev", commit: "unknown", os: "darwin", arch: "arm64" },
+      }),
+    });
+
+    const onClose = vi.fn();
+    const component = mount(UpdatesModal, {
+      target: host,
+      props: {
+        open: true,
+        updates,
+        nodes,
+        localNodeId: "node-hub",
+        preferences: stores.preferences,
+        onClose,
+      },
+    });
+
+    try {
+      await flushAll();
+
+      const modal = document.body.querySelector<HTMLElement>(
+        '[data-testid="updates-modal"]',
+      )!;
+      expect(modal).not.toBeNull();
+
+      // Local node is rendered first with its saved alias
+      const rows = Array.from(
+        modal.querySelectorAll<HTMLElement>('[data-testid^="update-node-row-"]'),
+      );
+      expect(rows.map((r) => r.dataset.testid)).toEqual([
+        "update-node-row-node-hub",
+        "update-node-row-node-dev",
+        "update-node-row-node-peer",
+      ]);
+      expect(rows[0]!.textContent).toContain("Мой Mac");
+      expect(rows[0]!.textContent).toContain("этот узел");
+      expect(rows[0]!.textContent).toContain("edge · abc1234");
+      expect(rows[0]!.textContent).toContain("edge · def5678");
+
+      // Safe https link rendered for node-hub; unsafe javascript: link omitted for node-peer
+      const safeLink = modal.querySelector<HTMLAnchorElement>(
+        '[data-testid="update-release-link-node-hub"]',
+      );
+      expect(safeLink?.href).toBe("https://github.com/example/zavod/releases/tag/edge");
+      expect(
+        modal.querySelector('[data-testid="update-release-link-node-peer"]'),
+      ).toBeNull();
+
+      // Active sessions notice displayed
+      const activityNotice = modal.querySelector(
+        '[data-testid="update-activity-notice-node-hub"]',
+      )!;
+      expect(activityNotice.textContent).toContain(
+        "Активных ходов: 2 — продолжат работу после перезапуска",
+      );
+      expect(activityNotice.textContent).toContain(
+        "Ждут ответа: 1 — диалоги сбросятся при перезапуске",
+      );
+
+      // Dev node displays disabled reason
+      expect(
+        modal.querySelector('[data-testid="update-disabled-reason-node-dev"]')?.textContent,
+      ).toContain("dev-сборка");
+
+      // "Обновить все" shown when >1 node is ready and dispatches remote peer BEFORE local Hub
+      const applyAllBtn = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="updates-apply-all-btn"]',
+      )!;
+      expect(applyAllBtn).not.toBeNull();
+      applyAllBtn.click();
+      await flushAll();
+      expect(applyOrder).toEqual(["node-peer", "node-hub"]);
+
+      // Progress bar renders while downloading
+      const progressBar = modal.querySelector<HTMLElement>(
+        '[data-testid="update-progress-bar-node-hub"]',
+      )!;
+      expect(progressBar).not.toBeNull();
+      expect(progressBar.getAttribute("aria-valuenow")).toBe("42");
+      expect(rows[0]!.textContent).toContain("Скачивание 42%");
+
+      // Verifying, restarting, and inline error with retry render cleanly
+      updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-hub",
+        status: makeUpdateStatus({ state: "verifying" }),
+      });
+      await flushAll();
+      expect(rows[0]!.textContent).toContain("Проверка…");
+
+      updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-hub",
+        status: makeUpdateStatus({ state: "restarting" }),
+      });
+      await flushAll();
+      expect(rows[0]!.textContent).toContain("Перезапуск…");
+      expect(rows[0]!.textContent).toContain("обновится автоматически");
+
+      updates.handleFrame({
+        type: "node.update",
+        nodeId: "node-peer",
+        status: makeUpdateStatus({
+          state: "error",
+          lastError: "GitHub API rate limit exceeded",
+        }),
+      });
+      await flushAll();
+      const errBox = modal.querySelector<HTMLElement>(
+        '[data-testid="update-node-error-node-peer"]',
+      )!;
+      expect(errBox.textContent).toContain("GitHub API rate limit exceeded");
+      // Error state without available release must NOT display green "Актуальная версия"
+      expect(rows[2]!.textContent).not.toContain("Актуальная версия");
+      expect(
+        modal.querySelector('[data-testid="update-error-badge-node-peer"]')?.textContent,
+      ).toContain("Ошибка проверки");
+      errBox
+        .querySelector<HTMLButtonElement>('[data-testid="update-retry-btn-node-peer"]')!
+        .click();
+      await flushAll();
+      expect(checkNodeUpdate).toHaveBeenCalledWith("node-peer");
+    } finally {
+      updates.destroy();
+      unmount(component);
+    }
+  });
+
+  it("refreshes live activity counts on UpdatesModal open and handles legacy peers with omitted supportsUpdates", async () => {
+    const getNodeUpdate = vi.fn(async () =>
+      makeUpdateStatus({
+        state: "available",
+        available: {
+          tag: "edge",
+          version: "edge",
+          commit: "def5678000000000000000000000000000000000",
+        },
+        activity: {
+          runningSessions: 3,
+          waitingInputSessions: 2,
+          otherBlockingSessions: 0,
+        },
+      }),
+    );
+
+    const updates = new UpdatesStore(createMockApi({ getNodeUpdate }), {
+      getLocalNodeId: () => "node-hub",
+      fetchHealth: vi.fn(),
+      reload: vi.fn(),
+    });
+    // Pre-populate stale status (0 active sessions from an earlier :00/:30 push)
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-hub",
+      status: makeUpdateStatus({
+        state: "available",
+        available: {
+          tag: "edge",
+          version: "edge",
+          commit: "def5678000000000000000000000000000000000",
+        },
+        activity: {
+          runningSessions: 0,
+          waitingInputSessions: 0,
+          otherBlockingSessions: 0,
+        },
+      }),
+    });
+
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-hub",
+        name: "MacBook",
+        role: "local",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        // Real wire format for legacy peer: supportsUpdates omitted (undefined)
+        nodeId: "node-old",
+        name: "OldNode",
+        role: "node",
+        state: "online",
+        capabilities: [],
+      },
+    ];
+
+    const component = mount(UpdatesModal, {
+      target: host,
+      props: {
+        open: true,
+        updates,
+        nodes,
+        localNodeId: "node-hub",
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+
+      // Modal open re-fetches GET /update even when statusByNode was already populated
+      expect(getNodeUpdate).toHaveBeenCalledTimes(1);
+      expect(getNodeUpdate).toHaveBeenCalledWith("node-hub");
+
+      const notice = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-notice-node-hub"]',
+      )!;
+      expect(notice).not.toBeNull();
+      expect(notice.textContent).toContain("Активных ходов: 3");
+      expect(notice.textContent).toContain("Ждут ответа: 2");
+
+      const legacyRow = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-node-row-node-old"]',
+      )!;
+      expect(legacyRow.textContent).toContain("Обновление не поддерживается");
+      expect(legacyRow.textContent).not.toContain("Проверить");
+    } finally {
+      updates.destroy();
+      unmount(component);
+    }
+  });
+
+  it("shows the Updates card in Settings -> Nodes and supports force-checking and opening UpdatesModal", async () => {
+    const checkNodeUpdate = vi.fn(async () =>
+      makeUpdateStatus({
+        state: "idle",
+        lastCheckedAt: "2026-12-14T14:20:00Z",
+      }),
+    );
+    const stores = createTestStores({ checkNodeUpdate });
+    const node: NodeInfo = {
+      ...stores.shell.nodes["node-local"]!,
+      supportsUpdates: true,
+    };
+    stores.updates.handleFrame({
+      type: "node.update",
+      nodeId: node.nodeId,
+      status: makeUpdateStatus({ state: "idle" }),
+    });
+
+    const onClose = vi.fn();
+    const onOpenUpdates = vi.fn();
+    const component = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: stores.preferences,
+        initialSectionId: "nodes",
+        activeNode: node,
+        localNodeId: node.nodeId,
+        nodes: [node],
+        updates: stores.updates,
+        onOpenUpdates,
+        onClose,
+      },
+    });
+
+    try {
+      await flushAll();
+
+      const card = document.body.querySelector<HTMLElement>(
+        '[data-testid="settings-node-updates-card"]',
+      )!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("Актуальная версия");
+      expect(card.textContent).toContain("edge · abc1234");
+
+      // Error state in Settings card must NOT claim "Актуальная версия"
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: node.nodeId,
+        status: makeUpdateStatus({
+          state: "error",
+          lastError: "GitHub timeout",
+        }),
+      });
+      await flushAll();
+      expect(card.textContent).toContain("Ошибка проверки обновлений");
+      expect(card.textContent).not.toContain("Актуальная версия");
+
+      // Re-checking while lastError is still present must show "Проверка обновлений…" instead of stale error
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: node.nodeId,
+        status: makeUpdateStatus({
+          state: "checking",
+          lastError: "GitHub timeout",
+        }),
+      });
+      await flushAll();
+      expect(card.textContent).toContain("Проверка обновлений…");
+      expect(card.textContent).not.toContain("Ошибка проверки обновлений");
+
+      // Restore idle state before clicking check button
+      stores.updates.handleFrame({
+        type: "node.update",
+        nodeId: node.nodeId,
+        status: makeUpdateStatus({ state: "idle" }),
+      });
+      await flushAll();
+
+      const checkBtn = card.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-check-updates-btn"]',
+      )!;
+      checkBtn.click();
+      await flushAll();
+      expect(checkNodeUpdate).toHaveBeenCalledWith("node-local");
+
+      const openBtn = card.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-open-updates-btn"]',
+      )!;
+      openBtn.click();
+      await flushAll();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onOpenUpdates).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("matches 'Проверить обновления' in Command Palette across Russian/English queries and opens UpdatesModal while checking online nodes", async () => {
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-local",
+        name: "work-mac",
+        role: "local",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+    ];
+    for (const q of ["обновления", "проверить", "update"]) {
+      const res = buildSearchPaletteResults({
+        query: q,
+        nodeFilter: "all",
+        nodes,
+        sessionsByNode: {},
+        wsConnected: true,
+        nodeSummarySynced: { "node-local": true },
+        recentSessionKeys: [],
+        activeSession: null,
+      });
+      expect(
+        res.items.some(
+          (item) =>
+            item.kind === "command" &&
+            item.commandId === "check_updates" &&
+            item.label === "Проверить обновления",
+        ),
+      ).toBe(true);
+    }
+
+    const checkNodeUpdate = vi.fn(async () => makeUpdateStatus({ state: "idle" }));
+    const stores = createTestStores({ checkNodeUpdate });
+    stores.shell.nodes["node-local"] = {
+      ...stores.shell.nodes["node-local"]!,
+      supportsUpdates: true,
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      // Open Command Palette via sidebar search trigger
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-search-btn"]')!
+        .click();
+      await flushAll();
+
+      const input = document.body.querySelector<HTMLInputElement>(
+        '[data-testid="command-palette-input"]',
+      )!;
+      input.value = "update";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      const cmdOption = document.body.querySelector<HTMLButtonElement>(
+        '[data-palette-command="check_updates"] button[role="option"]',
+      )!;
+      expect(cmdOption).not.toBeNull();
+      cmdOption.click();
+      await flushAll();
+
+      expect(checkNodeUpdate).toHaveBeenCalledWith("node-local");
+      expect(
+        document.body.querySelector('[data-testid="updates-modal"]'),
+      ).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("renders UpdateResumeDivider instead of UserMessageBubble, surfaces delivery failures only when broken, excludes from search/auto-title, and labels minimap cleanly", async () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-resume-ok",
+        createdAt: "2026-12-14T10:00:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "update_resume",
+          text: "INTERNAL_UPDATE_RESUME_PROMPT_SECRET_MARKER",
+          deliveryAttemptId: "att-resume-1",
+          deliveryState: "delivered",
+          inputMode: "send",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-resume-ok",
+        createdAt: "2026-12-14T10:00:02Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Продолжил работу после обновления.",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-resume-ok",
+        createdAt: "2026-12-14T10:00:03Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-real",
+        createdAt: "2026-12-14T10:01:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Настоящий запрос пользователя",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-resume-uncertain",
+        createdAt: "2026-12-14T10:02:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "update_resume",
+          text: "INTERNAL_UPDATE_RESUME_UNCERTAIN",
+          deliveryAttemptId: "att-resume-2",
+          deliveryState: "uncertain",
+          inputMode: "send",
+        },
+      },
+    ];
+
+    const turns = projectStreamTurns(events, "stream-root", { sessionId: "sess-1" });
+    expect(turns).toHaveLength(3);
+    expect(turns[0]!.userMessages[0]?.origin).toBe("update_resume");
+    expect(turns[1]!.userMessages[0]?.origin).toBeUndefined();
+    expect(turns[2]!.userMessages[0]?.origin).toBe("update_resume");
+
+    // Inline user messages without deliveryAttemptId also propagate origin="update_resume"
+    const inlineTurns = projectStreamTurns(
+      [
+        {
+          seq: 10,
+          sessionId: "sess-inline",
+          streamId: "stream-root",
+          turnId: "turn-inline",
+          createdAt: "2026-12-14T10:05:00Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            origin: "update_resume",
+            text: "Inline resume prompt",
+          },
+        },
+      ],
+      "stream-root",
+      { sessionId: "sess-inline" },
+    );
+    expect(inlineTurns[0]?.userMessages[0]?.origin).toBe("update_resume");
+
+    // Local search ignores hidden synthetic update_resume prompt text
+    expect(
+      searchSessionTurns(turns, "INTERNAL_UPDATE_RESUME_PROMPT_SECRET_MARKER"),
+    ).toHaveLength(0);
+    expect(searchSessionTurns(turns, "Настоящий запрос")).toHaveLength(1);
+
+    // Minimap labels update_resume turns cleanly without exposing raw prompt
+    const marks = buildMinimapMarks(turns);
+    expect(marks[0]?.question).toBe("Автопродолжение после обновления");
+    expect(marks[1]?.question).toBe("Настоящий запрос пользователя");
+
+    // TurnCard renders UpdateResumeDivider (no user bubble, no delivery error when delivered)
+    const okCard = mount(TurnCard, {
+      target: host,
+      props: { turn: turns[0]!, streams: [], allEvents: events },
+    });
+    try {
+      await flushAll();
+      const divider = host.querySelector('[data-testid="update-resume-divider"]');
+      expect(divider).not.toBeNull();
+      expect(divider?.getAttribute("role")).toBe("separator");
+      expect(divider?.textContent).toContain("Автопродолжение после обновления");
+      expect(host.querySelector('[data-user-bubble="true"]')).toBeNull();
+      expect(host.textContent).not.toContain("INTERNAL_UPDATE_RESUME_PROMPT_SECRET_MARKER");
+      expect(host.querySelector('[data-testid="update-resume-delivery-note"]')).toBeNull();
+    } finally {
+      unmount(okCard);
+    }
+
+    // TurnCard shows compact delivery note ONLY when update_resume delivery failed/uncertain
+    const uncertainCard = mount(TurnCard, {
+      target: host,
+      props: { turn: turns[2]!, streams: [], allEvents: events },
+    });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="update-resume-divider"]')).not.toBeNull();
+      expect(host.querySelector('[data-user-bubble="true"]')).toBeNull();
+      const note = host.querySelector('[data-testid="update-resume-delivery-note"]');
+      expect(note).not.toBeNull();
+      expect(note?.getAttribute("data-delivery-tone")).toBe("uncertain");
+    } finally {
+      unmount(uncertainCard);
+    }
+
+    // SessionHeader regenerateTitle skips origin="update_resume" and picks the first real user prompt
+    const patchSession = vi.fn().mockResolvedValue({ id: "sess-1" });
+    const stores = createTestStores({ patchSession });
+    activateSession(stores, events);
+    const header = mount(SessionHeader, {
+      target: host,
+      props: {
+        session: makeSession({ title: "Old title" }),
+        sessionStore: stores.session,
+        archive: stores.archive,
+        wsConnected: true,
+        summarySynced: true,
+        writeEnabled: true,
+      },
+    });
+    try {
+      await flushAll();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+        .click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="session-header-regenerate-title-btn"]',
+        )!
+        .click();
+      await flushAll();
+      expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", {
+        title: "Настоящий запрос пользователя",
+      });
+    } finally {
+      unmount(header);
+    }
+  });
+});

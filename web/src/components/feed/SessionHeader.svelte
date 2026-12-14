@@ -295,7 +295,12 @@
     if (!writeEnabled || busy) return;
     const firstUserMsg = sessionStore.events.find((e) => {
       if (e.payload.kind !== "message") return false;
-      return e.payload.role === "user" && typeof e.payload.text === "string" && e.payload.text.trim().length > 0;
+      return (
+        e.payload.role === "user" &&
+        e.payload.origin !== "update_resume" &&
+        typeof e.payload.text === "string" &&
+        e.payload.text.trim().length > 0
+      );
     });
     const raw =
       firstUserMsg && firstUserMsg.payload.kind === "message"

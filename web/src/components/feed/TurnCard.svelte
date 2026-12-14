@@ -48,6 +48,7 @@
   import StreamFeed from "./StreamFeed.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
+  import UpdateResumeDivider from "./UpdateResumeDivider.svelte";
   import UserMessageBubble from "./UserMessageBubble.svelte";
   import VisualizationFrame from "./VisualizationFrame.svelte";
 
@@ -729,15 +730,23 @@
       data-fold-work-segment={isPriorWorkSegment ? "true" : undefined}
     >
     {#if segment.kind === "user_message"}
-      <UserMessageBubble
-        segmentId={segment.id}
-        message={segment.message}
-        turnStatus={turn.status}
-        turnRuntimeSettings={turn.runtimeSettings}
-        isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
-        {resolveAttachmentUrl}
-        {onPreviewAttachment}
-      />
+      {#if segment.message.origin === "update_resume"}
+        <UpdateResumeDivider
+          segmentId={segment.id}
+          message={segment.message}
+          turnStatus={turn.status}
+        />
+      {:else}
+        <UserMessageBubble
+          segmentId={segment.id}
+          message={segment.message}
+          turnStatus={turn.status}
+          turnRuntimeSettings={turn.runtimeSettings}
+          isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
+          {resolveAttachmentUrl}
+          {onPreviewAttachment}
+        />
+      {/if}
     {:else if segment.kind === "action_group"}
       {@const expanded = isGroupExpanded(segment.id)}
       {@const isSeriesActive = activeSeriesSegmentId === segment.id}

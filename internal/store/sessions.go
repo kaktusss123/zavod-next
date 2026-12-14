@@ -15,6 +15,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
+var _ domain.UpdateActivityStore = (*Store)(nil)
+
 // CountActiveSessions reads only the local database and the statuses that block an update.
 func (s *Store) CountActiveSessions(ctx context.Context) (int, error) {
 	var count int
@@ -26,6 +28,51 @@ func (s *Store) CountActiveSessions(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("count active sessions: %w", err)
 	}
 	return count, nil
+}
+
+// CountUpdateActivity counts non-deleted local sessions grouped by update-relevant status.
+func (s *Store) CountUpdateActivity(ctx context.Context) (domain.UpdateActivity, error) {
+	var act domain.UpdateActivity
+	err := s.readers.QueryRowContext(ctx, `
+SELECT
+	COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0)
+FROM sessions
+WHERE deleted_at IS NULL AND status IN (?, ?, ?)`,
+		domain.SessionStatusRunning,
+		domain.SessionStatusWaitingInput,
+		domain.SessionStatusStopping,
+		domain.SessionStatusRunning,
+		domain.SessionStatusWaitingInput,
+		domain.SessionStatusStopping,
+	).Scan(&act.RunningSessions, &act.WaitingInputSessions, &act.OtherBlockingSessions)
+	if err != nil {
+		return domain.UpdateActivity{}, fmt.Errorf("count update activity: %w", err)
+	}
+	return act, nil
+}
+
+// SessionHasPendingOrUncertainDelivery reports whether the session has any in-flight
+// (dispatching/answering) or uncertain delivery, queued message, or dialog state.
+func (s *Store) SessionHasPendingOrUncertainDelivery(ctx context.Context, sessionID string) (bool, error) {
+	var exists int
+	err := s.readers.QueryRowContext(ctx, `
+SELECT CASE WHEN EXISTS (
+	SELECT 1 FROM delivery_attempts WHERE session_id = ? AND state IN (?, ?)
+) OR EXISTS (
+	SELECT 1 FROM queued_messages WHERE session_id = ? AND state IN (?, ?)
+) OR EXISTS (
+	SELECT 1 FROM dialogs WHERE session_id = ? AND state IN (?, ?)
+) THEN 1 ELSE 0 END`,
+		sessionID, domain.DeliveryStateDispatching, domain.DeliveryStateUncertain,
+		sessionID, domain.QueuedMessageStateDispatching, domain.QueuedMessageStateUncertain,
+		sessionID, domain.DialogStateAnswering, domain.DialogStateUncertain,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check session pending or uncertain deliveries: %w", err)
+	}
+	return exists != 0, nil
 }
 
 func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {

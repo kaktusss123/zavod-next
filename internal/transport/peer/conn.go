@@ -419,6 +419,18 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			ShellDelta: &delta,
 		})
 
+	case FrameNodeUpdate:
+		var status domain.NodeUpdateStatus
+		if err := json.Unmarshal(env.Payload, &status); err != nil {
+			return
+		}
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
+			Type:         HubEventNodeUpdate,
+			NodeID:       pc.peerID,
+			NodeEpoch:    pc.nodeInfoSnapshot().NodeEpoch,
+			UpdateStatus: &status,
+		})
+
 	case FrameSessionHistory:
 		pc.mu.Lock()
 		sub := pc.sessionSubs[env.ID]
@@ -533,6 +545,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	}
 	if fresh.Name != "" && pc.info.Name == "" {
 		pc.info.Name = fresh.Name
+	}
+	if fresh.SupportsUpdates {
+		pc.info.SupportsUpdates = true
 	}
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now

@@ -1,0 +1,938 @@
+package updater
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/buildinfo"
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+const (
+	defaultMetaHTTPTimeout     = 20 * time.Second
+	defaultDownloadHTTPTimeout = 10 * time.Minute
+	activityReadTimeout        = 2 * time.Second
+	updateSubBufSize           = 16
+)
+
+// Config configures the built-in node update checker and self-updater.
+type Config struct {
+	Repo               string
+	APIBaseURL         string
+	Current            domain.UpdateBuildInfo
+	ExecPath           string
+	HTTPClient         *http.Client
+	DownloadClient     *http.Client
+	TokenResolver      func(context.Context) string
+	ActivityFunc       func(context.Context) (domain.UpdateActivity, error)
+	BinaryVerifier     func(ctx context.Context, stagedPath, expectedCommit string) error
+	OnRestartReady     func(ctx context.Context, plan *RestartPlan) error
+	Clock              func() time.Time
+	PollInterval       time.Duration
+	InitialCheckDelay  time.Duration
+	RestartNotifyDelay time.Duration
+	ProgressInterval   time.Duration
+	Logger             *slog.Logger
+}
+
+type updateSub struct {
+	svc     *Service
+	id      uint64
+	initial domain.NodeUpdateStatus
+	ch      chan domain.NodeUpdateStatus
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func (u *updateSub) Initial() domain.NodeUpdateStatus {
+	return u.initial
+}
+
+func (u *updateSub) Events() <-chan domain.NodeUpdateStatus {
+	return u.ch
+}
+
+func (u *updateSub) Close() {
+	u.svc.unsubscribe(u)
+}
+
+func (u *updateSub) sendLatest(status domain.NodeUpdateStatus) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return
+	}
+	select {
+	case u.ch <- status:
+		return
+	default:
+	}
+	// Coalesce stale buffered statuses so slow listeners never block updater transitions.
+	select {
+	case <-u.ch:
+	default:
+	}
+	select {
+	case u.ch <- status:
+	default:
+	}
+}
+
+func (u *updateSub) closeLocked() {
+	u.mu.Lock()
+	if !u.closed {
+		u.closed = true
+		close(u.ch)
+	}
+	u.mu.Unlock()
+}
+
+// Service manages update detection, UTC :00/:30 scheduling, self-update staging/verification,
+// and live status subscriptions for a single node.
+type Service struct {
+	gh                 *githubClient
+	current            domain.UpdateBuildInfo
+	channel            domain.UpdateChannel
+	execPath           string
+	canSelfUpdate      bool
+	disabledReason     string
+	activityFunc       func(context.Context) (domain.UpdateActivity, error)
+	binaryVerifier     func(ctx context.Context, stagedPath, expectedCommit string) error
+	clock              func() time.Time
+	pollInterval       time.Duration
+	initialCheckDelay  time.Duration
+	restartNotifyDelay time.Duration
+	progressInterval   time.Duration
+	logger             *slog.Logger
+
+	// Lock hierarchy: broadcastMu -> mu, broadcastMu -> subMu.
+	broadcastMu sync.Mutex
+
+	mu             sync.Mutex
+	state          domain.UpdateState
+	available      *domain.UpdateRelease
+	progress       *domain.UpdateProgress
+	lastCheckedAt  *time.Time
+	nextCheckAt    *time.Time
+	lastError      string
+	etag           string
+	cachedRelease  *fetchedRelease
+	checkDone      chan struct{}
+	onRestartReady func(ctx context.Context, plan *RestartPlan) error
+	started        bool
+	closed         bool
+	baseCtx        context.Context
+	baseCancel     context.CancelFunc
+
+	subMu      sync.Mutex
+	subsClosed bool
+	nextSubID  uint64
+	subs       map[uint64]*updateSub
+
+	wg sync.WaitGroup
+}
+
+var _ domain.NodeUpdateService = (*Service)(nil)
+
+// New constructs an updater Service. Capture ExecPath once at process startup
+// before any binary replacement can occur.
+func New(cfg Config) *Service {
+	cur := cfg.Current
+	if cur.Version == "" && cur.Commit == "" && cur.BuiltAt == "" {
+		bi := buildinfo.Current()
+		cur.Version = bi.Version
+		cur.Commit = bi.Commit
+		cur.BuiltAt = bi.BuiltAt
+	}
+	if cur.Version == "" {
+		cur.Version = "dev"
+	}
+	if cur.Commit == "" {
+		cur.Commit = "unknown"
+	}
+	if cur.OS == "" {
+		cur.OS = runtime.GOOS
+	}
+	if cur.Arch == "" {
+		cur.Arch = runtime.GOARCH
+	}
+
+	channel := InferChannel(cur.Version)
+	execPath := strings.TrimSpace(cfg.ExecPath)
+	if strings.HasSuffix(execPath, " (deleted)") {
+		execPath = ""
+	}
+	canSelfUpdate, disabledReason := inspectSelfUpdateCapability(execPath, cur.OS, cur.Arch, channel)
+
+	repo := strings.TrimSpace(cfg.Repo)
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	apiBaseURL := strings.TrimSpace(cfg.APIBaseURL)
+	if apiBaseURL == "" {
+		apiBaseURL = DefaultAPIBaseURL
+	}
+	metaClient := cfg.HTTPClient
+	if metaClient == nil {
+		metaClient = newDefaultHTTPClient(defaultMetaHTTPTimeout)
+	}
+	downloadClient := cfg.DownloadClient
+	if downloadClient == nil {
+		if cfg.HTTPClient != nil {
+			downloadClient = cfg.HTTPClient
+		} else {
+			downloadClient = newDefaultHTTPClient(defaultDownloadHTTPTimeout)
+		}
+	}
+	tokenResolver := cfg.TokenResolver
+	if tokenResolver == nil {
+		tokenResolver = DefaultTokenResolver
+	}
+	binaryVerifier := cfg.BinaryVerifier
+	if binaryVerifier == nil {
+		binaryVerifier = defaultVerifyBinary
+	}
+	clockFn := cfg.Clock
+	if clockFn == nil {
+		clockFn = func() time.Time { return time.Now().UTC() }
+	}
+	pollInterval := cfg.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultPollInterval
+	}
+	initialDelay := cfg.InitialCheckDelay
+	if initialDelay == 0 {
+		initialDelay = defaultInitialCheckDelay
+	}
+	restartDelay := cfg.RestartNotifyDelay
+	if restartDelay == 0 {
+		restartDelay = defaultRestartNotifyWait
+	}
+	progressInterval := cfg.ProgressInterval
+	if progressInterval <= 0 {
+		progressInterval = defaultProgressInterval
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	var nextCheck *time.Time
+	if channel != domain.UpdateChannelDev {
+		t := NextScheduledCheck(clockFn().UTC())
+		nextCheck = &t
+	}
+
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	return &Service{
+		gh: &githubClient{
+			apiBaseURL:     apiBaseURL,
+			repo:           repo,
+			metaClient:     metaClient,
+			downloadClient: downloadClient,
+			tokenResolver:  tokenResolver,
+		},
+		current:            cur,
+		channel:            channel,
+		execPath:           execPath,
+		canSelfUpdate:      canSelfUpdate,
+		disabledReason:     disabledReason,
+		activityFunc:       cfg.ActivityFunc,
+		binaryVerifier:     binaryVerifier,
+		clock:              clockFn,
+		pollInterval:       pollInterval,
+		initialCheckDelay:  initialDelay,
+		restartNotifyDelay: restartDelay,
+		progressInterval:   progressInterval,
+		logger:             logger,
+		state:              domain.UpdateStateIdle,
+		nextCheckAt:        nextCheck,
+		onRestartReady:     cfg.OnRestartReady,
+		baseCtx:            baseCtx,
+		baseCancel:         baseCancel,
+		subs:               make(map[uint64]*updateSub),
+	}
+}
+
+func inspectSelfUpdateCapability(execPath, goos, goarch string, channel domain.UpdateChannel) (bool, string) {
+	if channel == domain.UpdateChannelDev {
+		return false, "dev_build"
+	}
+	if _, ok := PlatformAssetName(goos, goarch); !ok {
+		return false, "unsupported_platform"
+	}
+	if execPath == "" {
+		return false, "exec_path_unavailable"
+	}
+	fi, err := os.Lstat(execPath)
+	if err != nil {
+		return false, "exec_not_accessible"
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return false, "exec_is_symlink"
+	}
+	if !fi.Mode().IsRegular() {
+		return false, "exec_not_regular_file"
+	}
+	probe, err := os.CreateTemp(filepath.Dir(execPath), ".zavod-update-probe-*")
+	if err != nil {
+		return false, "exec_dir_not_writable"
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
+	return true, ""
+}
+
+// SetOnRestartReady registers or updates the callback invoked once a verified update
+// is ready for clean shutdown and in-place exec.
+func (s *Service) SetOnRestartReady(fn func(ctx context.Context, plan *RestartPlan) error) {
+	s.mu.Lock()
+	s.onRestartReady = fn
+	s.mu.Unlock()
+}
+
+// Start launches the wall-clock :00/:30 scheduler and optional initial check.
+// It is idempotent and stops when ctx is cancelled or Close is called.
+func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.started || s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	if ctx != nil {
+		stop := context.AfterFunc(ctx, s.baseCancel)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			<-s.baseCtx.Done()
+			stop()
+		}()
+	}
+	if s.channel == domain.UpdateChannelDev {
+		s.mu.Unlock()
+		return
+	}
+	runInitialCheck := s.initialCheckDelay > 0
+	if runInitialCheck {
+		s.wg.Add(1)
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	if runInitialCheck {
+		go func() {
+			defer s.wg.Done()
+			timer := time.NewTimer(s.initialCheckDelay)
+			defer timer.Stop()
+			select {
+			case <-s.baseCtx.Done():
+				return
+			case <-timer.C:
+				_, _ = s.CheckForUpdates(s.baseCtx)
+			}
+		}()
+	}
+
+	go func() {
+		defer s.wg.Done()
+		s.runScheduleLoop()
+	}()
+}
+
+// Close stops background checks and closes all active update subscriptions.
+func (s *Service) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	s.baseCancel()
+	s.wg.Wait()
+
+	s.subMu.Lock()
+	s.subsClosed = true
+	for id, sub := range s.subs {
+		sub.closeLocked()
+		delete(s.subs, id)
+	}
+	s.subMu.Unlock()
+	return nil
+}
+
+func (s *Service) runScheduleLoop() {
+	ticker := time.NewTicker(s.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.baseCtx.Done():
+			return
+		case <-ticker.C:
+			now := s.clock().UTC()
+			shouldCheck := false
+
+			s.mu.Lock()
+			if s.nextCheckAt != nil && !now.Before(*s.nextCheckAt) {
+				next := NextScheduledCheck(now)
+				s.nextCheckAt = &next
+				shouldCheck = !isApplyingState(s.state)
+			}
+			s.mu.Unlock()
+
+			if shouldCheck {
+				_, _ = s.CheckForUpdates(s.baseCtx)
+			}
+		}
+	}
+}
+
+// GetUpdateStatus returns the current update status snapshot with live local session activity.
+func (s *Service) GetUpdateStatus(ctx context.Context) (domain.NodeUpdateStatus, error) {
+	s.mu.Lock()
+	status := s.snapshotLocked()
+	s.mu.Unlock()
+	status.Activity = s.readActivity(ctx)
+	return status, nil
+}
+
+// CheckNow triggers an immediate single-flight check without modifying nextCheckAt.
+func (s *Service) CheckNow(ctx context.Context) (domain.NodeUpdateStatus, error) {
+	return s.CheckForUpdates(ctx)
+}
+
+// CheckForUpdates triggers an immediate single-flight update check without modifying nextCheckAt.
+func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.channel == domain.UpdateChannelDev {
+		now := s.clock().UTC()
+		s.mu.Lock()
+		s.lastCheckedAt = &now
+		status := s.snapshotLocked()
+		s.mu.Unlock()
+		status.Activity = s.readActivity(ctx)
+		return status, nil
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		status := s.snapshotLocked()
+		s.mu.Unlock()
+		return status, nil
+	}
+	if isApplyingState(s.state) {
+		status := s.snapshotLocked()
+		s.mu.Unlock()
+		status.Activity = s.readActivity(ctx)
+		return status, nil
+	}
+	if s.checkDone != nil {
+		waitCh := s.checkDone
+		s.mu.Unlock()
+		select {
+		case <-waitCh:
+			return s.GetUpdateStatus(ctx)
+		case <-ctx.Done():
+			return domain.NodeUpdateStatus{}, ctx.Err()
+		}
+	}
+
+	done := make(chan struct{})
+	s.checkDone = done
+	s.state = domain.UpdateStateChecking
+	etag := s.etag
+	cached := s.cachedRelease
+	s.mu.Unlock()
+
+	s.broadcastCurrent(ctx)
+
+	checkCtx, cancelCheck := context.WithTimeout(s.baseCtx, 30*time.Second)
+	fetched, newETag, err := s.gh.fetchRelease(checkCtx, s.channel, etag, cached)
+	cancelCheck()
+
+	var avail *domain.UpdateRelease
+	if err == nil {
+		avail, err = s.evaluateAvailability(fetched)
+	}
+
+	now := s.clock().UTC()
+	s.mu.Lock()
+	// Manual and scheduled checks NEVER overwrite nextCheckAt here; only the
+	// wall-clock scheduler advances nextCheckAt at :00/:30 boundaries.
+	s.lastCheckedAt = &now
+	if !isApplyingState(s.state) {
+		if err != nil {
+			s.lastError = err.Error()
+			s.state = domain.UpdateStateError
+		} else {
+			s.etag = newETag
+			s.cachedRelease = fetched
+			s.available = avail
+			s.lastError = ""
+			if avail != nil {
+				s.state = domain.UpdateStateAvailable
+			} else {
+				s.state = domain.UpdateStateIdle
+			}
+		}
+	}
+	close(done)
+	s.checkDone = nil
+	status := s.snapshotLocked()
+	s.mu.Unlock()
+
+	s.broadcastCurrent(ctx)
+	status.Activity = s.readActivity(ctx)
+	return status, nil
+}
+
+// ApplyUpdate validates eligibility and starts downloading, verifying, and applying
+// the currently available release asynchronously.
+func (s *Service) ApplyUpdate(ctx context.Context) (domain.NodeUpdateStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: updater is shutting down", domain.ErrConflict)
+	}
+	if !s.canSelfUpdate {
+		reason := s.disabledReason
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: self-update is disabled (%s)", domain.ErrBadRequest, reason)
+	}
+	if isApplyingState(s.state) {
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: update is already in progress", domain.ErrConflict)
+	}
+	if s.checkDone != nil {
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: update check is currently in progress", domain.ErrConflict)
+	}
+	if s.available == nil {
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: no update is available", domain.ErrConflict)
+	}
+
+	target := *s.available
+	cached := s.cachedRelease
+	s.state = domain.UpdateStateDownloading
+	s.lastError = ""
+	s.progress = &domain.UpdateProgress{Phase: "downloading"}
+	status := s.snapshotLocked()
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	s.broadcastCurrent(ctx)
+	status.Activity = s.readActivity(ctx)
+
+	go func() {
+		defer s.wg.Done()
+		s.runApply(target, cached)
+	}()
+
+	return status, nil
+}
+
+func (s *Service) runApply(target domain.UpdateRelease, cached *fetchedRelease) {
+	applyCtx := s.baseCtx
+	var plan *RestartPlan
+	handedOff := false
+	cleanupPlan := func() {
+		if plan != nil && !handedOff {
+			plan.Cleanup()
+			plan = nil
+		}
+	}
+	defer cleanupPlan()
+
+	fail := func(err error) {
+		if err == nil {
+			return
+		}
+		// Release the flock and remove staging artifacts BEFORE publishing Error so
+		// an immediate retry never races against the previous attempt's lock or temp dir.
+		cleanupPlan()
+		s.logger.Warn("update apply failed", "tag", target.Tag, "commit", target.Commit, "err", err)
+		s.mu.Lock()
+		s.state = domain.UpdateStateError
+		s.progress = nil
+		s.lastError = err.Error()
+		s.mu.Unlock()
+		s.broadcastCurrent(context.Background())
+	}
+
+	assetName, ok := PlatformAssetName(s.current.OS, s.current.Arch)
+	if !ok {
+		fail(fmt.Errorf("unsupported platform %s/%s", s.current.OS, s.current.Arch))
+		return
+	}
+
+	lockFile, err := acquireUpdateLock(s.execPath)
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	stageDir, err := os.MkdirTemp(filepath.Dir(s.execPath), ".zavod-update.*")
+	if err != nil {
+		(&RestartPlan{lockFile: lockFile}).Cleanup()
+		fail(fmt.Errorf("create staging directory: %w", err))
+		return
+	}
+
+	plan = &RestartPlan{
+		ExecPath:      s.execPath,
+		StageDir:      stageDir,
+		BackupPath:    s.execPath + ".prev",
+		TargetRelease: target,
+		lockFile:      lockFile,
+	}
+
+	rel := cached
+	if rel == nil || rel.info.Commit != target.Commit || rel.info.Tag != target.Tag {
+		fetched, _, fetchErr := s.gh.fetchRelease(applyCtx, s.channel, "", nil)
+		if fetchErr != nil {
+			fail(fmt.Errorf("fetch release for apply: %w", fetchErr))
+			return
+		}
+		rel = fetched
+	}
+
+	token := s.gh.resolveToken(applyCtx)
+
+	metaAsset, ok := rel.release.findAsset("release-meta.json")
+	if !ok {
+		fail(fmt.Errorf("release %q is missing release-meta.json", rel.release.TagName))
+		return
+	}
+	metaRaw, err := s.gh.downloadAssetBytes(applyCtx, metaAsset, token, maxMetadataBytes)
+	if err != nil {
+		fail(fmt.Errorf("download release-meta.json: %w", err))
+		return
+	}
+	meta, err := parseAndValidateReleaseMeta(metaRaw, target.Tag)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if meta.Commit != target.Commit {
+		fail(fmt.Errorf("release-meta.json commit %q changed from expected %q", meta.Commit, target.Commit))
+		return
+	}
+
+	sumsAsset, ok := rel.release.findAsset("SHA256SUMS")
+	if !ok {
+		fail(fmt.Errorf("release %q is missing SHA256SUMS", rel.release.TagName))
+		return
+	}
+	sumsRaw, err := s.gh.downloadAssetBytes(applyCtx, sumsAsset, token, maxMetadataBytes)
+	if err != nil {
+		fail(fmt.Errorf("download SHA256SUMS: %w", err))
+		return
+	}
+	expectedSHA, err := ParseSHA256Sums(sumsRaw, assetName)
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	binAsset, ok := rel.release.findAsset(assetName)
+	if !ok {
+		fail(fmt.Errorf("release %q is missing binary asset %s", rel.release.TagName, assetName))
+		return
+	}
+
+	stagedPath := filepath.Join(stageDir, assetName)
+	plan.StagedPath = stagedPath
+
+	var (
+		lastProgressAt time.Time
+		lastBytes      int64
+		lastTotal      int64
+	)
+	actualSHA, err := s.gh.downloadAssetToFile(applyCtx, binAsset, token, stagedPath, func(downloaded, total int64) {
+		lastBytes = downloaded
+		lastTotal = total
+		now := s.clock()
+		shouldEmit := lastProgressAt.IsZero() ||
+			now.Sub(lastProgressAt) >= s.progressInterval ||
+			(total > 0 && downloaded >= total)
+		if !shouldEmit {
+			return
+		}
+		lastProgressAt = now
+		s.mu.Lock()
+		s.progress = &domain.UpdateProgress{
+			Phase:           "downloading",
+			BytesDownloaded: downloaded,
+			BytesTotal:      total,
+		}
+		s.mu.Unlock()
+		s.broadcastCurrent(applyCtx)
+	})
+	if err != nil {
+		fail(fmt.Errorf("download %s: %w", assetName, err))
+		return
+	}
+	if lastTotal <= 0 {
+		lastTotal = lastBytes
+	}
+
+	s.mu.Lock()
+	s.state = domain.UpdateStateVerifying
+	s.progress = &domain.UpdateProgress{
+		Phase:           "verifying",
+		BytesDownloaded: lastBytes,
+		BytesTotal:      lastTotal,
+	}
+	s.mu.Unlock()
+	s.broadcastCurrent(applyCtx)
+
+	if !strings.EqualFold(actualSHA, expectedSHA) {
+		fail(fmt.Errorf("SHA-256 mismatch for %s (got %s, want %s)", assetName, actualSHA, expectedSHA))
+		return
+	}
+	if err := os.Chmod(stagedPath, 0o755); err != nil {
+		fail(fmt.Errorf("chmod staged binary: %w", err))
+		return
+	}
+	if err := s.binaryVerifier(applyCtx, stagedPath, target.Commit); err != nil {
+		fail(fmt.Errorf("verify staged binary: %w", err))
+		return
+	}
+
+	s.mu.Lock()
+	s.state = domain.UpdateStateRestarting
+	s.progress = &domain.UpdateProgress{Phase: "restarting"}
+	onRestart := s.onRestartReady
+	s.mu.Unlock()
+	s.broadcastCurrent(context.Background())
+
+	if s.restartNotifyDelay > 0 {
+		timer := time.NewTimer(s.restartNotifyDelay)
+		select {
+		case <-applyCtx.Done():
+			timer.Stop()
+			fail(applyCtx.Err())
+			return
+		case <-timer.C:
+		}
+	}
+
+	if onRestart == nil {
+		fail(errors.New("restart handler is not configured"))
+		return
+	}
+
+	handedOff = true
+	if err := onRestart(applyCtx, plan); err != nil {
+		handedOff = false
+		fail(fmt.Errorf("prepare restart: %w", err))
+		return
+	}
+}
+
+// SubscribeUpdates registers a listener for live NodeUpdateStatus transitions
+// and returns an atomic initial snapshot.
+func (s *Service) SubscribeUpdates(ctx context.Context) (domain.UpdateSubscription, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.broadcastMu.Lock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.broadcastMu.Unlock()
+		return nil, fmt.Errorf("%w: updater closed", domain.ErrConflict)
+	}
+	initial := s.snapshotLocked()
+	s.mu.Unlock()
+
+	sub := &updateSub{
+		svc: s,
+		ch:  make(chan domain.NodeUpdateStatus, updateSubBufSize),
+	}
+	s.subMu.Lock()
+	if s.subsClosed {
+		s.subMu.Unlock()
+		s.broadcastMu.Unlock()
+		return nil, fmt.Errorf("%w: updater closed", domain.ErrConflict)
+	}
+	s.nextSubID++
+	sub.id = s.nextSubID
+	s.subs[sub.id] = sub
+	s.subMu.Unlock()
+	s.broadcastMu.Unlock()
+
+	initial.Activity = s.readActivity(ctx)
+	sub.initial = initial
+	return sub, nil
+}
+
+func (s *Service) unsubscribe(sub *updateSub) {
+	if sub == nil {
+		return
+	}
+	s.subMu.Lock()
+	delete(s.subs, sub.id)
+	s.subMu.Unlock()
+	sub.closeLocked()
+}
+
+func (s *Service) broadcastCurrent(ctx context.Context) {
+	s.broadcastMu.Lock()
+	defer s.broadcastMu.Unlock()
+
+	s.mu.Lock()
+	status := s.snapshotLocked()
+	s.mu.Unlock()
+
+	status.Activity = s.readActivity(ctx)
+
+	s.subMu.Lock()
+	subs := make([]*updateSub, 0, len(s.subs))
+	for _, sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.subMu.Unlock()
+
+	for _, sub := range subs {
+		sub.sendLatest(status)
+	}
+}
+
+func (s *Service) readActivity(ctx context.Context) domain.UpdateActivity {
+	if s.activityFunc == nil {
+		return domain.UpdateActivity{}
+	}
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	aCtx, cancel := context.WithTimeout(ctx, activityReadTimeout)
+	defer cancel()
+	act, err := s.activityFunc(aCtx)
+	if err != nil {
+		return domain.UpdateActivity{}
+	}
+	return act
+}
+
+func (s *Service) snapshotLocked() domain.NodeUpdateStatus {
+	out := domain.NodeUpdateStatus{
+		Channel:        s.channel,
+		State:          s.state,
+		CanSelfUpdate:  s.canSelfUpdate,
+		DisabledReason: s.disabledReason,
+		Current:        s.current,
+		LastError:      s.lastError,
+	}
+	if s.available != nil {
+		cp := *s.available
+		if cp.PublishedAt != nil {
+			t := *cp.PublishedAt
+			cp.PublishedAt = &t
+		}
+		out.Available = &cp
+	}
+	if s.progress != nil {
+		cp := *s.progress
+		out.Progress = &cp
+	}
+	if s.lastCheckedAt != nil {
+		t := *s.lastCheckedAt
+		out.LastCheckedAt = &t
+	}
+	if s.nextCheckAt != nil {
+		t := *s.nextCheckAt
+		out.NextCheckAt = &t
+	}
+	return out
+}
+
+func (s *Service) evaluateAvailability(fetched *fetchedRelease) (*domain.UpdateRelease, error) {
+	if fetched == nil {
+		return nil, nil
+	}
+	assetName, hasPlatform := PlatformAssetName(s.current.OS, s.current.Arch)
+	if hasPlatform {
+		if _, ok := fetched.release.findAsset(assetName); !ok {
+			return nil, fmt.Errorf("release %q is missing binary asset %s", fetched.release.TagName, assetName)
+		}
+		if _, ok := fetched.release.findAsset("SHA256SUMS"); !ok {
+			return nil, fmt.Errorf("release %q is missing SHA256SUMS", fetched.release.TagName)
+		}
+	}
+
+	switch s.channel {
+	case domain.UpdateChannelEdge:
+		if !IsValidCommitSHA(s.current.Commit) {
+			return nil, nil
+		}
+		if fetched.info.Commit == s.current.Commit {
+			return nil, nil
+		}
+		cp := fetched.info
+		return &cp, nil
+
+	case domain.UpdateChannelStable:
+		curVer, curOK := ParseStableVersion(s.current.Version)
+		remVer, remOK := ParseStableVersion(fetched.info.Tag)
+		if !curOK || !remOK {
+			return nil, nil
+		}
+		if CompareStableVersions(remVer, curVer) <= 0 {
+			return nil, nil
+		}
+		cp := fetched.info
+		return &cp, nil
+
+	default:
+		return nil, nil
+	}
+}
+
+func isApplyingState(st domain.UpdateState) bool {
+	return st == domain.UpdateStateDownloading ||
+		st == domain.UpdateStateVerifying ||
+		st == domain.UpdateStateRestarting
+}
+
+func defaultVerifyBinary(ctx context.Context, stagedPath, expectedCommit string) error {
+	vCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(vCtx, stagedPath, "version", "--json")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("execute staged binary version check: %w", err)
+	}
+	var info buildinfo.Info
+	if err := json.Unmarshal(out, &info); err != nil {
+		return fmt.Errorf("parse staged binary version output: %w", err)
+	}
+	if strings.TrimSpace(info.Commit) != expectedCommit {
+		return fmt.Errorf("staged binary commit %q does not match expected %q", info.Commit, expectedCommit)
+	}
+	return nil
+}

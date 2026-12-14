@@ -253,6 +253,7 @@ type NodeInfo struct {
 	SupportsServerSearch         bool `json:",omitempty"`
 	SupportsNodeSettings         bool `json:",omitempty"`
 	SupportsAgySharedPermissions bool `json:",omitempty"`
+	SupportsUpdates              bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
 

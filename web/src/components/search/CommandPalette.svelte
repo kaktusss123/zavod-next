@@ -65,6 +65,7 @@
   const listboxId = `${uid}-palette-listbox`;
   const sessionsGroupHeadingId = `${uid}-palette-sessions-heading`;
   const filesGroupHeadingId = `${uid}-palette-files-heading`;
+  const commandsGroupHeadingId = `${uid}-palette-commands-heading`;
   const settingsGroupHeadingId = `${uid}-palette-settings-heading`;
 
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -98,6 +99,7 @@
   const groupedItems = $derived.by(() => {
     const sessions: IndexedPaletteEntry<Extract<PaletteItem, { kind: "session" }>>[] = [];
     const files: IndexedPaletteEntry<Extract<PaletteItem, { kind: "file" }>>[] = [];
+    const commands: IndexedPaletteEntry<Extract<PaletteItem, { kind: "command" }>>[] = [];
     const settings: IndexedPaletteEntry<Extract<PaletteItem, { kind: "setting" }>>[] = [];
 
     result.items.forEach((item, index) => {
@@ -105,12 +107,14 @@
         sessions.push({ index, item });
       } else if (item.kind === "file") {
         files.push({ index, item });
+      } else if (item.kind === "command") {
+        commands.push({ index, item });
       } else {
         settings.push({ index, item });
       }
     });
 
-    return { sessions, files, settings };
+    return { sessions, files, commands, settings };
   });
 
   const showOfflineNotice = $derived(
@@ -656,13 +660,62 @@
             </div>
           {/if}
 
+          {#if groupedItems.commands.length > 0}
+            <div role="group" aria-labelledby={commandsGroupHeadingId}>
+              <div
+                id={commandsGroupHeadingId}
+                role="presentation"
+                class="secHeadL {groupedItems.sessions.length > 0 ||
+                groupedItems.files.length > 0
+                  ? 'settingsHeadL'
+                  : ''}"
+              >
+                Команды
+              </div>
+              {#each groupedItems.commands as entry (entry.item.id)}
+                {@const item = entry.item}
+                {@const idx = entry.index}
+                {@const active = idx === clampedIndex}
+                <div
+                  role="presentation"
+                  data-palette-index={idx}
+                  data-palette-kind="command"
+                  data-palette-command={item.commandId}
+                  data-testid="command-palette-item"
+                  class="rowL optionL {active ? 'activeL' : ''}"
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    id={optionId(idx)}
+                    aria-selected={active}
+                    tabindex="-1"
+                    onclick={() => onSelectItem(item)}
+                    onmouseenter={() => onSelectedIndexChange(idx)}
+                    class="pickL"
+                  >
+                    <span class="palOptIconL" aria-hidden="true">
+                      <Icon name={item.icon} size={15} />
+                    </span>
+                    <span class="palOptTextL">
+                      <span class="palOptValL">
+                        {@render highlighted(item.label)}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
           {#if groupedItems.settings.length > 0}
             <div role="group" aria-labelledby={settingsGroupHeadingId}>
               <div
                 id={settingsGroupHeadingId}
                 role="presentation"
                 class="secHeadL {groupedItems.sessions.length > 0 ||
-                groupedItems.files.length > 0
+                groupedItems.files.length > 0 ||
+                groupedItems.commands.length > 0
                   ? 'settingsHeadL'
                   : ''}"
               >

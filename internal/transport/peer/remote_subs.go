@@ -18,6 +18,7 @@ const (
 	HubEventPeerOffline   HubEventType = "peer.offline"
 	HubEventShellSnapshot HubEventType = "shell.snapshot"
 	HubEventShellDelta    HubEventType = "shell.delta"
+	HubEventNodeUpdate    HubEventType = "node.update"
 )
 
 // HubEvent is broadcast in-memory to subscribed browser WebSocket clients.
@@ -27,6 +28,7 @@ type HubEvent struct {
 	NodeEpoch     string
 	ShellSnapshot *domain.ShellSnapshot
 	ShellDelta    *domain.ShellDelta
+	UpdateStatus  *domain.NodeUpdateStatus
 
 	// Effective deletions from the confirmed tunnel's ordered shell stream.
 	RemovedSessionIDs map[string]struct{}

@@ -122,6 +122,7 @@ export function searchSessionTurns(
     const turn = turns[turnIndex]!;
     for (const segment of turn.segments) {
       if (segment.kind === "user_message") {
+        if (segment.message.origin === "update_resume") continue;
         collectLiteralMatches(matches, segment.message.text, needleLower, {
           turnId: turn.id,
           turnIndex,

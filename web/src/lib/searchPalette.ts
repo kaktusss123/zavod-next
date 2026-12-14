@@ -129,6 +129,14 @@ export type PaletteItem =
     }
   | {
       readonly id: string;
+      readonly kind: "command";
+      readonly commandId: "check_updates";
+      readonly icon: IconName;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
       readonly kind: "setting";
       readonly sectionId: SettingsSectionId;
       readonly fieldId: string;
@@ -598,7 +606,53 @@ export function buildSearchPaletteResults(
     }
   }
 
-  // Settings catalog entries always appear below sessions and files.
+  // Global commands appear after sessions/files and before settings so typing
+  // an explicit action query (e.g. "обновления", "проверить", "update") ranks it first.
+  const PALETTE_COMMANDS: readonly {
+    readonly commandId: "check_updates";
+    readonly icon: IconName;
+    readonly label: string;
+    readonly description: string;
+    readonly keywords: readonly string[];
+  }[] = [
+    {
+      commandId: "check_updates",
+      icon: "refresh-cw",
+      label: "Проверить обновления",
+      description: "Проверить наличие новых версий Завода на всех узлах",
+      keywords: [
+        "обновления",
+        "обновление",
+        "обновить",
+        "проверить",
+        "версия",
+        "релиз",
+        "update",
+        "updates",
+        "check",
+        "upgrade",
+        "edge",
+        "stable",
+      ],
+    },
+  ];
+
+  for (const cmd of PALETTE_COMMANDS) {
+    const haystack = [cmd.label, cmd.description, ...cmd.keywords]
+      .join(" ")
+      .toLowerCase();
+    if (!isEmptyQuery && !haystack.includes(needle)) continue;
+    items.push({
+      id: `command:${cmd.commandId}`,
+      kind: "command",
+      commandId: cmd.commandId,
+      icon: cmd.icon,
+      label: cmd.label,
+      description: cmd.description,
+    });
+  }
+
+  // Settings catalog entries always appear below sessions, files, and commands.
   const hasNodes = input.nodes.length > 0;
   const settingMatches = findSettingsMatches(trimmed, Boolean(input.activeSession));
   for (const field of settingMatches) {

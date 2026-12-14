@@ -74,6 +74,47 @@ func (s *mockStore) CountActiveSessions(context.Context) (int, error) {
 	return count, nil
 }
 
+func (s *mockStore) CountUpdateActivity(context.Context) (domain.UpdateActivity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var act domain.UpdateActivity
+	for _, session := range s.sessions {
+		if session.DeletedAt != nil {
+			continue
+		}
+		switch session.Status {
+		case domain.SessionStatusRunning:
+			act.RunningSessions++
+		case domain.SessionStatusWaitingInput:
+			act.WaitingInputSessions++
+		case domain.SessionStatusStopping:
+			act.OtherBlockingSessions++
+		}
+	}
+	return act, nil
+}
+
+func (s *mockStore) SessionHasPendingOrUncertainDelivery(_ context.Context, sessionID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, att := range s.attempts {
+		if att.SessionID == sessionID && (att.State == domain.DeliveryStateDispatching || att.State == domain.DeliveryStateUncertain) {
+			return true, nil
+		}
+	}
+	for _, m := range s.queue[sessionID] {
+		if m.State == domain.QueuedMessageStateDispatching || m.State == domain.QueuedMessageStateUncertain {
+			return true, nil
+		}
+	}
+	for _, d := range s.dialogs {
+		if d.SessionID == sessionID && (d.State == domain.DialogStateAnswering || d.State == domain.DialogStateUncertain) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *mockStore) nextSeqLocked() int64 {
 	s.seq++
 	return s.seq
@@ -633,7 +674,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	}
 	s.attempts[att.AttemptID] = att
 	ev := s.appendEventLocked(req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "user", Text: text,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: text, Origin: req.Origin,
 		Attachments: attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
 		InputMode: req.Mode, CommandID: req.CommandID, QueueMessageID: queueMessageID,
 	})

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -30,6 +31,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
+	"github.com/kaktusss123/zavod-next/internal/updater"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 	"github.com/kaktusss123/zavod-next/web"
 )
@@ -58,6 +60,8 @@ type serveOptions struct {
 	piBin          string
 	idleTimeout    time.Duration
 	shareCodex     bool
+	updateRepo     string
+	execPath       string
 }
 
 type runtimeInfo struct {
@@ -87,6 +91,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
+	defaultUpdateRepo := strings.TrimSpace(os.Getenv("ZAVOD_REPO"))
+	if defaultUpdateRepo == "" {
+		defaultUpdateRepo = updater.DefaultRepo
+	}
+
 	var (
 		listen         = fs.String("listen", defaultListenAddr, "HTTP loopback listen address")
 		peerListen     = fs.String("peer-listen", "", "Optional node-only TLS listener on a reachable IP:port, e.g. 192.168.1.10:7444")
@@ -105,6 +114,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		shareCodex     = fs.Bool("share-codex-app-server", false, "Share a Codex app-server across compatible sessions of a single project")
 		idleTimeout    = fs.Duration("harness-idle-timeout", engine.DefaultHarnessIdleTimeout, "Release idle harnesses after this duration (0 disables timeout, archive still releases)")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
+		updateRepo     = fs.String("update-repo", defaultUpdateRepo, "GitHub repository (owner/name) for update checks and self-updates")
 		allowedOrigins stringListFlag
 	)
 	fs.Var(&allowedOrigins, "allowed-origin", "Additional allowed browser WebSocket origin (repeatable or comma-separated)")
@@ -171,6 +181,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return err
 	}
 
+	execPath, _ := os.Executable()
+
 	opts := serveOptions{
 		peerListen:     strings.TrimSpace(*peerListen),
 		tlsListen:      strings.TrimSpace(*tlsListen),
@@ -190,6 +202,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		piBin:          strings.TrimSpace(*piBin),
 		idleTimeout:    *idleTimeout,
 		shareCodex:     *shareCodex,
+		updateRepo:     strings.TrimSpace(*updateRepo),
+		execPath:       execPath,
 	}
 	return serve(ctx, opts, stdout, stderr, nil)
 }
@@ -332,6 +346,20 @@ func serve(
 		}
 	}
 
+	execPath := strings.TrimSpace(opts.execPath)
+	if execPath == "" {
+		execPath, _ = os.Executable()
+	}
+	upd := updater.New(updater.Config{
+		Repo:         opts.updateRepo,
+		ExecPath:     execPath,
+		ActivityFunc: st.CountUpdateActivity,
+		Logger:       logger,
+	})
+	defer func() {
+		_ = upd.Close()
+	}()
+
 	eng, err := engine.New(engine.Config{
 		DataDir:       opts.dataDir,
 		NodeName:      opts.name,
@@ -339,6 +367,7 @@ func serve(
 		Store:         st,
 		Workspace:     wsInspector,
 		Forge:         forgeClient,
+		Updater:       upd,
 		Drivers:       drivers,
 		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.InspectProcessIdentity},
 		Logger:        logger,
@@ -409,7 +438,25 @@ func serve(
 		ReadHeaderTimeout: serveReadHeaderTimeout,
 	}
 
-	runCtx, cancelRun := context.WithCancel(ctx)
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+
+	var (
+		restartPlanMu      sync.Mutex
+		pendingRestartPlan *updater.RestartPlan
+	)
+	upd.SetOnRestartReady(func(rCtx context.Context, plan *updater.RestartPlan) error {
+		if prepErr := eng.PrepareUpdateRestart(rCtx, plan.TargetRelease.Commit); prepErr != nil {
+			logger.Warn("prepare update restart", "err", prepErr)
+		}
+		restartPlanMu.Lock()
+		pendingRestartPlan = plan
+		restartPlanMu.Unlock()
+		cancelServe()
+		return nil
+	})
+
+	runCtx, cancelRun := context.WithCancel(serveCtx)
 	defer cancelRun()
 
 	if err := outboundMgr.Start(runCtx); err != nil {
@@ -425,6 +472,8 @@ func serve(
 		_ = eng.Shutdown(context.Background())
 		return fmt.Errorf("recover peer commands: %w", err)
 	}
+
+	upd.Start(runCtx)
 
 	info, _ := eng.NodeActivity(ctx)
 	_, _ = fmt.Fprintf(stdout, "zavod listening on http://%s (node=%s name=%s role=%s)\n",
@@ -461,7 +510,7 @@ func serve(
 
 	var shutdownErrs []error
 	select {
-	case <-ctx.Done():
+	case <-serveCtx.Done():
 	case serveErr := <-serveErrCh:
 		remaining--
 		if !errors.Is(serveErr, http.ErrServerClosed) {
@@ -470,6 +519,7 @@ func serve(
 	}
 
 	cancelRun()
+	_ = upd.Close()
 	_ = outboundMgr.Close()
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serveShutdownTimeout)
@@ -493,6 +543,20 @@ func serve(
 		if err := <-serveErrCh; !errors.Is(err, http.ErrServerClosed) {
 			shutdownErrs = append(shutdownErrs, err)
 		}
+	}
+
+	restartPlanMu.Lock()
+	plan := pendingRestartPlan
+	restartPlanMu.Unlock()
+	if plan != nil {
+		if ctx.Err() != nil {
+			plan.Cleanup()
+			return errors.Join(shutdownErrs...)
+		}
+		if len(shutdownErrs) > 0 {
+			logger.Warn("errors during update restart teardown", "err", errors.Join(shutdownErrs...))
+		}
+		return &restartForUpdateError{plan: plan}
 	}
 
 	return errors.Join(shutdownErrs...)

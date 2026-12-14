@@ -144,12 +144,17 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if ph := api.MessagePhase(p.Phase); ph.Valid() {
 			phase = &ph
 		}
+		var origin *api.MessageOrigin
+		if o := api.MessageOrigin(p.Origin); o.Valid() {
+			origin = &o
+		}
 		// The payload already has its discriminator. Avoid parsing large
 		// message text again just to merge the same "kind" field into it.
 		encoded, err := json.Marshal(api.MessageEventPayload{
 			Kind:                api.MessageEventPayloadKindMessage,
 			Role:                api.MessageEventPayloadRole(p.Role),
 			Text:                p.Text,
+			Origin:              origin,
 			MessageId:           strPtr(p.MessageID),
 			Phase:               phase,
 			Delta:               boolPtr(p.Delta),

@@ -1,5 +1,6 @@
 import type {
   AttachmentRef,
+  MessageOrigin,
   Schemas,
   Session,
   Stream,
@@ -39,6 +40,7 @@ export type {
   DeliveryState,
   ExecutionSettings,
   InputMode,
+  MessageOrigin,
   PreparedStreamHistory,
   TurnRuntimeSettingsSnapshot,
   XRayDeliveryOutcome,
@@ -92,6 +94,7 @@ export interface XRayMessage {
   seq: number;
   role: "user" | "assistant";
   text: string;
+  origin?: MessageOrigin;
   messageId?: string;
   phase?: MessagePhase;
   createdAt: string;
@@ -879,6 +882,7 @@ export function projectStreamTurns(
       seq: attempt.initialSeq,
       role: "user",
       text: attempt.text,
+      ...(attempt.origin ? { origin: attempt.origin } : {}),
       createdAt: attempt.createdAt,
       attachments: [...attempt.attachments],
       ...(attempt.secretFiles.length > 0
@@ -1026,6 +1030,9 @@ export function projectStreamTurns(
               if (!targetMsg.savedSettings && hasExecutionSettings(payload.savedSettings)) {
                 targetMsg.savedSettings = payload.savedSettings;
               }
+              if (!targetMsg.origin && payload.origin) {
+                targetMsg.origin = payload.origin;
+              }
               if (payload.secretFiles?.length) {
                 targetMsg.secretFiles = [...payload.secretFiles];
               }
@@ -1051,6 +1058,7 @@ export function projectStreamTurns(
             seq: ev.seq,
             role: "user",
             text: payload.text,
+            ...(payload.origin ? { origin: payload.origin } : {}),
             createdAt: ev.createdAt,
             attachments: payload.attachments ? [...payload.attachments] : [],
             ...(payload.secretFiles?.length

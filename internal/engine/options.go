@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kaktusss123/zavod-next/internal/buildinfo"
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/process"
 )
@@ -62,9 +63,11 @@ type Config struct {
 	DataDir                 string
 	NodeName                string
 	NodeRole                domain.NodeRole
+	BuildCommit             string
 	Store                   domain.Store
 	Workspace               domain.WorkspaceInspector
 	Forge                   domain.ForgeClient
+	Updater                 domain.NodeUpdateService
 	Drivers                 map[string]domain.HarnessDriver
 	ProcessKiller           ProcessKiller
 	Failpoint               FailpointFunc
@@ -78,6 +81,10 @@ type Config struct {
 
 func (c Config) withDefaults() Config {
 	c.DataDir = strings.TrimSpace(c.DataDir)
+	c.BuildCommit = strings.TrimSpace(c.BuildCommit)
+	if c.BuildCommit == "" {
+		c.BuildCommit = strings.TrimSpace(buildinfo.Commit)
+	}
 	if c.NodeRole == "" {
 		c.NodeRole = domain.NodeRoleLocal
 	}

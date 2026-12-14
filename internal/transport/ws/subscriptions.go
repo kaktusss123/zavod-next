@@ -18,7 +18,12 @@ const (
 	peerShellRetryMaxAttempts = 5
 	peerShellRetryBaseDelay   = 100 * time.Millisecond
 	peerShellRetryMaxDelay    = 2 * time.Second
+	peerUpdateFetchTimeout    = 5 * time.Second
 )
+
+type peerUpdateReader interface {
+	GetUpdateStatus(ctx context.Context, nodeID string) (domain.NodeUpdateStatus, error)
+}
 
 func isStaleShellSnapshot(st *peerShellState, snap domain.ShellSnapshot) bool {
 	return st != nil &&
@@ -41,7 +46,11 @@ func (c *client) handleSubscribeShell() {
 		c.shellStop()
 	}
 	c.shellStop = cancel
+	updSvc, hasLocalUpdates := c.h.engine.(domain.NodeUpdateService)
 	if c.h.engine != nil {
+		c.wg.Add(1)
+	}
+	if hasLocalUpdates {
 		c.wg.Add(1)
 	}
 	if c.h.peers != nil {
@@ -77,11 +86,56 @@ func (c *client) handleSubscribeShell() {
 		}()
 	}
 
+	if hasLocalUpdates {
+		go func() {
+			defer c.wg.Done()
+			c.runLocalUpdateSub(subCtx, updSvc)
+		}()
+	}
+
 	if c.h.peers != nil {
 		go func() {
 			defer c.wg.Done()
 			c.sendInitialPeerShells(subCtx, peerGen)
 		}()
+	}
+}
+
+func (c *client) runLocalUpdateSub(ctx context.Context, svc domain.NodeUpdateService) {
+	sub, err := svc.SubscribeUpdates(ctx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	nodeID := c.h.localNodeID(ctx)
+	if nodeID == "" {
+		return
+	}
+
+	send := func(status domain.NodeUpdateStatus) bool {
+		raw, encErr := encodeNodeUpdate(nodeID, status)
+		if encErr != nil {
+			return true
+		}
+		return c.enqueueSubscription(ctx, raw, nil)
+	}
+
+	if !send(sub.Initial()) {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case status, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !send(status) {
+				return
+			}
+		}
 	}
 }
 
@@ -202,7 +256,39 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 		if !complete && !wasLive {
 			c.schedulePeerShellRetry(ctx, gen, node.NodeID, st, initGen)
 		}
+		if node.SupportsUpdates {
+			c.fetchInitialPeerUpdate(ctx, node.NodeID)
+		}
 	}
+}
+
+func (c *client) fetchInitialPeerUpdate(ctx context.Context, nodeID string) {
+	updPeers, ok := c.h.peers.(peerUpdateReader)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	if c.closing || ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		reqCtx, cancel := context.WithTimeout(ctx, peerUpdateFetchTimeout)
+		defer cancel()
+		status, err := updPeers.GetUpdateStatus(reqCtx, nodeID)
+		if err != nil {
+			return
+		}
+		raw, encErr := encodeNodeUpdate(nodeID, status)
+		if encErr != nil {
+			return
+		}
+		c.enqueueSubscription(ctx, raw, nil)
+	}()
 }
 
 // A shell fetch only owns the state it opened. A lifecycle event replaces that state,
@@ -728,6 +814,22 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		default:
 			c.peerShellMu.Unlock()
 		}
+
+	case peer.HubEventNodeUpdate:
+		if ev.UpdateStatus == nil {
+			return
+		}
+		c.peerShellMu.Lock()
+		subscribed := c.peerShellCtx != nil
+		c.peerShellMu.Unlock()
+		if !subscribed {
+			return
+		}
+		raw, err := encodeNodeUpdate(ev.NodeID, *ev.UpdateStatus)
+		if err != nil {
+			return
+		}
+		c.enqueue(raw, nil)
 	}
 }
 

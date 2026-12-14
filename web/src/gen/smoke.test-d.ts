@@ -62,6 +62,8 @@ export function describeServerFrame(frame: WSServerFrame): string {
       return `${frame.nodeId}@${frame.seq}:+${frame.upserts.length}/-${frame.removedIds.length}`;
     case "node.status":
       return `${frame.nodeId}:${frame.state}`;
+    case "node.update":
+      return `${frame.nodeId}:${frame.status.state}:${frame.status.channel}`;
     case "session.history":
     case "session.snapshot":
       return `${frame.subId}@${frame.seq}`;

@@ -91,30 +91,32 @@ func (rt *sessionRuntime) syncFromStoreLocked(sess domain.Session) {
 // Engine is the single owner of session runtime transitions, two-phase delivery,
 // non-blocking stop, queue dispatch, and post-commit event fan-out.
 type Engine struct {
-	cfg                Config
-	store              domain.Store
-	intakeReceipts     intakeReceiptReader
-	intakeCommands     intakeCommandStore
-	intakeUploads      intakeUploadStore
-	intakeRecovery     intakeRecoveryStore
-	secretFiles        secretFileStore
-	secretFingerprints secretFingerprintStore
-	secretStorage      domain.SecretFileStorage
-	crqs               changeRequestStore
-	snoozeWake         snoozeWakeStore
-	searchStore        domain.SessionSearchStore
-	nodeSettingsStore  domain.NodeSettingsStore
-	snoozeNotifyCh     chan struct{}
-	forge              domain.ForgeClient
-	crqSem             chan struct{}
-	crqRefreshMu       sync.Mutex
-	crqRefreshing      map[string]bool
-	crqLastRefresh     map[string]time.Time
-	crqHistoryScanned  map[string]bool
-	workspace          domain.WorkspaceInspector
-	drivers            map[string]domain.HarnessDriver
-	killer             ProcessKiller
-	broker             *EventBroker
+	cfg                 Config
+	store               domain.Store
+	intakeReceipts      intakeReceiptReader
+	intakeCommands      intakeCommandStore
+	intakeUploads       intakeUploadStore
+	intakeRecovery      intakeRecoveryStore
+	secretFiles         secretFileStore
+	secretFingerprints  secretFingerprintStore
+	secretStorage       domain.SecretFileStorage
+	crqs                changeRequestStore
+	snoozeWake          snoozeWakeStore
+	searchStore         domain.SessionSearchStore
+	nodeSettingsStore   domain.NodeSettingsStore
+	updateActivityStore domain.UpdateActivityStore
+	updater             domain.NodeUpdateService
+	snoozeNotifyCh      chan struct{}
+	forge               domain.ForgeClient
+	crqSem              chan struct{}
+	crqRefreshMu        sync.Mutex
+	crqRefreshing       map[string]bool
+	crqLastRefresh      map[string]time.Time
+	crqHistoryScanned   map[string]bool
+	workspace           domain.WorkspaceInspector
+	drivers             map[string]domain.HarnessDriver
+	killer              ProcessKiller
+	broker              *EventBroker
 
 	metaMu     sync.RWMutex
 	meta       domain.NodeMeta
@@ -186,40 +188,43 @@ func New(cfg Config) (*Engine, error) {
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
+	updateActivityStore, _ := cfg.Store.(domain.UpdateActivityStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
-		cfg:                cfg,
-		store:              cfg.Store,
-		intakeReceipts:     intakeReceipts,
-		intakeCommands:     intakeCommands,
-		intakeUploads:      intakeUploads,
-		intakeRecovery:     intakeRecovery,
-		secretFiles:        secretFiles,
-		secretFingerprints: secretFingerprints,
-		secretStorage:      secretStorage,
-		crqs:               crqStore,
-		snoozeWake:         snoozeWake,
-		searchStore:        searchStore,
-		nodeSettingsStore:  nodeSettingsStore,
-		nodeSettings:       domain.DefaultNodeSettings(),
-		snoozeNotifyCh:     make(chan struct{}, 1),
-		forge:              cfg.Forge,
-		crqSem:             make(chan struct{}, 3),
-		crqRefreshing:      make(map[string]bool),
-		crqLastRefresh:     make(map[string]time.Time),
-		crqHistoryScanned:  make(map[string]bool),
-		workspace:          cfg.Workspace,
-		drivers:            drivers,
-		killer:             cfg.ProcessKiller,
-		broker:             NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
-		sessions:           make(map[string]*sessionRuntime),
-		deletedRuntimes:    make(map[*sessionRuntime]struct{}),
-		manifests:          make(map[string]*manifestSync),
-		inputIntakes:       make(map[inputIntakeKey]chan struct{}),
-		worktreeCache:      make(map[string]*sessionWorktreeScanCache),
-		baseCtx:            baseCtx,
-		baseCancel:         baseCancel,
+		cfg:                 cfg,
+		store:               cfg.Store,
+		intakeReceipts:      intakeReceipts,
+		intakeCommands:      intakeCommands,
+		intakeUploads:       intakeUploads,
+		intakeRecovery:      intakeRecovery,
+		secretFiles:         secretFiles,
+		secretFingerprints:  secretFingerprints,
+		secretStorage:       secretStorage,
+		crqs:                crqStore,
+		snoozeWake:          snoozeWake,
+		searchStore:         searchStore,
+		nodeSettingsStore:   nodeSettingsStore,
+		updateActivityStore: updateActivityStore,
+		updater:             cfg.Updater,
+		nodeSettings:        domain.DefaultNodeSettings(),
+		snoozeNotifyCh:      make(chan struct{}, 1),
+		forge:               cfg.Forge,
+		crqSem:              make(chan struct{}, 3),
+		crqRefreshing:       make(map[string]bool),
+		crqLastRefresh:      make(map[string]time.Time),
+		crqHistoryScanned:   make(map[string]bool),
+		workspace:           cfg.Workspace,
+		drivers:             drivers,
+		killer:              cfg.ProcessKiller,
+		broker:              NewEventBroker(cfg.ShellSubscriberBuffer, cfg.SessionSubscriberBuffer),
+		sessions:            make(map[string]*sessionRuntime),
+		deletedRuntimes:     make(map[*sessionRuntime]struct{}),
+		manifests:           make(map[string]*manifestSync),
+		inputIntakes:        make(map[inputIntakeKey]chan struct{}),
+		worktreeCache:       make(map[string]*sessionWorktreeScanCache),
+		baseCtx:             baseCtx,
+		baseCancel:          baseCancel,
 	}, nil
 }
 
@@ -257,6 +262,10 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
 		return fmt.Errorf("mark inflight uncertain: %w", err)
+	}
+
+	if err := e.resumeUpdatedSessionsOnStart(ctx); err != nil {
+		e.cfg.Logger.Warn("resume sessions after update restart", "err", err)
 	}
 
 	if err := e.pruneSecretFilesOnStart(ctx); err != nil {
@@ -459,6 +468,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsServerSearch:         e.searchStore != nil,
 		SupportsNodeSettings:         e.nodeSettingsStore != nil,
 		SupportsAgySharedPermissions: e.agyPermissions() != nil,
+		SupportsUpdates:              e.updater != nil,
 	}, nil
 }
 

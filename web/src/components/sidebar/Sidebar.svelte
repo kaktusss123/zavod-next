@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import type { SessionSummary } from "../../gen/client.js";
+  import type { SessionSummary, UpdateState } from "../../gen/client.js";
+  import { formatSidebarUpdateLabel } from "../../lib/updates.js";
   import {
     isDisabledControl,
     isUsableFocusTarget,
@@ -27,6 +28,7 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
+  import type { UpdatesStore } from "../../stores/updates.svelte.js";
   import type { WSStore } from "../../stores/ws.svelte.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -44,11 +46,13 @@
     archive: ArchiveStore;
     snooze?: SnoozeStore;
     preferences?: PreferencesStore;
+    updates?: UpdatesStore;
     isPhone?: boolean;
     onOpenCreate: (triggerEl?: HTMLElement | null) => void;
     onOpenCommandPalette?: (triggerEl?: HTMLElement | null) => void;
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
     onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
+    onOpenUpdates?: (triggerEl?: HTMLElement | null) => void;
     onSelectSession: (nodeId: string, sessionId: string) => void;
     onCollapse?: () => void;
     onUndoArchive?: () => void;
@@ -57,6 +61,7 @@
     createButtonEl?: HTMLButtonElement | null;
     peersButtonEl?: HTMLButtonElement | null;
     settingsButtonEl?: HTMLButtonElement | null;
+    updatesButtonEl?: HTMLButtonElement | null;
   }
 
   let {
@@ -66,11 +71,13 @@
     archive,
     snooze,
     preferences,
+    updates,
     isPhone = false,
     onOpenCreate,
     onOpenCommandPalette,
     onOpenPeers,
     onOpenSettings,
+    onOpenUpdates,
     onSelectSession,
     onCollapse,
     onUndoArchive,
@@ -79,7 +86,34 @@
     createButtonEl = $bindable(null),
     peersButtonEl = $bindable(null),
     settingsButtonEl = $bindable(null),
+    updatesButtonEl = $bindable(null),
   }: Props = $props();
+
+  const showUpdatesButton = $derived(
+    Boolean(onOpenUpdates && updates?.showFooterButton),
+  );
+  const updatesBusyStates = $derived.by<UpdateState[]>(() => {
+    if (!updates) return [];
+    const states: UpdateState[] = [];
+    for (const nodeId of updates.busyNodeIds) {
+      const state = updates.statusByNode[nodeId]?.state;
+      if (state) states.push(state);
+    }
+    return states;
+  });
+  const updatesIsBusy = $derived(updatesBusyStates.length > 0);
+  const updatesButtonLabel = $derived(
+    formatSidebarUpdateLabel(
+      updates?.availableNodeIds.length ?? 0,
+      updatesBusyStates,
+    ),
+  );
+
+  $effect(() => {
+    if (!showUpdatesButton && updatesButtonEl !== null) {
+      updatesButtonEl = null;
+    }
+  });
 
   $effect(() => {
     // Keep peersButtonEl synced to null while footer shows only Settings.
@@ -1051,24 +1085,59 @@
   {/if}
   </div>
 
-  <!-- Calm single Settings footer -->
-  {#if onOpenSettings}
+  <!-- Calm footer: Settings on left, contextual Updates button on right only when available/busy -->
+  {#if onOpenSettings || showUpdatesButton}
     <div
       data-testid="sidebar-nodes-footer"
       data-phone={isPhone ? "true" : "false"}
       class="zavod-sidebar-footer shrink-0"
     >
-      <button
-        bind:this={settingsButtonEl}
-        type="button"
-        onclick={(e) => onOpenSettings(e.currentTarget)}
-        aria-label="Настройки"
-        data-testid="sidebar-settings-btn"
-        class="zavod-sidebar-settings-btn {isPhone ? 'min-h-[44px]' : ''}"
-      >
-        <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
-        <span class="truncate">Настройки</span>
-      </button>
+      {#if onOpenSettings}
+        <button
+          bind:this={settingsButtonEl}
+          type="button"
+          onclick={(e) => onOpenSettings(e.currentTarget)}
+          aria-label="Настройки"
+          data-testid="sidebar-settings-btn"
+          class="zavod-sidebar-settings-btn {isPhone ? 'min-h-[44px]' : ''}"
+        >
+          <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
+          <span class="truncate">Настройки</span>
+        </button>
+      {/if}
+
+      {#if showUpdatesButton && onOpenUpdates}
+        <button
+          bind:this={updatesButtonEl}
+          type="button"
+          onclick={(e) => onOpenUpdates(e.currentTarget)}
+          aria-label={updatesButtonLabel}
+          data-testid="sidebar-updates-btn"
+          data-busy={updatesIsBusy ? "true" : "false"}
+          class="zavod-sidebar-settings-btn zavod-sidebar-updates-btn {isPhone
+            ? 'min-h-[44px]'
+            : ''}"
+        >
+          {#if updatesIsBusy}
+            <Icon
+              name="loader-circle"
+              size={13}
+              class="shrink-0 animate-spin text-accent"
+            />
+          {:else}
+            <span
+              aria-hidden="true"
+              class="zavod-sidebar-updates-dot shrink-0"
+            ></span>
+            <Icon
+              name="circle-arrow-up"
+              size={14}
+              class="shrink-0 text-accent"
+            />
+          {/if}
+          <span class="truncate">{updatesButtonLabel}</span>
+        </button>
+      {/if}
     </div>
   {/if}
 </aside>
@@ -1134,6 +1203,8 @@
   .zavod-sidebar-footer {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
     height: 2.4375rem;
     min-height: 2.4375rem;
     border-top: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
@@ -1177,6 +1248,19 @@
   .zavod-sidebar-settings-btn:hover {
     background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
     color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-sidebar-updates-btn {
+    min-width: 0;
+    gap: 0.375rem;
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-sidebar-updates-dot {
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--zavod-accent, #94c7f2);
   }
 
   button.zavod-sidebar-collapse-btn:focus-visible {

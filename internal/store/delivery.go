@@ -266,6 +266,7 @@ func (s *Store) BeginDirectInput(
 			Kind:                domain.StreamEventKindMessage,
 			Role:                "user",
 			Text:                text,
+			Origin:              req.Origin,
 			Attachments:         attachments,
 			SecretFiles:         secretFiles,
 			DeliveryAttemptID:   attemptID,

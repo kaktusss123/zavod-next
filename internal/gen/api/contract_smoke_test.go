@@ -119,6 +119,30 @@ func (s *stubTransportServer) UpdateNodeSettings(_ context.Context, req api.Upda
 	}, nil
 }
 
+func (s *stubTransportServer) GetNodeUpdate(context.Context, api.GetNodeUpdateRequestObject) (api.GetNodeUpdateResponseObject, error) {
+	return api.GetNodeUpdate200JSONResponse{
+		Channel: api.UpdateChannelEdge,
+		State:   api.UpdateStateIdle,
+		Current: api.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", Os: "linux", Arch: "amd64"},
+	}, nil
+}
+
+func (s *stubTransportServer) CheckNodeUpdate(context.Context, api.CheckNodeUpdateRequestObject) (api.CheckNodeUpdateResponseObject, error) {
+	return api.CheckNodeUpdate200JSONResponse{
+		Channel: api.UpdateChannelEdge,
+		State:   api.UpdateStateIdle,
+		Current: api.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", Os: "linux", Arch: "amd64"},
+	}, nil
+}
+
+func (s *stubTransportServer) ApplyNodeUpdate(context.Context, api.ApplyNodeUpdateRequestObject) (api.ApplyNodeUpdateResponseObject, error) {
+	return api.ApplyNodeUpdate200JSONResponse{
+		Channel: api.UpdateChannelEdge,
+		State:   api.UpdateStateDownloading,
+		Current: api.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", Os: "linux", Arch: "amd64"},
+	}, nil
+}
+
 func (s *stubTransportServer) GetHarnessLaunchConfig(context.Context, api.GetHarnessLaunchConfigRequestObject) (api.GetHarnessLaunchConfigResponseObject, error) {
 	return api.GetHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }
@@ -839,7 +863,7 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 		}
 	}
 
-	var s1, s2, s3, s4, s5, s6 api.WSServerFrame
+	var s1, s2, s3, s4, s5, s6, s7 api.WSServerFrame
 	if err := s1.FromShellSnapshotFrame(api.ShellSnapshotFrame{
 		NodeId: "local", NodeEpoch: "ep-1", Seq: 1, Items: []api.SessionSummary{},
 	}); err != nil {
@@ -874,6 +898,16 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s7.FromNodeUpdateFrame(api.NodeUpdateFrame{
+		NodeId: "work-mac",
+		Status: api.NodeUpdateStatus{
+			Channel: api.UpdateChannelEdge,
+			State:   api.UpdateStateAvailable,
+			Current: api.UpdateBuildInfo{Version: "edge", Commit: "1111111111111111111111111111111111111111", Os: "darwin", Arch: "arm64"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, want := range []struct {
 		typ   string
@@ -882,6 +916,7 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 		{"shell.snapshot", s1},
 		{"shell.delta", s2},
 		{"node.status", s3},
+		{"node.update", s7},
 		{"session.snapshot", s4},
 		{"session.events", s5},
 		{"session.resync_required", s6},

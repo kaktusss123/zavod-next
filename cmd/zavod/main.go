@@ -15,6 +15,7 @@ import (
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+	"github.com/kaktusss123/zavod-next/internal/updater"
 	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
@@ -28,6 +29,14 @@ const (
 
 type peerConfig = peer.OutboundPeerConfig
 
+type restartForUpdateError struct {
+	plan *updater.RestartPlan
+}
+
+func (e *restartForUpdateError) Error() string {
+	return "restarting to apply update"
+}
+
 func main() {
 	drivertransport.MaybeRunWatchdog()
 	os.Exit(mainExit())
@@ -38,6 +47,15 @@ func mainExit() int {
 	defer stop()
 
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		var restartErr *restartForUpdateError
+		if errors.As(err, &restartErr) && restartErr.plan != nil {
+			stop()
+			if execErr := updater.FinalizeSwapAndExec(restartErr.plan, os.Args, os.Environ()); execErr != nil {
+				fmt.Fprintf(os.Stderr, "zavod: finalize update restart: %v\n", execErr)
+				return 1
+			}
+			return 0
+		}
 		fmt.Fprintf(os.Stderr, "zavod: %v\n", err)
 		return 1
 	}
