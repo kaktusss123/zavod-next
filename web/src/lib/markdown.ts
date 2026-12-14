@@ -570,16 +570,26 @@ function visualization(text: string, deferred: boolean, closed: boolean): Visual
   }
 }
 
+function hasAtLeastNewlines(text: string, needed: number): boolean {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10 && ++count >= needed) return true;
+  }
+  return false;
+}
+
 // Only whole top-level paragraphs can publish a frame. Lex once so code,
 // quotes and reference definitions keep their meaning across frames.
 export function answerBlocks(source: string): AnswerBlock[] {
   if (!source.includes("zavod-viz:") && !source.includes("\ue200visualize")) {
     return [{ kind: "markdown", content: source }];
   }
+  const normalized = source.replace(/\r\n|\r/g, "\n");
   const blocks: AnswerBlock[] = [];
-  const tokens = markdownParser.lexer(source);
+  const tokens = markdownParser.lexer(normalized);
   let start = 0;
   let count = 0;
+  let offset = 0;
   function appendMarkdown(end: number) {
     const content = tokens.slice(start, end);
     if (content.some((token) => token.type !== "space" && token.type !== "def")) {
@@ -587,11 +597,14 @@ export function answerBlocks(source: string): AnswerBlock[] {
     }
   }
   tokens.forEach((token, index) => {
+    offset += token.raw.length;
     if (token.type !== "paragraph") return;
     const next = tokens[index + 1];
-    const closed =
-      next !== undefined &&
-      (next.type === "space" || next.raw.includes("\n") || index + 2 < tokens.length);
+    // Measure real newlines in `normalized` after this paragraph rather than
+    // trusting `next.raw`, because marked rewrites trailing single spaces on
+    // lists into "\n" and tables already include a newline before the delimiter.
+    const neededNewlines = next?.type === "space" || next?.type === "table" ? 2 : 1;
+    const closed = next !== undefined && hasAtLeastNewlines(normalized.slice(offset), neededNewlines);
     const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS, closed);
     if (!ref) return;
     count++;

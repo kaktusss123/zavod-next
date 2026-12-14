@@ -116,6 +116,73 @@ describe("visual replies", () => {
     await settleFrames();
     expect(read).toHaveBeenCalledTimes(1);
     expect(host.querySelector("iframe")?.contentWindow).toBe(contentWindow);
+
+    feed.set("events", [
+      ...closedEvents,
+      { ...events[1], seq: events[1].seq + 2, payload: { kind: "message", role: "assistant", text: " more text", delta: true, messageId: "reply" } },
+      { ...events[1], seq: events[1].seq + 3, payload: { kind: "turn", status: "completed" } },
+    ]);
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("iframe")?.contentWindow).toBe(contentWindow);
+  });
+
+  it("does not oscillate or reload while streaming a list or unclosed GFM table after a marker", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: "show" };
+    events[1].payload = { kind: "message", role: "assistant", text: marker + "\n- First", delta: true, messageId: "reply" };
+    events.pop();
+    const { feed } = await mountFeed(events);
+
+    let seq = events[1].seq;
+    let current = [...events];
+    for (const chunk of [" ", " ", "item", " more"]) {
+      current = [
+        ...current,
+        { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: chunk, delta: true, messageId: "reply" } },
+      ];
+      feed.set("events", current);
+      await settleFrames();
+      expect(host.querySelector("iframe")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    }
+
+    current = [
+      ...current,
+      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "\n", delta: true, messageId: "reply" } },
+    ];
+    feed.set("events", current);
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(1);
+    const frameWindow = host.querySelector("iframe")!.contentWindow;
+
+    current = [
+      ...current,
+      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "- Second  item", delta: true, messageId: "reply" } },
+    ];
+    feed.set("events", current);
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("iframe")?.contentWindow).toBe(frameWindow);
+  });
+
+  it("does not prematurely load an unclosed GFM table delimiter that later collapses into prose", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: "show" };
+    events[1].payload = { kind: "message", role: "assistant", text: marker + "\n| A | B |\n| --- | --- |", delta: true, messageId: "reply" };
+    events.pop();
+    const { feed } = await mountFeed(events);
+
+    expect(host.textContent).toContain("Подготовка визуализации");
+    expect(read).not.toHaveBeenCalled();
+
+    feed.set("events", [
+      ...events,
+      { ...events[1], seq: events[1].seq + 1, payload: { kind: "message", role: "assistant", text: "x", delta: true, messageId: "reply" } },
+    ]);
+    await settleFrames();
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("does not prematurely load when an unclosed streaming line turns back into plain Markdown", async () => {

@@ -25,25 +25,66 @@ describe("assistant visualization markers", () => {
   it("marks visualization paragraphs closed only once subsequent tokens cannot merge back", () => {
     for (const openSource of [
       marker,
+      marker + " ",
       marker + "\n",
       marker + "\n   ",
       marker + "\n#",
       marker + "\n```",
+      marker + "\n***",
+      marker + "\n- First",
+      marker + "\n- First ",
+      marker + "\n- First  ",
+      marker + "\n1. First ",
+      marker + "\n| A | B |\n| --- | --- |",
+      "- prev \n\n" + marker + "\n- First ",
     ]) {
       const blocks = answerBlocks(openSource);
-      expect(blocks[0], openSource).toMatchObject({ kind: "visualization", closed: false });
+      const viz = blocks.find((b) => b.kind === "visualization");
+      expect(viz, openSource).toMatchObject({ kind: "visualization", closed: false });
     }
 
     for (const closedSource of [
       marker + "\n\n",
+      marker + " \n\n",
       marker + "\r\n\r\n",
       marker + "\n   \n",
       marker + "\n\nAfter",
       marker + "\n# Heading\n",
       marker + "\n```ts\n",
+      marker + "\n***\n",
+      marker + "\n- First\n",
+      marker + "\n- First\n- Second ",
+      marker + "\n1. First\n",
+      marker + "\n| A | B |\n| --- | --- |\n",
+      marker + "\n\n| A | B |\n| --- | --- |",
+      "- prev \n\n" + marker + "\n- First\n",
     ]) {
       const blocks = answerBlocks(closedSource);
-      expect(blocks[0], closedSource).toMatchObject({ kind: "visualization", closed: true });
+      const viz = blocks.find((b) => b.kind === "visualization");
+      expect(viz, closedSource).toMatchObject({ kind: "visualization", closed: true });
+    }
+  });
+
+  it("keeps closed monotonic character-by-character while streaming lists, tables, and headings", () => {
+    for (const full of [
+      "Intro\n\n" + marker + "\n\nOutro paragraph.",
+      marker + "\n- First item with  multiple   spaces\n- Second item\n",
+      marker + "\n1. Ordered   item\n2. Next\n",
+      marker + "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+      marker + "\n| A | B |\n| --- | --- |x",
+      marker + "\n#not-a-heading\n",
+      marker + "\n***not-hr\n",
+      marker + "\n```a`b\n",
+    ]) {
+      let everClosed = false;
+      for (let len = 1; len <= full.length; len++) {
+        const viz = answerBlocks(full.slice(0, len)).find((b) => b.kind === "visualization");
+        if (everClosed) {
+          expect(viz, full.slice(0, len)).toMatchObject({ kind: "visualization", closed: true });
+        } else if (viz?.closed) {
+          everClosed = true;
+        }
+      }
     }
   });
 
