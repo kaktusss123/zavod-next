@@ -20,6 +20,11 @@ type linkedWorktreeInspector interface {
 	InspectWorktree(ctx context.Context, wt domain.ProjectRef, baseBranch string) domain.WorkspaceWorktreeStatus
 }
 
+type lazyLinkedWorktreeInspector interface {
+	ListLinkedWorktreeCandidates(ctx context.Context, p domain.ProjectRef) ([]domain.WorkspaceWorktreeStatus, error)
+	VerifyLinkedWorktree(ctx context.Context, parent domain.ProjectRef, candidate domain.WorkspaceWorktreeStatus) (domain.WorkspaceWorktreeStatus, bool, error)
+}
+
 type sessionWorktreeCreator interface {
 	CreateSessionWorktrees(ctx context.Context, sessionDir string, projects []domain.ProjectRef, branch string) ([]domain.ProjectRef, func(), error)
 }
@@ -103,17 +108,28 @@ func (e *Engine) resolveSessionWorktrees(
 	}
 
 	type worktreeCandidate struct {
-		parent  domain.ProjectRef
-		wt      domain.WorkspaceWorktreeStatus
-		needles []string
+		parent   domain.ProjectRef
+		wt       domain.WorkspaceWorktreeStatus
+		needles  []string
+		verified bool
+		rejected bool
 	}
+	lazyLWI, useLazyVerify := e.workspace.(lazyLinkedWorktreeInspector)
 	var candidates []worktreeCandidate
 	seenCandidate := make(map[string]struct{})
 	for _, p := range projects {
 		if p.Kind != domain.ProjectKindRepo {
 			continue
 		}
-		wts, err := lwi.ListLinkedWorktrees(ctx, p)
+		var (
+			wts []domain.WorkspaceWorktreeStatus
+			err error
+		)
+		if useLazyVerify {
+			wts, err = lazyLWI.ListLinkedWorktreeCandidates(ctx, p)
+		} else {
+			wts, err = lwi.ListLinkedWorktrees(ctx, p)
+		}
 		if err != nil {
 			return empty, err
 		}
@@ -132,14 +148,37 @@ func (e *Engine) resolveSessionWorktrees(
 				continue
 			}
 			candidates = append(candidates, worktreeCandidate{
-				parent:  p,
-				wt:      wt,
-				needles: needles,
+				parent:   p,
+				wt:       wt,
+				needles:  needles,
+				verified: !useLazyVerify,
 			})
 		}
 	}
 	if len(candidates) == 0 {
 		return empty, nil
+	}
+
+	verifyCandidate := func(idx int) (bool, error) {
+		c := &candidates[idx]
+		if c.verified {
+			return true, nil
+		}
+		if c.rejected {
+			return false, nil
+		}
+		verifiedWT, ok, vErr := lazyLWI.VerifyLinkedWorktree(ctx, c.parent, c.wt)
+		if vErr != nil {
+			return false, vErr
+		}
+		if !ok {
+			c.rejected = true
+			return false, nil
+		}
+		verifiedWT.Path = filepath.Clean(verifiedWT.Path)
+		c.wt = verifiedWT
+		c.verified = true
+		return true, nil
 	}
 
 	// Check incremental per-session scan cache; any new candidate forces a full rescan.
@@ -217,6 +256,13 @@ func (e *Engine) resolveSessionWorktrees(
 				if matchCount != 1 {
 					continue
 				}
+				ok, vErr := verifyCandidate(matchIdx)
+				if vErr != nil {
+					return empty, vErr
+				}
+				if !ok {
+					continue
+				}
 				modTime := candidates[matchIdx].wt.DotGitModTime
 				if !minOutputModTime.IsZero() && (modTime.IsZero() || modTime.Before(minOutputModTime)) {
 					continue
@@ -283,10 +329,18 @@ func (e *Engine) resolveSessionWorktrees(
 		parentByChild: make(map[string]domain.ProjectRef, len(candidates)),
 	}
 
-	for _, c := range candidates {
-		if _, matched := matchedPaths[c.wt.Path]; !matched {
+	for idx := range candidates {
+		if _, matched := matchedPaths[candidates[idx].wt.Path]; !matched {
 			continue
 		}
+		ok, vErr := verifyCandidate(idx)
+		if vErr != nil {
+			return empty, vErr
+		}
+		if !ok {
+			continue
+		}
+		c := candidates[idx]
 
 		// Prefer the porcelain branch or directory name for a human-readable, single-segment filter name
 		// without spawning per-worktree `git status` during resolution.

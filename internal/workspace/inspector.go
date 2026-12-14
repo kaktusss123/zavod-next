@@ -114,6 +114,8 @@ type Inspector struct {
 	cloneMu           sync.Mutex
 	inFlightClones    map[string]struct{}
 	preparingProjects sync.Map
+	branchHistCache   *branchHistoryCache
+	rangeDiffCache    *rangeDiffCache
 }
 
 // New creates a WorkspaceInspector rooted at dataDir.
@@ -127,6 +129,8 @@ func New(dataDir string, opts ...Option) *Inspector {
 		gitTimeout:        DefaultGitTimeout,
 		gitBin:            "git",
 		clock:             func() time.Time { return time.Now().UTC() },
+		branchHistCache:   newBranchHistoryCache(),
+		rangeDiffCache:    newRangeDiffCache(),
 	}
 	for _, opt := range opts {
 		if opt != nil {

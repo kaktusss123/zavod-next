@@ -557,9 +557,13 @@ func TestResolveBranchMetaAheadCountUnderAndOverLimitAndMemo(t *testing.T) {
 		t.Fatalf("page2 files = %d, want 2", len(page2.Files))
 	}
 	page2Logs := readLog()
-	if mergeBaseCalls := countLogMatching(page2Logs, func(s string) bool { return strings.Contains(s, " merge-base ") }); mergeBaseCalls != 1 {
-		t.Fatalf("page2 expected exactly 1 merge-base call (memoized between cursor verify and collect), got %d:\n%s",
+	if mergeBaseCalls := countLogMatching(page2Logs, func(s string) bool { return strings.Contains(s, " merge-base ") }); mergeBaseCalls != 0 {
+		t.Fatalf("page2 expected 0 merge-base calls (served from cross-request branch history cache), got %d:\n%s",
 			mergeBaseCalls, strings.Join(page2Logs, "\n"))
+	}
+	if logCalls := countLogMatching(page2Logs, func(s string) bool { return strings.Contains(s, " log ") }); logCalls != 0 {
+		t.Fatalf("page2 expected 0 git log calls (served from cross-request branch history cache), got %d:\n%s",
+			logCalls, strings.Join(page2Logs, "\n"))
 	}
 
 	// 2. Over maxDiffCommitsList (53 >= 50): returns 50 commits and runs rev-list --count for exact aheadCount=53.
@@ -718,5 +722,123 @@ func TestDetectDefaultBaseRefHandlesDevelopSubtreeRefs(t *testing.T) {
 	}
 	if diff.BaseRef != "main" || diff.AheadCount != 1 {
 		t.Fatalf("got BaseRef=%q AheadCount=%d, want BaseRef=\"main\" AheadCount=1", diff.BaseRef, diff.AheadCount)
+	}
+}
+
+func TestLocalDiffCachesImmutableRangesAndSkipsCleanWorkingDiffs(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "fast-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runGitTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", ".")
+	runGitTest(t, repoDir, "commit", "-m", "init")
+
+	wtDir := filepath.Join(tmp, "wt-feat")
+	runGitTest(t, repoDir, "worktree", "add", "-b", "feat/fast", wtDir)
+	if err := os.WriteFile(filepath.Join(wtDir, "feature.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, wtDir, "add", ".")
+	runGitTest(t, wtDir, "commit", "-m", "feat: add feature")
+
+	wrapperPath, readLog, resetLog := createLoggingGitWrapper(t)
+	ins := New(tmp, WithGitBin(wrapperPath))
+
+	repoProj, err := ins.CanonicalizeProject(repoDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject repo: %v", err)
+	}
+	wtProj, err := ins.CanonicalizeProject(wtDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject wt: %v", err)
+	}
+
+	// 1. Direct .git/worktrees enumeration must NOT spawn `git worktree list`.
+	resetLog()
+	candidates, err := ins.ListLinkedWorktreeCandidates(ctx, repoProj)
+	if err != nil {
+		t.Fatalf("ListLinkedWorktreeCandidates: %v", err)
+	}
+	if len(candidates) != 1 || candidates[0].Branch != "feat/fast" || candidates[0].Path != wtProj.CanonicalPath {
+		t.Fatalf("unexpected candidates: %+v", candidates)
+	}
+	verified, ok, err := ins.VerifyLinkedWorktree(ctx, repoProj, candidates[0])
+	if err != nil || !ok || verified.Path != wtProj.CanonicalPath || verified.DotGitModTime.IsZero() {
+		t.Fatalf("VerifyLinkedWorktree = (%+v, %v, %v)", verified, ok, err)
+	}
+	if wtListCalls := countLogMatching(readLog(), func(s string) bool { return strings.Contains(s, " worktree list ") }); wtListCalls != 0 {
+		t.Fatalf("expected 0 `git worktree list` calls, got %d", wtListCalls)
+	}
+
+	// 2. Single-target clean working diff probes status in parallel and skips `git diff --cached` and `git diff`.
+	resetLog()
+	workingDiff, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeWorking,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff working: %v", err)
+	}
+	if len(workingDiff.Files) != 0 || workingDiff.AheadCount != 1 {
+		t.Fatalf("unexpected workingDiff: files=%d ahead=%d", len(workingDiff.Files), workingDiff.AheadCount)
+	}
+	workingLogs := readLog()
+	if diffCalls := countLogMatching(workingLogs, func(s string) bool { return strings.Contains(s, " diff ") }); diffCalls != 0 {
+		t.Fatalf("clean single-target working diff expected 0 `git diff` calls, got %d:\n%s", diffCalls, strings.Join(workingLogs, "\n"))
+	}
+
+	// 3. First commits diff warms rangeDiffCache; second call reuses branchHistCache + rangeDiffCache with 0 diff/log/merge-base calls.
+	firstCommits, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeCommits,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff commits #1: %v", err)
+	}
+	if len(firstCommits.Files) != 1 || firstCommits.Files[0].Path != "feature.txt" {
+		t.Fatalf("unexpected firstCommits: %+v", firstCommits.Files)
+	}
+
+	resetLog()
+	secondCommits, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeCommits,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff commits #2: %v", err)
+	}
+	if !reflect.DeepEqual(firstCommits, secondCommits) {
+		t.Fatalf("cached commits diff mismatch:\nfirst:  %+v\nsecond: %+v", firstCommits, secondCommits)
+	}
+	cachedLogs := readLog()
+	for _, forbidden := range []string{" merge-base ", " log ", " diff "} {
+		if n := countLogMatching(cachedLogs, func(s string) bool { return strings.Contains(s, forbidden) }); n != 0 {
+			t.Fatalf("cached commits diff expected 0 %q calls, got %d:\n%s", forbidden, n, strings.Join(cachedLogs, "\n"))
+		}
+	}
+
+	// 4. Adding a new commit advances HEAD SHA and invalidates both caches automatically.
+	if err := os.WriteFile(filepath.Join(wtDir, "second.txt"), []byte("world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, wtDir, "add", ".")
+	runGitTest(t, wtDir, "commit", "-m", "feat: add second")
+
+	thirdCommits, err := ins.LocalDiff(ctx, []domain.ProjectRef{wtProj}, domain.DiffOpts{
+		Project: wtProj.Name,
+		Mode:    domain.DiffModeCommits,
+	})
+	if err != nil {
+		t.Fatalf("LocalDiff commits #3: %v", err)
+	}
+	if thirdCommits.AheadCount != 2 || len(thirdCommits.Files) != 2 {
+		t.Fatalf("expected 2 commits and 2 files after new commit, got ahead=%d files=%d", thirdCommits.AheadCount, len(thirdCommits.Files))
 	}
 }

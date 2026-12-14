@@ -279,16 +279,24 @@ func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, 
 	return cmd, nil
 }
 
-func (i *Inspector) appendProtectedExcludePathspec(args []string, repoRoot string) []string {
+func (i *Inspector) protectedExcludeRel(repoRoot string) string {
 	secretDir, err := i.SecretFilesDir()
 	if err != nil || secretDir == "" || repoRoot == "" {
-		return args
+		return ""
 	}
 	rel, err := filepath.Rel(repoRoot, secretDir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+func (i *Inspector) appendProtectedExcludePathspec(args []string, repoRoot string) []string {
+	rel := i.protectedExcludeRel(repoRoot)
+	if rel == "" {
 		return args
 	}
-	return append(args, "--", ".", ":(exclude,literal)"+filepath.ToSlash(rel))
+	return append(args, "--", ".", ":(exclude,literal)"+rel)
 }
 
 func sanitizedGitEnv() []string {

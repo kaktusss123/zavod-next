@@ -1022,6 +1022,11 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
 
     const overlay = document.querySelector<HTMLElement>('[data-testid="changes-overlay"]')!;
     expect(overlay).not.toBeNull();
+    expect(overlay.classList.contains("zavod-changes-drawer")).toBe(true);
+    expect(overlay.getAttribute("data-state")).toBe("open");
+    const backdrop = document.querySelector<HTMLElement>('[data-testid="changes-overlay-backdrop"]')!;
+    expect(backdrop).not.toBeNull();
+    expect(backdrop.classList.contains("zavod-changes-scrim")).toBe(true);
     expect(drawer.contains(overlay)).toBe(false);
     expect(document.getElementById("zavod-details")?.contains(overlay)).toBe(false);
 

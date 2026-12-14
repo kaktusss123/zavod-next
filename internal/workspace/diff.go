@@ -219,12 +219,12 @@ func (i *Inspector) LocalDiff(
 
 	metaCache := newBranchMetaCache()
 
-	// When inspecting multiple repos/worktrees in working-tree mode, quickly
-	// check in parallel which ones have dirty entries and pre-resolve branch meta
-	// so clean worktrees skip sequential working-tree git diff commands.
-	var skipClean []bool
-	if mode == domain.DiffModeWorking && len(targets) > 1 {
-		skipClean = i.probeWorkingDiffTargets(ctx, targets, baseRef, metaCache)
+	// In working-tree mode, probe dirty status and branch metadata in parallel
+	// for every target (including single-target queries) so clean trees skip
+	// sequential diff commands and dirty trees skip empty staged/unstaged/untracked passes.
+	var workingProbes []workingDiffProbe
+	if mode == domain.DiffModeWorking && len(targets) >= 1 {
+		workingProbes = i.probeWorkingDiffTargets(ctx, targets, baseRef, metaCache)
 		if err := ctx.Err(); err != nil {
 			return domain.WorkspaceDiff{}, err
 		}
@@ -283,7 +283,10 @@ func (i *Inspector) LocalDiff(
 			if err := ctx.Err(); err != nil {
 				return domain.WorkspaceDiff{}, err
 			}
-			skipWorkingDiff := skipClean != nil && skipClean[idx]
+			var probe workingDiffProbe
+			if workingProbes != nil {
+				probe = workingProbes[idx]
+			}
 			if pag.done() {
 				if gitTargets > 1 && aheadTargets <= 1 && p.Kind != domain.ProjectKindDir {
 					if vp, vpErr := verifyProjectDir(p); vpErr == nil {
@@ -301,7 +304,7 @@ func (i *Inspector) LocalDiff(
 				}
 				break
 			}
-			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, skipWorkingDiff, metaCache, &pag)
+			meta, leftRef, rightRef, matched, err := i.collectProjectDiffStreaming(ctx, p, mode, baseRef, probe, metaCache, &pag)
 			if err != nil {
 				return domain.WorkspaceDiff{}, err
 			}
@@ -357,14 +360,29 @@ func (i *Inspector) LocalDiff(
 	return res, nil
 }
 
+type workingDiffProbe struct {
+	probed      bool
+	hasStaged   bool
+	hasUnstaged bool
+	untracked   []string
+}
+
+func (p workingDiffProbe) isClean() bool {
+	return p.probed && !p.hasStaged && !p.hasUnstaged && len(p.untracked) == 0
+}
+
 func (i *Inspector) probeWorkingDiffTargets(
 	ctx context.Context,
 	targets []domain.ProjectRef,
 	explicitBase string,
 	metaCache *branchMetaCache,
-) []bool {
+) []workingDiffProbe {
+	probes := make([]workingDiffProbe, len(targets))
+	if len(targets) == 1 {
+		probes[0] = i.probeWorkingDiffTarget(ctx, targets[0], explicitBase, metaCache)
+		return probes
+	}
 	const maxConcurrentProbes = 8
-	clean := make([]bool, len(targets))
 	sem := make(chan struct{}, min(len(targets), maxConcurrentProbes))
 	var wg sync.WaitGroup
 	for idx, p := range targets {
@@ -373,11 +391,11 @@ func (i *Inspector) probeWorkingDiffTargets(
 		go func(pos int, ref domain.ProjectRef) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			clean[pos] = i.probeWorkingDiffTarget(ctx, ref, explicitBase, metaCache)
+			probes[pos] = i.probeWorkingDiffTarget(ctx, ref, explicitBase, metaCache)
 		}(idx, p)
 	}
 	wg.Wait()
-	return clean
+	return probes
 }
 
 func (i *Inspector) probeWorkingDiffTarget(
@@ -385,14 +403,14 @@ func (i *Inspector) probeWorkingDiffTarget(
 	p domain.ProjectRef,
 	explicitBase string,
 	metaCache *branchMetaCache,
-) bool {
+) workingDiffProbe {
 	vp, err := verifyProjectDir(p)
 	if err != nil {
-		return false
+		return workingDiffProbe{}
 	}
 	defer vp.close()
 	if vp.kind == domain.ProjectKindDir {
-		return true
+		return workingDiffProbe{probed: true}
 	}
 
 	statusArgs := i.appendProtectedExcludePathspec(
@@ -422,12 +440,17 @@ func (i *Inspector) probeWorkingDiffTarget(
 		metaCache.set(vp.canonicalPath, explicitBase, meta)
 	}
 	if statusErr != nil || statusRes.truncated {
-		return false
+		return workingDiffProbe{}
 	}
 	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
 		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
 	})
-	return counts.staged == 0 && counts.unstaged == 0 && len(counts.untracked) == 0
+	return workingDiffProbe{
+		probed:      true,
+		hasStaged:   counts.staged > 0,
+		hasUnstaged: counts.unstaged > 0,
+		untracked:   counts.untracked,
+	}
 }
 
 const diffCursorFingerprintHexLen = 16
@@ -673,7 +696,7 @@ func (i *Inspector) collectProjectDiffStreaming(
 	p domain.ProjectRef,
 	mode domain.DiffMode,
 	explicitBase string,
-	skipWorkingDiff bool,
+	probe workingDiffProbe,
 	metaCache *branchMetaCache,
 	pag *diffPaginator,
 ) (branchDiffMeta, string, string, bool, error) {
@@ -687,13 +710,67 @@ func (i *Inspector) collectProjectDiffStreaming(
 		return branchDiffMeta{}, "", "", false, nil
 	}
 
-	meta, err := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
-	if err != nil {
-		return branchDiffMeta{}, "", "", false, err
-	}
-
-	switch mode {
-	case domain.DiffModeCommits:
+	if mode == domain.DiffModeCommits {
+		var (
+			meta    branchDiffMeta
+			hasMeta bool
+		)
+		if metaCache != nil {
+			meta, hasMeta = metaCache.get(vp.canonicalPath, explicitBase)
+		}
+		if !hasMeta {
+			resolved, baseErr := i.resolveBranchBase(ctx, vp, explicitBase)
+			if baseErr != nil {
+				return branchDiffMeta{}, "", "", false, baseErr
+			}
+			if !resolved.complete && resolved.meta.mergeBaseErr == nil &&
+				resolved.meta.headSHA != "" && resolved.meta.mergeBaseSHA != "" &&
+				resolved.meta.mergeBaseSHA != resolved.meta.headSHA {
+				var (
+					commitsMeta branchDiffMeta
+					commitsErr  error
+					diffErr     error
+					wg          sync.WaitGroup
+				)
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					commitsMeta, commitsErr = i.fetchBranchCommits(ctx, vp, resolved)
+				}()
+				go func() {
+					defer wg.Done()
+					diffErr = i.collectRangeDiffStreaming(
+						ctx,
+						vp,
+						p.Name,
+						resolved.meta.mergeBaseSHA,
+						resolved.meta.headSHA,
+						resolved.meta.mergeBaseSHA,
+						resolved.meta.headSHA,
+						pag,
+					)
+				}()
+				wg.Wait()
+				if commitsErr != nil {
+					return branchDiffMeta{}, "", "", false, commitsErr
+				}
+				if diffErr != nil {
+					return branchDiffMeta{}, "", "", false, diffErr
+				}
+				if metaCache != nil {
+					metaCache.set(vp.canonicalPath, explicitBase, commitsMeta)
+				}
+				return commitsMeta, commitsMeta.mergeBaseSHA, commitsMeta.headSHA, true, nil
+			}
+			var metaErr error
+			meta, metaErr = i.fetchBranchCommits(ctx, vp, resolved)
+			if metaErr != nil {
+				return branchDiffMeta{}, "", "", false, metaErr
+			}
+			if metaCache != nil {
+				metaCache.set(vp.canonicalPath, explicitBase, meta)
+			}
+		}
 		if meta.mergeBaseErr != nil {
 			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
 		}
@@ -704,13 +781,20 @@ func (i *Inspector) collectProjectDiffStreaming(
 			return branchDiffMeta{}, "", "", false, err
 		}
 		return meta, meta.mergeBaseSHA, meta.headSHA, true, nil
+	}
 
+	meta, err := i.resolveBranchMetaCached(ctx, metaCache, vp, explicitBase)
+	if err != nil {
+		return branchDiffMeta{}, "", "", false, err
+	}
+
+	switch mode {
 	case domain.DiffModeBranch:
 		if meta.mergeBaseErr != nil {
 			return branchDiffMeta{}, "", "", false, meta.mergeBaseErr
 		}
 		if meta.headSHA == "" {
-			if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, "", pag); err != nil {
+			if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, "", workingDiffProbe{}, pag); err != nil {
 				return branchDiffMeta{}, "", "", false, err
 			}
 			return meta, "", "", true, nil
@@ -730,10 +814,10 @@ func (i *Inspector) collectProjectDiffStreaming(
 		return meta, baseTree, "", true, nil
 
 	default:
-		if skipWorkingDiff {
+		if probe.isClean() {
 			return meta, meta.headSHA, "", true, nil
 		}
-		if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, meta.headSHA, pag); err != nil {
+		if err := i.collectWorkingDiffStreaming(ctx, vp, p.Name, meta.headSHA, probe, pag); err != nil {
 			return branchDiffMeta{}, "", "", false, err
 		}
 		return meta, meta.headSHA, "", true, nil
@@ -745,27 +829,38 @@ func (i *Inspector) collectWorkingDiffStreaming(
 	vp *verifiedProject,
 	projectName string,
 	headSHA string,
+	probe workingDiffProbe,
 	pag *diffPaginator,
 ) error {
 	// 1. Staged changes: lightweight --name-status -z first, fetching patches only inside the active page window.
 	// Record staged paths so unstaged diffs for paths already modified in the index do not mislabel HEAD as their left side.
 	stagedPaths := make(map[string]struct{})
-	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, stagedPaths, pag); err != nil {
-		return err
-	}
-	if pag.done() {
-		return nil
+	if !probe.probed || probe.hasStaged {
+		if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, true, headSHA, stagedPaths, pag); err != nil {
+			return err
+		}
+		if pag.done() {
+			return nil
+		}
 	}
 
 	// 2. Unstaged changes.
-	if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, stagedPaths, pag); err != nil {
-		return err
-	}
-	if pag.done() {
-		return nil
+	if !probe.probed || probe.hasUnstaged {
+		if err := i.collectTrackedDiffStreaming(ctx, vp, projectName, false, headSHA, stagedPaths, pag); err != nil {
+			return err
+		}
+		if pag.done() {
+			return nil
+		}
 	}
 
 	// 3. Untracked files discovered via porcelain v1 -z and read strictly via os.OpenRoot only inside the page window.
+	if probe.probed {
+		if len(probe.untracked) == 0 {
+			return nil
+		}
+		return i.collectUntrackedPathsStreaming(ctx, vp, projectName, probe.untracked, pag)
+	}
 	return i.collectUntrackedDiffStreaming(ctx, vp, projectName, pag)
 }
 
@@ -864,8 +959,19 @@ func (i *Inspector) collectUntrackedDiffStreaming(
 	counts := parsePorcelainV1ZFiltered(statusRes.stdout, func(entryPath string) bool {
 		return i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(entryPath))
 	})
-	sort.Strings(counts.untracked)
-	for _, relPath := range counts.untracked {
+	return i.collectUntrackedPathsStreaming(ctx, vp, projectName, counts.untracked, pag)
+}
+
+func (i *Inspector) collectUntrackedPathsStreaming(
+	ctx context.Context,
+	vp *verifiedProject,
+	projectName string,
+	rawPaths []string,
+	pag *diffPaginator,
+) error {
+	untracked := append([]string(nil), rawPaths...)
+	sort.Strings(untracked)
+	for _, relPath := range untracked {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

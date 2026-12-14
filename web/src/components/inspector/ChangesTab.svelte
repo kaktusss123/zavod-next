@@ -35,6 +35,7 @@
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
   import {
+    buildChangesScope,
     buildProjectRootIdentity,
     diffFileKey,
     type ChangesScope,
@@ -129,12 +130,6 @@
     ),
   );
   let autoSwitchedKey = $state<string | null>(null);
-  const autoSwitchedRevision = $derived(
-    inspector.changes.getAutoSwitchedRevision(
-      session.activeNodeId,
-      session.activeSessionId,
-    ),
-  );
   let navViewMode = $derived<"tree" | "list">(
     storeViewMode === "tree"
       ? "tree"
@@ -169,51 +164,21 @@
   );
 
   // Cursor offsets depend on the exact attached project bindings included in the diff.
-  let diffProjects = $derived(
-    JSON.stringify(
-      filteredProjects.map(({ bindingId, name, canonicalPath, kind, addedAt }) => [
-        bindingId ?? "",
-        name,
-        canonicalPath,
-        kind,
-        addedAt,
-      ]),
-    ),
-  );
-  let diffScopeKey = $derived(
-    diffMode === "working"
-      ? JSON.stringify([
-          session.activeNodeId ?? "",
-          session.activeSessionId ?? "",
-          projectFilter,
-          diffProjects,
-        ])
-      : JSON.stringify([
-          session.activeNodeId ?? "",
-          session.activeSessionId ?? "",
-          projectFilter,
-          diffProjects,
-          diffMode,
-          diffMode === "commit" ? selectedCommit : "",
-        ]),
-  );
   let diffScope = $derived<ChangesScope | null>(
-    session.activeNodeId && session.activeSessionId
-      ? {
-          nodeId: session.activeNodeId,
-          sessionId: session.activeSessionId,
-          openGeneration: session.openGeneration,
-          nodeEpoch: activeNodeEpoch,
-          scopeKey: diffScopeKey,
-          project: projectFilter,
-          mode: diffMode,
-          ...(diffMode === "commit" && selectedCommit
-            ? { commit: selectedCommit }
-            : {}),
-          revision: session.workspaceRevision,
-        }
-      : null,
+    buildChangesScope({
+      nodeId: session.activeNodeId,
+      sessionId: session.activeSessionId,
+      openGeneration: session.openGeneration,
+      nodeEpoch: activeNodeEpoch,
+      projectFilter,
+      diffMode,
+      selectedCommit,
+      revision: session.workspaceRevision,
+      projects: session.projects,
+      linkedWorktrees,
+    }),
   );
+  let diffScopeKey = $derived(diffScope?.scopeKey ?? "");
   let diffView = $derived(inspector.changes.getView(diffScope));
   let currentDiff = $derived(diffView.data);
   let files = $derived(currentDiff?.files ?? []);
@@ -297,7 +262,7 @@
   let treeVisible = $derived(
     isNarrow
       ? files.length > 0 && narrowTreeOpen
-      : desktopTreeOpen && (files.length > 0 || diffView.loading),
+      : desktopTreeOpen && (files.length > 0 || (diffView.loading && !currentDiff)),
   );
   let visibleFiles = $derived(
     pathFilter.trim()
@@ -664,26 +629,12 @@
 
   // When opening Changes on a clean working tree whose branch has commits ahead of base,
   // switch once to "commits" unless the user already picked a mode explicitly.
-  // If workspaceRevision later advances while still auto-switched, return to "working"
-  // so fresh uncommitted edits become visible immediately.
+  // Never yank an active "commits" view back to "working" on background workspaceRevision
+  // ticks (read-only tool calls, text turns, or WS resyncs) — stay on the current tab.
   $effect(() => {
     const nodeId = session.activeNodeId;
     const sessionId = session.activeSessionId;
-    const revision = session.workspaceRevision;
     if (!active || !nodeId || !sessionId || userChoseDiffMode) {
-      return;
-    }
-    if (
-      diffMode === "commits" &&
-      autoSwitchedRevision !== null &&
-      revision !== autoSwitchedRevision
-    ) {
-      untrack(() => {
-        inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, null);
-        inspector.changes.setDiffMode(nodeId, sessionId, "working", {
-          userInitiated: false,
-        });
-      });
       return;
     }
     if (
@@ -700,7 +651,6 @@
     if (autoSwitchedKey === key) return;
     autoSwitchedKey = key;
     untrack(() => {
-      inspector.changes.setAutoSwitchedRevision(nodeId, sessionId, revision);
       inspector.changes.setDiffMode(nodeId, sessionId, "commits", {
         userInitiated: false,
       });
@@ -1482,13 +1432,13 @@
   </div>
 
   <!-- Row 2: Unified sub-toolbar (tree re-open, mode switcher, commit stepper, inline stats, wrap & expand/collapse) -->
-  {#if hasGitProject || files.length > 0 || (!isNarrow && !treeVisible && diffView.loading)}
+  {#if hasGitProject || files.length > 0 || (!isNarrow && !treeVisible && diffView.loading && !currentDiff)}
     <div
       data-testid="changes-scope-bar"
       class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-1.5 text-[0.75rem]"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        {#if (files.length > 0 && (!treeVisible || isNarrow)) || (!isNarrow && !treeVisible && diffView.loading)}
+        {#if (files.length > 0 && (!treeVisible || isNarrow)) || (!isNarrow && !treeVisible && diffView.loading && !currentDiff)}
           <button
             bind:this={treeReopenBtnEl}
             type="button"
@@ -1845,7 +1795,7 @@
         </div>
 
         <div class="min-h-0 flex-1 overflow-y-auto space-y-0.5 text-[0.8125rem] zavod-changes-scroll">
-          {#if diffView.loading && files.length === 0}
+          {#if diffView.loading && !currentDiff}
             <div
               data-testid="changes-tree-loading"
               aria-live="polite"
@@ -1983,7 +1933,7 @@
       class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bench)] zavod-changes-scroll"
     >
       <div class="zavod-changes-reader-inner space-y-3">
-        {#if diffView.loading && files.length === 0}
+        {#if diffView.loading && !currentDiff}
           <div
             data-testid="changes-loading-state"
             role="status"
@@ -1992,7 +1942,7 @@
             <LoaderCircle class="h-4 w-4 animate-spin text-[var(--chalk-3)]" strokeWidth={1.8} />
             <span>{loadingLabel}</span>
           </div>
-        {:else if currentDiff && files.length === 0 && !diffView.loading && !diffView.error && !diffView.stale}
+        {:else if currentDiff && files.length === 0 && !diffView.error && (!diffView.stale || Boolean(backgroundSyncStatus))}
           {#if currentDiff.truncated || currentDiff.nextCursor}
             <div
               data-testid="changes-empty-incomplete"

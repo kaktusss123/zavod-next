@@ -32,6 +32,7 @@
     KnownProjectsEntry,
   } from "../../lib/knownProjectsCatalog.svelte.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
+  import type { DiffMode } from "../../lib/diffFiles.js";
   import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -64,7 +65,8 @@
     active?: boolean;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onInspectSubagent?: (streamId: string) => void;
-    onOpenChanges?: (projectName?: string) => void;
+    onOpenChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
+    onPrefetchChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
   }
@@ -80,6 +82,7 @@
     sessionChangeRequests,
     onInspectSubagent,
     onOpenChanges,
+    onPrefetchChanges,
     onJumpToPlanEntry,
     onOpenForgeSettings,
   }: Props = $props();
@@ -690,8 +693,12 @@
     }
   }
 
-  function openProjectChanges(projectName: string): void {
-    onOpenChanges?.(projectName);
+  function openProjectChanges(projectName: string, preferredMode?: DiffMode): void {
+    onOpenChanges?.(projectName, preferredMode);
+  }
+
+  function prefetchProjectChanges(projectName: string, preferredMode?: DiffMode): void {
+    onPrefetchChanges?.(projectName, preferredMode);
   }
 </script>
 
@@ -953,6 +960,8 @@
                     data-testid="workspace-open-changes-btn"
                     data-project-name={item.project.name}
                     onclick={() => openProjectChanges(item.project.name)}
+                    onpointerenter={() => prefetchProjectChanges(item.project.name)}
+                    onfocus={() => prefetchProjectChanges(item.project.name)}
                     class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
                     <span class="min-w-0 flex-1 truncate">
@@ -998,12 +1007,15 @@
               </div>
 
               {#if expandedBranch}
+                {@const itemPreferredMode = item.dirty || projectChangedCount(item) > 0 ? "working" : undefined}
                 <div class="zavod-branch-k">
                   <button
                     type="button"
                     data-testid="workspace-open-changes-btn"
                     data-project-name={item.project.name}
-                    onclick={() => openProjectChanges(item.project.name)}
+                    onclick={() => openProjectChanges(item.project.name, itemPreferredMode)}
+                    onpointerenter={() => prefetchProjectChanges(item.project.name, itemPreferredMode)}
+                    onfocus={() => prefetchProjectChanges(item.project.name, itemPreferredMode)}
                     class="zavod-plain-k zavod-branch-btn w-full"
                   >
                     <div class="flex items-center justify-between gap-2">
@@ -1064,9 +1076,12 @@
               {#if item.worktrees && item.worktrees.length > 0}
                 {#each item.worktrees as wt (wt.path)}
                   {@const wtStats = diffStatsByProject[wt.name]}
-                  {@const wtChangedFiles =
-                    wtStats?.uniquePaths ??
-                    wt.stagedCount + wt.unstagedCount + wt.untrackedCount}
+                  {@const wtLocalChanged = wt.stagedCount + wt.unstagedCount + wt.untrackedCount}
+                  {@const wtChangedFiles = wtStats?.uniquePaths ?? wtLocalChanged}
+                  {@const wtPreferredMode: DiffMode =
+                    !wt.dirty && wtLocalChanged === 0 && (wt.aheadCount ?? 0) > 0
+                      ? "commits"
+                      : "working"}
                   {@const wtShowLineStats = Boolean(
                     wtStats &&
                       !wtStats.hasCombinedSides &&
@@ -1077,7 +1092,9 @@
                       type="button"
                       data-testid="workspace-open-changes-btn"
                       data-project-name={wt.name}
-                      onclick={() => openProjectChanges(wt.name)}
+                      onclick={() => openProjectChanges(wt.name, wtPreferredMode)}
+                      onpointerenter={() => prefetchProjectChanges(wt.name, wtPreferredMode)}
+                      onfocus={() => prefetchProjectChanges(wt.name, wtPreferredMode)}
                       class="zavod-plain-k zavod-branch-btn w-full"
                     >
                       <div class="flex items-center justify-between gap-2">
@@ -1156,6 +1173,8 @@
                     data-testid="workspace-open-changes-btn"
                     data-project-name={proj.name}
                     onclick={() => openProjectChanges(proj.name)}
+                    onpointerenter={() => prefetchProjectChanges(proj.name)}
+                    onfocus={() => prefetchProjectChanges(proj.name)}
                     class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
                     <strong class="truncate font-[550] text-[#ecebe6]">{proj.name}</strong>

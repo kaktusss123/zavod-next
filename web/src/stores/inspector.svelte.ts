@@ -9,10 +9,12 @@ import {
 import { isUsableFocusTarget } from "../lib/focus.js";
 import type { FileLinkCandidate } from "../lib/markdown.js";
 import {
+  buildChangesScope,
   ChangesDiffStore,
   diffFileKey,
   makeSessionKey,
   omitSessionEntries,
+  type BuildChangesScopeParams,
   type ChangesDiffView,
   type ChangesScope,
   type ChangesSessionState,
@@ -23,7 +25,9 @@ import {
 import type { SessionStore } from "./session.svelte.js";
 
 export {
+  buildChangesScope,
   diffFileKey,
+  type BuildChangesScopeParams,
   type ChangesDiffView,
   type ChangesScope,
   type ChangesSessionState,

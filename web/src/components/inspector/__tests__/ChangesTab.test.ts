@@ -923,8 +923,21 @@ describe("ChangesTab request lifecycle, stale retention, pagination, and focus r
         "src/commit:sha-1-fresh.ts",
       );
 
-      // setProjectFilter evicts cached scopes for the session.
+      // setProjectFilter preserves cached scopes for instant project switching,
+      // while generation/session changes in syncActiveSession still evict them.
       stores.inspector.changes.setProjectFilter("node-local", "sess-1", "repo-x");
+      expect(stores.inspector.changes.getView(makeScope(1)).data?.files[0]?.path).toBe(
+        "src/commit:sha-1-fresh.ts",
+      );
+      expect(stores.inspector.changes.getView(makeScope(9)).data?.files[0]?.path).toBe(
+        "src/commit:sha-9.ts",
+      );
+      stores.inspector.changes.syncActiveSession(
+        "node-local",
+        "sess-1",
+        stores.session.openGeneration + 1,
+        true,
+      );
       expect(stores.inspector.changes.getView(makeScope(1)).data).toBeNull();
       expect(stores.inspector.changes.getView(makeScope(9)).data).toBeNull();
     } finally {
