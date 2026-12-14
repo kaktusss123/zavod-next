@@ -194,28 +194,45 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	switch kind {
 	case "extension_ui_request", "extension_ui_dismiss":
 		return s.handleDialogEvent(kind, raw)
-	case "auto_compaction_end":
+	case "compaction_start", "auto_compaction_start", "compaction_end", "auto_compaction_end":
 		var ce struct {
-			Aborted bool `json:"aborted"`
-			Result  *struct {
+			Aborted      bool   `json:"aborted"`
+			ErrorMessage string `json:"errorMessage"`
+			Result       *struct {
 				TokensBefore *int64 `json:"tokensBefore"`
 				TokensAfter  *int64 `json:"tokensAfter"`
 				Summary      string `json:"summary"`
 			} `json:"result"`
 		}
-		if err := json.Unmarshal(raw, &ce); err != nil || ce.Aborted {
+		if err := json.Unmarshal(raw, &ce); err != nil {
 			return nil
 		}
+		payload := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction}
 		s.mu.Lock()
 		turnID := ""
 		if s.turn != nil {
 			turnID = s.turn.id
 		}
-		s.mu.Unlock()
-		payload := domain.CompactionEventPayload{
-			Kind: domain.StreamEventKindCompaction,
+		if strings.HasSuffix(kind, "_start") {
+			payload.Phase = domain.CompactionStarted
+			s.compactionTurnID = &turnID
+		} else {
+			if ce.Aborted || ce.ErrorMessage != "" || ce.Result == nil {
+				if s.compactionTurnID == nil {
+					s.mu.Unlock()
+					return nil
+				}
+				payload.Phase = domain.CompactionCancelled
+			} else {
+				payload.Phase = domain.CompactionCompleted
+			}
+			if s.compactionTurnID != nil {
+				turnID = *s.compactionTurnID
+				s.compactionTurnID = nil
+			}
 		}
-		if ce.Result != nil {
+		s.mu.Unlock()
+		if payload.Phase == domain.CompactionCompleted {
 			payload.TokensBefore = ce.Result.TokensBefore
 			payload.TokensAfter = ce.Result.TokensAfter
 			if !domain.HasSecretMarkerJSON(raw) {

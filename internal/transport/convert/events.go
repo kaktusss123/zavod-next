@@ -378,8 +378,14 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return out, err
 		}
+		var phase *api.CompactionEventPayloadPhase
+		if ph := api.CompactionEventPayloadPhase(p.Phase); ph.Valid() {
+			phase = &ph
+		}
 		err := out.FromCompactionEventPayload(api.CompactionEventPayload{
 			Kind:         api.CompactionEventPayloadKindCompaction,
+			Phase:        phase,
+			CompactionId: strPtr(p.CompactionID),
 			TokensBefore: nonNegInt64Ptr(p.TokensBefore),
 			TokensAfter:  nonNegInt64Ptr(p.TokensAfter),
 			Summary:      strPtr(p.Summary),

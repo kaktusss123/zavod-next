@@ -201,6 +201,27 @@ func (e CompactionEventPayloadKind) Valid() bool {
 	}
 }
 
+// Defines values for CompactionEventPayloadPhase.
+const (
+	CompactionEventPayloadPhaseCancelled CompactionEventPayloadPhase = "cancelled"
+	CompactionEventPayloadPhaseCompleted CompactionEventPayloadPhase = "completed"
+	CompactionEventPayloadPhaseStarted   CompactionEventPayloadPhase = "started"
+)
+
+// Valid indicates whether the value is a known member of the CompactionEventPayloadPhase enum.
+func (e CompactionEventPayloadPhase) Valid() bool {
+	switch e {
+	case CompactionEventPayloadPhaseCancelled:
+		return true
+	case CompactionEventPayloadPhaseCompleted:
+		return true
+	case CompactionEventPayloadPhaseStarted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConnectPeerCommandOperation.
 const (
 	ConnectPeerCommandOperationConnectPeer ConnectPeerCommandOperation = "connect_peer"
@@ -2015,16 +2036,22 @@ type CommandRequest struct {
 	union json.RawMessage
 }
 
-// CompactionEventPayload Marker emitted when a harness compacts conversation context.
+// CompactionEventPayload Context compaction lifecycle. A missing phase means completed for older events.
 type CompactionEventPayload struct {
-	Kind         CompactionEventPayloadKind `json:"kind"`
-	Summary      *string                    `json:"summary,omitempty"`
-	TokensAfter  *int64                     `json:"tokensAfter,omitempty"`
-	TokensBefore *int64                     `json:"tokensBefore,omitempty"`
+	// CompactionId Harness item identifier for correlating updates within a turn, when available.
+	CompactionId *string                      `json:"compactionId,omitempty"`
+	Kind         CompactionEventPayloadKind   `json:"kind"`
+	Phase        *CompactionEventPayloadPhase `json:"phase,omitempty"`
+	Summary      *string                      `json:"summary,omitempty"`
+	TokensAfter  *int64                       `json:"tokensAfter,omitempty"`
+	TokensBefore *int64                       `json:"tokensBefore,omitempty"`
 }
 
 // CompactionEventPayloadKind defines model for CompactionEventPayload.Kind.
 type CompactionEventPayloadKind string
+
+// CompactionEventPayloadPhase defines model for CompactionEventPayload.Phase.
+type CompactionEventPayloadPhase string
 
 // ConnectPeerCommand defines model for ConnectPeerCommand.
 type ConnectPeerCommand struct {

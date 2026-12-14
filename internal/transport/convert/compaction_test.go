@@ -13,6 +13,8 @@ func TestStreamEventToAPI_Compaction(t *testing.T) {
 	after := int64(31000)
 	raw, err := json.Marshal(domain.CompactionEventPayload{
 		Kind:         domain.StreamEventKindCompaction,
+		Phase:        domain.CompactionCompleted,
+		CompactionID: "compact-1",
 		TokensBefore: &before,
 		TokensAfter:  &after,
 		Summary:      "Сжато автоматически",
@@ -40,6 +42,9 @@ func TestStreamEventToAPI_Compaction(t *testing.T) {
 	}
 	if cp.Kind != "compaction" {
 		t.Fatalf("kind = %q, want compaction", cp.Kind)
+	}
+	if cp.Phase == nil || *cp.Phase != "completed" || cp.CompactionId == nil || *cp.CompactionId != "compact-1" {
+		t.Fatalf("missing compaction metadata: %+v", cp)
 	}
 	if cp.TokensBefore == nil || *cp.TokensBefore != before {
 		t.Fatalf("tokensBefore = %v, want %d", cp.TokensBefore, before)

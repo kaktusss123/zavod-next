@@ -4218,12 +4218,18 @@ components:
 
     CompactionEventPayload:
       type: object
-      description: Marker emitted when a harness compacts conversation context.
+      description: Context compaction lifecycle. A missing phase means completed for older events.
       required: [kind]
       properties:
         kind:
           type: string
           enum: [compaction]
+        phase:
+          type: string
+          enum: [started, completed, cancelled]
+        compactionId:
+          type: string
+          description: Harness item identifier for correlating updates within a turn, when available.
         tokensBefore:
           type: integer
           format: int64

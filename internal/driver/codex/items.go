@@ -85,9 +85,13 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 	case "subAgentActivity":
 		s.emitSubAgentActivity(ctx, streamID, item)
 	case "contextCompaction":
+		phase := domain.CompactionStarted
 		if completed {
-			s.emitCompactionOnce(ctx, streamID, n.TurnID, false, nil, nil, "")
+			phase = domain.CompactionCompleted
 		}
+		s.emitCompaction(ctx, streamID, n.ThreadID, n.TurnID, domain.CompactionEventPayload{
+			Phase: phase, CompactionID: item.ID,
+		})
 	}
 }
 

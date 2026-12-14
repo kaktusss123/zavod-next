@@ -371,8 +371,18 @@ type PlanEventPayload struct {
 	ToolCallID  string          `json:"toolCallId,omitempty"`
 }
 
+type CompactionPhase string
+
+const (
+	CompactionStarted   CompactionPhase = "started"
+	CompactionCompleted CompactionPhase = "completed"
+	CompactionCancelled CompactionPhase = "cancelled"
+)
+
 type CompactionEventPayload struct {
 	Kind         StreamEventKind `json:"kind"`
+	Phase        CompactionPhase `json:"phase,omitempty"`
+	CompactionID string          `json:"compactionId,omitempty"`
 	TokensBefore *int64          `json:"tokensBefore,omitempty"`
 	TokensAfter  *int64          `json:"tokensAfter,omitempty"`
 	Summary      string          `json:"summary,omitempty"`
