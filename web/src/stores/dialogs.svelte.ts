@@ -352,15 +352,24 @@ export class DialogStore {
       presentKeys[key] = true;
       this.lastKnownServerState[key] = dialog.state;
 
+      const prevOp = this.operations[key];
       const transition = reconcileDialogWithServer(
         dialog,
-        this.operations[key],
+        prevOp,
         this.drafts.edits[key],
         eventIndex?.[dialog.requestId],
         isFreshSnapshot,
         dialogAnswerMode,
       );
       this.applyTransition(key, transition);
+      if (
+        prevOp &&
+        (prevOp.kind === "submitting" || prevOp.kind === "network_uncertain") &&
+        dialog.state === "answered" &&
+        transition.operation === null
+      ) {
+        this.onResponseAccepted?.(nodeId, sessionId);
+      }
     }
 
     if (isFreshSnapshot) {

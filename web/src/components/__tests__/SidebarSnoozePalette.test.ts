@@ -1,6 +1,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, SessionSummary } from "../../gen/client.js";
+import { ApiError } from "../../lib/api.js";
 import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
 import { SnoozeStore } from "../../stores/snooze.svelte.js";
 import SessionHeader from "../feed/SessionHeader.svelte";
@@ -1057,6 +1058,174 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       // Accepted submission clears local snooze on legacy node
       await stores.composer.submitInput("node-legacy", "sess-legacy", "send");
       expect(stores.snooze.get("node-legacy", "sess-legacy")).toBeNull();
+    } finally {
+      stores.destroy();
+    }
+  });
+
+  it("clears legacy local snooze via createAppStores on queue resume/edit/promote and dialog answers (including WS-before-HTTP)", async () => {
+    const resumeQueueGuarded = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "stale cursor"))
+      .mockResolvedValueOnce(undefined);
+    const updateQueuedMessageVersion = vi.fn().mockResolvedValue({
+      id: "msg-1",
+      sessionId: "sess-edit",
+      position: 0,
+      version: 2,
+      text: "now runnable",
+      attachments: [],
+      state: "queued",
+      createdAt: "2026-12-10T00:00:00Z",
+      updatedAt: "2026-12-10T00:01:00Z",
+    });
+    const steerSession = vi.fn().mockResolvedValue({
+      accepted: true,
+      commandId: "cmd-promote",
+      deliveryState: "sent",
+    });
+    let resolveDialogHttp!: (value: {
+      accepted: boolean;
+      commandId: string;
+      requestId: string;
+      deliveryState: "sent";
+    }) => void;
+    const respondDialog = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "dialog rejected"))
+      .mockImplementationOnce(
+        async (_nodeId: string, _sessionId: string, requestId: string, commandId: string) => ({
+          accepted: true,
+          commandId,
+          requestId,
+          deliveryState: "sent" as const,
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDialogHttp = resolve;
+          }),
+      );
+
+    const stores = createTestStores({
+      resumeQueueGuarded,
+      updateQueuedMessageVersion,
+      steerSession,
+      respondDialog,
+    });
+    try {
+      stores.shell.nodes = {
+        "node-legacy": {
+          nodeId: "node-legacy",
+          name: "Legacy",
+          role: "node",
+          state: "online",
+          capabilities: [],
+          supportsServerSnooze: false,
+        },
+      };
+
+      // 1. Queue resume: failed resume keeps snooze, accepted resume clears it
+      stores.snooze.snoozeForever("node-legacy", "sess-resume", { silent: true });
+      await stores.queue.resumeQueue("node-legacy", "sess-resume", {
+        nodeEpoch: "ep-1",
+        seq: 5,
+      });
+      expect(stores.snooze.get("node-legacy", "sess-resume")).toEqual({ kind: "forever" });
+
+      await stores.queue.resumeQueue("node-legacy", "sess-resume", {
+        nodeEpoch: "ep-1",
+        seq: 5,
+      });
+      expect(stores.snooze.get("node-legacy", "sess-resume")).toBeNull();
+
+      // 2. Queue edit making an item runnable ("queued") clears snooze
+      stores.snooze.snoozeForever("node-legacy", "sess-edit", { silent: true });
+      stores.queue.startEdit("node-legacy", "sess-edit", {
+        id: "msg-1",
+        sessionId: "sess-edit",
+        position: 0,
+        intakeCommandId: "cmd-edit-1",
+        version: 1,
+        text: "oversized draft",
+        attachments: [],
+        state: "blocked",
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-10T00:00:00Z",
+      });
+      stores.queue.setEditText("node-legacy", "sess-edit", "msg-1", "now runnable");
+      await stores.queue.saveEdit("node-legacy", "sess-edit", "msg-1");
+      expect(stores.snooze.get("node-legacy", "sess-edit")).toBeNull();
+
+      // 3. Queue promote-to-steer clears snooze
+      stores.snooze.snoozeForever("node-legacy", "sess-promote", { silent: true });
+      await stores.queue.promote.promote(
+        "node-legacy",
+        "sess-promote",
+        { id: "msg-2", version: 1, text: "steer now" },
+        "turn-1",
+      );
+      expect(stores.snooze.get("node-legacy", "sess-promote")).toBeNull();
+
+      // 4. Dialog answer: rejected keeps snooze; HTTP-first accepted clears snooze
+      stores.snooze.snoozeForever("node-legacy", "sess-dlg-http", { silent: true });
+      await stores.dialogs.submitDialogAnswer("node-legacy", "sess-dlg-http", "req-http", {
+        decision: "allow",
+      });
+      expect(stores.snooze.get("node-legacy", "sess-dlg-http")).toEqual({ kind: "forever" });
+
+      await stores.dialogs.submitDialogAnswer("node-legacy", "sess-dlg-http", "req-http", {
+        decision: "allow",
+      });
+      expect(stores.snooze.get("node-legacy", "sess-dlg-http")).toBeNull();
+
+      // 5. Dialog answer: WS delivers answered BEFORE HTTP resolves
+      stores.snooze.snoozeForever("node-legacy", "sess-dlg-ws", { silent: true });
+      const wsFirstPromise = stores.dialogs.submitDialogAnswer(
+        "node-legacy",
+        "sess-dlg-ws",
+        "req-ws",
+        { decision: "allow" },
+      );
+      const wsCmdId = respondDialog.mock.calls[2]?.[3] as string;
+      const answeredDialog = {
+        requestId: "req-ws",
+        sessionId: "sess-dlg-ws",
+        streamId: "sess-dlg-ws:root",
+        kind: "approval",
+        schemaJson: {},
+        payloadJson: {},
+        state: "answered" as const,
+        createdAt: "2026-12-10T00:00:00Z",
+      };
+      stores.dialogs.reconcileWithSession(
+        "node-legacy",
+        "sess-dlg-ws",
+        [answeredDialog],
+        [
+          {
+            seq: 10,
+            sessionId: "sess-dlg-ws",
+            streamId: "sess-dlg-ws:root",
+            createdAt: "2026-12-10T00:00:01Z",
+            payload: {
+              kind: "dialog",
+              commandId: wsCmdId,
+              dialog: answeredDialog,
+            },
+          },
+        ],
+      );
+      expect(stores.snooze.get("node-legacy", "sess-dlg-ws")).toBeNull();
+      resolveDialogHttp({
+        accepted: true,
+        commandId: wsCmdId,
+        requestId: "req-ws",
+        deliveryState: "sent",
+      });
+      await wsFirstPromise;
+      expect(stores.snooze.get("node-legacy", "sess-dlg-ws")).toBeNull();
     } finally {
       stores.destroy();
     }
