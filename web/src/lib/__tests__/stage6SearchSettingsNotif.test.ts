@@ -737,7 +737,7 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       const divider = host.querySelector('[data-testid="compaction-divider"]');
       expect(divider).not.toBeNull();
       expect(divider?.textContent).toContain("Контекст сжат");
-      expect(divider?.textContent).toContain("140k → 32k");
+      expect(divider?.textContent).toContain("140\u00a0000 → 32\u00a0000");
 
       // Dashed waiting bubble displays quiet "Отправка…" label underneath.
       expect(

@@ -52,3 +52,33 @@ func TestPiAutoCompactionEndEvent(t *testing.T) {
 		t.Fatalf("unexpected payload: %+v", p)
 	}
 }
+
+func TestPiCompactionLifecycle(t *testing.T) {
+	for _, prefix := range []string{"auto_", ""} {
+		sink := &piCompactionSink{}
+		sess := &Session{sink: sink}
+		for _, e := range []struct {
+			kind, raw string
+			phase     domain.CompactionPhase
+		}{
+			{"start", `{}`, domain.CompactionStarted},
+			{"end", `{"aborted":true}`, domain.CompactionCancelled},
+			{"start", `{}`, domain.CompactionStarted},
+			{"end", `{"errorMessage":"failed"}`, domain.CompactionCancelled},
+			{"start", `{}`, domain.CompactionStarted},
+			{"end", `{"result":{"tokensBefore":1000,"estimatedTokensAfter":200}}`, domain.CompactionCompleted},
+		} {
+			if err := sess.handleEvent(prefix+"compaction_"+e.kind, json.RawMessage(e.raw)); err != nil {
+				t.Fatal(err)
+			}
+			var p domain.CompactionEventPayload
+			if len(sink.events) != 1 || json.Unmarshal(sink.events[0].PayloadJSON, &p) != nil || p.Phase != e.phase {
+				t.Fatalf("expected %s for %scompaction_%s, got %+v", e.phase, prefix, e.kind, sink.events)
+			}
+			if e.phase == domain.CompactionCompleted && (p.TokensAfter != nil || p.EstimatedTokensAfter == nil || *p.EstimatedTokensAfter != 200) {
+				t.Fatalf("expected a separate token estimate, got %+v", p)
+			}
+			sink.events = nil
+		}
+	}
+}

@@ -63,11 +63,12 @@ type Session struct {
 	closeCancel  context.CancelFunc
 
 	// mu never guards a blocking write or a callback to the engine.
-	mu         sync.Mutex
-	turn       *activeTurn
-	dialogs    map[string]*pendingDialog
-	closed     bool
-	closeReady chan struct{}
+	mu               sync.Mutex
+	turn             *activeTurn
+	compactionTurnID *string
+	dialogs          map[string]*pendingDialog
+	closed           bool
+	closeReady       chan struct{}
 }
 
 func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink) *Session {

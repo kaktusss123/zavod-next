@@ -160,8 +160,11 @@ export interface XRayCompactionSegment {
   id: string;
   seq: number;
   createdAt: string;
+  compactionId?: string;
+  running: boolean;
   tokensBefore?: number;
   tokensAfter?: number;
+  estimatedTokensAfter?: number;
   summary?: string;
 }
 
@@ -1058,6 +1061,9 @@ export function projectStreamTurns(
           !(payload.status === "started" && isTerminalTurnStatus(turn.status))
         ) {
           turn.status = payload.status;
+          if (payload.status !== "started") {
+            turn.segments = turn.segments.filter((seg) => seg.kind !== "compaction" || !seg.running);
+          }
           if (payload.outcomeConfidence !== undefined) {
             turn.outcomeConfidence = payload.outcomeConfidence;
           } else if (payload.status === "started") {
@@ -1136,37 +1142,41 @@ export function projectStreamTurns(
 
       case "compaction": {
         const turn = resolveTurn(ev);
-        closeOpenAssistant(turn);
-        const lastSeg = turn.segments[turn.segments.length - 1];
-        const nextTokensBefore =
-          typeof payload.tokensBefore === "number" ? payload.tokensBefore : undefined;
-        const nextTokensAfter =
-          typeof payload.tokensAfter === "number" ? payload.tokensAfter : undefined;
-        const nextSummary = payload.summary || undefined;
-        if (
-          lastSeg &&
-          lastSeg.kind === "compaction" &&
-          lastSeg.tokensBefore === undefined &&
-          lastSeg.tokensAfter === undefined &&
-          !lastSeg.summary &&
-          (nextTokensBefore !== undefined ||
-            nextTokensAfter !== undefined ||
-            nextSummary !== undefined)
-        ) {
-          if (nextTokensBefore !== undefined) lastSeg.tokensBefore = nextTokensBefore;
-          if (nextTokensAfter !== undefined) lastSeg.tokensAfter = nextTokensAfter;
-          if (nextSummary !== undefined) lastSeg.summary = nextSummary;
+        const { compactionId, phase, tokensBefore, tokensAfter, estimatedTokensAfter, summary } = payload;
+        const existing = turn.segments.find(
+          (seg): seg is XRayCompactionSegment =>
+            seg.kind === "compaction" &&
+            (compactionId ? seg.compactionId === compactionId : seg.running),
+        );
+        if (phase === "cancelled") {
+          if (existing?.running) turn.segments.splice(turn.segments.indexOf(existing), 1);
           break;
         }
-        turn.segments.push({
-          kind: "compaction",
-          id: `cmp-${ev.seq}`,
-          seq: ev.seq,
-          createdAt: ev.createdAt,
-          ...(nextTokensBefore !== undefined ? { tokensBefore: nextTokensBefore } : {}),
-          ...(nextTokensAfter !== undefined ? { tokensAfter: nextTokensAfter } : {}),
-          ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
-        });
+        closeOpenAssistant(turn);
+        const last = turn.segments[turn.segments.length - 1];
+        // Older Codex histories can contain a bare marker followed by its details.
+        const legacy = !phase && !compactionId && last?.kind === "compaction" &&
+          !last.compactionId && last.tokensBefore === undefined &&
+          last.tokensAfter === undefined && last.estimatedTokensAfter === undefined && !last.summary &&
+          (tokensBefore !== undefined || tokensAfter !== undefined || summary)
+            ? last : undefined;
+        let segment = existing ?? legacy;
+        if (!segment) {
+          segment = {
+            kind: "compaction",
+            id: `cmp-${ev.seq}`,
+            seq: ev.seq,
+            createdAt: ev.createdAt,
+            compactionId,
+            running: phase === "started",
+          };
+          turn.segments.push(segment);
+        }
+        if (phase !== "started") segment.running = false;
+        if (tokensBefore !== undefined) segment.tokensBefore = tokensBefore;
+        if (tokensAfter !== undefined) segment.tokensAfter = tokensAfter;
+        if (estimatedTokensAfter !== undefined) segment.estimatedTokensAfter = estimatedTokensAfter;
+        if (summary) segment.summary = summary;
         break;
       }
 

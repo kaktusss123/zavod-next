@@ -565,47 +565,54 @@ func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
 	})
 }
 
-func (s *Session) emitCompactionOnce(
-	ctx context.Context,
-	streamID, turnID string,
-	fromNotification bool,
-	tokensBefore, tokensAfter *int64,
-	summary string,
-) {
-	if turnID != "" {
-		hasDetails := tokensBefore != nil || tokensAfter != nil || strings.TrimSpace(summary) != ""
-		s.eventMu.Lock()
-		if fromNotification {
-			if s.lastCompactionItemTurn[streamID] == turnID {
-				delete(s.lastCompactionItemTurn, streamID)
-				if !hasDetails {
-					s.eventMu.Unlock()
-					return
-				}
-				// Allow thread/compacted carrying token stats/summary to upgrade
-				// an earlier bare contextCompaction item (UI merges adjacent markers).
-				s.lastCompactionNotif[streamID] = turnID
-				s.eventMu.Unlock()
-			} else {
-				s.lastCompactionNotif[streamID] = turnID
-				s.eventMu.Unlock()
+// Codex reports context occupancy in tokenUsage.last. The cumulative total
+// includes earlier requests and cannot measure the effect of compaction.
+type threadContext struct {
+	used           *int64
+	turnID, itemID string
+	phase          domain.CompactionPhase
+}
+
+func (s *Session) emitCompaction(ctx context.Context, streamID, threadID, turnID string, p domain.CompactionEventPayload) {
+	s.eventMu.Lock()
+	state := s.threadContext[threadID]
+	emit := state.applyCompaction(turnID, &p)
+	s.threadContext[threadID] = state
+	s.eventMu.Unlock()
+	if emit {
+		p.Kind = domain.StreamEventKindCompaction
+		s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindCompaction, p)
+	}
+}
+
+func (state *threadContext) applyCompaction(turnID string, p *domain.CompactionEventPayload) bool {
+	if p.Phase == domain.CompactionStarted {
+		p.TokensBefore = state.used
+		// Only a fresh sample can supply the post-compaction count.
+		*state = threadContext{turnID: turnID, itemID: p.CompactionID, phase: p.Phase}
+		return true
+	}
+
+	// An item and thread/compacted may finish in either order. Keep the
+	// item ID on late details so they update the same divider.
+	sameItem := state.turnID == turnID && (p.CompactionID == "" || state.itemID == "" || state.itemID == p.CompactionID)
+	if sameItem {
+		if p.CompactionID == "" {
+			p.CompactionID = state.itemID
+		}
+		if state.phase == domain.CompactionCompleted {
+			state.itemID = p.CompactionID
+			if p.TokensAfter != nil {
+				state.used = p.TokensAfter
 			}
-		} else {
-			if s.lastCompactionNotif[streamID] == turnID {
-				delete(s.lastCompactionNotif, streamID)
-				s.eventMu.Unlock()
-				return
-			}
-			s.lastCompactionItemTurn[streamID] = turnID
-			s.eventMu.Unlock()
+			return p.TokensBefore != nil || p.TokensAfter != nil || p.Summary != ""
+		}
+		if state.phase == domain.CompactionStarted && p.TokensAfter == nil {
+			p.TokensAfter = state.used
 		}
 	}
-	s.emitEvent(ctx, streamID, turnID, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
-		Kind:         domain.StreamEventKindCompaction,
-		TokensBefore: tokensBefore,
-		TokensAfter:  tokensAfter,
-		Summary:      strings.TrimSpace(summary),
-	})
+	*state = threadContext{turnID: turnID, itemID: p.CompactionID, phase: p.Phase, used: p.TokensAfter}
+	return true
 }
 
 func (s *Session) onThreadCompacted(ctx context.Context, params json.RawMessage) {
@@ -627,7 +634,12 @@ func (s *Session) onThreadCompacted(ctx context.Context, params json.RawMessage)
 	if domain.HasSecretMarkerJSON(params) {
 		summary = ""
 	}
-	s.emitCompactionOnce(ctx, streamID, n.TurnID, true, n.TokensBefore, n.TokensAfter, summary)
+	s.emitCompaction(ctx, streamID, n.ThreadID, n.TurnID, domain.CompactionEventPayload{
+		Phase:        domain.CompactionCompleted,
+		TokensBefore: n.TokensBefore,
+		TokensAfter:  n.TokensAfter,
+		Summary:      strings.TrimSpace(summary),
+	})
 }
 
 func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
@@ -674,11 +686,17 @@ func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
 	if usage == nil {
 		return
 	}
-	if n.TokenUsage.ModelContextWindow != nil && *n.TokenUsage.ModelContextWindow > 0 && n.TokenUsage.Last != nil {
+	if n.TokenUsage.Last != nil {
 		if ctxUsed, ok := contextUsedFromLast(*n.TokenUsage.Last); ok {
-			limit := *n.TokenUsage.ModelContextWindow
-			usage.ContextUsed = &ctxUsed
-			usage.ContextLimit = &limit
+			state := s.threadContext[n.ThreadID]
+			if state.phase != domain.CompactionStarted || state.turnID == n.TurnID {
+				state.used = &ctxUsed
+				s.threadContext[n.ThreadID] = state
+			}
+			if limit := n.TokenUsage.ModelContextWindow; limit != nil && *limit > 0 {
+				usage.ContextUsed = &ctxUsed
+				usage.ContextLimit = limit
+			}
 		}
 	}
 	s.turnUsage[key] = turnUsageRecord{
@@ -850,6 +868,9 @@ func (s *Session) takeTurnUsage(threadID, turnID string) *domain.TokenUsage {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	rec, ok := s.turnUsage[key]
+	if state := s.threadContext[threadID]; state.turnID == turnID && state.phase == domain.CompactionStarted {
+		delete(s.threadContext, threadID)
+	}
 	delete(s.turnUsage, key)
 	delete(s.turnUsageBaseline, key)
 	if !ok {

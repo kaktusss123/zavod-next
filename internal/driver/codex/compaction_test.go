@@ -55,7 +55,42 @@ func TestCodexCompactionEmissionAndDedup(t *testing.T) {
 		t.Fatalf("unexpected first compaction payload: %+v", compactions[0])
 	}
 	last := compactions[len(compactions)-1]
-	if last.TokensBefore == nil || *last.TokensBefore != 150000 || last.TokensAfter == nil || *last.TokensAfter != 30000 {
+	if last.CompactionID != "ci-3" || last.TokensBefore == nil || *last.TokensBefore != 150000 || last.TokensAfter == nil || *last.TokensAfter != 30000 {
 		t.Fatalf("reversed thread/compacted dropped token stats: %+v", last)
+	}
+}
+
+func TestCompactionUsesContextSnapshotsWithinItem(t *testing.T) {
+	sink := &compactionCaptureSink{}
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess", Harness: HarnessName}, sink)
+	s.setNativeThread("th", "gpt-5")
+	item := json.RawMessage(`{"threadId":"th","turnId":"t","item":{"id":"c","type":"contextCompaction"}}`)
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"prev","tokenUsage":{"last":{"totalTokens":262001},"total":{"totalTokens":900000}}}`))
+	s.handleNotification("item/started", item)
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t","tokenUsage":{"last":{"totalTokens":10003},"total":{"totalTokens":910003}}}`))
+	s.handleNotification("item/completed", item)
+	s.handleNotification("thread/compacted", json.RawMessage(`{"threadId":"th","turnId":"t"}`))
+	if len(sink.events) != 2 {
+		t.Fatalf("expected start and finish, got %d events", len(sink.events))
+	}
+	var start, end domain.CompactionEventPayload
+	if err := json.Unmarshal(sink.events[0].PayloadJSON, &start); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(sink.events[1].PayloadJSON, &end); err != nil {
+		t.Fatal(err)
+	}
+	if start.Phase != domain.CompactionStarted || start.CompactionID != "c" || start.TokensBefore == nil || *start.TokensBefore != 262001 ||
+		end.Phase != domain.CompactionCompleted || end.CompactionID != "c" || end.TokensAfter == nil || *end.TokensAfter != 10003 {
+		t.Fatalf("unexpected start and finish: %s %s", sink.events[0].PayloadJSON, sink.events[1].PayloadJSON)
+	}
+
+	// A second compaction in the same turn must not reuse its starting count as the result.
+	next := json.RawMessage(`{"threadId":"th","turnId":"t","item":{"id":"d","type":"contextCompaction"}}`)
+	s.handleNotification("item/started", next)
+	s.handleNotification("item/completed", next)
+	var missing domain.CompactionEventPayload
+	if len(sink.events) != 4 || json.Unmarshal(sink.events[3].PayloadJSON, &missing) != nil || missing.TokensAfter != nil {
+		t.Fatalf("expected a separate completion without a new count, got %+v", sink.events)
 	}
 }

@@ -1022,6 +1022,62 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     unmount(comp);
   });
 
+  it("shows one live compaction divider and replaces its shimmer with exact token counts", () => {
+    const events = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "compaction", phase: "started", compactionId: "c", tokensBefore: 262001 }),
+    ];
+    const render = () => {
+      const [turn] = projectStreamTurns(events, "sess-1:root");
+      const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+      flushSync();
+      const dividers = target.querySelectorAll('[data-testid="compaction-divider"]');
+      expect(dividers).toHaveLength(1);
+      return { card, divider: dividers[0] };
+    };
+    const live = render();
+    expect(live.divider.querySelector('[data-icon="minimize-2"]')).not.toBeNull();
+    expect(live.divider.querySelector(".shimmer")?.textContent).toBe("Сжимаю контекст");
+    expect(live.divider.textContent).not.toMatch(/\d/);
+    const id = live.divider.getAttribute("data-segment-id");
+    void unmount(live.card);
+
+    events.push(makeEvent(3, { kind: "message", role: "assistant", text: "Working" }));
+    events.push(makeEvent(4, { kind: "compaction", phase: "completed", compactionId: "c" }));
+    events.push(makeEvent(5, { kind: "compaction", phase: "completed", compactionId: "c", tokensAfter: 10003 }));
+    const done = render();
+    expect(done.divider.getAttribute("data-segment-id")).toBe(id);
+    expect(done.divider.querySelector(".shimmer")).toBeNull();
+    expect(done.divider.textContent?.replace(/\s+/g, " ").trim()).toBe("Контекст сжат 262 001 → 10 003");
+    void unmount(done.card);
+  });
+
+  it("marks harness estimates and prefers a reported count, including zero", () => {
+    const events = [
+      makeEvent(1, { kind: "compaction", phase: "completed", tokensBefore: 95000, estimatedTokensAfter: 24000 }),
+      makeEvent(2, { kind: "compaction", phase: "completed", tokensBefore: 95000, estimatedTokensAfter: 24000, tokensAfter: 0 }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+    const labels = Array.from(target.querySelectorAll('[data-testid="compaction-divider"]'),
+      (div) => div.textContent?.replace(/\s+/g, " ").trim());
+    expect(labels).toEqual(["Контекст сжат 95 000 → ≈24 000", "Контекст сжат 95 000 → 0"]);
+    void unmount(card);
+  });
+
+  it("discards cancelled and interrupted compactions without losing completed ones", () => {
+    const [turn] = projectStreamTurns([
+      makeEvent(1, { kind: "compaction", phase: "started" }),
+      makeEvent(2, { kind: "compaction", phase: "completed", tokensAfter: 0 }),
+      makeEvent(3, { kind: "compaction", phase: "started" }),
+      makeEvent(4, { kind: "compaction", phase: "cancelled" }),
+      makeEvent(5, { kind: "compaction", phase: "started" }),
+      makeEvent(6, { kind: "turn", status: "interrupted" }),
+    ], "sess-1:root");
+    expect(turn.segments).toMatchObject([{ kind: "compaction", seq: 1, running: false, tokensAfter: 0 }]);
+  });
+
   it("omits turn-fold-divider when compaction already directly precedes the final answer, and restores it after post-compaction work on expand", () => {
     // 1. Mid-turn compaction followed by more work: collapsed shows only compaction (no duplicate fold-divider);
     // expanded keeps compaction outside the fold rail and renders fold-divider after the post-compaction tool group.

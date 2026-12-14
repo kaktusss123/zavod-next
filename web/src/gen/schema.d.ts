@@ -2054,17 +2054,26 @@ export interface components {
             explanation?: string;
             toolCallId?: string;
         };
-        /** @description Marker emitted when a harness compacts conversation context. */
+        /** @description Context compaction lifecycle. A missing phase means completed for older events. */
         CompactionEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
             kind: "compaction";
+            /** @enum {string} */
+            phase?: "started" | "completed" | "cancelled";
+            /** @description Harness item identifier for correlating updates within a turn, when available. */
+            compactionId?: string;
             /** Format: int64 */
             tokensBefore?: number;
             /** Format: int64 */
             tokensAfter?: number;
+            /**
+             * Format: int64
+             * @description Harness estimate used only when tokensAfter is unavailable.
+             */
+            estimatedTokensAfter?: number;
             summary?: string;
         };
         NodeCursor: {
