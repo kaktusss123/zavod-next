@@ -3,6 +3,7 @@
   import { tick, type Snippet } from "svelte";
   import {
     ensureTooltipWindowFocusGuard,
+    isProgrammaticTooltipFocusSuppressed,
     isTooltipFocusSuppressed,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
@@ -209,12 +210,14 @@
       wrapperEl !== null &&
       document.activeElement instanceof Node &&
       wrapperEl.contains(document.activeElement);
+    // Window-return suppression is enforced in forwardFocusIn so mouse hover
+    // tooltips still work in unfocused side-by-side desktop windows.
     if (
       effectiveDisabled ||
       (next &&
         (suppressTouchFocus ||
           (activeInsideWrapper &&
-            isTooltipFocusSuppressed(document.activeElement))))
+            isProgrammaticTooltipFocusSuppressed(document.activeElement))))
     ) {
       open = false;
       return;
@@ -265,7 +268,14 @@
     if (typeof handler === "function") {
       (handler as (e: PointerEvent) => void)(event);
     }
-    if (event.pointerType === "touch" && suppressTouchFocus) {
+    if (
+      event.pointerType === "touch" &&
+      !effectiveDisabled &&
+      !needsWrapperTabindex
+    ) {
+      // Re-arm on release so even slow presses (>= 600ms) suppress the
+      // synthetic post-pointerup focusin emitted by mobile browsers.
+      suppressTouchFocus = true;
       scheduleTouchFocusSuppressionClear(400);
     }
     if (!touchTap || event.pointerId !== touchTap.id) return;

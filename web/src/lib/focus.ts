@@ -84,6 +84,15 @@ export function subscribeTooltipWindowBlur(onBlur: () => void): () => void {
   };
 }
 
+export function isProgrammaticTooltipFocusSuppressed(
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (suppressedTooltipTargets.has(target)) return true;
+  const closest = target.closest<HTMLElement>("[data-suppress-tooltip-focus]");
+  return closest !== null && suppressedTooltipTargets.has(closest);
+}
+
 export function isTooltipFocusSuppressed(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (windowReturnSuppressedEl !== null) {
@@ -96,9 +105,7 @@ export function isTooltipFocusSuppressed(target: EventTarget | null): boolean {
       return true;
     }
   }
-  if (suppressedTooltipTargets.has(target)) return true;
-  const closest = target.closest<HTMLElement>("[data-suppress-tooltip-focus]");
-  return closest !== null && suppressedTooltipTargets.has(closest);
+  return isProgrammaticTooltipFocusSuppressed(target);
 }
 
 export function isUsableFocusTarget(el: Element | null): el is HTMLElement {

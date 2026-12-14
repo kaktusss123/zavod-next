@@ -14,6 +14,7 @@
     getArchiveBlockReason,
     isLegacyNodeSession,
   } from "../../lib/archivePolicy.js";
+  import { deriveInitialSessionTitle } from "../../lib/firstSendState.js";
   import { classifySessionTone } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -82,7 +83,7 @@
   }
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
-  const stackNodeSubtitle = $derived(isPhone && Boolean(nodeBadgeLabel));
+  const stackNodeSubtitle = $derived(Boolean(nodeBadgeLabel));
   const isRunningSession = $derived(
     summary
       ? classifySessionTone(summary) === "running"
@@ -299,19 +300,21 @@
       return (
         e.payload.role === "user" &&
         e.payload.origin !== "update_resume" &&
-        typeof e.payload.text === "string" &&
-        e.payload.text.trim().length > 0
+        ((typeof e.payload.text === "string" && e.payload.text.trim().length > 0) ||
+          (Array.isArray(e.payload.attachments) && e.payload.attachments.length > 0))
       );
     });
-    const raw =
+    const nextTitle =
       firstUserMsg && firstUserMsg.payload.kind === "message"
-        ? firstUserMsg.payload.text.replace(/\s+/g, " ").trim()
+        ? deriveInitialSessionTitle(
+            firstUserMsg.payload.text ?? "",
+            (firstUserMsg.payload.attachments ?? []).map((att) => att.name ?? ""),
+          )
         : "";
-    if (!raw) {
+    if (!nextTitle) {
       menuOpen = false;
       return;
     }
-    const nextTitle = raw.length > 64 ? `${raw.slice(0, 61).trimEnd()}…` : raw;
     menuOpen = false;
     if (nextTitle === session.title) return;
     const requestId = ++renameRequestId;
@@ -776,16 +779,6 @@
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>
-
-  {#if nodeBadgeLabel && !stackNodeSubtitle}
-    <span
-      data-testid="header-node-badge"
-      data-layout="inline"
-      class="inline-flex max-w-[9rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.1)] bg-[#191a18] px-2 py-0.5 text-[0.6875rem] leading-[1rem] text-[#9b9b94]"
-    >
-      {nodeBadgeLabel}
-    </span>
-  {/if}
 </div>
 
 <style>
@@ -828,7 +821,7 @@
     justify-content: center;
     gap: 0.0625rem;
     min-height: 2.75rem;
-    padding: 0.25rem 0.5rem;
+    padding: 0.25rem 0.5625rem;
     line-height: 1.25rem;
   }
 

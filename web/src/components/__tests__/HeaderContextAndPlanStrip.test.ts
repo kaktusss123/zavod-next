@@ -54,18 +54,21 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
-      // Close left panel: compact muted node pill appears beside session title trigger.
+      // Close left panel: muted node subtitle stacks directly under session title trigger so the title keeps full width.
       layout.closeLeft();
       await flushAll();
       const desktopTitleTrigger = host.querySelector<HTMLButtonElement>(
         '[data-testid="session-title-menu-trigger"]',
       )!;
-      const nodeBadge = host.querySelector<HTMLElement>('[data-testid="header-node-badge"]');
-      expect(nodeBadge).not.toBeNull();
-      expect(nodeBadge?.textContent?.trim()).toBe("work-mac");
-      expect(nodeBadge?.getAttribute("data-layout")).toBe("inline");
-      expect(desktopTitleTrigger.contains(nodeBadge)).toBe(false);
-      expect(nodeBadge?.getAttribute("title")).toBeNull();
+      const desktopNodeBadges = host.querySelectorAll<HTMLElement>(
+        '[data-testid="header-node-badge"]',
+      );
+      expect(desktopNodeBadges.length).toBe(1);
+      expect(desktopTitleTrigger.classList.contains("is-stacked")).toBe(true);
+      expect(desktopTitleTrigger.contains(desktopNodeBadges[0])).toBe(true);
+      expect(desktopNodeBadges[0].textContent?.trim()).toBe("work-mac");
+      expect(desktopNodeBadges[0].getAttribute("data-layout")).toBe("stacked");
+      expect(desktopNodeBadges[0].getAttribute("title")).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
       // Close right panel: task badge appears immediately to the left of details-toggle-btn.
@@ -137,6 +140,49 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       await flushAll();
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("regenerates session title using the shared 120-char auto-title derivation without cutting a 64-char prompt mid-phrase", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-06T00:00:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Привет! При добавлении файла у меня залипает подпись добавить материалы.",
+        },
+      },
+    ]);
+    const patchSpy = vi.spyOn(stores.session, "patchSession").mockResolvedValue(null);
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+        .click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="session-header-regenerate-title-btn"]')!
+        .click();
+      await flushAll();
+
+      expect(patchSpy).toHaveBeenCalledWith({
+        title: "При добавлении файла у меня залипает подпись добавить материалы",
+      });
     } finally {
       unmount(component);
     }

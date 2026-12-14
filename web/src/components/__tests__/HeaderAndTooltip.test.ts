@@ -448,7 +448,8 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
     }
   });
 
-  it("suppresses focus tooltips on window focus return and touch taps on enabled controls, while keeping keyboard focus working afterward", async () => {
+  it("suppresses focus tooltips on window focus return and touch taps on enabled controls, while keeping hover and keyboard focus working", async () => {
+    vi.useFakeTimers();
     const dispatchTouch = (
       el: EventTarget,
       type: "pointerdown" | "pointerup",
@@ -484,51 +485,68 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
     });
 
     try {
-      await flushAll();
+      flushSync();
       const btn = tipHost.querySelector<HTMLButtonElement>('[data-testid="return-tip-btn"]')!;
       const wrapper = btn.parentElement!;
 
       // Keyboard focus opens tooltip; window blur closes it and suppresses return focusin
       btn.focus();
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
         "Добавить материалы",
       );
 
       window.dispatchEvent(new Event("blur"));
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
+      // Mouse hover in an unfocused side-by-side window still opens tooltip
+      wrapper.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10 }),
+      );
+      vi.advanceTimersByTime(150);
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Добавить материалы",
+      );
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flushSync();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Re-blur while focused, return focus to window: focusin is suppressed before macrotask clears
+      window.dispatchEvent(new Event("blur"));
+      flushSync();
       window.dispatchEvent(new Event("focus"));
       btn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Moving focus to another element clears window-return suppression; next keyboard focus opens tooltip
+      // Moving focus to another element BEFORE timers run clears window-return suppression immediately
       otherBtn.focus();
-      await flushAll();
+      flushSync();
       btn.focus();
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
         "Добавить материалы",
       );
 
       otherBtn.focus();
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Touch tap on an enabled button suppresses synthetic post-pointerup focusin
+      // Slow touch press (>= 600ms) on an enabled button still suppresses post-pointerup focusin
       dispatchTouch(wrapper, "pointerdown", 1);
+      vi.advanceTimersByTime(700);
       dispatchTouch(wrapper, "pointerup", 1);
       btn.focus();
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
       // Leaving focus clears touch suppression so later keyboard focus still works
       otherBtn.focus();
-      await flushAll();
+      flushSync();
       btn.focus();
-      await flushAll();
+      flushSync();
       expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
         "Добавить материалы",
       );
@@ -603,6 +621,7 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
         .click();
       await flushAll();
 
+      expect(document.activeElement).not.toBe(addBtn);
       window.dispatchEvent(new Event("focus"));
       await flushAll();
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
