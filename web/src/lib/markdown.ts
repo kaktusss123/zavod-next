@@ -534,16 +534,18 @@ export interface Visualization {
   title: string;
   wide: boolean;
   deferred: boolean;
+  // True once following tokens prove subsequent streamed text cannot alter this paragraph.
+  closed: boolean;
 }
 type AnswerBlock = { kind: "markdown"; content: MarkdownSource } | Visualization;
 
 const AUTO_VISUALIZATIONS = 8;
 const VISUALIZATION_TITLE = /^[^\\[\]\p{Cc}\p{Zl}\p{Zp}]{1,120}$/u;
 
-function visualization(text: string, deferred: boolean): Visualization | undefined {
+function visualization(text: string, deferred: boolean, closed: boolean): Visualization | undefined {
   const own = /^!\[(.+)\]\((zavod-viz:[a-f0-9]{64})(\?wide)?\)$/.exec(text);
   if (own && own[1].trim() && VISUALIZATION_TITLE.test(own[1])) {
-    return { kind: "visualization", title: own[1], path: own[2], wide: !!own[3], deferred };
+    return { kind: "visualization", title: own[1], path: own[2], wide: !!own[3], deferred, closed };
   }
   const native = /^\ue200visualize\ue202(\{.*\})\ue201$/.exec(text);
   if (!native) return;
@@ -561,6 +563,7 @@ function visualization(text: string, deferred: boolean): Visualization | undefin
       path: "zavod-viz:codex/" + match[1],
       wide: data.mode === "wide",
       deferred,
+      closed,
     };
   } catch {
     return;
@@ -585,7 +588,11 @@ export function answerBlocks(source: string): AnswerBlock[] {
   }
   tokens.forEach((token, index) => {
     if (token.type !== "paragraph") return;
-    const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS);
+    const next = tokens[index + 1];
+    const closed =
+      next !== undefined &&
+      (next.type === "space" || next.raw.includes("\n") || index + 2 < tokens.length);
+    const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS, closed);
     if (!ref) return;
     count++;
     appendMarkdown(index);

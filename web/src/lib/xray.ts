@@ -108,8 +108,6 @@ export interface XRayMessage {
   delivery?: XRayDeliveryProjection;
   savedSettings?: ExecutionSettings;
   streaming: boolean;
-  // A tool or interruption ends streaming without confirming a final message.
-  deltaOnly?: boolean;
 }
 
 export interface XRayThinking {
@@ -1086,7 +1084,6 @@ export function projectStreamTurns(
           const matchedById = messageId ? byId.get(messageId) : undefined;
 
           if (matchedById) {
-            matchedById.deltaOnly = Boolean(payload.delta);
             if (payload.delta) {
               matchedById.text += payload.text;
               matchedById.streaming = true;
@@ -1148,7 +1145,6 @@ export function projectStreamTurns(
                 deliveryAttemptId: payload.deliveryAttemptId,
                 deliveryState: payload.deliveryState,
                 streaming: true,
-                deltaOnly: true,
               };
               if (messageId) {
                 byId.set(messageId, msg);
@@ -1165,7 +1161,6 @@ export function projectStreamTurns(
               lastSeg.message.text = payload.text;
             }
             lastSeg.message.streaming = false;
-            lastSeg.message.deltaOnly = false;
             if (payload.phase) {
               lastSeg.message.phase = payload.phase;
             }
@@ -1188,7 +1183,6 @@ export function projectStreamTurns(
           ) {
             lastSeg.message.text = payload.text;
             lastSeg.message.streaming = false;
-            lastSeg.message.deltaOnly = false;
             if (payload.phase) {
               lastSeg.message.phase = payload.phase;
             }

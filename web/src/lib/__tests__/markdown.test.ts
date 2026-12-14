@@ -15,11 +15,36 @@ describe("assistant visualization markers", () => {
   it("accepts a complete paragraph, counting title length in Unicode code points", () => {
     const title = "📈".repeat(120);
     expect(answerBlocks(marker.replace("Chart", title))).toMatchObject([
-      { kind: "visualization", path, title, wide: false },
+      { kind: "visualization", path, title, wide: false, closed: false },
     ]);
     expect(answerBlocks(native)).toMatchObject([
-      { kind: "visualization", path: "zavod-viz:codex/T_1/name-2.html", wide: true },
+      { kind: "visualization", path: "zavod-viz:codex/T_1/name-2.html", wide: true, closed: false },
     ]);
+  });
+
+  it("marks visualization paragraphs closed only once subsequent tokens cannot merge back", () => {
+    for (const openSource of [
+      marker,
+      marker + "\n",
+      marker + "\n   ",
+      marker + "\n#",
+      marker + "\n```",
+    ]) {
+      const blocks = answerBlocks(openSource);
+      expect(blocks[0], openSource).toMatchObject({ kind: "visualization", closed: false });
+    }
+
+    for (const closedSource of [
+      marker + "\n\n",
+      marker + "\r\n\r\n",
+      marker + "\n   \n",
+      marker + "\n\nAfter",
+      marker + "\n# Heading\n",
+      marker + "\n```ts\n",
+    ]) {
+      const blocks = answerBlocks(closedSource);
+      expect(blocks[0], closedSource).toMatchObject({ kind: "visualization", closed: true });
+    }
   });
 
   it("leaves examples, invalid identifiers and unfinished markers in Markdown", () => {

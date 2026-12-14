@@ -87,21 +87,76 @@ describe("visual replies", () => {
     expect(frame.srcdoc).toContain(page(path).content);
   });
 
-  it("never loads an unfinished reply, even after the marker closes", async () => {
-    await open(marker, true);
+  it("waits only until a streamed marker paragraph closes, then renders live without reloading", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: marker };
+    events[1].payload = { kind: "message", role: "assistant", text: "Intro\n\n" + marker, delta: true, messageId: "reply" };
+    events.pop();
+    const { feed } = await mountFeed(events);
+
     expect(host.textContent).toContain("Подготовка визуализации");
+    expect(host.querySelector("iframe")).toBeNull();
     expect(read).not.toHaveBeenCalled();
+
+    const closedEvents: StreamEvent[] = [
+      ...events,
+      { ...events[1], seq: events[1].seq + 1, payload: { kind: "message", role: "assistant", text: "\n\nAfter", delta: true, messageId: "reply" } },
+    ];
+    feed.set("events", closedEvents);
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(1);
+    const frame = host.querySelector("iframe")!;
+    expect(frame).not.toBeNull();
+    const contentWindow = frame.contentWindow;
+
+    feed.set("events", [
+      ...closedEvents,
+      { ...events[1], seq: events[1].seq + 2, payload: { kind: "message", role: "assistant", text: " more text", delta: true, messageId: "reply" } },
+    ]);
+    await settleFrames();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("iframe")?.contentWindow).toBe(contentWindow);
   });
 
-  it.each(["interrupted", "failed", "uncertain"] as const)("does not execute a delta after a %s turn", async (end) => {
-    await open(marker, true, end);
+  it("does not prematurely load when an unclosed streaming line turns back into plain Markdown", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: "show" };
+    events[1].payload = { kind: "message", role: "assistant", text: marker + "\n#", delta: true, messageId: "reply" };
+    events.pop();
+    const { feed } = await mountFeed(events);
+
+    expect(host.textContent).toContain("Подготовка визуализации");
+    expect(read).not.toHaveBeenCalled();
+
+    feed.set("events", [
+      ...events,
+      { ...events[1], seq: events[1].seq + 1, payload: { kind: "message", role: "assistant", text: "not-a-heading", delta: true, messageId: "reply" } },
+    ]);
+    await settleFrames();
     expect(host.querySelector("iframe")).toBeNull();
     expect(read).not.toHaveBeenCalled();
   });
 
-  it("allows a completed delta-only response", async () => {
-    await open(marker, true, "completed");
+  it("renders a delta-only assistant message immediately when a mid-turn tool call ends its stream", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[0].payload = { kind: "message", role: "user", text: "compare" };
+    events[1].payload = { kind: "message", role: "assistant", text: marker, delta: true };
+    events.pop();
+    events.push({
+      ...events[1],
+      seq: events[1].seq + 1,
+      payload: { kind: "tool_call", toolCallId: "ask-1", name: "ask_question", category: "other", status: "running" },
+    });
+    await mountFeed(events);
+
     expect(read).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("iframe")).not.toBeNull();
+  });
+
+  it.each(["interrupted", "failed", "uncertain", "completed"] as const)("renders a delta-only message once streaming ends on a %s turn", async (end) => {
+    await open(marker, true, end);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("iframe")).not.toBeNull();
   });
 
   it("retains a confirmed message when the rest of the turn fails", async () => {
