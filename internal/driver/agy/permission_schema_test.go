@@ -563,7 +563,7 @@ func TestMCPToolPermissionAndHistory(t *testing.T) {
 		"sessionId":"native-1",
 		"toolCall":{
 			"toolCallId":"tc-mcp","name":"call_mcp_tool","kind":"execute",
-			"title":"MCP Tool zavod_visualize",
+			"title":"MCP Tool zavod_visualize","Cwd":"/workspace",
 			"rawInput":{"ServerName":"zavod","ToolName":"zavod_visualize","Arguments":{"mode":"wide","html":"<div/>"}},
 			"args":{"ServerName":"zavod","ToolName":"zavod_visualize","Arguments":{"html":"<div/>","mode":"wide"}}
 		},
@@ -578,7 +578,7 @@ func TestMCPToolPermissionAndHistory(t *testing.T) {
 	meta, _ := decodePermissionSchema(t, dialog.SchemaJSON)
 	const target = "zavod/zavod_visualize"
 	if meta.ActionKind != domain.PermissionActionKindMCP || meta.Target != target ||
-		meta.Summary != target || meta.Command != "" || pending.decisions["approved"] != "allow" {
+		meta.Summary != target || meta.Cwd != "/workspace" || meta.Command != "" || pending.decisions["approved"] != "allow" {
 		t.Errorf("unexpected permission: %+v, decisions: %v", meta, pending.decisions)
 	}
 
@@ -591,10 +591,16 @@ func TestMCPToolPermissionAndHistory(t *testing.T) {
 	if snapshot.payload.Summary != target {
 		t.Errorf("initial summary = %q, want %q", snapshot.payload.Summary, target)
 	}
-	snapshot.apply(toolUpdate{ID: update.ID, Status: "completed", Title: "Updated tool title"}, nil)
+	snapshot.apply(toolUpdate{ID: update.ID, Status: "completed", Title: "Updated tool title", RawInput: json.RawMessage("null")}, nil)
 	if snapshot.payload.Category != domain.ToolCallCategoryOther ||
 		snapshot.payload.Name != target || snapshot.payload.Summary != target {
 		t.Errorf("unexpected tool history: %+v", snapshot.payload)
+	}
+	var argsOnly toolSnapshot
+	update.RawInput = json.RawMessage("null")
+	argsOnly.apply(update, nil)
+	if argsOnly.payload.Name != target {
+		t.Errorf("args-only target = %q, want %q", argsOnly.payload.Name, target)
 	}
 }
 
@@ -613,6 +619,7 @@ func TestMCPToolPermissionNeedsConsistentInput(t *testing.T) {
 		{"conflicting nested arguments", `"args":{"ServerName":"example","ToolName":"list","Arguments":{"id":9007199254740992}},
 			"rawInput":{"ServerName":"example","ToolName":"list","Arguments":{"id":9007199254740993}}`, ""},
 		{"conflicting command", `"args":` + input + `,"CommandLine":"pwd"`, ""},
+		{"conflicting cwd", `"Cwd":"/a","args":{"ServerName":"example","ToolName":"list","Arguments":{},"cwd":"/b"}`, ""},
 		{"conflicting tool metadata", `"args":` + input + `,"_meta":{"toolName":"bash"}`, ""},
 		{"unrecognized second name", `"args":` + input + `,"_meta":{"toolName":"other_tool"}`, ""},
 		{"malformed tool metadata", `"args":` + input + `,"_meta":{"toolName":42}`, ""},

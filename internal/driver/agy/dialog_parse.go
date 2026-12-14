@@ -229,6 +229,22 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 	if !ok {
 		return meta
 	}
+	cwd, ok := consistentStringField(sources, "Cwd", "cwd")
+	if !ok {
+		return meta
+	}
+	summary, ok := consistentStringField(sources, "toolSummary")
+	if !ok {
+		return meta
+	}
+	path, ok := consistentStringField(sources, "Path", "path", "TargetFile", "file_path", "filePath")
+	if !ok {
+		return meta
+	}
+	url, ok := consistentStringField(sources, "Url", "url", "uri")
+	if !ok {
+		return meta
+	}
 	name, _ := toolCall["name"].(string)
 	extra, extraOK := toolCall["_meta"].(map[string]any)
 	metaName, _ := extra["toolName"].(string)
@@ -244,24 +260,9 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 			(toolCall["name"] != nil && !isMCPWrapper(name)) || (extra["toolName"] != nil && !isMCPWrapper(metaName)) {
 			return meta
 		}
+		meta.Cwd = cwd
 		meta.Target = mcpToolTarget(rawMap, argsMap)
 		meta.Summary = meta.Target
-		return meta
-	}
-	cwd, ok := consistentStringField(sources, "Cwd", "cwd")
-	if !ok {
-		return meta
-	}
-	summary, ok := consistentStringField(sources, "toolSummary")
-	if !ok {
-		return meta
-	}
-	path, ok := consistentStringField(sources, "Path", "path", "TargetFile", "file_path", "filePath")
-	if !ok {
-		return meta
-	}
-	url, ok := consistentStringField(sources, "Url", "url", "uri")
-	if !ok {
 		return meta
 	}
 	actionKind, ok := classifyAgyPermissionAction(toolCall, command)

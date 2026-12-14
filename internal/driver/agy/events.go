@@ -408,12 +408,12 @@ func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage
 	if isMCPWrapper(t.nativeName) {
 		p.Category = domain.ToolCallCategoryOther
 		// A status-only update must keep the last resolved target.
-		input, hasInput, inputErr := domain.DecodeJSONObjectWithNumbers(update.RawInput)
-		args, hasArgs, argsErr := domain.DecodeJSONObjectWithNumbers(update.Args)
+		input, inputErr := decodeMCPInput(update.RawInput)
+		args, argsErr := decodeMCPInput(update.Args)
 		switch {
 		case inputErr != nil || argsErr != nil:
 			p.Name = t.nativeName
-		case hasInput || hasArgs:
+		case input != nil || args != nil:
 			p.Name = firstText(mcpToolTarget(input, args), t.nativeName)
 		case p.Name == "":
 			p.Name = t.nativeName
