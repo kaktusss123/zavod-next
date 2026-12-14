@@ -78,6 +78,7 @@ const (
 	MethodLoginForgeHost             = "login_forge_host"
 	MethodLogoutForgeHost            = "logout_forge_host"
 	MethodRefreshSessionCRQs         = "refresh_session_crqs"
+	MethodSetSessionCRQLink          = "set_session_crq_link"
 	MethodSearchSessionFiles         = "search_session_files"
 	MethodSearchProjectFiles         = "search_project_files"
 	MethodListHarnessCommands        = "list_harness_commands"

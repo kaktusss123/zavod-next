@@ -122,16 +122,25 @@ func (e ChangeRequestCIState) Valid() bool {
 
 // Defines values for ChangeRequestSource.
 const (
-	ChangeRequestSourceBranch ChangeRequestSource = "branch"
-	ChangeRequestSourceEvent  ChangeRequestSource = "event"
+	ChangeRequestSourceAction  ChangeRequestSource = "action"
+	ChangeRequestSourceBranch  ChangeRequestSource = "branch"
+	ChangeRequestSourceEvent   ChangeRequestSource = "event"
+	ChangeRequestSourceManual  ChangeRequestSource = "manual"
+	ChangeRequestSourceMessage ChangeRequestSource = "message"
 )
 
 // Valid indicates whether the value is a known member of the ChangeRequestSource enum.
 func (e ChangeRequestSource) Valid() bool {
 	switch e {
+	case ChangeRequestSourceAction:
+		return true
 	case ChangeRequestSourceBranch:
 		return true
 	case ChangeRequestSourceEvent:
+		return true
+	case ChangeRequestSourceManual:
+		return true
+	case ChangeRequestSourceMessage:
 		return true
 	default:
 		return false
@@ -3319,6 +3328,12 @@ type SessionSummary struct {
 	UpdatedAt    time.Time     `json:"updatedAt"`
 }
 
+// SetSessionChangeRequestLinkRequest defines model for SetSessionChangeRequestLinkRequest.
+type SetSessionChangeRequestLinkRequest struct {
+	Linked *bool  `json:"linked"`
+	Url    string `json:"url"`
+}
+
 // ShellDeltaFrame defines model for ShellDeltaFrame.
 type ShellDeltaFrame struct {
 	NodeEpoch  string              `json:"nodeEpoch"`
@@ -3948,6 +3963,9 @@ type CreateSessionJSONRequestBody = CreateSessionRequest
 
 // PatchSessionJSONRequestBody defines body for PatchSession for application/json ContentType.
 type PatchSessionJSONRequestBody = PatchSessionRequest
+
+// SetSessionChangeRequestLinkJSONRequestBody defines body for SetSessionChangeRequestLink for application/json ContentType.
+type SetSessionChangeRequestLinkJSONRequestBody = SetSessionChangeRequestLinkRequest
 
 // RespondDialogJSONRequestBody defines body for RespondDialog for application/json ContentType.
 type RespondDialogJSONRequestBody = RespondDialogRequest
@@ -5681,6 +5699,9 @@ type ServerInterface interface {
 	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// SetSessionChangeRequestLink Link or unlink a GitHub PR or GitLab MR by URL for a session
+	// (PUT /api/nodes/{nodeId}/sessions/{id}/crqs/link)
+	SetSessionChangeRequestLink(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// RefreshSessionChangeRequests Force refresh GitHub PR / GitLab MR and CI status for a session
 	// (POST /api/nodes/{nodeId}/sessions/{id}/crqs/refresh)
 	RefreshSessionChangeRequests(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -5902,6 +5923,12 @@ func (_ Unimplemented) DeleteSession(w http.ResponseWriter, r *http.Request, nod
 // PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 // (PATCH /api/nodes/{nodeId}/sessions/{id})
 func (_ Unimplemented) PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SetSessionChangeRequestLink Link or unlink a GitHub PR or GitLab MR by URL for a session
+// (PUT /api/nodes/{nodeId}/sessions/{id}/crqs/link)
+func (_ Unimplemented) SetSessionChangeRequestLink(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6981,6 +7008,41 @@ func (siw *ServerInterfaceWrapper) PatchSession(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PatchSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetSessionChangeRequestLink operation middleware
+func (siw *ServerInterfaceWrapper) SetSessionChangeRequestLink(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetSessionChangeRequestLink(w, r, nodeId, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8358,6 +8420,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", wrapper.RefreshSessionChangeRequests)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/crqs/link", wrapper.SetSessionChangeRequestLink)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/creation-receipts/{commandId}", wrapper.GetCreationReceipt)
@@ -10720,6 +10785,116 @@ func (response PatchSession502JSONResponse) VisitPatchSessionResponse(w http.Res
 type PatchSession503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response PatchSession503JSONResponse) VisitPatchSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLinkRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Body   *SetSessionChangeRequestLinkJSONRequestBody
+}
+
+type SetSessionChangeRequestLinkResponseObject interface {
+	VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error
+}
+
+type SetSessionChangeRequestLink200JSONResponse RefreshSessionChangeRequestsResponse
+
+func (response SetSessionChangeRequestLink200JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetSessionChangeRequestLink400JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response SetSessionChangeRequestLink401JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetSessionChangeRequestLink404JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response SetSessionChangeRequestLink413JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response SetSessionChangeRequestLink502JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetSessionChangeRequestLink503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response SetSessionChangeRequestLink503JSONResponse) VisitSetSessionChangeRequestLinkResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -13471,6 +13646,9 @@ type StrictServerInterface interface {
 	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(ctx context.Context, request PatchSessionRequestObject) (PatchSessionResponseObject, error)
+	// SetSessionChangeRequestLink Link or unlink a GitHub PR or GitLab MR by URL for a session
+	// (PUT /api/nodes/{nodeId}/sessions/{id}/crqs/link)
+	SetSessionChangeRequestLink(ctx context.Context, request SetSessionChangeRequestLinkRequestObject) (SetSessionChangeRequestLinkResponseObject, error)
 	// RefreshSessionChangeRequests Force refresh GitHub PR / GitLab MR and CI status for a session
 	// (POST /api/nodes/{nodeId}/sessions/{id}/crqs/refresh)
 	RefreshSessionChangeRequests(ctx context.Context, request RefreshSessionChangeRequestsRequestObject) (RefreshSessionChangeRequestsResponseObject, error)
@@ -14293,6 +14471,40 @@ func (sh *strictHandler) PatchSession(w http.ResponseWriter, r *http.Request, no
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PatchSessionResponseObject); ok {
 		if err := validResponse.VisitPatchSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetSessionChangeRequestLink operation middleware
+func (sh *strictHandler) SetSessionChangeRequestLink(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request SetSessionChangeRequestLinkRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	var body SetSessionChangeRequestLinkJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetSessionChangeRequestLink(ctx, request.(SetSessionChangeRequestLinkRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetSessionChangeRequestLink")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetSessionChangeRequestLinkResponseObject); ok {
+		if err := validResponse.VisitSetSessionChangeRequestLinkResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

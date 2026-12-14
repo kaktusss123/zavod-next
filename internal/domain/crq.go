@@ -54,12 +54,31 @@ const (
 type ChangeRequestSource string
 
 const (
-	ChangeRequestSourceBranch ChangeRequestSource = "branch"
-	ChangeRequestSourceEvent  ChangeRequestSource = "event"
+	ChangeRequestSourceManual  ChangeRequestSource = "manual"
+	ChangeRequestSourceBranch  ChangeRequestSource = "branch"
+	ChangeRequestSourceAction  ChangeRequestSource = "action"
+	ChangeRequestSourceMessage ChangeRequestSource = "message"
+	ChangeRequestSourceEvent   ChangeRequestSource = "event"
 )
 
+// Priority ranks the evidence for a link independently of status freshness.
+func (s ChangeRequestSource) Priority() int {
+	switch s {
+	case ChangeRequestSourceManual:
+		return 4
+	case ChangeRequestSourceBranch:
+		return 3
+	case ChangeRequestSourceAction:
+		return 2
+	case ChangeRequestSourceMessage:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // ChangeRequest represents a tracked GitHub Pull Request or GitLab Merge Request
-// linked to a session (either matched to an attached project/worktree or detected from events).
+// linked to a session manually, by branch, or through session activity.
 type ChangeRequest struct {
 	Provider      ForgeProvider        `json:"provider"`
 	Host          string               `json:"host"`

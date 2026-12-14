@@ -147,6 +147,10 @@ func (s *stubTransportServer) RefreshSessionChangeRequests(context.Context, api.
 	return api.RefreshSessionChangeRequests200JSONResponse{ChangeRequests: []api.ChangeRequest{}}, nil
 }
 
+func (s *stubTransportServer) SetSessionChangeRequestLink(context.Context, api.SetSessionChangeRequestLinkRequestObject) (api.SetSessionChangeRequestLinkResponseObject, error) {
+	return api.SetSessionChangeRequestLink200JSONResponse{ChangeRequests: []api.ChangeRequest{}}, nil
+}
+
 func (s *stubTransportServer) ListHarnessCommands(context.Context, api.ListHarnessCommandsRequestObject) (api.ListHarnessCommandsResponseObject, error) {
 	return api.ListHarnessCommands200JSONResponse{Harness: "pi", Commands: []api.HarnessCommandItem{}}, nil
 }

@@ -364,6 +364,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/crqs/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Link or unlink a GitHub PR or GitLab MR by URL for a session */
+        put: operations["setSessionChangeRequestLink"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/creation-receipts/{commandId}": {
         parameters: {
             query?: never;
@@ -2323,7 +2340,7 @@ export interface components {
         /** @enum {string} */
         ChangeRequestCIState: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped" | "none" | "unknown";
         /** @enum {string} */
-        ChangeRequestSource: "branch" | "event";
+        ChangeRequestSource: "branch" | "event" | "manual" | "action" | "message";
         ChangeRequest: {
             provider: components["schemas"]["ForgeProvider"];
             host: string;
@@ -2398,6 +2415,10 @@ export interface components {
         ForgeAuthLogoutRequest: {
             provider: components["schemas"]["ForgeProvider"];
             host: string;
+        };
+        SetSessionChangeRequestLinkRequest: {
+            url: string;
+            linked: boolean;
         };
         RefreshSessionChangeRequestsResponse: {
             changeRequests: components["schemas"]["ChangeRequest"][];
@@ -3213,6 +3234,41 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    setSessionChangeRequestLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSessionChangeRequestLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated list of change requests linked to the session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshSessionChangeRequestsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

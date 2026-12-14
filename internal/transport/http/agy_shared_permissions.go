@@ -1,16 +1,11 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json/v2"
-	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
-	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
 
 type agySharedPermissionsPeerRouter interface {
@@ -18,25 +13,11 @@ type agySharedPermissionsPeerRouter interface {
 	UpdateAgySharedPermissions(ctx context.Context, nodeID string, req domain.UpdateAgySharedPermissionsRequest) (domain.AgySharedPermissions, error)
 }
 
-// Reject duplicate keys and trailing data before the generated handler decodes
-// the replacement lists. Never echo malformed profile contents in errors.
 func (l inputBodyLimiter) UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeID api.NodeId) {
-	if r.Body == nil {
-		convert.WriteError(w, domain.ErrBadRequest)
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxNodeSettingsBodyBytes+1))
-	if len(raw) > maxNodeSettingsBodyBytes {
-		convert.WriteError(w, domain.ErrPayloadTooLarge)
-		return
-	}
 	var req api.UpdateAgySharedPermissionsRequest
-	if err != nil || json.Unmarshal(raw, &req, json.RejectUnknownMembers(true)) != nil {
-		convert.WriteError(w, fmt.Errorf("%w: invalid Shared permissions payload", domain.ErrBadRequest))
-		return
+	if validateStrictJSONBody(w, r, &req, maxNodeSettingsBodyBytes, "invalid Shared permissions payload") {
+		l.ServerInterface.UpdateAgySharedPermissions(w, r, nodeID)
 	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	l.ServerInterface.UpdateAgySharedPermissions(w, r, nodeID)
 }
 
 func (s *Server) GetAgySharedPermissions(ctx context.Context, req api.GetAgySharedPermissionsRequestObject) (api.GetAgySharedPermissionsResponseObject, error) {

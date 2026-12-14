@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -628,6 +629,20 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 		}
 		return svc.RefreshSessionChangeRequests(ctx, req.SessionID)
+
+	case MethodSetSessionCRQLink:
+		svc, ok := eng.(domain.ChangeRequestLinkService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req setSessionCRQLinkReq
+		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		if req.Linked == nil || strings.TrimSpace(req.URL) == "" || strings.TrimSpace(req.SessionID) == "" {
+			return nil, fmt.Errorf("%w: sessionId, url and linked are required", domain.ErrBadRequest)
+		}
+		return svc.SetSessionChangeRequestLink(ctx, req.SessionID, req.URL, *req.Linked)
 
 	case MethodSearchSessionFiles:
 		svc, ok := eng.(domain.ComposerCatalogService)

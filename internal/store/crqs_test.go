@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -305,5 +306,216 @@ func TestStoreSessionChangeRequestsLifecycle(t *testing.T) {
 	}
 	if got99 == nil || got99.State != domain.ChangeRequestStateMerged || got99.CIState != domain.ChangeRequestCIStateNone {
 		t.Fatalf("expected authoritative none to persist across unknown stub, got %+v", got99)
+	}
+}
+
+func createCRQSession(t *testing.T, st *Store) string {
+	t.Helper()
+	res, err := st.CreateSession(t.Context(), domain.CreateSessionCmd{Title: "CRQ test", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Session.ID
+}
+
+func TestStoreSessionChangeRequestsSourceAndStatus(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	sid := createCRQSession(t, st)
+	current := domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "org/project", Number: 9,
+		Source: domain.ChangeRequestSourceEvent, State: domain.ChangeRequestStateOpen, UpdatedAt: time.Now().UTC(),
+	}
+	upsert := func(item domain.ChangeRequest, want domain.ChangeRequestSource) {
+		t.Helper()
+		if _, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{item}); err != nil || !changed {
+			t.Fatalf("upsert %s: changed=%v, err=%v", item.Source, changed, err)
+		}
+		got, err := st.ListSessionChangeRequests(ctx, sid)
+		if err != nil || len(got) != 1 || got[0].Source != want || got[0].State != current.State || !got[0].UpdatedAt.Equal(current.UpdatedAt) {
+			t.Fatalf("expected source %s with state %s at %v, got %+v, err=%v", want, current.State, current.UpdatedAt, got, err)
+		}
+	}
+	upsert(current, current.Source)
+	for _, stronger := range []domain.ChangeRequestSource{
+		domain.ChangeRequestSourceMessage, domain.ChangeRequestSourceAction,
+		domain.ChangeRequestSourceBranch, domain.ChangeRequestSourceManual,
+	} {
+		older := current
+		older.Source = stronger
+		older.State = domain.ChangeRequestStateClosed
+		older.UpdatedAt = current.UpdatedAt.Add(-time.Minute)
+		upsert(older, stronger)
+
+		current.Authoritative = true
+		current.UpdatedAt = current.UpdatedAt.Add(time.Minute)
+		if current.State == domain.ChangeRequestStateOpen {
+			current.State = domain.ChangeRequestStateDraft
+		} else {
+			current.State = domain.ChangeRequestStateOpen
+		}
+		upsert(current, stronger)
+		current.Source = stronger
+	}
+}
+
+func TestStoreSessionChangeRequestLinkIsNotAStatusObservation(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	sid := createCRQSession(t, st)
+	poll := domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "org/project", Number: 9,
+		Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateOpen, UpdatedAt: time.Now().UTC(),
+	}
+	link := poll
+	link.Source, link.State, link.UpdatedAt = domain.ChangeRequestSourceManual, "", poll.UpdatedAt.Add(time.Minute)
+	refresh := poll
+	refresh.Source, refresh.State, refresh.Authoritative = domain.ChangeRequestSourceEvent, domain.ChangeRequestStateClosed, true
+	refresh.UpdatedAt = poll.UpdatedAt.Add(time.Second)
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{poll, link, refresh}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || got[0].State != refresh.State || got[0].Source != link.Source || !got[0].UpdatedAt.Equal(refresh.UpdatedAt) {
+		t.Fatalf("link blocked a fresher status: %+v, err=%v", got, err)
+	}
+}
+
+func TestStoreSessionChangeRequestPrune(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	sid := createCRQSession(t, st)
+	legacy := domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitLab, Host: "GITLAB.com", RepoPath: "/Org/Project/", Number: 1,
+		Source: domain.ChangeRequestSourceEvent,
+	}
+	promoted, unlisted := legacy, legacy
+	promoted.Number, unlisted.Number = 2, 3
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{legacy, promoted, unlisted}); err != nil {
+		t.Fatal(err)
+	}
+	discard := []domain.ChangeRequest{legacy, promoted}
+	promoted.Source = domain.ChangeRequestSourceMessage
+	before, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{promoted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, changed, err := st.PruneLegacySessionChangeRequests(ctx, sid, discard)
+	if err != nil || !changed || seq != before+1 {
+		t.Fatalf("prune = (%d, %v, %v), want seq=%d", seq, changed, err, before+1)
+	}
+	if seq, changed, err := st.PruneLegacySessionChangeRequests(ctx, sid, discard); err != nil || changed || seq != 0 {
+		t.Fatalf("repeat prune = (%d, %v, %v)", seq, changed, err)
+	}
+	poll := legacy
+	poll.Authoritative, poll.State = true, domain.ChangeRequestStateOpen
+	if seq, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{poll}); err != nil || changed || seq != 0 {
+		t.Fatalf("late number poll restored a pruned link: (%d, %v, %v)", seq, changed, err)
+	}
+	got, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 2 || got[0].Source != promoted.Source || got[0].Number != promoted.Number || got[1].Number != unlisted.Number {
+		t.Fatalf("prune removed another link: %+v, err=%v", got, err)
+	}
+	poll.Source = domain.ChangeRequestSourceAction
+	if next, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{poll}); err != nil || !changed || next != seq+1 {
+		t.Fatalf("new evidence blocked after prune: (%d, %v, %v)", next, changed, err)
+	}
+}
+
+func TestStoreSessionChangeRequestManualLink(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "crqs.sqlite")
+	open := func() *Store {
+		t.Helper()
+		st, err := OpenSeeded(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	st := open()
+	sid, other := createCRQSession(t, st), createCRQSession(t, st)
+	item := domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "org/project", Number: 1,
+		Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateOpen,
+	}
+	for _, id := range []string{sid, other} {
+		if _, changed, err := st.UpsertSessionChangeRequests(ctx, id, []domain.ChangeRequest{item}); err != nil || !changed {
+			t.Fatalf("initial branch in %s: %v, %v", id, changed, err)
+		}
+	}
+	key := item
+	key.Host, key.RepoPath = "GitHub.com", " /Org/Project/ "
+	seq, changed, err := st.SetSessionChangeRequestLink(ctx, sid, key, false)
+	if err != nil || !changed || seq == 0 {
+		t.Fatalf("unlink = (%d, %v, %v)", seq, changed, err)
+	}
+	if next, changed, err := st.SetSessionChangeRequestLink(ctx, sid, key, false); err != nil || changed || next != 0 {
+		t.Fatalf("repeat unlink = (%d, %v, %v)", next, changed, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = open()
+	for _, source := range []domain.ChangeRequestSource{
+		domain.ChangeRequestSourceBranch, domain.ChangeRequestSourceEvent, domain.ChangeRequestSourceMessage,
+		domain.ChangeRequestSourceAction, domain.ChangeRequestSourceManual,
+	} {
+		incoming := item
+		incoming.Source = source
+		if next, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{incoming}); err != nil || changed || next != 0 {
+			t.Fatalf("automatic %s restored a detached link: (%d, %v, %v)", source, next, changed, err)
+		}
+	}
+	snap, err := st.ListShellSnapshot(ctx)
+	if err != nil || snap.Seq != seq || len(snap.Items) != 2 {
+		t.Fatalf("after unlink: snapshot=%+v, err=%v", snap, err)
+	}
+	for _, session := range snap.Items {
+		if (session.ID == sid && len(session.ChangeRequests) != 0) || (session.ID == other && len(session.ChangeRequests) != 1) {
+			t.Fatalf("unlink not isolated to session %s: %+v", sid, session)
+		}
+	}
+	if got, err := st.GetShellSession(ctx, snap.NodeID, sid); err != nil || len(got.ChangeRequests) != 0 {
+		t.Fatalf("unlinked item still visible: %+v, err=%v", got.ChangeRequests, err)
+	}
+	next, changed, err := st.SetSessionChangeRequestLink(ctx, sid, key, true)
+	if err != nil || !changed || next != seq+1 {
+		t.Fatalf("relink = (%d, %v, %v)", next, changed, err)
+	}
+	if seq, changed, err := st.SetSessionChangeRequestLink(ctx, sid, item, true); err != nil || changed || seq != 0 {
+		t.Fatalf("repeat relink = (%d, %v, %v)", seq, changed, err)
+	}
+	item.State = domain.ChangeRequestStateMerged
+	if _, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{item}); err != nil || !changed {
+		t.Fatalf("poll after relink: changed=%v, err=%v", changed, err)
+	}
+	got, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || got[0].Source != domain.ChangeRequestSourceManual || got[0].State != item.State {
+		t.Fatalf("relinked item: %+v, err=%v", got, err)
+	}
+}
+
+func TestStoreSessionChangeRequestConcurrentUnlink(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	sid := createCRQSession(t, st)
+	item := domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "org/project", Number: 1,
+		Source: domain.ChangeRequestSourceBranch,
+	}
+	// The same outcome is required whether discovery or unlink commits first.
+	discovered := make(chan error, 1)
+	go func() {
+		_, _, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{item})
+		discovered <- err
+	}()
+	_, _, unlinkErr := st.SetSessionChangeRequestLink(ctx, sid, item, false)
+	if err := <-discovered; err != nil || unlinkErr != nil {
+		t.Fatalf("discover: %v, unlink: %v", err, unlinkErr)
+	}
+	if got, err := st.ListSessionChangeRequests(ctx, sid); err != nil || len(got) != 0 {
+		t.Fatalf("concurrent discovery restored an unlinked request: %+v, err=%v", got, err)
 	}
 }

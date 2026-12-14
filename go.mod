@@ -13,6 +13,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (

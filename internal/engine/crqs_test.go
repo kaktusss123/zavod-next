@@ -73,11 +73,11 @@ func TestExtractCRQRefsFromEvents(t *testing.T) {
 	events := []domain.StreamEvent{
 		{
 			Kind:        domain.StreamEventKindToolCall,
-			PayloadJSON: []byte(`{"toolCallId":"tc-1","output":"https://github.com/kaktusss123/zavod-next/pull/47\n"}`),
+			PayloadJSON: []byte(`{"toolCallId":"tc-1","name":"bash","status":"completed","summary":"gh pr create","output":"https://github.com/kaktusss123/zavod-next/pull/47\n"}`),
 		},
 		{
 			Kind:        domain.StreamEventKindMessage,
-			PayloadJSON: []byte(`{"messageId":"m-1","role":"assistant","text":"Opened MR https://git.sbercloud.tech/dp/agent-kit/-/merge_requests/93"}`),
+			PayloadJSON: []byte(`{"messageId":"m-1","role":"user","text":"Review MR https://git.sbercloud.tech/dp/agent-kit/-/merge_requests/93"}`),
 		},
 	}
 	refs := extractCRQRefsFromEvents(events, map[string]struct{}{"github.com": {}}, map[string]struct{}{"git.sbercloud.tech": {}})
@@ -237,8 +237,8 @@ func TestDriverSinkOnEventAutoDetectsCRQLinks(t *testing.T) {
 
 	payload, _ := json.Marshal(domain.MessageEventPayload{
 		Kind: domain.StreamEventKindMessage,
-		Role: "assistant",
-		Text: "Opened PR https://github.com/kaktusss123/zavod-next/pull/40 for review.",
+		Role: "user",
+		Text: "Review PR https://github.com/kaktusss123/zavod-next/pull/40 for review.",
 	})
 	if err := sink.OnEvent(ctx, domain.NewStreamEvent{
 		StreamID:    "root",
@@ -312,11 +312,11 @@ func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
 	sink := newDriverSink(eng, rt, 1)
 
 	chunk1, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Delta: true,
-		Text: "Opened https://github.com/kaktusss123/zavod-next/pull/4",
+		Kind: domain.StreamEventKindMessage, Role: "user", Delta: true,
+		Text: "Review https://github.com/kaktusss123/zavod-next/pull/4",
 	})
 	chunk2, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Delta: true,
 		Text: "0 for review",
 	})
 	turnDone, _ := json.Marshal(domain.TurnEventPayload{
@@ -415,13 +415,13 @@ func TestStreamingDeltaCRQInterleavedSubagentAndBufferBoundary(t *testing.T) {
 
 	// 1. Interleaved subagent delta between root's ".../pull/4" and "0" must NOT flush root early.
 	rootChunk1, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Opened https://github.com/kaktusss123/zavod-next/pull/4", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: "Review https://github.com/kaktusss123/zavod-next/pull/4", Delta: true,
 	})
 	subChunk, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Проверяю тесты", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: "Проверяю тесты", Delta: true,
 	})
 	rootChunk2, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "0 ready", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: "0 ready", Delta: true,
 	})
 	turnDone, _ := json.Marshal(domain.TurnEventPayload{
 		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
@@ -470,13 +470,13 @@ func TestStreamingDeltaCRQInterleavedSubagentAndBufferBoundary(t *testing.T) {
 	padLen := maxCRQDeltaBufferBytes - len(prefixURL) - len(cutPrefix)
 	pad := strings.Repeat("a", padLen-1) + " "
 	exactBoundaryChunk, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: prefixURL + pad + cutPrefix, Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: prefixURL + pad + cutPrefix, Delta: true,
 	})
 	overflowDigit, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "0 done", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: "0 done", Delta: true,
 	})
 	midBoundaryChunk, _ := json.Marshal(domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: prefixURL + pad + cutPrefix + "0 done", Delta: true,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: prefixURL + pad + cutPrefix + "0 done", Delta: true,
 	})
 
 	knownGH := map[string]struct{}{"github.com": {}}
@@ -494,4 +494,21 @@ func TestStreamingDeltaCRQInterleavedSubagentAndBufferBoundary(t *testing.T) {
 	if len(midRefs) != 1 || midRefs[0].Number != 12 {
 		t.Fatalf("mid-chunk overflow must keep #12 and drop cut #4, got %+v", midRefs)
 	}
+}
+
+func extractCRQRefsFromEvents(events []domain.StreamEvent, github, gitlab map[string]struct{}) []domain.ChangeRequestRef {
+	scanner := crqScanner{rt: &sessionRuntime{}, hosts: crqHosts{github, gitlab}}
+	for _, ev := range events {
+		scanner.scan(ev)
+	}
+	for _, ev := range events {
+		for _, text := range scanner.rt.flushCRQDelta(ev.StreamID, ev.TurnID) {
+			scanner.message(text)
+		}
+	}
+	var out []domain.ChangeRequestRef
+	for _, r := range scanner.found {
+		out = append(out, r.ChangeRequestRef)
+	}
+	return out
 }
