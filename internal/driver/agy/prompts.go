@@ -50,6 +50,7 @@ type activeTurn struct {
 	waitCtx             context.Context
 	cancelWait          context.CancelFunc
 	primaryWritten      bool
+	primaryObserved     bool
 	primarySettled      bool
 	primaryStopReason   string
 	primaryFailed       bool
@@ -474,10 +475,16 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 			}
 		}
 	} else if attemptID != "" && outcome.evidence != "" {
+		ev := outcome.evidence
+		errCode := outcome.evidenceErrorCode
+		if primary && ev == domain.DeliveryEvidenceUncertain && (turn.primaryObserved || turn.primaryJournalSeen) {
+			ev = domain.DeliveryEvidenceRegistered
+			errCode = ""
+		}
 		toEmit = append(toEmit, pendingEvidence{
 			attemptID: attemptID,
-			evidence:  outcome.evidence,
-			errorCode: outcome.evidenceErrorCode,
+			evidence:  ev,
+			errorCode: errCode,
 		})
 	}
 

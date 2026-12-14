@@ -9,8 +9,8 @@ export const RESTART_PROCESS_HINT =
 export const NO_AUTO_RETRY_NOTE = "Автоматический повтор не выполняется.";
 const UNCERTAIN_RECEIPT_NOTE = "Квитанция отправки была неопределённой.";
 const ACK_NOT_APPLIED_NOTE = "Применение сообщения этим не доказано.";
-const CHECK_LOG_BEFORE_RETRY_NOTE =
-  "Проверьте журнал перед повторной отправкой.";
+const CHECK_HISTORY_BEFORE_RETRY_NOTE =
+  "Проверьте историю чата перед повторной отправкой.";
 const CONFLICTING_DELIVERY_NOTE =
   "Сведения о доставке противоречат друг другу.";
 
@@ -53,6 +53,8 @@ const CLEAN_VIEW: UserMessageDeliveryView = {
 // Map lookup prevents Object.prototype keys from being treated as known reasons.
 const SAFE_REASON_TEXT = new Map<string, string>([
   ["agy_prompt_waiting_dialog", "Исполнитель ждёт ответа на вопрос или разрешения."],
+  ["agy_prompt_cancelled", "Выполнение хода было прервано."],
+  ["transport_closed", "Соединение с процессом исполнителя закрылось."],
   ["launch_superseded", "Запуск отменили новой командой."],
   ["process_restarted", "Процесс был перезапущен."],
   ["process_exited", "Процесс завершился."],
@@ -173,12 +175,12 @@ function resolveProblemView(
       bubbleVariant = "uncertain";
       if (hasCompleted) {
         headline = delivery.lateEvidence.includes("completed")
-          ? "Позже в журнале отмечено завершение обработки"
-          : "В журнале отмечено завершение обработки";
+          ? "Позже пришло подтверждение: сообщение обработано"
+          : "Обработка сообщения завершилась";
       } else if (hasRegistered) {
         headline = delivery.lateEvidence.includes("registered")
-          ? "Позже в журнале отмечена регистрация в ходе"
-          : "В журнале отмечена регистрация в ходе";
+          ? "Позже исполнитель принял сообщение в ход"
+          : "Исполнитель принял сообщение в ход";
       } else if (hasAcknowledged) {
         headline = delivery.lateEvidence.includes("acknowledged")
           ? "Позже исполнитель подтвердил получение сообщения"
@@ -190,13 +192,13 @@ function resolveProblemView(
           ? "Неизвестно, дошло ли сообщение"
           : "Неизвестно, обработано ли сообщение";
       }
-      pushUnique(details, CHECK_LOG_BEFORE_RETRY_NOTE);
+      pushUnique(details, CHECK_HISTORY_BEFORE_RETRY_NOTE);
       break;
     default:
       headline = "Противоречивые сведения о доставке";
       tone = "uncertain";
       bubbleVariant = "uncertain";
-      pushUnique(details, CHECK_LOG_BEFORE_RETRY_NOTE);
+      pushUnique(details, CHECK_HISTORY_BEFORE_RETRY_NOTE);
       break;
   }
 
@@ -207,9 +209,9 @@ function resolveProblemView(
   if (delivery.hasConflict) {
     if (delivery.outcome !== "uncertain") {
       if (hasCompleted) {
-        pushUnique(details, "При этом в журнале отмечено завершение обработки.");
+        pushUnique(details, "При этом обработка сообщения завершилась.");
       } else if (hasRegistered) {
-        pushUnique(details, "При этом в журнале отмечена регистрация в ходе.");
+        pushUnique(details, "При этом исполнитель принял сообщение в ход.");
       } else if (hasAcknowledged) {
         pushUnique(details, "При этом исполнитель подтвердил получение сообщения.");
         pushUnique(details, ACK_NOT_APPLIED_NOTE);
@@ -240,9 +242,14 @@ function resolveProblemView(
   });
 }
 
+export interface UserMessageDeliveryViewOptions {
+  readonly turnHasAgentActivity?: boolean;
+}
+
 export function resolveUserMessageDeliveryView(
   message: Pick<XRayMessage, "delivery" | "deliveryState" | "inputMode">,
   turnStatus?: TurnStatus,
+  options?: UserMessageDeliveryViewOptions,
 ): UserMessageDeliveryView {
   const turnEnded = isTerminalTurnStatus(turnStatus);
   const delivery =
@@ -255,7 +262,20 @@ export function resolveUserMessageDeliveryView(
     return CLEAN_VIEW;
   }
 
+  const turnConfirmedPrimary =
+    Boolean(options?.turnHasAgentActivity) &&
+    delivery.inputMode !== "steer" &&
+    message.inputMode !== "steer";
+
   if (delivery.isProblem) {
+    if (
+      turnConfirmedPrimary &&
+      delivery.outcome === "uncertain" &&
+      !delivery.hasConflict &&
+      !delivery.restartRequired
+    ) {
+      return CLEAN_VIEW;
+    }
     return resolveProblemView(delivery);
   }
 
@@ -301,6 +321,10 @@ export function resolveUserMessageDeliveryView(
     return CLEAN_VIEW;
   }
 
+  if (turnConfirmedPrimary) {
+    return CLEAN_VIEW;
+  }
+
   if (turnEnded) {
     return makeView({
       showNotice: true,
@@ -309,7 +333,7 @@ export function resolveUserMessageDeliveryView(
       headline: "Передача не подтверждена",
       details:
         delivery.outcome === "dispatching"
-          ? ["Проверьте журнал перед повторной отправкой.", NO_AUTO_RETRY_NOTE]
+          ? [CHECK_HISTORY_BEFORE_RETRY_NOTE, NO_AUTO_RETRY_NOTE]
           : [NO_AUTO_RETRY_NOTE],
     });
   }

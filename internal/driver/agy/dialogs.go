@@ -118,6 +118,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			secretRequestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
 			secretTurnID = turn.id
 			secretRefusal = true
+			turn.primaryObserved = true
 		} else if !closed && !turn.stopping {
 			var ok bool
 			if req.Method == permissionMethod {
@@ -133,6 +134,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 				s.dialogs[pending.requestID] = pending
 				s.dialogByRPC[req.IDKey] = pending.requestID
 				registered = true
+				turn.primaryObserved = true
 			}
 		}
 	}

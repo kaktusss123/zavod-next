@@ -24,6 +24,7 @@
     turnStatus?: TurnStatus;
     turnRuntimeSettings?: TurnRuntimeSettingsSnapshot;
     isPrimaryTurnMessage?: boolean;
+    turnHasAgentActivity?: boolean;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
   }
@@ -34,6 +35,7 @@
     turnStatus,
     turnRuntimeSettings,
     isPrimaryTurnMessage = false,
+    turnHasAgentActivity = false,
     resolveAttachmentUrl,
     onPreviewAttachment,
   }: Props = $props();
@@ -51,7 +53,9 @@
   const copyKey = $derived(message.id);
   const copyState = $derived(clipboard.getStatus(copyKey));
 
-  const view = $derived(resolveUserMessageDeliveryView(message, turnStatus));
+  const view = $derived(
+    resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
+  );
   const formattedTime = $derived(formatMessageTime(message.createdAt));
   const effectiveTurnSettings = $derived(
     isPrimaryTurnMessage ? turnRuntimeSettings : undefined,

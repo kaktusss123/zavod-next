@@ -317,10 +317,20 @@
     turn.userMessages.find((msg) => msg.inputMode !== "steer")?.id ?? null,
   );
 
+  const hasSinglePrimaryUserMessage = $derived(
+    turn.turnId !== undefined &&
+      turn.userMessages.filter((msg) => msg.inputMode !== "steer").length === 1,
+  );
+
   let hasAgentActivity = $derived(
     turn.segments.some(
       (seg) => seg.kind === "action_group" || seg.kind === "assistant_message",
     ),
+  );
+
+  const turnHasObservedExecution = $derived(
+    hasAgentActivity ||
+      turn.segments.some((seg) => seg.kind === "dialog_series"),
   );
 
   const foldPartition = $derived.by<FoldPartition | null>(() => {
@@ -730,11 +740,15 @@
       data-fold-work-segment={isPriorWorkSegment ? "true" : undefined}
     >
     {#if segment.kind === "user_message"}
+      {@const isPrimary = segment.message.id === primaryUserMessageId}
+      {@const primaryExecutionObserved =
+        isPrimary && hasSinglePrimaryUserMessage && turnHasObservedExecution}
       {#if segment.message.origin === "update_resume"}
         <UpdateResumeDivider
           segmentId={segment.id}
           message={segment.message}
           turnStatus={turn.status}
+          turnHasAgentActivity={primaryExecutionObserved}
         />
       {:else}
         <UserMessageBubble
@@ -742,7 +756,8 @@
           message={segment.message}
           turnStatus={turn.status}
           turnRuntimeSettings={turn.runtimeSettings}
-          isPrimaryTurnMessage={segment.message.id === primaryUserMessageId}
+          isPrimaryTurnMessage={isPrimary}
+          turnHasAgentActivity={primaryExecutionObserved}
           {resolveAttachmentUrl}
           {onPreviewAttachment}
         />

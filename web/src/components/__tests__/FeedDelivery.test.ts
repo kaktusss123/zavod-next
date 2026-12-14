@@ -393,11 +393,12 @@ describe("Feed delivery rendering and steer placement", () => {
       expect(rejSeg.textContent).toContain(NO_AUTO_RETRY_NOTE);
 
       const uncSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-unc"]')!;
-      expect(uncSeg.textContent).toContain("Позже в журнале отмечена регистрация в ходе");
+      expect(uncSeg.textContent).toContain("Позже исполнитель принял сообщение в ход");
       expect(uncSeg.textContent).toContain("Квитанция отправки была неопределённой.");
       expect(uncSeg.textContent).not.toContain("Неизвестно, дошло ли сообщение");
       expect(uncSeg.textContent).not.toContain(RESTART_PROCESS_HINT);
       expect(uncSeg.textContent).not.toContain("владельцем");
+      expect(uncSeg.textContent?.toLowerCase()).not.toContain("журнал");
     } finally {
       unmount(component);
     }
@@ -1440,6 +1441,372 @@ describe("Feed delivery rendering and steer placement", () => {
       expect(host.textContent).not.toContain("Думаю");
     } finally {
       unmount(dispatchingView);
+    }
+  });
+
+  it("hides historical primary uncertain notice when the interrupted turn already has agent output, while keeping it on turns without output", () => {
+    const events: StreamEvent[] = [
+      // Turn 1: primary message got executed (tool call + assistant reply) then interrupted with historical uncertain evidence.
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "без тикета, full send",
+          inputMode: "send",
+          deliveryAttemptId: "att-with-output",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-with-output",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-with-output",
+          deliveryEvidence: "written",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:03Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "run_command",
+          category: "bash",
+          status: "completed",
+          summary: "go test ./...",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:04Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Запущены базовые прогоны тестов.",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:05Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-with-output",
+          deliveryEvidence: "uncertain",
+          errorCode: "agy_prompt_cancelled",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-with-output",
+        createdAt: "2026-06-01T10:20:06Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+      // Turn 2: interrupted before any agent output arrived -> warning must stay visible with safe reason.
+      {
+        seq: 8,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-no-output",
+        createdAt: "2026-06-01T10:21:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Cancelled before reply",
+          inputMode: "send",
+          deliveryAttemptId: "att-no-output",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-no-output",
+        createdAt: "2026-06-01T10:21:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-no-output",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-no-output",
+        createdAt: "2026-06-01T10:21:02Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-no-output",
+          deliveryEvidence: "uncertain",
+          errorCode: "agy_prompt_cancelled",
+        },
+      },
+      {
+        seq: 11,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-no-output",
+        createdAt: "2026-06-01T10:21:03Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "interrupted",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+
+      const withOutput = host.querySelector<HTMLElement>('[data-message-id="attempt-att-with-output"]')!;
+      expect(withOutput).not.toBeNull();
+      expect(withOutput.querySelector('[data-delivery-notice="true"]')).toBeNull();
+
+      const withoutOutput = host.querySelector<HTMLElement>('[data-message-id="attempt-att-no-output"]')!;
+      expect(withoutOutput).not.toBeNull();
+      const notice = withoutOutput.querySelector('[data-delivery-notice="true"]');
+      expect(notice).not.toBeNull();
+      expect(notice?.textContent).toContain("Неизвестно, обработано ли сообщение");
+      expect(notice?.textContent).toContain("Выполнение хода было прервано.");
+      expect(notice?.textContent).toContain("Проверьте историю чата перед повторной отправкой.");
+      expect(notice?.textContent?.toLowerCase()).not.toContain("журнал");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("applies the same activity guardrails to UpdateResumeDivider, compaction-only turns, and turnless messages", () => {
+    const events: StreamEvent[] = [
+      // Turn 1: update_resume with agent output -> historical uncertain notice suppressed.
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "update_resume",
+          text: "ZAVOD server restarted to apply an update...",
+          inputMode: "send",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:02Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Continuing after restart.",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-resume-ok",
+          deliveryEvidence: "uncertain",
+          errorCode: "agy_prompt_cancelled",
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-resume-ok",
+        createdAt: "2026-06-01T10:22:04Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+      // Turn 2: compaction-only turn (e.g. turnless auto-compaction attached to current turn) must NOT suppress uncertain notice.
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Prompt followed only by compaction",
+          inputMode: "send",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 7,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:01Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 8,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:23:02Z",
+        payload: {
+          kind: "compaction",
+          summary: "Auto-compacted",
+        },
+      },
+      {
+        seq: 9,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:03Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-compaction-only",
+          deliveryEvidence: "uncertain",
+          errorCode: "transport_closed",
+        },
+      },
+      {
+        seq: 10,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t-compaction-only",
+        createdAt: "2026-06-01T10:23:04Z",
+        payload: { kind: "turn", status: "interrupted" },
+      },
+      // Turn 3: turnless message + assistant text must NOT suppress uncertain notice.
+      {
+        seq: 11,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:24:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Turnless uncertain prompt",
+          inputMode: "send",
+          deliveryAttemptId: "att-turnless",
+          deliveryState: "uncertain",
+        },
+      },
+      {
+        seq: 12,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        createdAt: "2026-06-01T10:24:01Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Turnless reply",
+        },
+      },
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "interrupted",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+
+      const resumeSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-resume-ok"]')!;
+      expect(resumeSeg).not.toBeNull();
+      expect(resumeSeg.querySelector('[data-delivery-notice="true"]')).toBeNull();
+
+      const compactionSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-compaction-only"]')!;
+      expect(compactionSeg).not.toBeNull();
+      const compactionNotice = compactionSeg.querySelector('[data-delivery-notice="true"]');
+      expect(compactionNotice).not.toBeNull();
+      expect(compactionNotice?.textContent).toContain("Соединение с процессом исполнителя закрылось.");
+
+      const turnlessSeg = host.querySelector<HTMLElement>('[data-message-id="attempt-att-turnless"]')!;
+      expect(turnlessSeg).not.toBeNull();
+      expect(turnlessSeg.querySelector('[data-delivery-notice="true"]')).not.toBeNull();
+    } finally {
+      unmount(component);
     }
   });
 });

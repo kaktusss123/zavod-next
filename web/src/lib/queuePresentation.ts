@@ -251,7 +251,7 @@ export function describeQueueItemState(
         tone: "uncertain",
         dashed: false,
         reason: "Неизвестно, дошла ли попытка передачи до исполнителя.",
-        hint: "Автоматический повтор не выполняется. Сверьте журнал перед удалением или новой отправкой.",
+        hint: "Автоматический повтор не выполняется. Сверьте историю чата перед удалением или новой отправкой.",
         canEdit: false,
         canDelete: true,
         canPromote: false,

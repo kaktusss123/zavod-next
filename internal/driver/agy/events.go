@@ -196,6 +196,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	switch update.Type {
 	case "agent_message_chunk", "agent_thought_chunk":
 		if domain.HasSecretMarkerJSON(raw) {
+			s.markPrimaryObserved(turn)
 			return
 		}
 		text := blockText(update.Content)
@@ -205,11 +206,13 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.Type == "agent_thought_chunk" {
 			s.mu.Lock()
 			turn.thinking = true
+			turn.primaryObserved = true
 			s.mu.Unlock()
 			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 				Kind: domain.StreamEventKindThinking, Text: text, Delta: true,
 			})
 		} else {
+			s.markPrimaryObserved(turn)
 			s.endThinking(ctx, turn)
 			_ = s.emit(ctx, "root", turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: text, Delta: true,
@@ -219,6 +222,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		if update.ID == "" {
 			return
 		}
+		s.markPrimaryObserved(turn)
 		tool, existed := turn.tools[update.ID]
 		if !existed {
 			tool.spawnGen = s.currentKillAllGen()
@@ -308,6 +312,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 			}
 		}
 		s.mu.Lock()
+		turn.primaryObserved = true
 		update.apply(&turn.snapshotUsage)
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
@@ -323,6 +328,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
 	case "compaction", "context_compacted", "history_compacted":
+		s.markPrimaryObserved(turn)
 		s.endThinking(ctx, turn)
 		summary := ""
 		if !domain.HasSecretMarkerJSON(raw) {
@@ -375,6 +381,14 @@ func (s *Session) handleManageSubagentsKill(rawInput json.RawMessage, rawArgs st
 			return
 		}
 	}
+}
+
+func (s *Session) markPrimaryObserved(turn *activeTurn) {
+	s.mu.Lock()
+	if s.turn == turn {
+		turn.primaryObserved = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *Session) endThinking(ctx context.Context, turn *activeTurn) {

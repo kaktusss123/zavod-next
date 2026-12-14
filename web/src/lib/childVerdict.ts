@@ -179,7 +179,7 @@ function stateLabel(state: ChildOutcomeState, isStale: boolean): string {
     case "partial":
       return "Выполнено частично";
     case "unavailable":
-      return "Журнал недоступен";
+      return "История недоступна";
   }
 }
 
@@ -196,7 +196,7 @@ export function compactStateLabel(state: ChildOutcomeState, isStale: boolean): s
     case "uncertain":
       return "неясно";
     case "observed":
-      return "по журналу";
+      return "по истории";
     case "partial":
       return "частично";
     case "unavailable":
@@ -578,9 +578,9 @@ export function resolveUnavailableChildSummary(
       shortId: formatShortStreamId(requestedStreamId),
       knownOutcome: null,
       state: "unavailable",
-      label: "Журнал запуска недоступен",
+      label: "История запуска недоступна",
       reason:
-        "Запрошенный дочерний поток отсутствует в снимке сессии или его журнал недоступен.",
+        "Запрошенный дочерний поток отсутствует в снимке сессии или его история недоступна.",
       verdict: null,
     };
   }
