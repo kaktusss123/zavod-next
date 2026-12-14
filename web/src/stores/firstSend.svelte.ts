@@ -36,7 +36,7 @@ import {
 import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
 import {
   getPermissionModeKind,
-  type PermissionModeKind,
+  isPermissionModeKind,
 } from "../lib/permissionModes.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
@@ -75,16 +75,6 @@ export interface FirstSendStoreOptions {
   readonly storage?: FirstSendStorage | null;
   readonly knownProjects?: KnownProjectsCatalog;
 }
-
-const VALID_PERMISSION_MODE_KINDS = new Set<PermissionModeKind>([
-  "manual",
-  "accept_edits",
-  "automatic",
-  "plan",
-  "workspace_on_request",
-  "workspace_untrusted",
-  "unrestricted",
-]);
 
 function getDefaultStorage(): FirstSendStorage | null {
   try {
@@ -138,11 +128,7 @@ function loadPersistedDraft(
     const readOptionalString = (value: unknown): string | null =>
       typeof value === "string" && value.length > 0 ? value : null;
     const rawKind = rawDraft.permissionModeKind;
-    const permissionModeKind: PermissionModeKind | null =
-      typeof rawKind === "string" &&
-      VALID_PERMISSION_MODE_KINDS.has(rawKind as PermissionModeKind)
-        ? (rawKind as PermissionModeKind)
-        : null;
+    const permissionModeKind = isPermissionModeKind(rawKind) ? rawKind : null;
     const projectPaths = Array.isArray(rawDraft.projectPaths)
       ? deduplicatePaths(
           rawDraft.projectPaths.filter((p): p is string => typeof p === "string"),
@@ -161,6 +147,8 @@ function loadPersistedDraft(
       thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
       permissionMode: readOptionalString(rawDraft.permissionMode),
       permissionModeKind,
+      inheritedPermissionPreference: rawDraft.inheritedPermissionPreference === null ||
+        typeof rawDraft.inheritedPermissionPreference === "string" ? rawDraft.inheritedPermissionPreference : undefined,
       title: typeof rawDraft.title === "string" ? rawDraft.title : "",
     };
     const pendingAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
@@ -481,6 +469,7 @@ export class FirstSendStore {
       ...this.draft,
       permissionMode,
       permissionModeKind: getPermissionModeKind(cap.permissionModeKinds, permissionMode),
+      inheritedPermissionPreference: undefined,
     };
     this.persistDraft();
   }

@@ -190,6 +190,9 @@ type ModelInfo struct {
 
 type PermissionModeKind string
 
+// PermissionModeZavodAutoApprove is a Zavod policy, never a native ACP mode.
+const PermissionModeZavodAutoApprove = "zavod-auto-approve"
+
 const (
 	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
 	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
@@ -197,6 +200,7 @@ const (
 	PermissionModeKindManual             PermissionModeKind = "manual"
 	PermissionModeKindAcceptEdits        PermissionModeKind = "accept_edits"
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
+	PermissionModeKindZavodAutoApprove   PermissionModeKind = "zavod_auto_approve"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
 )
 
@@ -234,21 +238,22 @@ type NodeActivity struct {
 }
 
 type NodeInfo struct {
-	NodeID                    string
-	Name                      string
-	Role                      NodeRole
-	State                     NodeState
-	NodeEpoch                 string
-	LastSeenAt                *time.Time
-	SupportsCommandIntake     bool `json:",omitempty"`
-	SupportsFirstSendRecovery bool `json:",omitempty"`
-	SupportsGuardedDelivery   bool `json:",omitempty"`
-	SupportsGuardedResume     bool `json:",omitempty"`
-	SupportsProjectDiscovery  bool `json:",omitempty"`
-	SupportsServerSnooze      bool `json:",omitempty"`
-	SupportsServerSearch      bool `json:",omitempty"`
-	SupportsNodeSettings      bool `json:",omitempty"`
-	Capabilities              []Capabilities
+	NodeID                       string
+	Name                         string
+	Role                         NodeRole
+	State                        NodeState
+	NodeEpoch                    string
+	LastSeenAt                   *time.Time
+	SupportsCommandIntake        bool `json:",omitempty"`
+	SupportsFirstSendRecovery    bool `json:",omitempty"`
+	SupportsGuardedDelivery      bool `json:",omitempty"`
+	SupportsGuardedResume        bool `json:",omitempty"`
+	SupportsProjectDiscovery     bool `json:",omitempty"`
+	SupportsServerSnooze         bool `json:",omitempty"`
+	SupportsServerSearch         bool `json:",omitempty"`
+	SupportsNodeSettings         bool `json:",omitempty"`
+	SupportsAgySharedPermissions bool `json:",omitempty"`
+	Capabilities                 []Capabilities
 }
 
 type Session struct {
@@ -385,6 +390,10 @@ type QueuedMessage struct {
 }
 
 type Dialog struct {
+	// AutoApproveOnce is a driver hint for this open event only. Never
+	// serialize it into history, accept it from a peer, or replay it.
+	AutoApproveOnce bool `json:"-"`
+
 	RequestID   string
 	SessionID   string
 	StreamID    string

@@ -197,6 +197,48 @@ function removeSessionFromShell(app: AppStores, nodeId: string, sessionId: strin
 }
 
 describe("FirstSendStore: happy path, guards, node switch, and known projects", () => {
+  it("restores an explicit agy approval choice but never carries it to another node", () => {
+    const agy = makeCap({
+      harness: "agy",
+      permissionModes: ["default", "auto", "zavod-auto-approve"],
+      permissionModeKinds: { default: "manual", auto: "automatic", "zavod-auto-approve": "zavod_auto_approve" },
+      defaultPermissionMode: "auto",
+    });
+    let saved: string | null = null;
+    const create = (preferred?: string) => new FirstSendStore({
+      api: makeMockApi({}),
+      getNode: (id) => makeNode(id, { capabilities: [id === "legacy"
+        ? { ...agy, permissionModes: ["default"], permissionModeKinds: { default: "manual" } }
+        : agy] }),
+      getPreferredPermissionModes: () => ({ agy: preferred ?? "" }),
+      storage: {
+        getItem: () => saved,
+        setItem: (_, value) => { saved = value; },
+        removeItem: () => { saved = null; },
+      },
+    });
+    const store = create();
+    store.setNodeId("home");
+    expect(store.draft.permissionMode).toBe("auto");
+    store.setPermissionMode("zavod-auto-approve");
+    store.setText("Continue this draft");
+    const restored = create();
+    expect(restored.draft.permissionModeKind).toBe("zavod_auto_approve");
+    restored.setNodeId("work");
+    expect(restored.draft.permissionMode).toBe("auto");
+    saved = null;
+    const configured = create("zavod-auto-approve");
+    configured.setNodeId("home");
+    expect(configured.draft.permissionModeKind).toBe("zavod_auto_approve");
+    configured.setNodeId("legacy");
+    expect(configured.draft.permissionMode).toBe("default");
+    configured.setNodeId("home");
+    expect(configured.draft.permissionMode).toBe("zavod-auto-approve");
+    configured.setPermissionMode("default");
+    configured.setNodeId("work");
+    expect(configured.draft.permissionMode).toBe("default");
+  });
+
   it("runs create -> sequential uploads -> direct send once and guards double click", async () => {
     const order: string[] = [];
     const createGate = deferred();

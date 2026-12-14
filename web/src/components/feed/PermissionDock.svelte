@@ -2,6 +2,14 @@
   import { onDestroy, tick, untrack } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import {
+    canEditShared,
+    isCommandPrefix,
+    sharedCommandChoice,
+    sharedError,
+    updateSharedList,
+  } from "../../lib/agySharedPermissions.js";
+  import type { AgySharedApi } from "../../lib/api.js";
+  import {
     isDialogReadyForDecision,
     makeDialogKey,
   } from "../../lib/dialogReconciliation.js";
@@ -25,12 +33,15 @@
   import type { DialogStore } from "../../stores/dialogs.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import AgyRuleStep from "./AgyRuleStep.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import type { PendingPermissionConfirmation } from "./PermissionConfirmStep.svelte";
 
   interface Props {
     nodeId: string;
     sessionId: string;
+    agySharedApi?: AgySharedApi;
+    onSharedNotice?: (message: string) => void;
     readyPermissions: readonly Dialog[];
     inFlightPermissions?: readonly Dialog[];
     dialogStore: DialogStore;
@@ -44,6 +55,8 @@
   let {
     nodeId,
     sessionId,
+    agySharedApi,
+    onSharedNotice,
     readyPermissions,
     inFlightPermissions = [],
     dialogStore,
@@ -59,6 +72,7 @@
   let cardEl = $state<HTMLElement | null>(null);
   let confirmStepEl = $state<HTMLElement | null>(null);
   let pendingConfirmation = $state.raw<PendingPermissionConfirmation | null>(null);
+  let sharedDraft = $state<{ address: string; busy: boolean } | null>(null);
   let rawJsonError = $state.raw<{ readonly key: string; readonly message: string } | null>(null);
 
   const gestureGuard = new QuestionGestureGuard();
@@ -70,6 +84,12 @@
     if (!el) return;
     const onPointerDown = (e: PointerEvent) => gestureGuard.onPointerDown(e);
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && sharedDraft) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelSharedRule();
+        return;
+      }
       if (e.key === "Escape" && pendingConfirmation) {
         e.preventDefault();
         e.stopPropagation();
@@ -98,6 +118,18 @@
   const activeSpec = $derived(
     openedDialog ? inspectPermissionDialog(openedDialog) : null,
   );
+  const shared = $derived(
+    openedDialog?.state === "pending" && openedDialog.sessionId === sessionId &&
+      activeSpec?.fingerprint && canEditShared(agySharedApi)
+      ? sharedCommandChoice(activeSpec)
+      : null,
+  );
+  const sharedAddress = $derived(
+    shared && openedDialog
+      ? `${sessionKey}:${openedDialog.createdAt}:${activeSpec?.fingerprint}`
+      : null,
+  );
+  const editingShared = $derived(sharedDraft !== null && sharedDraft.address === sharedAddress);
   const activeEdit = $derived(
     openedDialog
       ? dialogStore.getEdit(nodeId, sessionId, openedDialog.requestId)
@@ -125,6 +157,7 @@
     }
     const base = makeDialogKey(nodeId, sessionId, openedDialog.requestId);
     if (activeSpec.fingerprint === null) return `${base}:blocked`;
+    if (editingShared) return `${sharedAddress}:shared`;
     if (pendingConfirmation) {
       const optKey =
         pendingConfirmation.kind === "option"
@@ -175,10 +208,12 @@
   });
 
   $effect(() => {
+    if (sharedDraft && !editingShared) sharedDraft = null;
     gestureGuard.syncAddress(activeAddressKey);
   });
 
   onDestroy(() => {
+    sharedDraft = null;
     pendingConfirmation = null;
     if (trackedSession) {
       dialogStore.collapsePermission(
@@ -344,6 +379,71 @@
         ...(exactAnswerJson !== undefined ? { exactAnswerJson } : {}),
       },
     );
+  }
+
+  function openSharedRule(event: MouseEvent): void {
+    if (!activeAddressKey || !sharedAddress || !openedDialog || !activeSpec || !canWrite) return;
+    const guard = gestureGuard.authorizeSubmit(activeAddressKey, openedDialog.requestId, sessionKey, event);
+    if (!guard.allowed || !verifyLiveProposal(nodeId, sessionId, openedDialog.requestId, activeSpec.fingerprint)) return;
+    gestureGuard.recordAdvance(sessionKey, openedDialog.requestId, guard.coords);
+    sharedDraft = { address: sharedAddress, busy: false };
+  }
+
+  function cancelSharedRule(): void {
+    if (sharedDraft?.busy) return;
+    sharedDraft = null;
+    void tick().then(() => {
+      const button = cardEl?.querySelector<HTMLButtonElement>('[data-testid="permission-create-rule"]');
+      if (button?.isConnected) restoreFocusWithoutTooltip(button);
+    });
+  }
+
+  async function saveSharedRule(prefix: string, event: MouseEvent): Promise<string | null> {
+    const draft = sharedDraft;
+    const api = agySharedApi;
+    if (
+      !draft || draft.busy || !editingShared || !activeAddressKey || !openedDialog ||
+      !activeSpec || !shared || !canEditShared(api) || !isCommandPrefix(shared.command, prefix)
+    ) return null;
+    const { requestId } = openedDialog;
+    const { choice } = shared;
+    const target = [nodeId, sessionId, requestId, activeSpec.fingerprint] as const;
+    const live = () => draft === sharedDraft && editingShared && agySharedApi === api
+      ? verifyLiveProposal(...target)
+      : null;
+    const action = `${requestId}:shared`;
+    const guard = gestureGuard.authorizeSubmit(activeAddressKey, action, sessionKey, event);
+    if (!guard.allowed || !live()) return null;
+    draft.busy = true;
+    let saving = false;
+    try {
+      const profile = await api.getAgySharedPermissions(target[0]);
+      if (!live()) return null;
+      const rule = `command(${prefix})`;
+      if (profile.ask.includes(rule) || profile.deny.includes(rule)) {
+        return "Такое правило уже есть в Ask или Deny. Проверьте Shared в настройках доступа.";
+      }
+      if (!profile.allow.includes(rule)) {
+        saving = true;
+        const result = await updateSharedList(api, target[0], profile, "allow", [...profile.allow, rule]);
+        if (!result.allow.includes(rule)) return "Запись не подтверждена. Проверьте правила Shared.";
+      }
+      const dialog = live();
+      if (!dialog) {
+        onSharedNotice?.("Правило есть в Shared. Запрос изменился или недоступен, ответ не отправлен.");
+        return null;
+      }
+      sharedDraft = null;
+      onSharedNotice?.("Правило есть в Shared. Открытой сессии может понадобиться перезапуск agy.");
+      dispatchAnswer(dialog, choice.answer, choice.label, action, guard.coords, choice.exactAnswerJson);
+      return null;
+    } catch (error) {
+      const message = sharedError(error, saving);
+      if (saving && !live()) onSharedNotice?.(message);
+      return message;
+    } finally {
+      draft.busy = false;
+    }
   }
 
   function handleOptionClick(
@@ -583,7 +683,21 @@
           {@const inlineError =
             (rawJsonError?.key === activeKey ? rawJsonError.message : null) ??
             (op?.kind === "failed" ? op.message : null)}
+          {#snippet sharedEditor()}
+            {#if shared && sharedDraft}
+              <AgyRuleStep
+                command={shared.command}
+                busy={sharedDraft.busy}
+                {canWrite}
+                {writeDisabledReason}
+                onCancel={cancelSharedRule}
+                onSave={saveSharedRule}
+              />
+            {/if}
+          {/snippet}
           <PermissionCard
+            onCreateRule={shared ? openSharedRule : undefined}
+            sharedEditor={editingShared ? sharedEditor : undefined}
             active={{
               dialog: openedDialog,
               spec: activeSpec,

@@ -203,6 +203,107 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
     }
   });
 
+  it("shows the agy launch default and reserves Zavod approval for an explicit preference", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const node: NodeInfo = {
+      nodeId: "n-1",
+      name: "Mac",
+      role: "local",
+      state: "online",
+      capabilities: [{
+        harness: "agy",
+        supportsSteer: true,
+        supportsThinking: true,
+        supportsNativeResume: true,
+        supportsSubagents: true,
+        dialogAnswerMode: "written_to_stdin",
+        permissionModes: ["default", "auto", "zavod-auto-approve"],
+        permissionModeKinds: { default: "manual", auto: "automatic", "zavod-auto-approve": "zavod_auto_approve" },
+        defaultPermissionMode: "auto",
+        models: [],
+      }],
+    };
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        activeNode: node,
+        nodes: [node],
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      const modes = document.querySelector<HTMLSelectElement>('[data-testid="pref-access-mode-agy"]')!;
+      expect(modes.value).toBe("auto");
+      expect(modes.selectedOptions[0].textContent?.trim()).toBe("Авто");
+      expect(prefs.harnessDefaultModes).toEqual({});
+      modes.value = "zavod-auto-approve";
+      modes.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+      expect(prefs.harnessDefaultModes).toEqual({ agy: "zavod-auto-approve" });
+      expect(modes.selectedOptions[0].textContent?.trim()).toBe("Автоподтверждение");
+      expect(modes.closest(".rowM")?.textContent).toContain("Ask");
+    } finally {
+      await unmount(comp);
+    }
+  });
+
+  it("edits agy Shared on the active node without reviving Zavod allow templates", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    prefs.addPermissionRule("agy", "allow", "git *");
+    prefs.addPermissionRule("agy", "deny", "git clean*");
+    const node: NodeInfo = {
+      nodeId: "local", name: "Mac", role: "local", state: "online",
+      supportsAgySharedPermissions: true, capabilities: [],
+    };
+    const profile = { version: "old", allow: [], ask: ["command(git push)"], deny: [] };
+    const getAgySharedPermissions = vi.fn(async () => profile);
+    const updateAgySharedPermissions = vi.fn(async () => ({
+      ...profile, version: "new", allow: ["command(git status)"],
+    }));
+    const onRestartAgy = vi.fn();
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        activeNode: node,
+        session: makeSession({ harness: "agy", status: "idle" }),
+        nodes: [node],
+        agySharedApi: { getAgySharedPermissions, updateAgySharedPermissions },
+        onRestartAgy,
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      expect(getAgySharedPermissions).toHaveBeenCalledWith("local");
+      expect(document.querySelector('[data-testid="settings-permission-rule-input"]')).toBeNull();
+      expect(document.body.textContent).toContain("Разрешающие шаблоны отключены");
+      expect(document.body.textContent).toContain("git clean*");
+      const input = document.querySelector<HTMLInputElement>('[aria-label="Правило Allow"]')!;
+      input.value = "command(git status)";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      input.form!.requestSubmit();
+      await flushAll();
+      expect(updateAgySharedPermissions).toHaveBeenCalledWith("local", {
+        expectedVersion: "old", allow: ["command(git status)"], ask: profile.ask, deny: [],
+      });
+      expect(prefs.permissionRules.agy).toEqual({ allow: ["git *"], deny: ["git clean*"] });
+      expect(onRestartAgy).not.toHaveBeenCalled();
+      const restart = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Перезапустить agy");
+      restart!.click();
+      expect(onRestartAgy).toHaveBeenCalledWith("local", "sess-1");
+    } finally {
+      await unmount(comp);
+    }
+  });
+
   it("scopes single-harness undo to one harness and protects concurrent edits in SettingsModal", async () => {
     const storage = createMemoryStorage();
     const prefs = new PreferencesStore({ storage });

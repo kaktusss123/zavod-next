@@ -120,7 +120,7 @@ func (p parsedServerRequest) isSecretForTools(tools map[string]toolSnapshot) boo
 
 func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedServerRequest) (domain.Dialog, bool) {
 	var dialog domain.Dialog
-	if parsed.toolCallInvalid {
+	if parsed.toolCallInvalid || parsed.hasSecretMarker {
 		return dialog, false
 	}
 	var optionsWire []permissionOptionWire
@@ -131,6 +131,7 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 	pending.decisions = make(map[string]string, len(optionsWire))
 	options := make([]domain.PermissionDecisionOption, 0, len(optionsWire)+1)
 	ids := make(map[string]bool, len(optionsWire))
+	allowOnceCount := 0
 	for _, option := range optionsWire {
 		if strings.TrimSpace(option.ID) == "" || strings.TrimSpace(option.Name) == "" || ids[option.ID] {
 			return dialog, false
@@ -142,6 +143,7 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 		)
 		switch option.Kind {
 		case "allow_once":
+			allowOnceCount++
 			decision = "approved"
 			optKind = domain.PermissionOptionKindAllowOnce
 		case "reject_once":
@@ -200,6 +202,12 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 		"availableDecisions": availableDecisions,
 	}
 	dialog.Kind = "confirm"
+	// A category or a display title alone does not identify the operation.
+	identified := strings.TrimSpace(meta.Command) != ""
+	if meta.ActionKind != domain.PermissionActionKindExecute {
+		identified = meta.Target != "" && strings.TrimSpace(meta.Summary) != ""
+	}
+	dialog.AutoApproveOnce = allowOnceCount == 1 && strings.TrimSpace(meta.ToolCallID) != "" && meta.ActionKind != "" && identified
 	dialog.PayloadJSON, _ = json.Marshal(payload)
 	dialog.SchemaJSON = schemaJSON
 	return dialog, true

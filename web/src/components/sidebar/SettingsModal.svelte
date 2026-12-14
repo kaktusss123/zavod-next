@@ -2,6 +2,8 @@
   import { Dialog } from "bits-ui";
   import { onDestroy, tick, untrack } from "svelte";
   import type { NodeInfo, Schemas, Session } from "../../gen/client.js";
+  import type { AgySharedApi } from "../../lib/api.js";
+  import AgySharedPermissions from "./AgySharedPermissions.svelte";
   import { isTouchPhoneInput } from "../../lib/composerActions.js";
   import {
     getBrowserNotificationPermission,
@@ -82,6 +84,8 @@
       nodeId: string,
       body: Schemas["ForgeAuthLogoutRequest"],
     ) => Promise<Schemas["NodeForgeStatusResponse"]>;
+    agySharedApi?: AgySharedApi;
+    onRestartAgy?: (nodeId: string, sessionId: string) => void;
     onLoadNodeSettings?: (
       nodeId: string,
     ) => Promise<Schemas["NodeSettingsResponse"]>;
@@ -113,6 +117,8 @@
     onSaveForgeConfig,
     onLoginForgeHost,
     onLogoutForgeHost,
+    agySharedApi,
+    onRestartAgy,
     onLoadNodeSettings,
     onSaveNodeSettings,
     onClose,
@@ -284,13 +290,17 @@
   );
   let notifRequestBusy = $state(false);
   let permRuleHarness = $state<string>("codex");
+  let sharedSavedFor = $state<string | null>(null);
   let permRuleKind = $state<"allow" | "deny">("allow");
   let permRuleDraft = $state<string>("");
   let nodeRefreshing = $state(false);
   let nodeNameDrafts = $state<Record<string, string>>({});
 
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      sharedSavedFor = null;
+      return;
+    }
     browserNotifPermission = getBrowserNotificationPermission();
     if (session?.harness) {
       const h = session.harness.toLowerCase();
@@ -787,6 +797,7 @@
     return out;
   });
 
+  const showShared = $derived(permRuleHarness === "agy");
   const activeHarnessRules = $derived(
     effectivePermissionRules[permRuleHarness] ?? { allow: [], deny: [] },
   );
@@ -2145,6 +2156,8 @@
                   </h3>
 
                   {#if session}
+                    {@const currentCap = accessNode?.capabilities.find((cap) => cap.harness === session.harness)}
+                    {@const modeMeta = session.permissionMode && getPermissionModeMeta(session.permissionMode, currentCap?.permissionModeKinds)}
                     <div class="boxM">
                       <div
                         data-setting-field="session.permissionMode"
@@ -2156,12 +2169,12 @@
                         <div class="txtM">
                           <div class="ttlM">Режим доступа</div>
                           <div class="hintM">
-                            Политика выполнения команд и правок для текущей задачи на узле-владельце.
+                            {modeMeta ? modeMeta.description : "Политика выполнения команд и правок для текущей задачи."}
                           </div>
                         </div>
                         <div class="ctlM">
-                          <span class="pillM monoM">
-                            {session.permissionMode || "По умолчанию"}
+                          <span class="pillM" class:warmModeM={modeMeta && modeMeta.warmAccent}>
+                            {modeMeta ? modeMeta.label : "По умолчанию"}
                           </span>
                         </div>
                       </div>
@@ -2276,12 +2289,9 @@
                         class="boxM"
                       >
                         {#each accessNode.capabilities as cap (cap.harness)}
-                          {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
-                          {@const selectedDefault =
-                            (harnessDefaultModes[cap.harness] &&
-                            cap.permissionModes.includes(harnessDefaultModes[cap.harness]!)
-                              ? harnessDefaultModes[cap.harness]!
-                              : safeDefaultMode?.mode) ?? ""}
+                          {@const picked = pickDefaultPermissionMode(cap, harnessDefaultModes)}
+                          {@const selectedDefault = picked?.mode ?? ""}
+                          {@const selectedMeta = picked && getPermissionModeMeta(picked.mode, cap.permissionModeKinds)}
                           <div class="rowM {accessHighlighted ? 'hitM' : ''}">
                             <div class="txtM">
                               <div class="ttlM">
@@ -2289,12 +2299,16 @@
                                 <span>{cap.harness}</span>
                               </div>
                               <div class="hintM">
-                                {cap.permissionModes.length > 0
-                                  ? getPermissionModeMeta(
-                                      selectedDefault || cap.permissionModes[0]!,
-                                      cap.permissionModeKinds,
-                                    ).description
-                                  : "В этом профиле действия выполняются без вопросов."}
+                                {#if selectedMeta}
+                                  {selectedMeta.description}
+                                  {#if picked?.kind === "zavod_auto_approve"}
+                                    Для всех новых сессий agy на узлах с этим режимом.
+                                  {/if}
+                                {:else if cap.permissionModes.length > 0}
+                                  Выберите режим перед отправкой.
+                                {:else}
+                                  Среда сама управляет разрешениями.
+                                {/if}
                               </div>
                             </div>
                             <div class="ctlM">
@@ -2303,6 +2317,7 @@
                                   <select
                                     aria-label="Режим доступа по умолчанию для {cap.harness}"
                                     data-testid="pref-access-mode-{cap.harness}"
+                                    class:warmModeM={selectedMeta?.warmAccent}
                                     value={selectedDefault}
                                     onchange={(e) =>
                                       setHarnessDefaultMode(
@@ -2310,6 +2325,9 @@
                                         e.currentTarget.value,
                                       )}
                                   >
+                                    {#if !selectedDefault}
+                                      <option value="" disabled>Выбрать доступ</option>
+                                    {/if}
                                     {#each cap.permissionModes as modeOpt (modeOpt)}
                                       <option value={modeOpt}>
                                         {getPermissionModeMeta(modeOpt, cap.permissionModeKinds).label}
@@ -2321,7 +2339,7 @@
                                   </span>
                                 </div>
                               {:else}
-                                <span class="valM">Без запросов</span>
+                                <span class="valM">Задаёт среда</span>
                               {/if}
                             </div>
                           </div>
@@ -2344,7 +2362,7 @@
                 >
                   <div class="secHeadM">
                     <h3 id="settings-permission-rules-heading">
-                      Правила разрешений (allow / deny)
+                      Правила разрешений
                     </h3>
                   </div>
                   <div
@@ -2352,10 +2370,18 @@
                     class="boxM {rulesHighlighted ? 'hitM' : ''}"
                   >
                     <div class="permIntroM">
-                      <p class="hintM">
-                        Шаблоны со звёздочкой <code class="monoInlineM">*</code> автоматически одобряют или отклоняют запросы разрешений выбранной среды{permTargetNode ? ` на узле «${getSavedNodeName(permTargetNode)}»` : " на узле"}. Правила <strong class="permDenyTextM">deny</strong> всегда имеют приоритет над <strong class="permAllowTextM">allow</strong>.
-                      </p>
-                      {#if isRemotePermTarget && !remoteSupportsNodeSettings}
+                      {#if showShared}
+                        <p class="hintM">
+                          Профиль agy{permTargetNode ? ` на узле «${getSavedNodeName(permTargetNode)}»` : ""}
+                          · <code class="monoInlineM">~/.gemini/config/config.json</code>
+                        </p>
+                      {:else}
+                        <p class="hintM">
+                          Шаблоны со звёздочкой <code class="monoInlineM">*</code> автоматически одобряют или отклоняют запросы выбранной среды{permTargetNode ? ` на узле «${getSavedNodeName(permTargetNode)}»` : ""}.
+                          Правила <strong class="permDenyTextM">deny</strong> имеют приоритет над <strong class="permAllowTextM">allow</strong>.
+                        </p>
+                      {/if}
+                      {#if !showShared && isRemotePermTarget && !remoteSupportsNodeSettings}
                         <p class="hintM" data-testid="settings-remote-perm-unsupported">
                           Узел «{permTargetNode ? getSavedNodeName(permTargetNode) : ""}» не поддерживает удалённое редактирование правил разрешений.
                         </p>
@@ -2365,7 +2391,7 @@
                         </p>
                       {:else if isRemotePermNode && remotePermLoading}
                         <p class="hintM" data-testid="settings-remote-perm-loading">
-                          Загружаю правила разрешений узла…
+                          Загрузка правил Завода…
                         </p>
                       {:else if isRemotePermNode && remotePermError}
                         <div class="flex flex-wrap items-center gap-2">
@@ -2399,7 +2425,7 @@
                           >
                             <ExecutorIcon {harness} size={14} />
                             <span>{harness}</span>
-                            {#if hCount > 0}
+                            {#if harness !== "agy" && hCount > 0}
                               <span class="permTabCountM">{hCount}</span>
                             {/if}
                           </button>
@@ -2408,57 +2434,98 @@
                     </div>
 
                     <div class="permBodyM">
-                      <form
-                        class="permFormM"
-                        onsubmit={(e) => {
-                          e.preventDefault();
-                          handleAddPermissionRule();
-                        }}
-                      >
-                        <div class="selM permKindSelM">
-                          <select
-                            aria-label="Тип правила"
-                            data-testid="settings-permission-rule-kind"
-                            value={permRuleKind}
-                            disabled={permRulesReadOnly}
-                            onchange={(e) =>
-                              (permRuleKind =
-                                e.currentTarget.value === "deny"
-                                  ? "deny"
-                                  : "allow")}
-                          >
-                            <option value="allow">Allow</option>
-                            <option value="deny">Deny</option>
-                          </select>
-                          <span class="selChevM" aria-hidden="true">
-                            <Icon name="chevron-down" size={16} />
-                          </span>
-                        </div>
-                        <input
-                          type="text"
-                          aria-label="Шаблон правила разрешений"
-                          data-testid="settings-permission-rule-input"
-                          value={permRuleDraft}
-                          disabled={permRulesReadOnly}
-                          oninput={(e) =>
-                            (permRuleDraft = e.currentTarget.value)}
-                          placeholder="Например: git status* или rm -rf*"
-                          class="inM permInputM monoM"
-                        />
-                        <button
-                          type="submit"
-                          data-testid="settings-permission-rule-add-btn"
-                          class="goM"
-                          disabled={permRuleDraft.trim().length === 0 || permRulesReadOnly}
+                      {#if showShared}
+                        {#if !permTargetNode || permTargetNode.state !== "online"}
+                          {#if !isRemotePermTarget}
+                            <p class="permEmptyM">Для работы с Shared подключитесь к узлу.</p>
+                          {/if}
+                        {:else if !permTargetNode.supportsAgySharedPermissions}
+                          <p class="permEmptyM">Этот узел не поддерживает редактирование Shared. Обновите Завод на узле.</p>
+                        {:else}
+                          {#key permTargetNode.nodeId}
+                            <AgySharedPermissions
+                              nodeId={permTargetNode.nodeId}
+                              api={agySharedApi}
+                              onSaved={() => (sharedSavedFor = session?.harness === "agy" ? session.id : null)}
+                            />
+                            {#if onRestartAgy && session && session.id === sharedSavedFor && session.harness === "agy"}
+                              <div class="noteM">
+                                <p>Если agy не подхватил изменения, перезапустите процесс этой сессии.</p>
+                                <button type="button" class="secResetBtnM" onclick={() => {
+                                  onRestartAgy?.(permTargetNode.nodeId, session.id);
+                                  sharedSavedFor = null;
+                                }}>
+                                  Перезапустить agy
+                                </button>
+                              </div>
+                            {/if}
+                          {/key}
+                        {/if}
+                        {#if activeHarnessRules.allow.length || activeHarnessRules.deny.length}
+                          <div class="legacyRulesM">
+                            <div class="ttlM">Прежние правила Завода</div>
+                            <p class="hintM">
+                              {#if permTargetNode?.supportsAgySharedPermissions}
+                                Разрешающие шаблоны отключены. Запреты действуют на запросы, которые agy передаёт Заводу.
+                              {:else}
+                                На старом узле эти шаблоны могут по-прежнему обрабатывать запросы agy.
+                              {/if}
+                            </p>
+                          </div>
+                        {/if}
+                      {:else}
+                        <form
+                          class="permFormM"
+                          onsubmit={(e) => {
+                            e.preventDefault();
+                            handleAddPermissionRule();
+                          }}
                         >
-                          {remotePermSaving ? "Сохранение…" : "Добавить"}
-                        </button>
-                      </form>
+                          <div class="selM permKindSelM">
+                            <select
+                              aria-label="Тип правила"
+                              data-testid="settings-permission-rule-kind"
+                              value={permRuleKind}
+                              disabled={permRulesReadOnly}
+                              onchange={(e) =>
+                                (permRuleKind =
+                                  e.currentTarget.value === "deny"
+                                    ? "deny"
+                                    : "allow")}
+                            >
+                              <option value="allow">Allow</option>
+                              <option value="deny">Deny</option>
+                            </select>
+                            <span class="selChevM" aria-hidden="true">
+                              <Icon name="chevron-down" size={16} />
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="Шаблон правила разрешений"
+                            data-testid="settings-permission-rule-input"
+                            value={permRuleDraft}
+                            disabled={permRulesReadOnly}
+                            oninput={(e) =>
+                              (permRuleDraft = e.currentTarget.value)}
+                            placeholder="Например: git status* или rm -rf*"
+                            class="inM permInputM monoM"
+                          />
+                          <button
+                            type="submit"
+                            data-testid="settings-permission-rule-add-btn"
+                            class="goM"
+                            disabled={permRuleDraft.trim().length === 0 || permRulesReadOnly}
+                          >
+                            {remotePermSaving ? "Сохранение…" : "Добавить"}
+                          </button>
+                        </form>
+                      {/if}
 
                       {#if activeHarnessRules.allow.length === 0 && activeHarnessRules.deny.length === 0}
-                        <p class="permEmptyM">
-                          Для <code>{permRuleHarness}</code> пока нет правил — все запросы подтверждаются вручную.
-                        </p>
+                        {#if !showShared}
+                          <p class="permEmptyM">Для <code>{permRuleHarness}</code> нет шаблонов Завода.</p>
+                        {/if}
                       {:else}
                         <div class="permListsM">
                           {#if activeHarnessRules.deny.length > 0}
@@ -2491,13 +2558,13 @@
 
                           {#if activeHarnessRules.allow.length > 0}
                             <div class="permGroupM">
-                              <span class="permGroupLabelM permAllowTextM">
-                                Allow (разрешить)
+                              <span class="permGroupLabelM" class:permAllowTextM={!showShared}>
+                                {showShared && permTargetNode?.supportsAgySharedPermissions ? "Allow (отключены)" : "Allow (разрешить)"}
                               </span>
                               <div class="permChipsM">
                                 {#each activeHarnessRules.allow as pattern (pattern)}
                                   <span
-                                    class="permChipM permChipAllowM"
+                                    class="permChipM" class:permChipAllowM={!showShared}
                                     data-testid="settings-perm-rule-allow"
                                   >
                                     <code class="monoM">{pattern}</code>
@@ -3483,6 +3550,11 @@
     font-size: 0.90625rem;
     cursor: pointer;
     text-overflow: ellipsis;
+  }
+
+  .selM select.warmModeM,
+  .pillM.warmModeM {
+    color: #efb17e;
   }
 
   .selM select:hover {
@@ -4579,6 +4651,11 @@
     display: flex;
     flex-direction: column;
     gap: 0.875rem;
+  }
+
+  .legacyRulesM {
+    border-top: 1px solid var(--seam2);
+    padding-top: 0.875rem;
   }
 
   .permFormM {

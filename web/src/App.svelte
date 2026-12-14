@@ -78,6 +78,7 @@
     searchSessionTurns,
   } from "./lib/sessionSearch.js";
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
+  import { canOfferProcessRestart } from "./lib/queuePresentation.js";
   import type { SettingsSectionId } from "./lib/settingsCatalog.js";
   import { ShellFocusController } from "./lib/shellFocus.js";
   import {
@@ -875,6 +876,19 @@
         : null),
   );
   let sessionWritable = $derived(writeDisabledReason === null);
+  const canRestartAgy = $derived(
+    isSessionRoute &&
+      app.session.session?.harness === "agy" &&
+      app.session.restartPhase !== "uncertain" &&
+      !app.session.streams.some((stream) => stream.role === "subagent" && stream.status === "running") &&
+      canOfferProcessRestart(app.session.session, app.session.restarting, effectiveSessionWriteDisabledReason === null).allowed,
+  );
+
+  function restartAgy(nodeId: string, sessionId: string): void {
+    if (!canRestartAgy || nodeId !== app.session.activeNodeId || sessionId !== app.session.activeSessionId) return;
+    settingsModalOpen = false;
+    void app.session.restart();
+  }
 
   function subscriptionErrorMessage(): string | null {
     switch (subscriptionError) {
@@ -2197,6 +2211,10 @@
         <DialogsPanel
           nodeId={app.session.activeNodeId}
           sessionId={app.session.session.id}
+          agySharedApi={app.session.session.harness === "agy" && activeNode?.supportsAgySharedPermissions
+            ? app.api
+            : undefined}
+          onSharedNotice={(message) => (navigationNotice = message)}
           dialogs={app.session.openDialogs}
           allDialogs={app.session.dialogs}
           {readyQuestions}
@@ -2469,7 +2487,9 @@
   initialSectionId={settingsInitialSection}
   initialFieldId={settingsInitialField}
   session={app.session.session}
-  {activeNode}
+  agySharedApi={app.api}
+  onRestartAgy={canRestartAgy ? restartAgy : undefined}
+  activeNode={activeNode ?? (app.firstSend.draft.nodeId ? app.shell.getNode(app.firstSend.draft.nodeId) : undefined)}
   localNodeId={app.shell.localNodeId}
   nodes={app.shell.nodeList}
   canReturnToSearch={navReturn.canReturnToSearch}

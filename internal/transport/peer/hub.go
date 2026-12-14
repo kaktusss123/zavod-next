@@ -255,6 +255,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.SupportsServerSnooze = prev.SupportsServerSnooze
 			info.SupportsServerSearch = prev.SupportsServerSearch
 			info.SupportsNodeSettings = prev.SupportsNodeSettings
+			info.SupportsAgySharedPermissions = prev.SupportsAgySharedPermissions
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
 			}
@@ -323,6 +324,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if prev.SupportsNodeSettings {
 					info.SupportsNodeSettings = true
+				}
+				if prev.SupportsAgySharedPermissions {
+					info.SupportsAgySharedPermissions = true
 				}
 			}
 			if info.Role == "" {

@@ -448,19 +448,21 @@ func TestHarnessAvailability(t *testing.T) {
 func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 	converted := convert.CapabilitiesToAPI(domain.Capabilities{
 		Harness:         "agy",
-		PermissionModes: []string{"auto", "accept-edits", "full-readonly", "default", "plan"},
+		PermissionModes: []string{"auto", "accept-edits", "full-readonly", "default", "plan", "zavod-auto-approve"},
 		PermissionModeKinds: map[string]domain.PermissionModeKind{
-			"default":       domain.PermissionModeKindManual,
-			"accept-edits":  domain.PermissionModeKindAcceptEdits,
-			"auto":          domain.PermissionModeKindAutomatic,
-			"plan":          domain.PermissionModeKindPlan,
-			"full-readonly": domain.PermissionModeKind("invented"),
-			"not-listed":    domain.PermissionModeKindUnrestricted,
-			"":              domain.PermissionModeKindManual,
+			"default":            domain.PermissionModeKindManual,
+			"accept-edits":       domain.PermissionModeKindAcceptEdits,
+			"auto":               domain.PermissionModeKindAutomatic,
+			"zavod-auto-approve": domain.PermissionModeKindZavodAutoApprove,
+			"plan":               domain.PermissionModeKindPlan,
+			"full-readonly":      domain.PermissionModeKind("invented"),
+			"not-listed":         domain.PermissionModeKindUnrestricted,
+			"":                   domain.PermissionModeKindManual,
 		},
 	})
 	got := converted.PermissionModeKinds
-	if len(got) != 4 ||
+	if len(got) != 5 ||
+		got["zavod-auto-approve"] != api.PermissionModeKindZavodAutoApprove ||
 		got["default"] != api.PermissionModeKindManual ||
 		got["accept-edits"] != api.PermissionModeKindAcceptEdits ||
 		got["auto"] != api.PermissionModeKindAutomatic ||

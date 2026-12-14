@@ -202,6 +202,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "права",
       "разрешения",
       "подтверждение",
+      "автоподтверждение",
       "режим",
       "доступа",
       "sandbox",
@@ -221,11 +222,13 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     scope: "node",
     scopeLabel: "Синхронизируется",
     icon: "shield-check",
-    label: "Правила разрешений (allow / deny)",
+    label: "Правила разрешений",
     description:
-      "Шаблоны автоматического одобрения и запрета запросов разрешений по средам на узле (deny имеет приоритет).",
+      "Правила Shared для agy и шаблоны разрешений Завода для других сред на узле.",
     keywords: [
       "правила",
+      "shared",
+      "ask",
       "allow",
       "deny",
       "разрешения",

@@ -8,7 +8,6 @@ import { launchProblem } from "./harnessAvailability.js";
 import type { ApiErrorCode } from "./api.js";
 import {
   canCarryOverPermissionMode,
-  getPermissionModeKind,
   hasPermissionModeMetadataConflict,
   pickDefaultPermissionMode,
   type PermissionModeKind,
@@ -63,6 +62,8 @@ export interface FirstSendDraft {
   readonly thinkingLevel: string | null;
   readonly permissionMode: string | null;
   readonly permissionModeKind: PermissionModeKind | null;
+  // Undefined for a manual choice. Null denotes the node's default.
+  readonly inheritedPermissionPreference?: string | null;
   readonly title: string;
 }
 
@@ -467,27 +468,6 @@ export function resolveThinkingLevelForModel(
   return levels[0] ?? null;
 }
 
-function pickPreferredOrDefaultPermissionMode(
-  cap: Capabilities,
-  preferredPermissionModes?: Readonly<Record<string, string>>,
-): { readonly mode: string; readonly kind: PermissionModeKind } | null {
-  const preferred = preferredPermissionModes?.[cap.harness]?.trim();
-  if (preferred && cap.permissionModes.includes(preferred)) {
-    const kind = getPermissionModeKind(cap.permissionModeKinds, preferred);
-    if (kind !== null) {
-      return { mode: preferred, kind };
-    }
-  }
-  const nativeDefault = cap.defaultPermissionMode;
-  if (nativeDefault && cap.permissionModes.includes(nativeDefault)) {
-    const kind = getPermissionModeKind(cap.permissionModeKinds, nativeDefault);
-    if (kind !== null) {
-      return { mode: nativeDefault, kind };
-    }
-  }
-  return pickDefaultPermissionMode(cap);
-}
-
 function defaultHarness(capabilities: readonly Capabilities[]): Capabilities {
   return capabilities.find((cap) => cap.availability === "ready") ??
     capabilities.find((cap) => !launchProblem(cap)) ?? capabilities[0];
@@ -522,11 +502,17 @@ export function reconcileDraftWithCapabilities(
   const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
   let permissionMode: string | null;
   let permissionModeKind: PermissionModeKind | null;
-  if (canCarryOverPermissionMode(draft.permissionMode, draft.permissionModeKind, cap)) {
+  const preference = preferredPermissionModes?.[cap.harness] ?? null;
+  // Resolve inherited preferences on the target node. A fallback on an
+  // older node is not a manual choice to override a supported preference.
+  const carryChoice = (draft.inheritedPermissionPreference === undefined ||
+    (draft.inheritedPermissionPreference === null && !preference && !cap.defaultPermissionMode)) &&
+    canCarryOverPermissionMode(draft.permissionMode, draft.permissionModeKind, cap);
+  if (carryChoice) {
     permissionMode = draft.permissionMode;
     permissionModeKind = draft.permissionModeKind;
   } else {
-    const picked = pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes);
+    const picked = pickDefaultPermissionMode(cap, preferredPermissionModes);
     permissionMode = picked?.mode ?? null;
     permissionModeKind = picked?.kind ?? null;
   }
@@ -537,14 +523,13 @@ export function reconcileDraftWithCapabilities(
     thinkingLevel,
     permissionMode,
     permissionModeKind,
+    inheritedPermissionPreference: carryChoice ? draft.inheritedPermissionPreference : preference,
   };
 }
 
 /**
- * Populates only unset (null) launch parameters from node capabilities.
- * Never silently replaces a user's existing selection if it disappears or its
- * metadata changes, and never auto-selects elevated or unknown permission modes
- * unless explicitly saved as a per-harness preference.
+ * Fill unset parameters and follow changes to an inherited access preference.
+ * Capability refreshes alone must never silently replace an existing selection.
  */
 export function populateMissingDraftCapabilities(
   draft: FirstSendDraft,
@@ -566,25 +551,21 @@ export function populateMissingDraftCapabilities(
     draft.thinkingLevel === null
       ? resolveThinkingLevelForModel(cap, selectedModel, null)
       : draft.thinkingLevel;
-  const defaultPermission =
-    draft.permissionMode === null
-      ? pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes)
-      : null;
-  const permissionMode =
-    draft.permissionMode === null
-      ? (defaultPermission?.mode ?? null)
-      : draft.permissionMode;
-  const permissionModeKind =
-    draft.permissionMode === null
-      ? (defaultPermission?.kind ?? null)
-      : draft.permissionModeKind;
+  const preference = preferredPermissionModes?.[harness] ?? null;
+  const followDefault = draft.permissionMode === null ||
+    (draft.inheritedPermissionPreference !== undefined && draft.inheritedPermissionPreference !== preference);
+  const picked = followDefault ? pickDefaultPermissionMode(cap, preferredPermissionModes) : null;
+  const permissionMode = followDefault ? picked?.mode ?? null : draft.permissionMode;
+  const permissionModeKind = followDefault ? picked?.kind ?? null : draft.permissionModeKind;
+  const inheritedPermissionPreference = followDefault ? preference : draft.inheritedPermissionPreference;
 
   if (
     harness === draft.harness &&
     modelId === draft.modelId &&
     thinkingLevel === draft.thinkingLevel &&
     permissionMode === draft.permissionMode &&
-    permissionModeKind === draft.permissionModeKind
+    permissionModeKind === draft.permissionModeKind &&
+    inheritedPermissionPreference === draft.inheritedPermissionPreference
   ) {
     return draft;
   }
@@ -595,6 +576,7 @@ export function populateMissingDraftCapabilities(
     thinkingLevel,
     permissionMode,
     permissionModeKind,
+    inheritedPermissionPreference,
   };
 }
 

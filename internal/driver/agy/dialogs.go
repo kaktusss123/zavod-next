@@ -122,6 +122,7 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			var ok bool
 			if req.Method == permissionMethod {
 				dialog, ok = buildPermissionDialog(pending, turn.id, parsed)
+				dialog.AutoApproveOnce = dialog.AutoApproveOnce && s.autoApprove
 			} else {
 				dialog, ok = buildElicitationDialog(pending, parsed)
 			}

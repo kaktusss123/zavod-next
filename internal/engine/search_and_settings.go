@@ -93,6 +93,11 @@ func (e *Engine) permissionRulesForHarness(harness string) (domain.HarnessPermis
 	e.nodeSettingsMu.RLock()
 	rules, ok := e.nodeSettings.PermissionRules[key]
 	e.nodeSettingsMu.RUnlock()
+	// Shared and Ask belong to agy. A legacy wildcard grant must never
+	// approve an ACP request on the user's behalf in a native mode.
+	if key == "agy" {
+		rules.Allow = nil
+	}
 	if !ok || (len(rules.Allow) == 0 && len(rules.Deny) == 0) {
 		return domain.HarnessPermissionRules{}, false
 	}
@@ -110,7 +115,7 @@ func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domai
 	e.nodeSettingsMu.RLock()
 	hasAnyRules := len(e.nodeSettings.PermissionRules) > 0
 	e.nodeSettingsMu.RUnlock()
-	if !hasAnyRules || e.isShuttingDown() {
+	if (!hasAnyRules && !dialog.AutoApproveOnce) || e.isShuttingDown() {
 		return
 	}
 
@@ -121,29 +126,39 @@ func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domai
 		if ctx == nil || ctx.Err() != nil {
 			return
 		}
+		e.commitPublishMu.Lock()
 		sess, err := e.store.GetSession(ctx, sessionID)
 		if err != nil {
+			e.commitPublishMu.Unlock()
 			return
 		}
-		rules, ok := e.permissionRulesForHarness(sess.Harness)
-		if !ok {
+		decision := e.automaticPermissionDecision(sess, dialog)
+		if decision == "" {
+			e.commitPublishMu.Unlock()
 			return
 		}
-		decision, matchedRule := matchPermissionDialogAgainstRules(dialog, rules)
-		if decision == "" || matchedRule == "" {
-			return
-		}
-		answerJSON, err := json.Marshal(map[string]any{"decision": decision})
+		answerJSON, err := json.Marshal(map[string]string{"decision": decision})
 		if err != nil {
+			e.commitPublishMu.Unlock()
 			return
 		}
-		_, _ = e.RespondDialog(ctx, domain.RespondDialogCmd{
+		_, _ = e.respondDialogLocked(ctx, domain.RespondDialogCmd{
 			CommandID:  "auto-perm-" + dialog.RequestID,
 			SessionID:  sessionID,
 			RequestID:  dialog.RequestID,
 			AnswerJSON: answerJSON,
 		})
 	}()
+}
+
+func (e *Engine) automaticPermissionDecision(sess domain.Session, dialog domain.Dialog) string {
+	dialog.AutoApproveOnce = dialog.AutoApproveOnce && sess.Harness == "agy" && sess.PermissionMode == domain.PermissionModeZavodAutoApprove
+	rules, ok := e.permissionRulesForHarness(sess.Harness)
+	if !ok && !dialog.AutoApproveOnce {
+		return ""
+	}
+	decision, _ := matchPermissionDialogAgainstRules(dialog, rules)
+	return decision
 }
 
 var (
@@ -192,7 +207,9 @@ func matchPermissionDialogAgainstRules(
 ) (string, string) {
 	var schema permissionSchemaDescriptor
 	if len(dialog.SchemaJSON) > 0 {
-		_ = json.Unmarshal(dialog.SchemaJSON, &schema)
+		if err := json.Unmarshal(dialog.SchemaJSON, &schema); err != nil && dialog.AutoApproveOnce {
+			return "", ""
+		}
 	}
 
 	var payload struct {
@@ -316,6 +333,11 @@ func matchPermissionDialogAgainstRules(
 	}
 
 	verdict, rule := domain.EvaluatePermissionRules(domain.HarnessPermissionRules{Deny: rules.Deny}, denyCandidates)
+	// Only a successful evaluation with no matching deny may fall through
+	// to one-time approval. Invalid descriptors must never grant access.
+	if verdict == "" && dialog.AutoApproveOnce {
+		return "approved", ""
+	}
 	if verdict == "" {
 		var allowCandidates []string
 		switch {

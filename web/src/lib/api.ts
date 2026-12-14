@@ -138,7 +138,15 @@ export interface LocalDiffQuery {
   commit?: string;
 }
 
-export interface ZavodApi {
+export interface AgySharedApi {
+  getAgySharedPermissions?(nodeId: string): Promise<Schemas["AgySharedPermissions"]>;
+  updateAgySharedPermissions?(
+    nodeId: string,
+    body: Schemas["UpdateAgySharedPermissionsRequest"],
+  ): Promise<Schemas["AgySharedPermissions"]>;
+}
+
+export interface ZavodApi extends AgySharedApi {
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
   getProjectCatalog?(nodeId: string): Promise<Schemas["ProjectCatalogResponse"]>;
@@ -437,6 +445,17 @@ function unwrapValidated<T>(
   return checked.value;
 }
 
+function validateSharedPermissions(raw: unknown): ValidationResult<Schemas["AgySharedPermissions"]> {
+  const profile = raw as Partial<Schemas["AgySharedPermissions"]> | null;
+  if (
+    typeof profile?.version !== "string" || !profile.version ||
+    ![profile.allow, profile.ask, profile.deny].every(
+      (list) => Array.isArray(list) && list.every((rule) => typeof rule === "string"),
+    )
+  ) return { ok: false, reason: "Invalid agy Shared permissions" };
+  return { ok: true, value: profile as Schemas["AgySharedPermissions"] };
+}
+
 function unknownNodeError(): IntakeRouteError {
   return new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
 }
@@ -633,6 +652,29 @@ export function createZavodApi(
             },
             ...(options.signal ? { signal: options.signal } : {}),
           }),
+        ),
+      );
+    },
+
+    getAgySharedPermissions(nodeId) {
+      return run(async () =>
+        unwrapValidated(
+          await client.GET("/api/nodes/{nodeId}/agy/shared-permissions", {
+            params: { path: { nodeId } },
+          }),
+          validateSharedPermissions,
+        ),
+      );
+    },
+
+    updateAgySharedPermissions(nodeId, body) {
+      return run(async () =>
+        unwrapValidated(
+          await client.PUT("/api/nodes/{nodeId}/agy/shared-permissions", {
+            params: { path: { nodeId } },
+            body,
+          }),
+          validateSharedPermissions,
         ),
       );
     },

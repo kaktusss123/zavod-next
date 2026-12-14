@@ -84,6 +84,8 @@ const (
 	MethodSearchSessions             = "search_sessions"
 	MethodGetNodeSettings            = "get_node_settings"
 	MethodUpdateNodeSettings         = "update_node_settings"
+	MethodGetAgySharedPermissions    = "get_agy_shared_permissions"
+	MethodUpdateAgySharedPermissions = "update_agy_shared_permissions"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.

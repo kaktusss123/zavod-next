@@ -7,6 +7,47 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestAgyApprovalRequiresBothLiveAndPersistedMode(t *testing.T) {
+	e := &Engine{}
+	e.nodeSettings.PermissionRules = map[string]domain.HarnessPermissionRules{
+		"agy": {Allow: []string{"*"}},
+	}
+	for _, tc := range []struct {
+		name, mode string
+		live       bool
+		want       string
+	}{
+		{"live and persisted", domain.PermissionModeZavodAutoApprove, true, "approved"},
+		{"mode cleared before live sync", "", true, ""},
+		{"live sync failed after revocation", "auto", true, ""},
+		{"live activation failed", domain.PermissionModeZavodAutoApprove, false, ""},
+		{"legacy grant disabled", "default", false, ""},
+	} {
+		sess := domain.Session{ID: "s", Harness: "agy", PermissionMode: tc.mode}
+		d := domain.Dialog{Kind: "confirm", AutoApproveOnce: tc.live, PayloadJSON: json.RawMessage(`{"command":"git status","availableDecisions":["approved","denied"]}`)}
+		if got := e.automaticPermissionDecision(sess, d); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAgyApprovalRequiresReadableDenyCandidates(t *testing.T) {
+	e := &Engine{}
+	e.nodeSettings.PermissionRules = map[string]domain.HarnessPermissionRules{
+		"agy": {Deny: []string{"*"}},
+	}
+	sess := domain.Session{Harness: "agy", PermissionMode: domain.PermissionModeZavodAutoApprove}
+	for _, payload := range []string{
+		`{"toolCall":{"kind":"execute","title":42,"rawInput":{"CommandLine":"git status"}}}`,
+		`{"toolCall":{"kind":"execute","rawInput":{"CommandLine":"git status","n":1e400}}}`,
+	} {
+		d := domain.Dialog{Kind: "confirm", AutoApproveOnce: true, PayloadJSON: json.RawMessage(payload)}
+		if got := e.automaticPermissionDecision(sess, d); got != "" {
+			t.Fatalf("unreadable rule candidates must remain manual, got %q", got)
+		}
+	}
+}
+
 func TestMatchPermissionDialogAgainstRules(t *testing.T) {
 	rules := domain.HarnessPermissionRules{
 		Allow: []string{"git status*", "read(*)"},

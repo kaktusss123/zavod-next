@@ -30,6 +30,9 @@ type Session struct {
 	nativeID            string
 	modeUseConfigOption bool
 	modeConfigID        string
+	autoApproveBase     string
+	autoApprove         bool
+	modeRevision        uint64                    // invalidates a pending activation on native drift or another selection
 	observed            *domain.ExecutionSettings // immutable once stored; replaced wholesale
 	observedSeq         uint64
 	closed              bool

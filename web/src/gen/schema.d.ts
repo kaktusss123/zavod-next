@@ -167,6 +167,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/agy/shared-permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the Shared permission rules in the owning node’s agy profile */
+        get: operations["getAgySharedPermissions"];
+        /** Update the Shared permission rules in the owning node’s agy profile */
+        put: operations["updateAgySharedPermissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/projects/branches": {
         parameters: {
             query?: never;
@@ -833,7 +851,7 @@ export interface components {
          * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
          * @enum {string}
          */
-        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "plan";
+        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "zavod_auto_approve" | "plan";
         Capabilities: {
             harness: string;
             /**
@@ -881,6 +899,8 @@ export interface components {
             supportsServerSnooze?: boolean;
             /** @description Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`. */
             supportsServerSearch?: boolean;
+            /** @description The owning node can read and edit agy Shared permissions. */
+            supportsAgySharedPermissions?: boolean;
             /** @description Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`. */
             supportsNodeSettings?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
@@ -953,6 +973,18 @@ export interface components {
         };
         HarnessPermissionRules: {
             allow: string[];
+            deny: string[];
+        };
+        AgySharedPermissions: {
+            version: string;
+            allow: string[];
+            ask: string[];
+            deny: string[];
+        };
+        UpdateAgySharedPermissionsRequest: {
+            expectedVersion: string;
+            allow: string[];
+            ask: string[];
             deny: string[];
         };
         NodeSettings: {
@@ -2763,6 +2795,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getAgySharedPermissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Shared rules and profile revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgySharedPermissions"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    updateAgySharedPermissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAgySharedPermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Shared rules and profile revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgySharedPermissions"];
                 };
             };
             400: components["responses"]["BadRequest"];

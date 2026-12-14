@@ -3,6 +3,7 @@
   import MessageSquareWarning from "lucide-svelte/icons/message-square-warning";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import type { Dialog } from "../../gen/client.js";
+  import type { AgySharedApi } from "../../lib/api.js";
   import { isAddressedQuestionDialog } from "../../lib/dialogAnswers.js";
   import {
     isDialogInFlight,
@@ -32,6 +33,8 @@
   interface Props {
     nodeId: string;
     sessionId: string;
+    agySharedApi?: AgySharedApi;
+    onSharedNotice?: (message: string) => void;
     dialogs: readonly Dialog[];
     allDialogs?: readonly Dialog[];
     readyQuestions: readonly Dialog[];
@@ -49,6 +52,8 @@
   let {
     nodeId,
     sessionId,
+    agySharedApi,
+    onSharedNotice,
     dialogs,
     allDialogs,
     readyQuestions,
@@ -171,6 +176,8 @@
 <PermissionDock
   {nodeId}
   {sessionId}
+  {agySharedApi}
+  {onSharedNotice}
   {readyPermissions}
   {inFlightPermissions}
   {dialogStore}

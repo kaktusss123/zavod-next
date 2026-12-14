@@ -77,6 +77,14 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
     elevated: true,
     warmAccent: false,
   },
+  zavod_auto_approve: {
+    label: "Автоподтверждение",
+    description: "Завод отвечает «Разрешить один раз» даже на запросы Ask. Запреты agy сохраняются.",
+    icon: "shield-off",
+    defaultEligible: false,
+    elevated: true,
+    warmAccent: true,
+  },
   plan: {
     label: "План",
     description: "Без выполнения команд и правок",
@@ -87,21 +95,38 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
 };
 
+export function isPermissionModeKind(value: unknown): value is PermissionModeKind {
+  return typeof value === "string" && Object.hasOwn(PERMISSION_MODE_KINDS, value);
+}
+
 export function getPermissionModeKind(
   kinds: PermissionModeKindsMap,
   mode: string | null | undefined,
 ): PermissionModeKind | null {
   if (!kinds || !mode || !Object.hasOwn(kinds, mode)) return null;
   const raw = kinds[mode];
-  return typeof raw === "string" && Object.hasOwn(PERMISSION_MODE_KINDS, raw)
-    ? (raw as PermissionModeKind)
-    : null;
+  return isPermissionModeKind(raw) ? raw : null;
 }
 
 export function pickDefaultPermissionMode(
   cap: Capabilities | null | undefined,
+  preferredPermissionModes?: Readonly<Record<string, string>>,
 ): { readonly mode: string; readonly kind: PermissionModeKind } | null {
   if (!cap) return null;
+  const preferred = preferredPermissionModes?.[cap.harness]?.trim();
+  if (preferred && cap.permissionModes.includes(preferred)) {
+    const kind = getPermissionModeKind(cap.permissionModeKinds, preferred);
+    if (kind !== null) {
+      return { mode: preferred, kind };
+    }
+  }
+  const nativeDefault = cap.defaultPermissionMode;
+  if (nativeDefault && cap.permissionModes.includes(nativeDefault)) {
+    const kind = getPermissionModeKind(cap.permissionModeKinds, nativeDefault);
+    if (kind !== null && kind !== "zavod_auto_approve") {
+      return { mode: nativeDefault, kind };
+    }
+  }
   for (const mode of cap.permissionModes) {
     const kind = getPermissionModeKind(cap.permissionModeKinds, mode);
     if (kind !== null && PERMISSION_MODE_KINDS[kind].defaultEligible) {

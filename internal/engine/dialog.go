@@ -16,12 +16,19 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 		return domain.RespondDialogResult{}, fmt.Errorf("%w: valid answerJson is required", domain.ErrBadRequest)
 	}
 
+	e.commitPublishMu.Lock()
+	return e.respondDialogLocked(ctx, cmd)
+}
+
+// respondDialogLocked takes ownership of commitPublishMu and releases it
+// before delivery. Automatic decisions and their leases share the same lock
+// so PatchSession cannot revoke approval between the two.
+func (e *Engine) respondDialogLocked(ctx context.Context, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	bodyHash := cmd.BodyHash
 	if bodyHash == "" {
 		bodyHash = computeBodyHash(cmd.AnswerJSON)
 	}
 
-	e.commitPublishMu.Lock()
 	rt := e.getOrCreateRuntime(cmd.SessionID)
 	rt.mu.Lock()
 	target := dialogDeliveryTarget{

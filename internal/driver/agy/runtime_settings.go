@@ -101,6 +101,12 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	default:
 		return
 	}
+	// A different native mode must not inherit the user's approval policy.
+	// An unrelated partial config snapshot need not mention mode at all.
+	if s.observed != nil && s.observed.PermissionMode != "" && s.observed.PermissionMode != s.autoApproveBase {
+		s.autoApprove = false
+		s.modeRevision++
+	}
 	s.observedSeq++
 }
 

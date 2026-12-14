@@ -279,6 +279,20 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.UpdateNodeSettings(ctx, req)
 
+	case MethodGetAgySharedPermissions, MethodUpdateAgySharedPermissions:
+		svc, ok := eng.(domain.AgySharedPermissionsService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		if method == MethodGetAgySharedPermissions {
+			return svc.GetAgySharedPermissions(ctx)
+		}
+		var req domain.UpdateAgySharedPermissionsRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, domain.ErrBadRequest
+		}
+		return svc.UpdateAgySharedPermissions(ctx, req)
+
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)
 		if err != nil {

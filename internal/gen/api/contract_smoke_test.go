@@ -97,6 +97,14 @@ func (s *stubTransportServer) SearchNodeSessions(_ context.Context, req api.Sear
 	}, nil
 }
 
+func (s *stubTransportServer) GetAgySharedPermissions(context.Context, api.GetAgySharedPermissionsRequestObject) (api.GetAgySharedPermissionsResponseObject, error) {
+	return api.GetAgySharedPermissions200JSONResponse{Allow: []string{}, Ask: []string{}, Deny: []string{}, Version: "v1"}, nil
+}
+
+func (s *stubTransportServer) UpdateAgySharedPermissions(_ context.Context, req api.UpdateAgySharedPermissionsRequestObject) (api.UpdateAgySharedPermissionsResponseObject, error) {
+	return api.UpdateAgySharedPermissions200JSONResponse{Allow: req.Body.Allow, Ask: req.Body.Ask, Deny: req.Body.Deny, Version: "v2"}, nil
+}
+
 func (s *stubTransportServer) GetNodeSettings(context.Context, api.GetNodeSettingsRequestObject) (api.GetNodeSettingsResponseObject, error) {
 	return api.GetNodeSettings200JSONResponse{
 		Version:  0,
