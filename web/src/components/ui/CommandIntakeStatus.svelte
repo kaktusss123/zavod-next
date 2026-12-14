@@ -90,7 +90,7 @@
       notice.status === "applied" &&
       notice.isDirectInput &&
       !notice.lostInviteId &&
-      (!notice.deliveryState || notice.deliveryState === "delivered") &&
+      notice.deliveryState === "delivered" &&
       isViewingNoticeSession(notice)
     );
   }
@@ -105,13 +105,19 @@
       return "Приглашение создалось на машине, но одноразовый токен не дошёл до браузера. Отзовите его и создайте новое.";
     }
     if (notice.status === "applied" && notice.isDirectInput) {
+      if (notice.deliveryState === "delivered") {
+        return "Сообщение передано агенту, но фактическое исполнение зависит от него — проверьте ответ в сессии.";
+      }
+      if (notice.deliveryState === "dispatching") {
+        return "Машина приняла сообщение и передаёт его агенту. Проверьте ответ в сессии.";
+      }
       if (notice.deliveryState === "not_sent") {
         return "Машина приняла команду, но сообщение не было отправлено агенту. Проверьте сессию.";
       }
       if (notice.deliveryState === "uncertain") {
         return "Машина приняла команду, но доставка агенту не подтверждена. Проверьте сессию перед повтором.";
       }
-      return "Сообщение передано агенту, но фактическое исполнение зависит от него — проверьте ответ в сессии.";
+      return "Машина обработала команду, но подтверждение доставки отсутствует — проверьте сессию.";
     }
     switch (notice.status) {
       case "accepted":
@@ -204,13 +210,28 @@
 
   // If a delayed direct input settles as delivered while the user is already viewing
   // that live session, clear the banner automatically instead of leaving a sticky alert.
-  $effect(() => {
+  // Run in $effect.pre so we inspect activeElement before Svelte unmounts the section.
+  $effect.pre(() => {
     if (autoDismissTargets.length === 0) return;
     const toClear = autoDismissTargets.map((n) => n.address);
     untrack(() => {
+      const container = sectionEl;
+      const active = document.activeElement;
+      const hadFocusInside = Boolean(
+        container && active && (active === container || container.contains(active)),
+      );
       for (const address of toClear) {
         intake.dismiss(address);
       }
+      if (!hadFocusInside) return;
+      void tick().then(() => {
+        if (isUsableFocusTarget(document.activeElement)) return;
+        if (sectionEl?.isConnected && isFocusableElement(toggleButtonEl)) {
+          restoreFocusWithoutTooltip(toggleButtonEl);
+          return;
+        }
+        restoreFocusWithoutTooltip(findLogicalFallback(container));
+      });
     });
   });
 

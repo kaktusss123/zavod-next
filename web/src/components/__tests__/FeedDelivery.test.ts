@@ -1407,5 +1407,39 @@ describe("Feed delivery rendering and steer placement", () => {
     } finally {
       unmount(withoutChecklist);
     }
+
+    const dispatchingEvents: StreamEvent[] = [
+      {
+        ...events[0],
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Dispatching message",
+          inputMode: "send",
+          deliveryState: "dispatching",
+        },
+      },
+    ];
+    const dispatchingView = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events: dispatchingEvents,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="turn-waiting-status"]')?.textContent?.trim()).toBe(
+        "Передача сообщения…",
+      );
+      expect(host.textContent).not.toContain("Думаю");
+    } finally {
+      unmount(dispatchingView);
+    }
   });
 });

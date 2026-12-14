@@ -401,7 +401,7 @@ export class CommandIntake {
 
     const firstLookup = setTimeout(() => void this.reconcile(address), 450);
     const stopWaiting = setTimeout(
-      () => waiter.reject(new Error("Ответ на команду задерживается. Идёт сверка с владельцем.")),
+      () => waiter.reject(new Error("Ответ на команду задерживается. Идёт проверка статуса на машине.")),
       frozenDescriptor?.receiptTimeoutMs ?? 7500,
     );
 

@@ -646,4 +646,124 @@ describe("CommandIntakeStatus (Neon F3, F4, Sol F6, F7)", () => {
       unmount(component);
     }
   });
+
+  it("keeps uncertain/offline direct input notices visible, restores focus on live auto-dismiss, and disambiguates duplicate targets with #id", async () => {
+    const fallbackBtn = document.createElement("button");
+    fallbackBtn.textContent = "Fallback";
+    host.appendChild(fallbackBtn);
+
+    const intake = new CommandIntake(() => node, () => "Shared task");
+    const submit = vi.fn()
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new Error("timeout"));
+    const lookup = vi.fn()
+      .mockResolvedValueOnce({
+        ...addr1,
+        operation: "steer_session",
+        sessionId: "sess-dup",
+        state: "applied",
+        replayed: false,
+        deliveryAttemptId: "att-1",
+        deliveryState: "uncertain",
+      } satisfies IntakeReceipt)
+      .mockResolvedValueOnce({
+        ...addr2,
+        operation: "steer_session",
+        sessionId: "sess-dup",
+        state: "applied",
+        replayed: false,
+        deliveryAttemptId: "att-2",
+        deliveryState: "delivered",
+      } satisfies IntakeReceipt);
+    intake.configure({ submit, lookup, errorStatus: () => 0 });
+
+    await expect(intake.submit("work", {
+      operation: "steer_session",
+      sessionId: "sess-dup",
+      body: { expectedTurnId: "t1", text: "first" },
+    }, addr1.commandId)).rejects.toThrow("timeout");
+    await expect(intake.submit("work", {
+      operation: "steer_session",
+      sessionId: "sess-dup",
+      body: { expectedTurnId: "t1", text: "second" },
+    }, addr2.commandId)).rejects.toThrow("timeout");
+
+    // Reconcile addr1 -> applied + uncertain (must NOT auto-dismiss even on active online session).
+    await intake.reconcile(addr1);
+    const component = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake,
+        activeNodeId: "work",
+        activeSessionId: "sess-dup",
+        activeSessionOnline: false,
+        onOpenSession: vi.fn(),
+        onFocusFallback: () => fallbackBtn,
+      },
+    });
+    try {
+      await flushAll();
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      // Duplicate operation + same session title -> both show their short #id suffix for disambiguation.
+      expect(host.textContent).toContain("#745b6031");
+      expect(host.textContent).toContain("#745b6032");
+      expect(host.textContent).toContain("доставка агенту не подтверждена");
+      // While offline, reconciling addr2 as delivered must NOT auto-dismiss.
+      await intake.reconcile(addr2);
+      await flushAll();
+      expect(intake.notices.some((n) => n.address.commandId === addr2.commandId)).toBe(true);
+    } finally {
+      unmount(component);
+    }
+
+    // Re-mount online with ONLY addr2 (delivered) and verify focus restores cleanly when auto-dismissed.
+    intake.dismiss(addr1);
+    const intake2 = new CommandIntake(() => node, () => "Focus task");
+    const submit2 = vi.fn().mockRejectedValueOnce(new Error("offline"));
+    const lookup2 = vi.fn().mockResolvedValueOnce({
+      ...addr2,
+      operation: "steer_session",
+      sessionId: "sess-focus",
+      state: "applied",
+      replayed: false,
+      deliveryAttemptId: "att-f",
+      deliveryState: "delivered",
+    } satisfies IntakeReceipt);
+    intake2.configure({ submit: submit2, lookup: lookup2, errorStatus: () => 0 });
+    await expect(intake2.submit("work", {
+      operation: "steer_session",
+      sessionId: "sess-focus",
+      body: { expectedTurnId: "t1", text: "focus" },
+    }, addr2.commandId)).rejects.toThrow("offline");
+
+    const liveComp = mount(CommandIntakeStatus, {
+      target: host,
+      props: {
+        intake: intake2,
+        activeNodeId: "work",
+        activeSessionId: "sess-focus",
+        activeSessionOnline: true,
+        onOpenSession: vi.fn(),
+        onFocusFallback: () => fallbackBtn,
+      },
+    });
+    try {
+      await flushAll();
+      (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+      await flushAll();
+      const checkBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+        b.textContent?.trim() === "Проверить",
+      ) as HTMLButtonElement;
+      checkBtn.focus();
+      checkBtn.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-testid="command-intake-status"]')).toBeNull();
+      });
+      await flushAll();
+      expect(document.activeElement).toBe(fallbackBtn);
+    } finally {
+      unmount(liveComp);
+    }
+  });
 });

@@ -2,6 +2,7 @@
   import { Popover } from "bits-ui";
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
+  import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import { formatProjectChipLabel } from "../../lib/projectPaths.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import Button from "../ui/Button.svelte";
@@ -41,6 +42,7 @@
   let branchError = $state<string | null>(null);
   let editing = $state("");
   let query = $state("");
+  let triggerEl = $state<HTMLButtonElement | null>(null);
   let branchInputEl = $state<HTMLInputElement>();
   let searchEl = $state<HTMLInputElement>();
   let listEl = $state<HTMLDivElement>();
@@ -188,20 +190,17 @@
     }),
   );
 
+  const repoOnlyCheckoutRows = $derived(checkoutRepoRows.filter((r) => r.repo));
+  const totalRepoCount = $derived(repoOnlyCheckoutRows.length);
   const activePullCount = $derived(
-    checkoutRepoRows.filter((r) => r.repo && !r.skipped).length,
-  );
-  const totalRepoCount = $derived(
-    checkoutRepoRows.filter((r) => r.repo).length || repoPaths.length,
+    repoOnlyCheckoutRows.filter((r) => !r.skipped).length,
   );
   const singleCheckoutRow = $derived(
-    checkoutRepoRows.filter((r) => r.repo).length === 1
-      ? checkoutRepoRows.find((r) => r.repo) ?? null
-      : null,
+    totalRepoCount === 1 ? repoOnlyCheckoutRows[0] : null,
   );
 
   const worktreeSummaryMeta = $derived.by(() => {
-    if (!task) return "";
+    if (!task || committedWorktreeRows.length === 0) return "";
     if (committedWorktreeRows.length === 1) {
       const only = committedWorktreeRows[0];
       if (only.status === "continue_local" || only.status === "continue_remote") {
@@ -244,9 +243,10 @@
     }
     if (singleCheckoutRow) {
       const branchText = singleCheckoutRow.loading ? "загрузка ветки" : singleCheckoutRow.current;
-      return syncCheckout
-        ? `Рабочая копия ${branchText}, git pull --ff-only перед запуском`
-        : `Рабочая копия ${branchText}`;
+      if (!syncCheckout) return `Рабочая копия ${branchText}`;
+      return singleCheckoutRow.skipped
+        ? `Рабочая копия ${branchText}, git pull пропущен`
+        : `Рабочая копия ${branchText}, git pull --ff-only перед запуском`;
     }
     return syncCheckout
       ? `Рабочие копии: git pull --ff-only для ${activePullCount} из ${totalRepoCount} репозиториев`
@@ -259,7 +259,7 @@
     if (!selectedCatalog) return [];
     const q = query.trim().toLowerCase();
     return selectedCatalog.branches.filter((ref) => {
-      if (!q && ref === defaultEditingRef) return false;
+      if (defaultEditingRef && ref === defaultEditingRef) return false;
       return short(ref).toLowerCase().includes(q);
     });
   });
@@ -297,8 +297,11 @@
     editing = "";
     query = "";
     if (next === "checkout" && task) {
-      // Remember the typed branch locally so accidental tab switching does not erase input.
+      // Preserve both branch name and manual base overrides locally so accidental tab switching is reversible.
       draftBranch = task;
+      pendingBases = Object.fromEntries(
+        Object.entries(storeBases).filter(([, ref]) => ref !== "skip"),
+      );
       firstSend.setWorktreeBranch("");
     }
     if (next === "worktree") {
@@ -384,512 +387,534 @@
   };
 </script>
 
-{#snippet triggerPill(triggerProps: Record<string, unknown>)}
-  {#if task}
+{#if totalRepoCount > 0}
+  <Popover.Root {open} onOpenChange={handleOpenChange}>
     <span
-      data-testid="draft-worktree-active-pill"
-      class="inline-flex max-w-full items-center rounded-[0.4375rem] border border-accent/30 bg-accent/[0.08] {isPhone
+      data-testid={task ? "draft-worktree-active-pill" : undefined}
+      class="inline-flex max-w-full items-center rounded-[0.4375rem] border transition-colors {isPhone
         ? 'min-h-[44px]'
-        : 'min-h-[1.75rem]'}"
+        : 'min-h-[1.75rem]'} {task
+        ? 'border-accent/30 bg-accent/[0.08]'
+        : 'border-border-subtle bg-white/[0.025] hover:border-border-default hover:bg-bg-surface'}"
     >
-      <Tooltip text="Worktree {task}" placement="bottom" disabled={open}>
-        <button
-          {...triggerProps}
-          type="button"
-          {disabled}
-          data-testid="draft-bases"
-          aria-label={triggerAriaLabel}
-          class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-l-[0.375rem] pl-2 pr-1.5 text-left text-[0.75rem] leading-[1.125rem] text-text-primary transition-colors hover:bg-accent/[0.09] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
-            ? 'min-h-[44px]'
-            : 'min-h-[1.6875rem]'}"
-        >
-          <Icon name="git-branch" size={12} class="shrink-0 text-accent" />
-          <span class="max-w-[10.5rem] truncate font-mono text-[0.72rem] text-accent">{task}</span>
-          {#if worktreeSummaryMeta}
-            <span class="shrink-0 text-[0.72rem] text-text-secondary tabular-nums">
-              {worktreeSummaryMeta}
-            </span>
-          {/if}
-          {#if syncWorktree}
-            <span class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[0.6875rem] text-status-online">
-              <Icon name="refresh-cw" size={10} />
-              <span>fetch</span>
-            </span>
-          {/if}
-          <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
-        </button>
-      </Tooltip>
-      <Tooltip text="Убрать worktree (вернуться в рабочую копию)" placement="bottom">
-        <button
-          type="button"
-          {disabled}
-          data-testid="draft-worktree-branch-clear"
-          aria-label="Убрать worktree"
-          onclick={clearWorktree}
-          class="inline-flex shrink-0 items-center justify-center border-l border-accent/20 rounded-r-[0.375rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-            ? 'min-h-[44px] w-9'
-            : 'min-h-[1.6875rem] w-6'}"
-        >
-          <Icon name="x" size={11} />
-        </button>
-      </Tooltip>
-    </span>
-  {:else}
-    <button
-      {...triggerProps}
-      type="button"
-      {disabled}
-      data-testid="draft-bases"
-      aria-label={triggerAriaLabel}
-      class="inline-flex max-w-full items-center gap-1.5 rounded-[0.4375rem] border border-border-subtle bg-white/[0.025] px-2 text-left text-[0.75rem] leading-[1.125rem] text-text-secondary transition-colors hover:border-border-default hover:bg-bg-surface hover:text-text-primary data-[state=open]:border-border-default data-[state=open]:bg-bg-surface data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
-        ? 'min-h-[44px]'
-        : 'min-h-[1.75rem]'}"
-    >
-      <Icon name="git-branch" size={12} class="shrink-0 text-text-muted" />
-      {#if singleCheckoutRow}
-        <span class="max-w-[9rem] truncate font-mono text-[0.72rem] text-text-primary">
-          {singleCheckoutRow.loading ? "…" : singleCheckoutRow.error ? "ветка" : singleCheckoutRow.current}
-        </span>
-      {:else}
-        <span class="font-mono text-[0.72rem] text-text-primary tabular-nums">
-          {syncCheckout ? `${activePullCount}/${totalRepoCount}` : `${totalRepoCount} репо`}
-        </span>
-      {/if}
-      {#if syncCheckout}
-        <span class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[0.6875rem] text-status-online">
-          <Icon name="refresh-cw" size={10} />
-          <span>pull</span>
-        </span>
-      {/if}
-      <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
-    </button>
-  {/if}
-{/snippet}
-
-<Popover.Root {open} onOpenChange={handleOpenChange}>
-  <Popover.Trigger {disabled}>
-    {#snippet child({ props })}
-      {@render triggerPill(props)}
-    {/snippet}
-  </Popover.Trigger>
-  <Popover.Portal>
-    <Popover.Content
-      side="bottom"
-      align="start"
-      sideOffset={6}
-      collisionPadding={8}
-      avoidCollisions={true}
-      sticky="always"
-      aria-label="Настройки Git"
-      data-testid="draft-git-popover"
-      onEscapeKeydown={(event) => {
-        if (editing) {
-          event.preventDefault();
-          closeBranchEditor();
-        }
-      }}
-      style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(410px,calc(100vw-24px))] max-h-[min(440px,var(--bits-popover-content-available-height,calc(100dvh-20px)))] flex-col gap-2.5 rounded-[0.875rem] border border-border-default bg-[#151513] p-2.5 text-xs text-text-primary shadow-[0_16px_42px_rgba(0,0,0,0.56),0_2px_6px_rgba(0,0,0,0.34)] focus:outline-none"
-    >
-      {#if editing && selectedCatalog}
-        <div class="flex items-center gap-1.5">
+      <Popover.Trigger {disabled}>
+        {#snippet child({ props })}
+          <!-- Keep a single persistent trigger <button> across checkout <-> worktree transitions
+               so bits-ui Popover.Trigger never retains a detached triggerNode/anchorNode. -->
+          <Tooltip text="Worktree {task}" placement="bottom" disabled={open || !task}>
+            <button
+              {...props}
+              bind:this={triggerEl}
+              type="button"
+              {disabled}
+              data-testid="draft-bases"
+              aria-label={triggerAriaLabel}
+              class="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[0.75rem] leading-[1.125rem] transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+                ? 'min-h-[44px]'
+                : 'min-h-[1.6875rem]'} {task
+                ? 'rounded-l-[0.375rem] pl-2 pr-1.5 text-text-primary hover:bg-accent/[0.09]'
+                : 'rounded-[0.375rem] px-2 text-text-secondary hover:text-text-primary data-[state=open]:text-text-primary'}"
+            >
+              <Icon
+                name="git-branch"
+                size={12}
+                class="shrink-0 {task ? 'text-accent' : 'text-text-muted'}"
+              />
+              {#if task}
+                <span class="max-w-[10.5rem] truncate font-mono text-[0.72rem] text-accent">
+                  {task}
+                </span>
+                {#if worktreeSummaryMeta}
+                  <span class="shrink-0 text-[0.72rem] text-text-secondary tabular-nums">
+                    {worktreeSummaryMeta}
+                  </span>
+                {/if}
+                {#if syncWorktree}
+                  <span class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[0.6875rem] text-status-online">
+                    <Icon name="refresh-cw" size={10} />
+                    <span>fetch</span>
+                  </span>
+                {/if}
+              {:else}
+                {#if singleCheckoutRow}
+                  <span class="max-w-[9rem] truncate font-mono text-[0.72rem] text-text-primary">
+                    {singleCheckoutRow.loading ? "…" : singleCheckoutRow.error ? "ветка" : singleCheckoutRow.current}
+                  </span>
+                  {#if syncCheckout && !singleCheckoutRow.skipped}
+                    <span class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[0.6875rem] text-status-online">
+                      <Icon name="refresh-cw" size={10} />
+                      <span>pull</span>
+                    </span>
+                  {:else if syncCheckout && singleCheckoutRow.skipped}
+                    <span class="shrink-0 text-[0.6875rem] text-text-muted">без pull</span>
+                  {/if}
+                {:else}
+                  <span class="font-mono text-[0.72rem] text-text-primary tabular-nums">
+                    {syncCheckout ? `${activePullCount}/${totalRepoCount}` : `${totalRepoCount} репо`}
+                  </span>
+                  {#if syncCheckout}
+                    <span class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[0.6875rem] text-status-online">
+                      <Icon name="refresh-cw" size={10} />
+                      <span>pull</span>
+                    </span>
+                  {/if}
+                {/if}
+              {/if}
+              <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+            </button>
+          </Tooltip>
+        {/snippet}
+      </Popover.Trigger>
+      {#if task}
+        <Tooltip text="Убрать worktree (вернуться в рабочую копию)" placement="bottom">
           <button
             type="button"
-            aria-label="Назад к настройкам Git"
-            onclick={closeBranchEditor}
-            class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
-              ? 'min-h-[44px] min-w-[44px]'
-              : 'h-6 w-6'}"
+            {disabled}
+            data-testid="draft-worktree-branch-clear"
+            aria-label="Убрать worktree"
+            onclick={clearWorktree}
+            class="inline-flex shrink-0 items-center justify-center border-l border-accent/20 rounded-r-[0.375rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              ? 'min-h-[44px] w-9'
+              : 'min-h-[1.6875rem] w-6'}"
           >
-            <Icon name="arrow-left" size={14} />
+            <Icon name="x" size={11} />
           </button>
-          <span class="min-w-0 truncate text-[0.8125rem] font-medium text-text-primary">
-            База · {project(editing)}
-          </span>
-          <Tooltip text="Перечитать ветки с диска" placement="left">
+        </Tooltip>
+      {/if}
+    </span>
+
+    <Popover.Portal>
+      <Popover.Content
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        avoidCollisions={true}
+        sticky="always"
+        aria-label="Настройки Git"
+        data-testid="draft-git-popover"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocusWithoutTooltip(triggerEl);
+        }}
+        onEscapeKeydown={(event) => {
+          if (editing) {
+            event.preventDefault();
+            closeBranchEditor();
+          }
+        }}
+        style="z-index: var(--zavod-z-menu);"
+        class="z-[var(--zavod-z-menu)] flex w-[min(410px,calc(100vw-24px))] max-h-[min(440px,var(--bits-popover-content-available-height,calc(100dvh-20px)))] flex-col gap-2.5 rounded-[0.875rem] border border-border-default bg-[#151513] p-2.5 text-xs text-text-primary shadow-[0_16px_42px_rgba(0,0,0,0.56),0_2px_6px_rgba(0,0,0,0.34)] focus:outline-none"
+      >
+        {#if editing}
+          <div class="flex items-center gap-1.5">
             <button
               type="button"
-              aria-label="Перечитать ветки с диска"
-              onclick={() => refresh++}
-              class="ml-auto inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+              aria-label="Назад к настройкам Git"
+              onclick={closeBranchEditor}
+              class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
                 ? 'min-h-[44px] min-w-[44px]'
                 : 'h-6 w-6'}"
             >
-              <Icon name="refresh-cw" size={12} />
+              <Icon name="arrow-left" size={14} />
             </button>
-          </Tooltip>
-        </div>
-
-        <input
-          bind:this={searchEl}
-          bind:value={query}
-          type="search"
-          aria-label="Поиск ветки"
-          placeholder="Поиск ветки…"
-          class="min-w-0 shrink-0 rounded-lg border border-border-default bg-bg-code px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
-            ? 'min-h-[44px] text-base'
-            : 'h-8'}"
-          onkeydown={(e) => {
-            if (e.key === "Enter" && !e.isComposing) {
-              if (filteredBranches.length === 1 && (!showDefaultBranchRow || query.trim().length > 0)) {
-                e.preventDefault();
-                chooseBase(filteredBranches[0]);
-              } else if (filteredBranches.length === 0 && showDefaultBranchRow && query.trim().length > 0) {
-                e.preventDefault();
-                chooseBase("");
-              }
-            }
-          }}
-        />
-
-        <div class="min-h-0 overflow-y-auto space-y-0.5">
-          {#if showDefaultBranchRow}
-            {@const isDefaultActive = !effectiveBase(editing)}
-            <button
-              type="button"
-              class="git-row branch-option"
-              class:touch={isPhone}
-              aria-pressed={isDefaultActive}
-              onclick={() => chooseBase("")}
-            >
-              <span class="min-w-0 truncate font-mono text-accent">
-                {defaultWorktreeLabel(selectedCatalog)}
-              </span>
-              <span class="git-row-meta">
-                <span>{syncWorktree ? "Отслеживаемая" : "Текущая"}</span>
-                {#if isDefaultActive}
-                  <Icon name="check" size={12} class="text-accent" />
-                {/if}
-              </span>
-            </button>
-            {#if filteredBranches.length > 0}
-              <div class="my-1 h-px bg-border-subtle"></div>
-            {/if}
-          {/if}
-
-          {#each filteredBranches as ref (ref)}
-            {@const isSelected = effectiveBase(editing) === ref}
-            <button
-              type="button"
-              class="git-row branch-option"
-              class:touch={isPhone}
-              aria-pressed={isSelected}
-              onclick={() => chooseBase(ref)}
-            >
-              <span class="min-w-0 truncate font-mono text-text-primary">{short(ref)}</span>
-              <span class="git-row-meta">
-                <span>
-                  {ref.startsWith("refs/heads/")
-                    ? "Локальная"
-                    : syncWorktree
-                      ? "Удалённая"
-                      : "Без fetch"}
-                </span>
-                {#if isSelected}
-                  <Icon name="check" size={12} class="text-accent" />
-                {/if}
-              </span>
-            </button>
-          {:else}
-            {#if !showDefaultBranchRow}
-              <div class="px-2 py-2 text-text-muted">
-                {query ? "Совпадений нет. Измените запрос." : "Веток пока нет."}
-              </div>
-            {/if}
-          {/each}
-
-          {#if selectedCatalog.truncated}
-            <p class="px-2 py-1.5 text-status-warning">Показана только часть известных веток.</p>
-          {/if}
-        </div>
-      {:else}
-        <div class="flex items-center justify-between gap-2">
-          <div
-            role="group"
-            aria-label="Режим Git"
-            class="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-code p-0.5"
-          >
-            <button
-              type="button"
-              data-testid="draft-git-mode-checkout"
-              aria-pressed={activeTab === "checkout"}
-              onclick={() => switchTab("checkout")}
-              class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
-                ? 'min-h-[38px]'
-                : 'py-1'} {activeTab === 'checkout'
-                ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
-                : 'text-text-muted hover:text-text-secondary'}"
-            >
-              Рабочая копия
-            </button>
-            <button
-              type="button"
-              data-testid="draft-git-mode-worktree"
-              aria-pressed={activeTab === "worktree"}
-              onclick={() => switchTab("worktree")}
-              class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
-                ? 'min-h-[38px]'
-                : 'py-1'} {activeTab === 'worktree'
-                ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
-                : 'text-text-muted hover:text-text-secondary'}"
-            >
-              Worktree
-            </button>
+            <span class="min-w-0 truncate text-[0.8125rem] font-medium text-text-primary">
+              База · {project(editing)}
+            </span>
+            <Tooltip text="Перечитать ветки с диска" placement="left">
+              <button
+                type="button"
+                aria-label="Перечитать ветки с диска"
+                onclick={() => refresh++}
+                class="ml-auto inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                  ? 'min-h-[44px] min-w-[44px]'
+                  : 'h-6 w-6'}"
+              >
+                <Icon name="refresh-cw" size={12} />
+              </button>
+            </Tooltip>
           </div>
-          <Tooltip text="Перечитать ветки с диска" placement="left">
-            <button
-              type="button"
-              aria-label="Перечитать ветки с диска"
-              onclick={() => refresh++}
-              class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
-                ? 'min-h-[44px] min-w-[44px]'
-                : 'h-7 w-7'}"
-            >
-              <Icon name="refresh-cw" size={12} />
-            </button>
-          </Tooltip>
-        </div>
 
-        {#if activeTab === "checkout"}
-          <button
-            type="button"
-            role="switch"
-            data-testid="draft-git-sync-switch"
-            aria-checked={syncCheckout}
-            {disabled}
-            onclick={() => firstSend.setSyncRepos(!syncCheckout, "checkout")}
-            class="git-switch {isPhone ? 'min-h-[44px]' : ''}"
-          >
-            <span class="git-switch-track" data-checked={syncCheckout ? "true" : "false"}>
-              <span class="git-switch-thumb"></span>
-            </span>
-            <span class="text-left">
-              <span class="font-mono text-text-primary">git pull --ff-only</span>
-              <span class="text-text-muted"> перед запуском</span>
-            </span>
-          </button>
+          {#if selectedCatalog === undefined}
+            <div role="status" class="px-2 py-3 text-text-muted">Загрузка веток…</div>
+          {:else if selectedCatalog === null}
+            <div role="alert" class="flex items-center justify-between gap-2 px-2 py-2 text-status-warning">
+              <span>Не удалось прочитать ветки репозитория.</span>
+              <Button variant="secondary" size="xs" onclick={() => refresh++}>Повторить</Button>
+            </div>
+          {:else}
+            <input
+              bind:this={searchEl}
+              bind:value={query}
+              type="search"
+              aria-label="Поиск ветки"
+              placeholder="Поиск ветки…"
+              class="min-w-0 shrink-0 rounded-lg border border-border-default bg-bg-code px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none {isPhone
+                ? 'min-h-[44px] text-base'
+                : 'h-8'}"
+              onkeydown={(e) => {
+                if (e.key === "Enter" && !e.isComposing) {
+                  if (!showDefaultBranchRow && filteredBranches.length === 1) {
+                    e.preventDefault();
+                    chooseBase(filteredBranches[0]);
+                  } else if (showDefaultBranchRow && filteredBranches.length === 0 && query.trim().length > 0) {
+                    e.preventDefault();
+                    chooseBase("");
+                  }
+                }
+              }}
+            />
 
-          <div class="h-px bg-border-subtle"></div>
-
-          <div bind:this={listEl} class="min-h-0 overflow-y-auto space-y-0.5">
-            {#each checkoutRepoRows as row (row.path)}
-              {#if !row.repo}
-                <div class="git-row static dimmed">
-                  <span class="min-w-0 truncate">{project(row.path)}</span>
-                  <span class="git-row-meta"><span>папка</span></span>
-                </div>
-              {:else if syncCheckout && totalRepoCount > 1}
+            <div class="min-h-0 overflow-y-auto space-y-0.5">
+              {#if showDefaultBranchRow}
+                {@const isDefaultActive = !effectiveBase(editing)}
                 <button
                   type="button"
-                  class="git-row"
-                  class:dimmed={row.skipped}
+                  class="git-row branch-option"
                   class:touch={isPhone}
-                  data-path={row.path}
-                  aria-pressed={!row.skipped}
-                  onclick={() => firstSend.setProjectBase(row.path, row.skipped ? "" : "skip")}
+                  aria-pressed={isDefaultActive}
+                  onclick={() => chooseBase("")}
                 >
-                  <span class="flex min-w-0 items-center gap-2">
-                    <span
-                      class="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-[4px] border {row.skipped
-                        ? 'border-border-default bg-bg-code'
-                        : 'border-status-online bg-status-online text-[#101010]'}"
-                    >
-                      {#if !row.skipped}
-                        <Icon name="check" size={10} strokeWidth={2.75} />
-                      {/if}
-                    </span>
-                    <span class="min-w-0 truncate">{project(row.path)}</span>
+                  <span class="min-w-0 truncate font-mono text-accent">
+                    {defaultWorktreeLabel(selectedCatalog)}
                   </span>
                   <span class="git-row-meta">
-                    <span class="font-mono text-accent">
-                      {row.loading ? "…" : row.error ? "ошибка" : row.current}
+                    <span>{syncWorktree ? "Отслеживаемая" : "Текущая"}</span>
+                    {#if isDefaultActive}
+                      <Icon name="check" size={12} class="text-accent" />
+                    {/if}
+                  </span>
+                </button>
+                {#if filteredBranches.length > 0}
+                  <div class="my-1 h-px bg-border-subtle"></div>
+                {/if}
+              {/if}
+
+              {#each filteredBranches as ref (ref)}
+                {@const isSelected = effectiveBase(editing) === ref}
+                <button
+                  type="button"
+                  class="git-row branch-option"
+                  class:touch={isPhone}
+                  aria-pressed={isSelected}
+                  onclick={() => chooseBase(ref)}
+                >
+                  <span class="min-w-0 truncate font-mono text-text-primary">{short(ref)}</span>
+                  <span class="git-row-meta">
+                    <span>
+                      {ref.startsWith("refs/heads/")
+                        ? "Локальная"
+                        : syncWorktree
+                          ? "Удалённая"
+                          : "Без fetch"}
                     </span>
-                    {#if row.skipped}
-                      <span>пропустить</span>
+                    {#if isSelected}
+                      <Icon name="check" size={12} class="text-accent" />
                     {/if}
                   </span>
                 </button>
               {:else}
-                <div class="git-row static">
-                  <span class="min-w-0 truncate">{project(row.path)}</span>
-                  <span class="git-row-meta">
-                    <span class="font-mono text-accent">
-                      {row.loading ? "…" : row.error ? "ошибка чтения" : row.current}
-                    </span>
-                  </span>
-                </div>
-              {/if}
-            {/each}
-          </div>
-        {:else}
-          <div class="space-y-1">
-            <label for="draft-wt-branch-input" class="block text-[0.6875rem] font-medium text-text-muted">
-              Ветка задачи
-            </label>
-            <div
-              class="flex items-center gap-1.5 rounded-lg border bg-bg-code px-2.5 transition-colors {branchError
-                ? 'border-status-danger'
-                : 'border-border-default focus-within:border-accent'} {isPhone
-                ? 'min-h-[44px]'
-                : 'h-9'}"
-            >
-              <Icon
-                name="git-branch"
-                size={13}
-                class="shrink-0 {branchError ? 'text-status-danger' : 'text-accent'}"
-              />
-              <input
-                id="draft-wt-branch-input"
-                bind:this={branchInputEl}
-                type="text"
-                data-testid="draft-worktree-branch-input"
-                aria-label="Ветка задачи для worktree"
-                aria-invalid={branchError ? "true" : undefined}
-                placeholder="feat/my-branch"
-                {disabled}
-                value={draftBranch}
-                oninput={(e) => {
-                  draftBranch = e.currentTarget.value;
-                  if (branchError && draftBranch.trim()) {
-                    branchError = null;
-                  }
-                }}
-                onkeydown={(e) => {
-                  if (e.key === "Enter" && !e.isComposing) {
-                    e.preventDefault();
-                    applyWorktree();
-                  }
-                }}
-                class="min-w-0 flex-1 bg-transparent font-mono text-xs text-text-primary placeholder:text-text-faint focus:outline-none disabled:opacity-50 {isPhone
-                  ? 'text-base'
-                  : ''}"
-              />
-              {#if draftBranch.length > 0}
-                <button
-                  type="button"
-                  aria-label="Очистить имя ветки"
-                  onclick={() => {
-                    draftBranch = "";
-                    branchInputEl?.focus();
-                  }}
-                  class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer"
-                >
-                  <Icon name="x" size={11} />
-                </button>
+                {#if !showDefaultBranchRow}
+                  <div class="px-2 py-2 text-text-muted">
+                    {query ? "Совпадений нет. Измените запрос." : "Веток пока нет."}
+                  </div>
+                {/if}
+              {/each}
+
+              {#if selectedCatalog.truncated}
+                <p class="px-2 py-1.5 text-status-warning">Показана только часть известных веток.</p>
               {/if}
             </div>
-            {#if branchError}
-              <p role="alert" data-testid="draft-worktree-branch-error" class="text-[0.72rem] text-status-danger">
-                {branchError}
-              </p>
-            {/if}
+          {/if}
+        {:else}
+          <div class="flex items-center justify-between gap-2">
+            <div
+              role="group"
+              aria-label="Режим Git"
+              class="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-code p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="draft-git-mode-checkout"
+                aria-pressed={activeTab === "checkout"}
+                onclick={() => switchTab("checkout")}
+                class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
+                  ? 'min-h-[38px]'
+                  : 'py-1'} {activeTab === 'checkout'
+                  ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
+                  : 'text-text-muted hover:text-text-secondary'}"
+              >
+                Рабочая копия
+              </button>
+              <button
+                type="button"
+                data-testid="draft-git-mode-worktree"
+                aria-pressed={activeTab === "worktree"}
+                onclick={() => switchTab("worktree")}
+                class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
+                  ? 'min-h-[38px]'
+                  : 'py-1'} {activeTab === 'worktree'
+                  ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
+                  : 'text-text-muted hover:text-text-secondary'}"
+              >
+                Worktree
+              </button>
+            </div>
+            <Tooltip text="Перечитать ветки с диска" placement="left">
+              <button
+                type="button"
+                aria-label="Перечитать ветки с диска"
+                onclick={() => refresh++}
+                class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                  ? 'min-h-[44px] min-w-[44px]'
+                  : 'h-7 w-7'}"
+              >
+                <Icon name="refresh-cw" size={12} />
+              </button>
+            </Tooltip>
           </div>
 
-          <div class="min-h-0 space-y-1">
-            <span class="block text-[0.6875rem] font-medium text-text-muted">
-              {worktreeRepoRows.length === 1 ? "Базовая ветка" : "Репозитории и базовые ветки"}
-            </span>
-            <div bind:this={listEl} class="max-h-[10.5rem] overflow-y-auto space-y-0.5">
-              {#each worktreeRows as row (row.path)}
-                {#if row.kind === "non_repo"}
+          {#if activeTab === "checkout"}
+            <button
+              type="button"
+              role="switch"
+              data-testid="draft-git-sync-switch"
+              aria-checked={syncCheckout}
+              {disabled}
+              onclick={() => firstSend.setSyncRepos(!syncCheckout, "checkout")}
+              class="git-switch {isPhone ? 'min-h-[44px]' : ''}"
+            >
+              <span class="git-switch-track" data-checked={syncCheckout ? "true" : "false"}>
+                <span class="git-switch-thumb"></span>
+              </span>
+              <span class="text-left">
+                <span class="font-mono text-text-primary">git pull --ff-only</span>
+                <span class="text-text-muted"> перед запуском</span>
+              </span>
+            </button>
+
+            <div class="h-px bg-border-subtle"></div>
+
+            <div class="min-h-0 overflow-y-auto space-y-0.5">
+              {#each checkoutRepoRows as row (row.path)}
+                {#if !row.repo}
                   <div class="git-row static dimmed">
                     <span class="min-w-0 truncate">{project(row.path)}</span>
-                    <span class="git-row-meta"><span>без worktree</span></span>
+                    <span class="git-row-meta"><span>папка</span></span>
                   </div>
-                {:else}
+                {:else if syncCheckout && (totalRepoCount > 1 || row.skipped)}
                   <button
                     type="button"
                     class="git-row"
+                    class:dimmed={row.skipped}
                     class:touch={isPhone}
                     data-path={row.path}
-                    disabled={!row.editable}
-                    onclick={() => openBranchEditor(row.path)}
+                    aria-pressed={!row.skipped}
+                    onclick={() => firstSend.setProjectBase(row.path, row.skipped ? "" : "skip")}
                   >
-                    <span class="min-w-0 truncate">{project(row.path)}</span>
-                    <span class="git-row-meta">
-                      {#if row.status === "continue_local"}
-                        <span class="rounded bg-status-online-soft px-1.5 py-0.5 text-[0.6875rem] text-status-online">
-                          продолжит локальную
-                        </span>
-                      {:else if row.status === "loading"}
-                        <span>проверка…</span>
-                      {:else if row.status === "error"}
-                        <span class="text-status-warning">ошибка чтения</span>
-                      {:else}
-                        <span class="font-mono text-accent">{row.label}</span>
-                        {#if row.status === "continue_remote"}
-                          <span class="rounded bg-status-online-soft px-1.5 py-0.5 text-[0.6875rem] text-status-online">
-                            продолжит
-                          </span>
-                        {:else if row.manual}
-                          <span class="rounded bg-accent-soft px-1.5 py-0.5 text-[0.65rem] text-accent">
-                            вручную
-                          </span>
+                    <span class="flex min-w-0 items-center gap-2">
+                      <span
+                        class="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-[4px] border {row.skipped
+                          ? 'border-border-default bg-bg-code'
+                          : 'border-status-online bg-status-online text-[#101010]'}"
+                      >
+                        {#if !row.skipped}
+                          <Icon name="check" size={10} strokeWidth={2.75} />
                         {/if}
-                        <Icon name="chevron-right" size={13} />
+                      </span>
+                      <span class="min-w-0 truncate">{project(row.path)}</span>
+                    </span>
+                    <span class="git-row-meta">
+                      <span class="font-mono text-accent">
+                        {row.loading ? "…" : row.error ? "ошибка" : row.current}
+                      </span>
+                      {#if row.skipped}
+                        <span>пропустить</span>
                       {/if}
                     </span>
                   </button>
+                {:else}
+                  <div class="git-row static">
+                    <span class="min-w-0 truncate">{project(row.path)}</span>
+                    <span class="git-row-meta">
+                      <span class="font-mono text-accent">
+                        {row.loading ? "…" : row.error ? "ошибка чтения" : row.current}
+                      </span>
+                    </span>
+                  </div>
                 {/if}
               {/each}
             </div>
-          </div>
-
-          <div class="h-px bg-border-subtle"></div>
-
-          <button
-            type="button"
-            role="switch"
-            data-testid="draft-git-sync-switch"
-            aria-checked={syncWorktree}
-            {disabled}
-            onclick={() => firstSend.setSyncRepos(!syncWorktree, "worktree")}
-            class="git-switch {isPhone ? 'min-h-[44px]' : ''}"
-          >
-            <span class="git-switch-track" data-checked={syncWorktree ? "true" : "false"}>
-              <span class="git-switch-thumb"></span>
-            </span>
-            <span class="text-left">
-              <span class="font-mono text-text-primary">git fetch</span>
-              <span class="text-text-muted"> базовых веток перед запуском</span>
-            </span>
-          </button>
-
-          <div class="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-            {#if task}
-              <Button
-                variant="ghost"
-                size="sm"
-                class={isPhone ? "min-h-[44px]" : ""}
-                onclick={clearWorktree}
+          {:else}
+            <div class="space-y-1">
+              <label for="draft-wt-branch-input" class="block text-[0.6875rem] font-medium text-text-muted">
+                Ветка задачи
+              </label>
+              <div
+                class="flex items-center gap-1.5 rounded-lg border bg-bg-code px-2.5 transition-colors {branchError
+                  ? 'border-status-danger'
+                  : 'border-border-default focus-within:border-accent'} {isPhone
+                  ? 'min-h-[44px]'
+                  : 'h-9'}"
               >
-                Убрать worktree
-              </Button>
-            {:else}
-              <Button
-                variant="ghost"
-                size="sm"
-                class={isPhone ? "min-h-[44px]" : ""}
-                onclick={() => handleOpenChange(false)}
-              >
-                Отмена
-              </Button>
-            {/if}
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="draft-worktree-apply"
-              class={isPhone ? "min-h-[44px] px-4" : ""}
-              onclick={applyWorktree}
+                <Icon
+                  name="git-branch"
+                  size={13}
+                  class="shrink-0 {branchError ? 'text-status-danger' : 'text-accent'}"
+                />
+                <input
+                  id="draft-wt-branch-input"
+                  bind:this={branchInputEl}
+                  type="text"
+                  data-testid="draft-worktree-branch-input"
+                  aria-label="Ветка задачи для worktree"
+                  aria-invalid={branchError ? "true" : undefined}
+                  placeholder="feat/my-branch"
+                  {disabled}
+                  value={draftBranch}
+                  oninput={(e) => {
+                    draftBranch = e.currentTarget.value;
+                    if (branchError && draftBranch.trim()) {
+                      branchError = null;
+                    }
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" && !e.isComposing) {
+                      e.preventDefault();
+                      applyWorktree();
+                    }
+                  }}
+                  class="min-w-0 flex-1 bg-transparent font-mono text-xs text-text-primary placeholder:text-text-faint focus:outline-none disabled:opacity-50 {isPhone
+                    ? 'text-base'
+                    : ''}"
+                />
+                {#if draftBranch.length > 0}
+                  <button
+                    type="button"
+                    aria-label="Очистить имя ветки"
+                    onclick={() => {
+                      draftBranch = "";
+                      branchInputEl?.focus();
+                    }}
+                    class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer"
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                {/if}
+              </div>
+              {#if branchError}
+                <p role="alert" data-testid="draft-worktree-branch-error" class="text-[0.72rem] text-status-danger">
+                  {branchError}
+                </p>
+              {/if}
+            </div>
+
+            <div class="min-h-0 space-y-1">
+              <span class="block text-[0.6875rem] font-medium text-text-muted">
+                {worktreeRepoRows.length === 1 ? "Базовая ветка" : "Репозитории и базовые ветки"}
+              </span>
+              <div bind:this={listEl} class="max-h-[10.5rem] overflow-y-auto space-y-0.5">
+                {#each worktreeRows as row (row.path)}
+                  {#if row.kind === "non_repo"}
+                    <div class="git-row static dimmed">
+                      <span class="min-w-0 truncate">{project(row.path)}</span>
+                      <span class="git-row-meta"><span>без worktree</span></span>
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      class="git-row"
+                      class:touch={isPhone}
+                      data-path={row.path}
+                      disabled={!row.editable}
+                      onclick={() => openBranchEditor(row.path)}
+                    >
+                      <span class="min-w-0 truncate">{project(row.path)}</span>
+                      <span class="git-row-meta">
+                        {#if row.status === "continue_local"}
+                          <span class="rounded bg-status-online-soft px-1.5 py-0.5 text-[0.6875rem] text-status-online">
+                            продолжит локальную
+                          </span>
+                        {:else if row.status === "loading"}
+                          <span>проверка…</span>
+                        {:else if row.status === "error"}
+                          <span class="text-status-warning">ошибка чтения</span>
+                        {:else}
+                          <span class="font-mono text-accent">{row.label}</span>
+                          {#if row.status === "continue_remote"}
+                            <span class="rounded bg-status-online-soft px-1.5 py-0.5 text-[0.6875rem] text-status-online">
+                              продолжит
+                            </span>
+                          {:else if row.manual}
+                            <span class="rounded bg-accent-soft px-1.5 py-0.5 text-[0.65rem] text-accent">
+                              вручную
+                            </span>
+                          {/if}
+                          <Icon name="chevron-right" size={13} />
+                        {/if}
+                      </span>
+                    </button>
+                  {/if}
+                {/each}
+              </div>
+            </div>
+
+            <div class="h-px bg-border-subtle"></div>
+
+            <button
+              type="button"
+              role="switch"
+              data-testid="draft-git-sync-switch"
+              aria-checked={syncWorktree}
+              {disabled}
+              onclick={() => firstSend.setSyncRepos(!syncWorktree, "worktree")}
+              class="git-switch {isPhone ? 'min-h-[44px]' : ''}"
             >
-              Готово
-            </Button>
-          </div>
+              <span class="git-switch-track" data-checked={syncWorktree ? "true" : "false"}>
+                <span class="git-switch-thumb"></span>
+              </span>
+              <span class="text-left">
+                <span class="font-mono text-text-primary">git fetch</span>
+                <span class="text-text-muted"> базовых веток перед запуском</span>
+              </span>
+            </button>
+
+            <div class="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
+              {#if task}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class={isPhone ? "min-h-[44px]" : ""}
+                  onclick={clearWorktree}
+                >
+                  Убрать worktree
+                </Button>
+              {:else}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class={isPhone ? "min-h-[44px]" : ""}
+                  onclick={() => handleOpenChange(false)}
+                >
+                  Отмена
+                </Button>
+              {/if}
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="draft-worktree-apply"
+                class={isPhone ? "min-h-[44px] px-4" : ""}
+                onclick={applyWorktree}
+              >
+                Готово
+              </Button>
+            </div>
+          {/if}
         {/if}
-      {/if}
-    </Popover.Content>
-  </Popover.Portal>
-</Popover.Root>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
+{/if}
 
 {#if firstSend.busy && firstSend.attempt?.sessionId === null && (task || syncCheckout)}
   <span role="status" class="text-xs text-text-muted">Подготовка репозиториев…</span>
