@@ -570,13 +570,7 @@ function visualization(text: string, deferred: boolean, closed: boolean): Visual
   }
 }
 
-function hasAtLeastNewlines(text: string, needed: number): boolean {
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10 && ++count >= needed) return true;
-  }
-  return false;
-}
+const BLANK_LINE = /\n[ \t]*\n/;
 
 // Only whole top-level paragraphs can publish a frame. Lex once so code,
 // quotes and reference definitions keep their meaning across frames.
@@ -600,11 +594,10 @@ export function answerBlocks(source: string): AnswerBlock[] {
     offset += token.raw.length;
     if (token.type !== "paragraph") return;
     const next = tokens[index + 1];
-    // Measure real newlines in `normalized` after this paragraph rather than
-    // trusting `next.raw`, because marked rewrites trailing single spaces on
-    // lists into "\n" and tables already include a newline before the delimiter.
-    const neededNewlines = next?.type === "space" || next?.type === "table" ? 2 : 1;
-    const closed = next !== undefined && hasAtLeastNewlines(normalized.slice(offset), neededNewlines);
+    // Require a real blank line in the normalized source after this paragraph:
+    // nothing appended past a blank line can retroactively merge into or alter
+    // the paragraph (including marked's setext-heading and list-whitespace quirks).
+    const closed = next !== undefined && BLANK_LINE.test(normalized.slice(offset));
     const ref = visualization(token.raw.trim(), count >= AUTO_VISUALIZATIONS, closed);
     if (!ref) return;
     count++;

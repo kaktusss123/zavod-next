@@ -22,7 +22,7 @@ describe("assistant visualization markers", () => {
     ]);
   });
 
-  it("marks visualization paragraphs closed only once subsequent tokens cannot merge back", () => {
+  it("marks visualization paragraphs closed only once a real blank line follows", () => {
     for (const openSource of [
       marker,
       marker + " ",
@@ -34,8 +34,10 @@ describe("assistant visualization markers", () => {
       marker + "\n- First",
       marker + "\n- First ",
       marker + "\n- First  ",
+      marker + "\n-\tFirst\n",
       marker + "\n1. First ",
       marker + "\n| A | B |\n| --- | --- |",
+      marker + "\nA\n:---\n",
       "- prev \n\n" + marker + "\n- First ",
     ]) {
       const blocks = answerBlocks(openSource);
@@ -48,16 +50,15 @@ describe("assistant visualization markers", () => {
       marker + " \n\n",
       marker + "\r\n\r\n",
       marker + "\n   \n",
+      marker + "\n\t\n",
       marker + "\n\nAfter",
-      marker + "\n# Heading\n",
-      marker + "\n```ts\n",
-      marker + "\n***\n",
-      marker + "\n- First\n",
-      marker + "\n- First\n- Second ",
-      marker + "\n1. First\n",
-      marker + "\n| A | B |\n| --- | --- |\n",
+      marker + "\n# Heading\n\n",
+      marker + "\n- First\n\n",
+      marker + "\n-\tFirst\n\n-",
+      marker + "\n| A | B |\n| --- | --- |\n\n",
+      marker + "\nA\n:---\n\n-",
       marker + "\n\n| A | B |\n| --- | --- |",
-      "- prev \n\n" + marker + "\n- First\n",
+      "- prev \n\n" + marker + "\n- First\n\n",
     ]) {
       const blocks = answerBlocks(closedSource);
       const viz = blocks.find((b) => b.kind === "visualization");
@@ -68,13 +69,15 @@ describe("assistant visualization markers", () => {
   it("keeps closed monotonic character-by-character while streaming lists, tables, and headings", () => {
     for (const full of [
       "Intro\n\n" + marker + "\n\nOutro paragraph.",
-      marker + "\n- First item with  multiple   spaces\n- Second item\n",
-      marker + "\n1. Ordered   item\n2. Next\n",
-      marker + "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+      marker + "\n- First item with  multiple   spaces\n- Second item\n\nNext",
+      marker + "\n-\tFirst\n-\tSecond\n\n-",
+      marker + "\n1. Ordered   item\n2. Next\n\n",
+      marker + "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n-",
       marker + "\n| A | B |\n| --- | --- |x",
-      marker + "\n#not-a-heading\n",
-      marker + "\n***not-hr\n",
-      marker + "\n```a`b\n",
+      marker + "\nA\n:---\n-\n\n-",
+      marker + "\n#not-a-heading\n\n-",
+      marker + "\n***not-hr\n\n-",
+      marker + "\n```a`b\n\n-",
     ]) {
       let everClosed = false;
       for (let len = 1; len <= full.length; len++) {

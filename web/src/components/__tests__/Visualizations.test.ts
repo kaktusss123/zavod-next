@@ -127,16 +127,16 @@ describe("visual replies", () => {
     expect(host.querySelector("iframe")?.contentWindow).toBe(contentWindow);
   });
 
-  it("does not oscillate or reload while streaming a list or unclosed GFM table after a marker", async () => {
+  it("does not oscillate or reload while streaming a list without a preceding blank line", async () => {
     const events = buildSixtyParagraphEvents("sess-1");
     events[0].payload = { kind: "message", role: "user", text: "show" };
-    events[1].payload = { kind: "message", role: "assistant", text: marker + "\n- First", delta: true, messageId: "reply" };
+    events[1].payload = { kind: "message", role: "assistant", text: marker + "\n-\tFirst", delta: true, messageId: "reply" };
     events.pop();
     const { feed } = await mountFeed(events);
 
     let seq = events[1].seq;
     let current = [...events];
-    for (const chunk of [" ", " ", "item", " more"]) {
+    for (const chunk of [" ", " ", "item", "\n", "-", "\tSecond"]) {
       current = [
         ...current,
         { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: chunk, delta: true, messageId: "reply" } },
@@ -149,7 +149,7 @@ describe("visual replies", () => {
 
     current = [
       ...current,
-      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "\n", delta: true, messageId: "reply" } },
+      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "\n\n", delta: true, messageId: "reply" } },
     ];
     feed.set("events", current);
     await settleFrames();
@@ -158,7 +158,7 @@ describe("visual replies", () => {
 
     current = [
       ...current,
-      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "- Second  item", delta: true, messageId: "reply" } },
+      { ...events[1], seq: ++seq, payload: { kind: "message", role: "assistant", text: "-", delta: true, messageId: "reply" } },
     ];
     feed.set("events", current);
     await settleFrames();
