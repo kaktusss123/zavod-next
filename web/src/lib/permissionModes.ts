@@ -77,6 +77,14 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
     elevated: true,
     warmAccent: false,
   },
+  zavod_auto_approve: {
+    label: "Автоподтверждение",
+    description: "Завод разрешает действия, включая запросы Ask. Запреты agy сохраняются.",
+    icon: "shield-off",
+    defaultEligible: false,
+    elevated: true,
+    warmAccent: true,
+  },
   plan: {
     label: "План",
     description: "Без выполнения команд и правок",

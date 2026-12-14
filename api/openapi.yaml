@@ -301,6 +301,60 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/agy/shared-permissions:
+    get:
+      operationId: getAgySharedPermissions
+      summary: Read the Shared permission rules in the owning node’s agy profile
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Current Shared rules and profile revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgySharedPermissions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    put:
+      operationId: updateAgySharedPermissions
+      summary: Update the Shared permission rules in the owning node’s agy profile
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgySharedPermissionsRequest'
+      responses:
+        '200':
+          description: Updated Shared rules and profile revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgySharedPermissions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/projects/branches:
     get:
       operationId: getProjectBranches
@@ -1864,6 +1918,7 @@ components:
         - manual
         - accept_edits
         - automatic
+        - zavod_auto_approve
         - plan
 
     Capabilities:
@@ -1958,6 +2013,9 @@ components:
         supportsServerSearch:
           type: boolean
           description: Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`.
+        supportsAgySharedPermissions:
+          type: boolean
+          description: The owning node can read and edit agy Shared permissions.
         supportsNodeSettings:
           type: boolean
           description: Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
@@ -2117,6 +2175,44 @@ components:
       required: [allow, deny]
       properties:
         allow:
+          type: array
+          items:
+            type: string
+        deny:
+          type: array
+          items:
+            type: string
+
+    AgySharedPermissions:
+      type: object
+      required: [version, allow, ask, deny]
+      properties:
+        version:
+          type: string
+        allow:
+          type: array
+          items:
+            type: string
+        ask:
+          type: array
+          items:
+            type: string
+        deny:
+          type: array
+          items:
+            type: string
+
+    UpdateAgySharedPermissionsRequest:
+      type: object
+      required: [expectedVersion, allow, ask, deny]
+      properties:
+        expectedVersion:
+          type: string
+        allow:
+          type: array
+          items:
+            type: string
+        ask:
           type: array
           items:
             type: string

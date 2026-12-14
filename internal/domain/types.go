@@ -197,6 +197,7 @@ const (
 	PermissionModeKindManual             PermissionModeKind = "manual"
 	PermissionModeKindAcceptEdits        PermissionModeKind = "accept_edits"
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
+	PermissionModeKindZavodAutoApprove   PermissionModeKind = "zavod_auto_approve"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
 )
 
