@@ -52,6 +52,7 @@
   const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
 
   interface FoldPartition {
+    readonly segments: readonly XRayTurnSegment[];
     readonly workStartIndex: number;
     readonly finalAssistantIndex: number;
     readonly priorWorkSegments: readonly XRayTurnSegment[];
@@ -360,33 +361,27 @@
 
     // A turn whose last assistant message is followed by another action group
     // has no final summary answer to anchor the fold.
-    if (
-      turn.segments
-        .slice(finalAssistantIndex + 1)
-        .some((s) => s.kind === "action_group")
-    ) {
-      return null;
-    }
+    let segments = turn.segments;
+    const tail = segments.slice(finalAssistantIndex + 1);
+    if (tail.some((s) => s.kind === "action_group")) return null;
 
-    let workStartIndex = -1;
-    for (let i = 0; i < finalAssistantIndex; i += 1) {
-      if (turn.segments[i].kind !== "user_message") {
-        workStartIndex = i;
-        break;
-      }
+    // A late compaction report belongs with the work, even when it follows
+    // the answer. Keep the original event order in the underlying turn.
+    if (tail.length && tail.every((s) => s.kind === "compaction" && !s.running)) {
+      segments = [...segments.slice(0, finalAssistantIndex), ...tail, segments[finalAssistantIndex]];
+      finalAssistantIndex = segments.length - 1;
     }
+    const workStartIndex = segments.findIndex((s) => s.kind !== "user_message");
     if (workStartIndex < 0 || workStartIndex >= finalAssistantIndex) return null;
 
-    const priorWorkSegments = turn.segments.slice(
-      workStartIndex,
-      finalAssistantIndex,
-    );
+    const priorWorkSegments = segments.slice(workStartIndex, finalAssistantIndex);
     const hasPriorWork = priorWorkSegments.some(
-      (seg) => seg.kind === "action_group" || seg.kind === "assistant_message",
+      (seg) => seg.kind === "action_group" || seg.kind === "assistant_message" || seg.kind === "compaction",
     );
     if (!hasPriorWork) return null;
 
     return {
+      segments,
       workStartIndex,
       finalAssistantIndex,
       priorWorkSegments,
@@ -459,19 +454,10 @@
     return false;
   });
 
-  // Omit the fold hairline when a visible compaction divider already directly
-  // precedes the final answer (collapsed fold containing any compaction, or
-  // expanded fold ending with compaction) so two horizontal rules never stack.
-  const showFoldDivider = $derived.by(() => {
-    if (!foldPartition) return false;
-    for (let i = foldPartition.priorWorkSegments.length - 1; i >= 0; i -= 1) {
-      const seg = foldPartition.priorWorkSegments[i];
-      if (isFoldExpanded || seg.kind === "compaction") {
-        return seg.kind !== "compaction";
-      }
-    }
-    return true;
-  });
+  // Avoid stacking two separators when the last visible work item is a compaction.
+  const showFoldDivider = $derived(
+    !isFoldExpanded || foldPartition?.priorWorkSegments.at(-1)?.kind !== "compaction",
+  );
 
   const workDurationLabel = $derived.by(() => {
     if (!foldPartition) return "";
@@ -845,7 +831,7 @@
     </div>
   {/if}
 
-  {#each turn.segments as segment, segIndex (segment.id)}
+  {#each foldPartition?.segments ?? turn.segments as segment, segIndex (segment.id)}
     {#if foldPartition && segIndex === foldPartition.workStartIndex}
       <button
         type="button"
@@ -868,13 +854,10 @@
       foldPartition !== null &&
       segIndex >= foldPartition.workStartIndex &&
       segIndex < foldPartition.finalAssistantIndex}
-    {@const isHiddenByFold = isPriorWorkSegment && !isFoldExpanded}
-    {@const isExpandedFoldItem =
-      isPriorWorkSegment && isFoldExpanded && segment.kind !== "compaction"}
-    {#if !isHiddenByFold || segment.kind === "compaction"}
+    {#if !isPriorWorkSegment || isFoldExpanded}
     <div
-      class="min-w-0 {isExpandedFoldItem ? 'fold-work-seg' : ''}"
-      data-fold-work-segment={isExpandedFoldItem ? "true" : undefined}
+      class="min-w-0 {isPriorWorkSegment ? 'fold-work-seg' : ''}"
+      data-fold-work-segment={isPriorWorkSegment ? "true" : undefined}
     >
     {#if segment.kind === "user_message"}
       <UserMessageBubble

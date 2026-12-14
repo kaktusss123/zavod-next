@@ -640,7 +640,7 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     }
   });
 
-  it("renders compaction divider even when a completed turn is folded, shows Отправка… on dashed bubble, and cleans active subagent captions", async () => {
+  it("reveals token counts with work details, shows Отправка… on dashed bubble, and cleans active subagent captions", async () => {
     const events: StreamEvent[] = [
       {
         seq: 1,
@@ -731,9 +731,11 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
 
     try {
       await tick();
-      // Turn prior work is folded by default, yet compaction divider MUST remain visible!
       const foldBtn = host.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]');
       expect(foldBtn?.getAttribute("aria-expanded")).toBe("false");
+      expect(host.querySelector('[data-testid="compaction-divider"]')).toBeNull();
+      foldBtn!.click();
+      await tick();
       const divider = host.querySelector('[data-testid="compaction-divider"]');
       expect(divider).not.toBeNull();
       expect(divider?.textContent).toContain("Контекст сжат");
