@@ -367,9 +367,16 @@
 
     // A late compaction report belongs with the work, even when it follows
     // the answer. Keep the original event order in the underlying turn.
-    if (tail.length && tail.every((s) => s.kind === "compaction" && !s.running)) {
-      segments = [...segments.slice(0, finalAssistantIndex), ...tail, segments[finalAssistantIndex]];
-      finalAssistantIndex = segments.length - 1;
+    const isCompletedCompaction = (s: XRayTurnSegment) => s.kind === "compaction" && !s.running;
+    const completed = tail.filter(isCompletedCompaction);
+    if (completed.length > 0) {
+      segments = [
+        ...segments.slice(0, finalAssistantIndex),
+        ...completed,
+        segments[finalAssistantIndex],
+        ...tail.filter((s) => !isCompletedCompaction(s)),
+      ];
+      finalAssistantIndex += completed.length;
     }
     const workStartIndex = segments.findIndex((s) => s.kind !== "user_message");
     if (workStartIndex < 0 || workStartIndex >= finalAssistantIndex) return null;
@@ -852,6 +859,7 @@
     {/if}
     {@const isPriorWorkSegment =
       foldPartition !== null &&
+      segment.kind !== "user_message" &&
       segIndex >= foldPartition.workStartIndex &&
       segIndex < foldPartition.finalAssistantIndex}
     {#if !isPriorWorkSegment || isFoldExpanded}

@@ -1078,6 +1078,36 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(turn.segments).toMatchObject([{ kind: "compaction", seq: 1, running: false, tokensAfter: 0 }]);
   });
 
+  it.each(["before", "after"])("keeps a rejected follow-up visible when compaction arrives %s the answer", (order) => {
+    const compact = (seq: number) => makeEvent(seq, { kind: "compaction", phase: "completed", tokensAfter: 32000 });
+    const follow = (seq: number) => makeEvent(seq, {
+      kind: "message", role: "user", text: "Follow-up", inputMode: "steer", deliveryAttemptId: "extra", deliveryState: "dispatching",
+    });
+    const answer = (seq: number) => makeEvent(seq, { kind: "message", role: "assistant", text: "Answer" });
+    const events = [
+      makeEvent(1, { kind: "message", role: "user", text: "Question", inputMode: "send", deliveryAttemptId: "initial", deliveryState: "delivered" }),
+      ...(order === "before" ? [compact(2), follow(3), answer(4)] : [
+        makeEvent(2, { kind: "tool_call", toolCallId: "read", category: "read", name: "read", status: "completed" }),
+        answer(3), follow(4),
+      ]),
+      makeEvent(5, { kind: "turn", status: "completed" }),
+      makeEvent(6, { kind: "turn", status: "started", deliveryAttemptId: "extra", deliveryEvidence: "rejected", errorCode: "turn_ended" }),
+    ];
+    if (order === "after") events.push(compact(7));
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+    const followUp = target.querySelector('[data-delivery-attempt-id="extra"]');
+    expect(followUp?.textContent).toContain("Follow-up");
+    expect(followUp?.textContent).toContain("Исполнитель отклонил сообщение");
+    expect(target.querySelector('[data-testid="compaction-divider"]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-fold-work-segment] [data-testid="compaction-divider"]')).not.toBeNull();
+    expect(followUp?.closest("[data-fold-work-segment]")).toBeNull();
+    unmount(card);
+  });
+
   it.each([
     { order: "between actions", steps: ["read", "compact", "edit", "answer"], work: ["action_group", "compaction", "action_group"] },
     { order: "right before the answer", steps: ["read", "compact", "answer"], work: ["action_group", "compaction"] },
