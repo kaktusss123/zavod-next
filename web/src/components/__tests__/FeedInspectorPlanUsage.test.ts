@@ -660,6 +660,97 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     unmount(comp);
   });
 
+  it("synchronizes SessionCard subagent activity wave animations to startTime = 0 across bars and restarts", () => {
+    const item: SessionSummary = {
+      id: "sess-subagent-wave",
+      nodeId: "node-1",
+      title: "Multi-subagent session",
+      harness: "codex",
+      status: "running",
+      runningSubagentCount: 3,
+      queuedCount: 0,
+      queuePaused: false,
+      pendingDialogsCount: 0,
+      hasUncertain: false,
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: "2026-12-08T10:00:00.000Z",
+    };
+
+    const bar0Anim = { animationName: "zavod-activity-wave", startTime: 1100 };
+    const bar1Anim = { animationName: "zavod-activity-wave", startTime: 2950 };
+    const bar2Anim = { animationName: "zavod-activity-wave", startTime: 4820 };
+    const otherAnim = { animationName: "other-anim", startTime: 1700 };
+    const origGetAnimations = HTMLElement.prototype.getAnimations;
+    const origRAF = globalThis.requestAnimationFrame;
+    HTMLElement.prototype.getAnimations = vi.fn(() => [
+      bar0Anim as unknown as Animation,
+      bar1Anim as unknown as Animation,
+      bar2Anim as unknown as Animation,
+      otherAnim as unknown as Animation,
+    ]);
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof requestAnimationFrame;
+
+    let comp: ReturnType<typeof mount> | null = null;
+    try {
+      comp = mount(SessionCard, {
+        target,
+        props: {
+          item,
+          node: {
+            nodeId: "node-1",
+            name: "local",
+            role: "local",
+            state: "online",
+            capabilities: [],
+          },
+          isLocalNode: true,
+          active: false,
+          wsConnected: true,
+          summarySynced: true,
+          isPhone: false,
+          openSessionStreams: null,
+          openSessionProjects: null,
+          nowMs: Date.now(),
+          inFlight: false,
+          reconciling: false,
+          onSelect: () => {},
+          onArchive: () => {},
+          onRestore: () => {},
+          onDismissError: () => {},
+        },
+      });
+      flushSync();
+
+      const barsEl = target.querySelector<HTMLElement>('[data-testid="card-activity-bars"]')!;
+      const bars = Array.from(barsEl.querySelectorAll<HTMLElement>("span"));
+      expect(bars.map((el) => el.style.getPropertyValue("--bar-index").trim())).toEqual([
+        "0",
+        "1",
+        "2",
+      ]);
+      expect(bars.every((el) => el.classList.contains("zavod-activity-bar-animated"))).toBe(true);
+      expect(bar0Anim.startTime).toBe(0);
+      expect(bar1Anim.startTime).toBe(0);
+      expect(bar2Anim.startTime).toBe(0);
+      expect(otherAnim.startTime).toBe(1700);
+
+      // Simulate DOM reorder restarting one bar's CSS animation.
+      bar2Anim.startTime = 7300;
+      const restartEvent = new Event("animationstart", { bubbles: true });
+      Object.defineProperty(restartEvent, "animationName", { value: "zavod-activity-wave" });
+      bars[2]!.dispatchEvent(restartEvent);
+      expect(bar2Anim.startTime).toBe(0);
+      expect(otherAnim.startTime).toBe(1700);
+    } finally {
+      if (comp) unmount(comp);
+      HTMLElement.prototype.getAnimations = origGetAnimations;
+      globalThis.requestAnimationFrame = origRAF;
+    }
+  });
+
   it("renders SessionCard eyebrow meta above a full-width title, puts action reservation on the eyebrow row, and toggles 2-line title clamp when preview is absent", () => {
     const baseItem: SessionSummary = {
       id: "sess-card-layout",

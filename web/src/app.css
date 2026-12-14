@@ -129,8 +129,27 @@ body { font-size: 0.875rem; }
   animation-delay: calc(var(--tick-index, 0) * 80ms - 25600ms);
 }
 
+/* Session list subagent activity wave animation (global name so Web Animations sync matches) */
+@keyframes zavod-activity-wave {
+  0%, 12%, 100% {
+    opacity: 0.58;
+  }
+  5.5% {
+    opacity: 1;
+  }
+}
+
+.zavod-activity-bar-animated {
+  animation: zavod-activity-wave 6400ms cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation-delay: calc(var(--bar-index, 0) * 80ms - 6400ms);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zavod-tick-active {
     animation: none;
+  }
+  .zavod-activity-bar-animated {
+    animation: none !important;
+    opacity: 0.85;
   }
 }
