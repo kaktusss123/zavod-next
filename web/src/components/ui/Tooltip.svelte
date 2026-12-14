@@ -2,9 +2,12 @@
   import { Tooltip as BitsTooltip } from "bits-ui";
   import { tick, type Snippet } from "svelte";
   import {
+    ensureTooltipWindowFocusGuard,
+    isProgrammaticTooltipFocusSuppressed,
     isTooltipFocusSuppressed,
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
+    subscribeTooltipWindowBlur,
   } from "../../lib/focus.js";
 
   type Placement = "top" | "bottom" | "left" | "right";
@@ -46,6 +49,8 @@
   let needsWrapperTabindex = $state(false);
   let hasDisabledControl = $state(false);
   let pendingWrapperFocus = false;
+  let suppressTouchFocus = false;
+  let touchFocusTimer: ReturnType<typeof setTimeout> | null = null;
   let touchTap: {
     id: number;
     x: number;
@@ -53,6 +58,36 @@
     moved: boolean;
     wasOpen: boolean;
   } | null = null;
+
+  function clearTouchFocusSuppression(): void {
+    if (touchFocusTimer !== null) {
+      clearTimeout(touchFocusTimer);
+      touchFocusTimer = null;
+    }
+    suppressTouchFocus = false;
+  }
+
+  function scheduleTouchFocusSuppressionClear(delayMs: number): void {
+    if (touchFocusTimer !== null) clearTimeout(touchFocusTimer);
+    touchFocusTimer = setTimeout(() => {
+      touchFocusTimer = null;
+      suppressTouchFocus = false;
+    }, delayMs);
+  }
+
+  $effect(() => {
+    ensureTooltipWindowFocusGuard();
+    return () => {
+      clearTouchFocusSuppression();
+    };
+  });
+
+  $effect(() => {
+    if (!open) return;
+    return subscribeTooltipWindowBlur(() => {
+      open = false;
+    });
+  });
   let effectiveDisabled = $derived(disabled || !text.trim());
   let accessibleDescription = $derived(
     [
@@ -171,9 +206,18 @@
   });
 
   function handleOpenChange(next: boolean): void {
+    const activeInsideWrapper =
+      wrapperEl !== null &&
+      document.activeElement instanceof Node &&
+      wrapperEl.contains(document.activeElement);
+    // Window-return suppression is enforced in forwardFocusIn so mouse hover
+    // tooltips still work in unfocused side-by-side desktop windows.
     if (
       effectiveDisabled ||
-      (next && isTooltipFocusSuppressed(document.activeElement))
+      (next &&
+        (suppressTouchFocus ||
+          (activeInsideWrapper &&
+            isProgrammaticTooltipFocusSuppressed(document.activeElement))))
     ) {
       open = false;
       return;
@@ -182,18 +226,24 @@
   }
 
   function handlePointerDown(event: PointerEvent, handler: unknown): void {
-    if (
-      event.pointerType === "touch" &&
-      !effectiveDisabled &&
-      needsWrapperTabindex
-    ) {
-      touchTap = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        moved: false,
-        wasOpen: open,
-      };
+    if (event.pointerType === "touch") {
+      if (!effectiveDisabled && needsWrapperTabindex) {
+        clearTouchFocusSuppression();
+        touchTap = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          moved: false,
+          wasOpen: open,
+        };
+      } else if (!effectiveDisabled && !needsWrapperTabindex) {
+        // Mobile browsers dispatch synthetic focusin on enabled buttons AFTER
+        // pointerup, when bits-ui has already cleared its pointer-down guard.
+        suppressTouchFocus = true;
+        scheduleTouchFocusSuppressionClear(600);
+      }
+    } else {
+      clearTouchFocusSuppression();
     }
     if (typeof handler === "function") {
       (handler as (e: PointerEvent) => void)(event);
@@ -201,6 +251,9 @@
   }
 
   function handlePointerMove(event: PointerEvent, handler: unknown): void {
+    if (event.pointerType !== "touch") {
+      clearTouchFocusSuppression();
+    }
     if (touchTap && event.pointerId === touchTap.id) {
       if (Math.hypot(event.clientX - touchTap.x, event.clientY - touchTap.y) > 8) {
         touchTap.moved = true;
@@ -214,6 +267,16 @@
   function handlePointerUp(event: PointerEvent, handler: unknown): void {
     if (typeof handler === "function") {
       (handler as (e: PointerEvent) => void)(event);
+    }
+    if (
+      event.pointerType === "touch" &&
+      !effectiveDisabled &&
+      !needsWrapperTabindex
+    ) {
+      // Re-arm on release so even slow presses (>= 600ms) suppress the
+      // synthetic post-pointerup focusin emitted by mobile browsers.
+      suppressTouchFocus = true;
+      scheduleTouchFocusSuppressionClear(400);
     }
     if (!touchTap || event.pointerId !== touchTap.id) return;
     const tap = touchTap;
@@ -232,6 +295,9 @@
   }
 
   function handlePointerCancel(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      clearTouchFocusSuppression();
+    }
     if (touchTap && event.pointerId === touchTap.id) {
       touchTap = null;
     }
@@ -240,6 +306,7 @@
   function forwardFocusIn(event: FocusEvent, handler: unknown): void {
     if (
       effectiveDisabled ||
+      suppressTouchFocus ||
       isTooltipFocusSuppressed(event.target) ||
       isTooltipFocusSuppressed(document.activeElement)
     ) {
@@ -256,6 +323,7 @@
     if (currentTarget && relatedTarget && currentTarget.contains(relatedTarget)) {
       return;
     }
+    clearTouchFocusSuppression();
     const target = event.target;
     if (
       relatedTarget === null &&

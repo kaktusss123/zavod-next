@@ -5,12 +5,107 @@
  */
 
 const suppressedTooltipTargets = new WeakSet<HTMLElement>();
+let windowReturnSuppressedEl: HTMLElement | null = null;
+let windowReturnClearTimer: ReturnType<typeof setTimeout> | null = null;
+let windowReturnListenersInstalled = false;
+const windowBlurListeners = new Set<() => void>();
 
-export function isTooltipFocusSuppressed(target: EventTarget | null): boolean {
+function clearWindowReturnSuppression(): void {
+  if (windowReturnClearTimer !== null) {
+    clearTimeout(windowReturnClearTimer);
+    windowReturnClearTimer = null;
+  }
+  windowReturnSuppressedEl = null;
+}
+
+function captureWindowBlurTarget(): void {
+  if (windowReturnClearTimer !== null) {
+    clearTimeout(windowReturnClearTimer);
+    windowReturnClearTimer = null;
+  }
+  const active = document.activeElement;
+  if (isUsableFocusTarget(active)) {
+    windowReturnSuppressedEl = active;
+  }
+  for (const listener of windowBlurListeners) {
+    listener();
+  }
+}
+
+/**
+ * Installs shared window/document listeners once so returning focus to the
+ * browser tab (for example after an OS file picker or app switch) never pops
+ * open a stuck focus-triggered tooltip on the previously active control.
+ */
+export function ensureTooltipWindowFocusGuard(): void {
+  if (windowReturnListenersInstalled || typeof window === "undefined") return;
+  windowReturnListenersInstalled = true;
+
+  window.addEventListener("blur", () => {
+    captureWindowBlurTarget();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      captureWindowBlurTarget();
+    }
+  });
+
+  window.addEventListener("focus", () => {
+    if (windowReturnSuppressedEl !== null) {
+      if (windowReturnClearTimer !== null) clearTimeout(windowReturnClearTimer);
+      windowReturnClearTimer = setTimeout(clearWindowReturnSuppression, 0);
+    }
+  });
+
+  window.addEventListener("keydown", clearWindowReturnSuppression, true);
+  window.addEventListener("pointerdown", clearWindowReturnSuppression, true);
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      if (
+        windowReturnSuppressedEl !== null &&
+        event.target instanceof HTMLElement &&
+        event.target !== windowReturnSuppressedEl &&
+        !windowReturnSuppressedEl.contains(event.target)
+      ) {
+        clearWindowReturnSuppression();
+      }
+    },
+    true,
+  );
+}
+
+export function subscribeTooltipWindowBlur(onBlur: () => void): () => void {
+  ensureTooltipWindowFocusGuard();
+  windowBlurListeners.add(onBlur);
+  return () => {
+    windowBlurListeners.delete(onBlur);
+  };
+}
+
+export function isProgrammaticTooltipFocusSuppressed(
+  target: EventTarget | null,
+): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (suppressedTooltipTargets.has(target)) return true;
   const closest = target.closest<HTMLElement>("[data-suppress-tooltip-focus]");
   return closest !== null && suppressedTooltipTargets.has(closest);
+}
+
+export function isTooltipFocusSuppressed(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (windowReturnSuppressedEl !== null) {
+    if (!windowReturnSuppressedEl.isConnected) {
+      clearWindowReturnSuppression();
+    } else if (
+      target === windowReturnSuppressedEl ||
+      windowReturnSuppressedEl.contains(target)
+    ) {
+      return true;
+    }
+  }
+  return isProgrammaticTooltipFocusSuppressed(target);
 }
 
 export function isUsableFocusTarget(el: Element | null): el is HTMLElement {

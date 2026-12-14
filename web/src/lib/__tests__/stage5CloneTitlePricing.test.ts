@@ -176,6 +176,38 @@ describe("Stage 5: deriveInitialSessionTitle meaningful auto-naming", () => {
     expect(deriveInitialSessionTitle("`git status` показывает лишние файлы")).toBe(
       "git status показывает лишние файлы",
     );
+
+    // Keeps full single-sentence prompts up to 120 chars intact instead of cutting mid-phrase at 58 chars.
+    expect(
+      deriveInitialSessionTitle(
+        "При добавлении файла у меня залипает подпись добавить материалы.",
+      ),
+    ).toBe("При добавлении файла у меня залипает подпись добавить материалы");
+
+    // Preserves trailing and mid-prompt ellipses (`...` / `./...`) in 59-120 char prompts.
+    expect(
+      deriveInitialSessionTitle(
+        "Проверь почему падает команда `go test ./internal/workspace/...`",
+      ),
+    ).toBe("Проверь почему падает команда go test ./internal/workspace/...");
+    expect(
+      deriveInitialSessionTitle(
+        "При добавлении файла у меня залипает подпись добавить материалы...",
+      ),
+    ).toBe("При добавлении файла у меня залипает подпись добавить материалы...");
+    expect(
+      deriveInitialSessionTitle(
+        "Почини залипающую подсказку... и проверь отображение заголовка на мобильном",
+      ),
+    ).toBe("Почини залипающую подсказку... и проверь отображение заголовка на мобильном");
+
+    // Truncates very long single-sentence prompts (>120 chars) cleanly at a word boundary.
+    const overLong =
+      "Почини залипающую подсказку добавить материалы после выбора файла на мобильном браузере и проверь отображение очень длинного заголовка сессии в шапке";
+    const derivedLong = deriveInitialSessionTitle(overLong);
+    expect(Array.from(derivedLong).length).toBeLessThanOrEqual(120);
+    expect(derivedLong.endsWith("…")).toBe(true);
+    expect(derivedLong).toContain("мобильном браузере");
   });
 });
 
