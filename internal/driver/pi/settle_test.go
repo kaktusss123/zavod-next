@@ -577,6 +577,49 @@ func TestSteerEmitsRegisteredOnUserMessageStart(t *testing.T) {
 		}
 		assertNeedsRestart(t, s, false)
 	})
+
+	t.Run("slash-expansion-rejected-and-identical-fifo", func(t *testing.T) {
+		sink := newTestSink()
+		s := newSession(Config{}, launchSpec(t), sink)
+		t.Cleanup(func() { s.closeCancel() })
+
+		turn := &activeTurn{
+			id:              "t-unit",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-unit", attemptID: "att-rej", text: "same", writeStarted: true, outcome: steerRejected},
+				{turnID: "t-unit", attemptID: "att-1", text: "same", writeStarted: true, outcome: steerAcked},
+				{turnID: "t-unit", attemptID: "att-2", text: "same", writeStarted: true, outcome: steerAcked},
+			},
+		}
+		msgSame := json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"same"}]}}`)
+		s.onUserMessageStart(turn, msgSame)
+		s.onUserMessageStart(turn, msgSame)
+
+		ev1 := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		ev2 := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		if ev1.DeliveryAttemptID != "att-1" || ev1.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			t.Fatalf("first registered = %+v, want att-1", ev1)
+		}
+		if ev2.DeliveryAttemptID != "att-2" || ev2.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			t.Fatalf("second registered = %+v, want att-2", ev2)
+		}
+
+		// Single slash-command steer expanded by Pi matches unambiguously.
+		slashTurn := &activeTurn{
+			id:              "t-slash",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-slash", attemptID: "att-skill", text: "/skill:deploy prod", writeStarted: true, outcome: steerAcked},
+			},
+		}
+		expanded := json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"deploy\">body</skill>\n\nprod"}]}}`)
+		s.onUserMessageStart(slashTurn, expanded)
+		ev3 := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		if ev3.DeliveryAttemptID != "att-skill" || ev3.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			t.Fatalf("slash registered = %+v, want att-skill", ev3)
+		}
+	})
 }
 
 func TestSteerWaiterUnblocksWhenTurnEndsWithoutReply(t *testing.T) {

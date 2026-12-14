@@ -2,6 +2,7 @@ package pi
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
@@ -244,6 +245,125 @@ func TestAskV2SessionFlows(t *testing.T) {
 		}
 		if replies["ask-m-input"] != "Extra note" {
 			t.Fatalf("expected multi custom input reply, got %+v", replies)
+		}
+	})
+
+	t.Run("rejected write leaves askV2 state untouched until write succeeds", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-fail", Text: "ask-v2-other"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		failed := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-9"]}}}`), domain.DeliveryGuard{
+			BeforeWrite: func() error { return errors.New("guard rejected") },
+		})
+		if failed.State != domain.DeliveryStateNotSent {
+			t.Fatalf("expected NotSent on BeforeWrite failure, got %+v", failed)
+		}
+		piSession := s.(*Session)
+		piSession.mu.Lock()
+		cont, inv, answered := piSession.askV2Cont, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
+		piSession.mu.Unlock()
+		if cont != nil || inv != "" || answered {
+			t.Fatalf("failed write must not install ask-v2 state: cont=%+v inv=%q answered=%v", cont, inv, answered)
+		}
+
+		// A subsequent valid write succeeds and completes the flow.
+		if got := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-9"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("retry respond: %+v", got)
+		}
+		_, terminal := collectTurnUntilTerminal(t, sink, "ask-fail")
+		if terminal.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal: %+v", terminal)
+		}
+	})
+
+	t.Run("cancel sends cancelled:true and leaves askV2 state clean", func(t *testing.T) {
+		cfg, trace := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-cancel", Text: "ask-v2-other"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+		if got := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"cancelled":true}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("cancel respond: %+v", got)
+		}
+		piSession := s.(*Session)
+		piSession.mu.Lock()
+		cont, inv, answered := piSession.askV2Cont, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
+		piSession.mu.Unlock()
+		if cont != nil || inv != "" || answered {
+			t.Fatalf("cancel must not install ask-v2 state: cont=%+v inv=%q answered=%v", cont, inv, answered)
+		}
+		row := awaitTrace(t, trace, func(r fakeTrace) bool {
+			return r.Request.Type == "extension_ui_response" && r.Request.ID == "ask-o1"
+		})
+		if !row.Request.Cancelled {
+			t.Fatalf("expected cancelled:true wire response, got %+v", row.Request)
+		}
+	})
+
+	t.Run("unsolicited legacy review is rendered cleanly instead of auto-submitted", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-unsol", Text: "ask-v2-unsolicited-review"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+		var payload struct {
+			Questions []struct {
+				Options []askV2Option `json:"options"`
+			} `json:"questions"`
+		}
+		if err := json.Unmarshal(dlg.PayloadJSON, &payload); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		if len(payload.Questions) != 1 || len(payload.Questions[0].Options) != 3 || payload.Questions[0].Options[1].Label != "Submit answers" {
+			t.Fatalf("unexpected unsolicited review options: %+v", payload)
+		}
+		if got := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["Submit answers"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("respond: %+v", got)
+		}
+		_, terminal := collectTurnUntilTerminal(t, sink, "ask-unsol")
+		if terminal.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal: %+v", terminal)
+		}
+	})
+
+	t.Run("unexpected follow-up dialog clears askV2Cont and opens for user", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-unexp", Text: "ask-v2-unexpected-followup"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg1 := receive(t, sink.dialogs)
+		if got := s.RespondDialog(t.Context(), dlg1.RequestID, []byte(`{"answers":{"value":{"answers":["custom"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("respond: %+v", got)
+		}
+		dlg2 := receive(t, sink.dialogs)
+		piSession := s.(*Session)
+		piSession.mu.Lock()
+		remainingCont := piSession.askV2Cont
+		piSession.mu.Unlock()
+		if remainingCont != nil {
+			t.Fatalf("unexpected dialog must clear askV2Cont, still got %+v", remainingCont)
+		}
+		if got := s.RespondDialog(t.Context(), dlg2.RequestID, []byte(`{"answers":{"value":{"answers":["manual"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("respond second: %+v", got)
+		}
+		_, terminal := collectTurnUntilTerminal(t, sink, "ask-unexp")
+		if terminal.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal: %+v", terminal)
 		}
 	})
 }

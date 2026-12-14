@@ -343,6 +343,25 @@ func fakePi() int {
 						`{"v":1,"kind":"other","label":"Type a response…"}`,
 					},
 				})
+			case "ask-v2-unsolicited-review":
+				dialog("ask-unsol-rev", "select", map[string]any{
+					"title": "Review your answers",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2 review","qid":"review","invocationId":"inv-unsol","i":1,"n":1}`,
+						`{"v":1,"kind":"revise-q","label":"Revise Q1","desc":"1/1 [q] A","q":0,"qid":"q"}`,
+						`{"v":1,"kind":"submit","label":"Submit answers"}`,
+						`{"v":1,"kind":"revise-all","label":"Revise answers"}`,
+					},
+				})
+			case "ask-v2-unexpected-followup":
+				dialog("ask-unexp1", "select", map[string]any{
+					"title": "Enter ticket",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"ticket","invocationId":"inv-u","i":0,"n":1}`,
+						`{"v":1,"kind":"option","label":"None"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
 			case "park", "hold":
 			case "hold-with-primary":
 				primaryMsg := map[string]any{
@@ -433,6 +452,14 @@ func fakePi() int {
 			case "ask-m3":
 				dialog("ask-m-input", "input", map[string]any{"title": "Pick checks"})
 			case "ask-m-input":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-unsol-rev":
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+			case "ask-unexp1":
+				dialog("ask-unexp2", "input", map[string]any{"title": "Different question"})
+			case "ask-unexp2":
 				send(map[string]any{"type": "agent_end", "willRetry": false})
 				send(map[string]any{"type": "agent_settled", "aborted": false})
 			case "rejected":

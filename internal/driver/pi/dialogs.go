@@ -89,7 +89,7 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		if stopping || s.sink == nil {
 			s.askV2Cont = nil
 			s.mu.Unlock()
-			s.respondNativeAsync(header.ID, map[string]any{"cancelled": true})
+			s.cancelNativeAsync(&pendingDialog{wireID: header.ID})
 			return nil
 		}
 		if s.askV2Cont != nil {
@@ -229,21 +229,11 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	dialog.answerDone = make(chan struct{})
 	s.mu.Unlock()
 
-	var (
-		installedAskV2 bool
-		prevCont       *askV2Continuation
-		prevInv        string
-		prevAny        bool
-	)
-	withAttempt := guard.WithWriteAttempt
-	guard.WithWriteAttempt = func(write func()) error {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.closed || s.dialogs[requestID] != dialog {
-			return domain.ErrLaunchSuperseded
-		}
-		if dialog.askV2 != nil && params["cancelled"] == nil {
-			prevCont, prevInv, prevAny = s.askV2Cont, s.askV2SeenInvocation, s.askV2AnsweredAny
+	onWriteComplete := guard.OnWriteComplete
+	if dialog.askV2 != nil && params["cancelled"] == nil {
+		// OnWriteComplete runs synchronously inside WithWriteAttempt (holding s.mu)
+		// right after the full frame including the trailing newline is written.
+		guard.OnWriteComplete = func() {
 			s.askV2Cont = nextCont
 			if !dialog.askV2.isReview {
 				s.askV2AnsweredAny = true
@@ -251,19 +241,22 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 					s.askV2SeenInvocation = dialog.askV2.invocationID
 				}
 			}
-			installedAskV2 = true
+			if onWriteComplete != nil {
+				onWriteComplete()
+			}
+		}
+	}
+	withAttempt := guard.WithWriteAttempt
+	guard.WithWriteAttempt = func(write func()) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.dialogs[requestID] != dialog {
+			return domain.ErrLaunchSuperseded
 		}
 		return withWriteAttempt(withAttempt, write)
 	}
 	written, err := s.rpc.stdio.WriteFrameGuarded(writeCtx, frame, guard)
 	s.mu.Lock()
-	if installedAskV2 && (!written || err != nil) {
-		if s.askV2Cont == nextCont {
-			s.askV2Cont = prevCont
-		}
-		s.askV2SeenInvocation = prevInv
-		s.askV2AnsweredAny = prevAny
-	}
 	if written {
 		dialog.answered = err == nil
 		if s.dialogs[requestID] == dialog {
