@@ -235,7 +235,7 @@ export class QueueStore {
       }
       latest.phase = "awaiting_sync";
       latest.error = null;
-      if ("state" in updated && updated.state === "queued") {
+      if ("state" in updated && (updated.state === "queued" || updated.state === "dispatching")) {
         this.onActivityAccepted?.(nodeId, sessionId);
       }
     } catch (err) {
@@ -420,7 +420,7 @@ export class QueueStore {
         ) {
           if (live && live.version > edit.baseVersion && live.text === edit.text) {
             delete state.edits[msgId];
-            if (live.state === "queued") {
+            if (live.state === "queued" || live.state === "dispatching") {
               this.onActivityAccepted?.(nodeId, sessionId);
             }
             continue;

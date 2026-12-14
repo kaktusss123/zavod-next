@@ -1069,15 +1069,11 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       .mockRejectedValueOnce(new ApiError(409, "conflict", "stale cursor"))
       .mockResolvedValueOnce(undefined);
     const updateQueuedMessageVersion = vi.fn().mockResolvedValue({
-      id: "msg-1",
+      commandId: "cmd-edit-1",
+      state: "applied" as const,
       sessionId: "sess-edit",
-      position: 0,
-      version: 2,
-      text: "now runnable",
-      attachments: [],
-      state: "queued",
-      createdAt: "2026-12-10T00:00:00Z",
-      updatedAt: "2026-12-10T00:01:00Z",
+      resultId: "msg-1",
+      seq: 7,
     });
     const steerSession = vi.fn().mockResolvedValue({
       accepted: true,
@@ -1140,7 +1136,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       });
       expect(stores.snooze.get("node-legacy", "sess-resume")).toBeNull();
 
-      // 2. Queue edit making an item runnable ("queued") clears snooze
+      // 2. Queue edit returning IntakeReceipt wakes on WS reconciliation even when item is already dispatching
       stores.snooze.snoozeForever("node-legacy", "sess-edit", { silent: true });
       stores.queue.startEdit("node-legacy", "sess-edit", {
         id: "msg-1",
@@ -1150,12 +1146,35 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         version: 1,
         text: "oversized draft",
         attachments: [],
-        state: "blocked",
+        state: "oversized",
         createdAt: "2026-12-10T00:00:00Z",
         updatedAt: "2026-12-10T00:00:00Z",
       });
       stores.queue.setEditText("node-legacy", "sess-edit", "msg-1", "now runnable");
       await stores.queue.saveEdit("node-legacy", "sess-edit", "msg-1");
+      // IntakeReceipt alone does not reveal the resulting queue state; WS reconciliation wakes it
+      expect(stores.snooze.get("node-legacy", "sess-edit")).toEqual({ kind: "forever" });
+      stores.queue.reconcileWithSession(
+        "node-legacy",
+        "sess-edit",
+        [
+          {
+            id: "msg-1",
+            sessionId: "sess-edit",
+            position: 0,
+            intakeCommandId: "cmd-edit-1",
+            version: 2,
+            text: "now runnable",
+            attachments: [],
+            state: "dispatching",
+            createdAt: "2026-12-10T00:00:00Z",
+            updatedAt: "2026-12-10T00:01:00Z",
+          },
+        ],
+        [],
+        "sess-edit:root",
+        false,
+      );
       expect(stores.snooze.get("node-legacy", "sess-edit")).toBeNull();
 
       // 3. Queue promote-to-steer clears snooze

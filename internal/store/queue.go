@@ -274,6 +274,8 @@ func (s *Store) updateQueuedMessage(
 			if err != nil {
 				return err
 			}
+		}
+		if state == domain.QueuedMessageStateQueued {
 			if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
 				return err
 			}
@@ -473,11 +475,11 @@ func (s *Store) setQueuePausedTx(ctx context.Context, q *db.Queries, sessionID s
 			if err != nil {
 				return domain.StreamEvent{}, err
 			}
-			if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
-				return domain.StreamEvent{}, err
-			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return domain.StreamEvent{}, fmt.Errorf("check runnable queued messages on resume: %w", err)
+		}
+		if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
+			return domain.StreamEvent{}, err
 		}
 	}
 
