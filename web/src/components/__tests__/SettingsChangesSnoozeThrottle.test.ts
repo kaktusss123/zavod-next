@@ -251,6 +251,59 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
     }
   });
 
+  it("edits agy Shared on the active node without reviving Zavod allow templates", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    prefs.addPermissionRule("agy", "allow", "git *");
+    prefs.addPermissionRule("agy", "deny", "git clean*");
+    const node: NodeInfo = {
+      nodeId: "local", name: "Mac", role: "local", state: "online",
+      supportsAgySharedPermissions: true, capabilities: [],
+    };
+    const profile = { version: "old", allow: [], ask: ["command(git push)"], deny: [] };
+    const getAgySharedPermissions = vi.fn(async () => profile);
+    const updateAgySharedPermissions = vi.fn(async () => ({
+      ...profile, version: "new", allow: ["command(git status)"],
+    }));
+    const onRestartAgy = vi.fn();
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        activeNode: node,
+        session: makeSession({ harness: "agy", status: "idle" }),
+        nodes: [node],
+        agySharedApi: { getAgySharedPermissions, updateAgySharedPermissions },
+        onRestartAgy,
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      expect(getAgySharedPermissions).toHaveBeenCalledWith("local");
+      expect(document.querySelector('[data-testid="settings-permission-rule-input"]')).toBeNull();
+      expect(document.body.textContent).toContain("Разрешающие шаблоны отключены");
+      expect(document.body.textContent).toContain("git clean*");
+      const input = document.querySelector<HTMLInputElement>('[aria-label="Правило Allow"]')!;
+      input.value = "command(git status)";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      input.form!.requestSubmit();
+      await flushAll();
+      expect(updateAgySharedPermissions).toHaveBeenCalledWith("local", {
+        expectedVersion: "old", allow: ["command(git status)"], ask: profile.ask, deny: [],
+      });
+      expect(prefs.permissionRules.agy).toEqual({ allow: ["git *"], deny: ["git clean*"] });
+      expect(onRestartAgy).not.toHaveBeenCalled();
+      const restart = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Перезапустить agy");
+      restart!.click();
+      expect(onRestartAgy).toHaveBeenCalledWith("local", "sess-1");
+    } finally {
+      await unmount(comp);
+    }
+  });
+
   it("scopes single-harness undo to one harness and protects concurrent edits in SettingsModal", async () => {
     const storage = createMemoryStorage();
     const prefs = new PreferencesStore({ storage });

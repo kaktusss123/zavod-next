@@ -981,6 +981,7 @@ const (
 	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
 	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
 	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
+	PermissionModeKindZavodAutoApprove   PermissionModeKind = "zavod_auto_approve"
 )
 
 // Valid indicates whether the value is a known member of the PermissionModeKind enum.
@@ -999,6 +1000,8 @@ func (e PermissionModeKind) Valid() bool {
 	case PermissionModeKindWorkspaceOnRequest:
 		return true
 	case PermissionModeKindWorkspaceUntrusted:
+		return true
+	case PermissionModeKindZavodAutoApprove:
 		return true
 	default:
 		return false
@@ -1881,6 +1884,14 @@ type AckResponse struct {
 	Seq *int64 `json:"seq,omitempty"`
 }
 
+// AgySharedPermissions defines model for AgySharedPermissions.
+type AgySharedPermissions struct {
+	Allow   []string `json:"allow"`
+	Ask     []string `json:"ask"`
+	Deny    []string `json:"deny"`
+	Version string   `json:"version"`
+}
+
 // ArchiveBlockReason Confirmed reason why archiving the session is currently blocked in the snapshot.
 type ArchiveBlockReason string
 
@@ -2609,6 +2620,9 @@ type NodeInfo struct {
 	NodeId       string         `json:"nodeId"`
 	Role         NodeRole       `json:"role"`
 	State        NodeState      `json:"state"`
+
+	// SupportsAgySharedPermissions The owning node can read and edit agy Shared permissions.
+	SupportsAgySharedPermissions *bool `json:"supportsAgySharedPermissions,omitempty"`
 
 	// SupportsCommandIntake The owner and this HTTP entry point support addressed command intake. Omission or false means callers must not send the new operation through this node.
 	SupportsCommandIntake *bool `json:"supportsCommandIntake,omitempty"`
@@ -3581,6 +3595,14 @@ type UnsubscribeSessionFrame struct {
 // UnsubscribeSessionFrameType defines model for UnsubscribeSessionFrame.Type.
 type UnsubscribeSessionFrameType string
 
+// UpdateAgySharedPermissionsRequest defines model for UpdateAgySharedPermissionsRequest.
+type UpdateAgySharedPermissionsRequest struct {
+	Allow           []string `json:"allow"`
+	Ask             []string `json:"ask"`
+	Deny            []string `json:"deny"`
+	ExpectedVersion string   `json:"expectedVersion"`
+}
+
 // UpdateForgeConfigRequest defines model for UpdateForgeConfigRequest.
 type UpdateForgeConfigRequest struct {
 	Providers map[string]ForgeProviderConfig `json:"providers"`
@@ -3893,6 +3915,9 @@ type UploadSessionFileMultipartBody struct {
 type PutSessionUploadMultipartBody struct {
 	File openapi_types.File `json:"file"`
 }
+
+// UpdateAgySharedPermissionsJSONRequestBody defines body for UpdateAgySharedPermissions for application/json ContentType.
+type UpdateAgySharedPermissionsJSONRequestBody = UpdateAgySharedPermissionsRequest
 
 // AcceptCommandJSONRequestBody defines body for AcceptCommand for application/json ContentType.
 type AcceptCommandJSONRequestBody = CommandRequest
@@ -5584,6 +5609,12 @@ type ServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(w http.ResponseWriter, r *http.Request)
+	// GetAgySharedPermissions Read the Shared permission rules in the owning node’s agy profile
+	// (GET /api/nodes/{nodeId}/agy/shared-permissions)
+	GetAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
+	// (PUT /api/nodes/{nodeId}/agy/shared-permissions)
+	UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
 	// (GET /api/nodes/{nodeId}/commands)
 	ListHarnessCommands(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListHarnessCommandsParams)
@@ -5730,6 +5761,18 @@ type Unimplemented struct{}
 // ListNodes List local node and known peer nodes
 // (GET /api/nodes)
 func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAgySharedPermissions Read the Shared permission rules in the owning node’s agy profile
+// (GET /api/nodes/{nodeId}/agy/shared-permissions)
+func (_ Unimplemented) GetAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
+// (PUT /api/nodes/{nodeId}/agy/shared-permissions)
+func (_ Unimplemented) UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6023,6 +6066,58 @@ func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListNodes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAgySharedPermissions operation middleware
+func (siw *ServerInterfaceWrapper) GetAgySharedPermissions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAgySharedPermissions(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateAgySharedPermissions operation middleware
+func (siw *ServerInterfaceWrapper) UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateAgySharedPermissions(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8223,6 +8318,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/api/nodes/{nodeId}/settings", wrapper.UpdateNodeSettings)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/agy/shared-permissions", wrapper.GetAgySharedPermissions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/agy/shared-permissions", wrapper.UpdateAgySharedPermissions)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/branches", wrapper.GetProjectBranches)
 	})
 	r.Group(func(r chi.Router) {
@@ -8388,6 +8489,209 @@ func (response ListNodes401JSONResponse) VisitListNodesResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissionsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type GetAgySharedPermissionsResponseObject interface {
+	VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error
+}
+
+type GetAgySharedPermissions200JSONResponse AgySharedPermissions
+
+func (response GetAgySharedPermissions200JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissions400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetAgySharedPermissions400JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissions401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetAgySharedPermissions401JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissions404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetAgySharedPermissions404JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissions502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetAgySharedPermissions502JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAgySharedPermissions503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetAgySharedPermissions503JSONResponse) VisitGetAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissionsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *UpdateAgySharedPermissionsJSONRequestBody
+}
+
+type UpdateAgySharedPermissionsResponseObject interface {
+	VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error
+}
+
+type UpdateAgySharedPermissions200JSONResponse AgySharedPermissions
+
+func (response UpdateAgySharedPermissions200JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateAgySharedPermissions400JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response UpdateAgySharedPermissions401JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateAgySharedPermissions404JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions409JSONResponse struct{ ConflictJSONResponse }
+
+func (response UpdateAgySharedPermissions409JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response UpdateAgySharedPermissions502JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAgySharedPermissions503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response UpdateAgySharedPermissions503JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13095,6 +13399,12 @@ type StrictServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
 	ListNodes(ctx context.Context, request ListNodesRequestObject) (ListNodesResponseObject, error)
+	// GetAgySharedPermissions Read the Shared permission rules in the owning node’s agy profile
+	// (GET /api/nodes/{nodeId}/agy/shared-permissions)
+	GetAgySharedPermissions(ctx context.Context, request GetAgySharedPermissionsRequestObject) (GetAgySharedPermissionsResponseObject, error)
+	// UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
+	// (PUT /api/nodes/{nodeId}/agy/shared-permissions)
+	UpdateAgySharedPermissions(ctx context.Context, request UpdateAgySharedPermissionsRequestObject) (UpdateAgySharedPermissionsResponseObject, error)
 	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
 	// (GET /api/nodes/{nodeId}/commands)
 	ListHarnessCommands(ctx context.Context, request ListHarnessCommandsRequestObject) (ListHarnessCommandsResponseObject, error)
@@ -13294,6 +13604,65 @@ func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListNodesResponseObject); ok {
 		if err := validResponse.VisitListNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAgySharedPermissions operation middleware
+func (sh *strictHandler) GetAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request GetAgySharedPermissionsRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAgySharedPermissions(ctx, request.(GetAgySharedPermissionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAgySharedPermissions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAgySharedPermissionsResponseObject); ok {
+		if err := validResponse.VisitGetAgySharedPermissionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateAgySharedPermissions operation middleware
+func (sh *strictHandler) UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request UpdateAgySharedPermissionsRequestObject
+
+	request.NodeId = nodeId
+
+	var body UpdateAgySharedPermissionsJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateAgySharedPermissions(ctx, request.(UpdateAgySharedPermissionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateAgySharedPermissions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateAgySharedPermissionsResponseObject); ok {
+		if err := validResponse.VisitUpdateAgySharedPermissionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

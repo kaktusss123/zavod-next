@@ -7,6 +7,30 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestAgyApprovalRequiresBothLiveAndPersistedMode(t *testing.T) {
+	e := &Engine{}
+	e.nodeSettings.PermissionRules = map[string]domain.HarnessPermissionRules{
+		"agy": {Allow: []string{"*"}},
+	}
+	for _, tc := range []struct {
+		name, mode string
+		live       bool
+		want       string
+	}{
+		{"live and persisted", domain.PermissionModeZavodAutoApprove, true, "approved"},
+		{"mode cleared before live sync", "", true, ""},
+		{"live sync failed after revocation", "auto", true, ""},
+		{"live activation failed", domain.PermissionModeZavodAutoApprove, false, ""},
+		{"legacy grant disabled", "default", false, ""},
+	} {
+		sess := domain.Session{ID: "s", Harness: "agy", PermissionMode: tc.mode}
+		d := domain.Dialog{Kind: "confirm", AutoApproveOnce: tc.live, PayloadJSON: json.RawMessage(`{"command":"git status","availableDecisions":["approved","denied"]}`)}
+		if got := e.automaticPermissionDecision(sess, d); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestMatchPermissionDialogAgainstRules(t *testing.T) {
 	rules := domain.HarnessPermissionRules{
 		Allow: []string{"git status*", "read(*)"},

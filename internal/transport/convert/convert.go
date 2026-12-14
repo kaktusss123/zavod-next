@@ -119,21 +119,22 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		caps = append(caps, CapabilitiesToAPI(c))
 	}
 	return api.NodeInfo{
-		NodeId:                    n.NodeID,
-		Name:                      n.Name,
-		Role:                      api.NodeRole(n.Role),
-		State:                     api.NodeState(n.State),
-		NodeEpoch:                 strPtr(n.NodeEpoch),
-		LastSeenAt:                n.LastSeenAt,
-		SupportsCommandIntake:     boolPtr(n.SupportsCommandIntake),
-		SupportsFirstSendRecovery: boolPtr(n.SupportsFirstSendRecovery),
-		SupportsGuardedDelivery:   boolPtr(n.SupportsGuardedDelivery),
-		SupportsGuardedResume:     boolPtr(n.SupportsGuardedResume),
-		SupportsProjectDiscovery:  boolPtr(n.SupportsProjectDiscovery),
-		SupportsServerSnooze:      boolPtr(n.SupportsServerSnooze),
-		SupportsServerSearch:      boolPtr(n.SupportsServerSearch),
-		SupportsNodeSettings:      boolPtr(n.SupportsNodeSettings),
-		Capabilities:              caps,
+		NodeId:                       n.NodeID,
+		Name:                         n.Name,
+		Role:                         api.NodeRole(n.Role),
+		State:                        api.NodeState(n.State),
+		NodeEpoch:                    strPtr(n.NodeEpoch),
+		LastSeenAt:                   n.LastSeenAt,
+		SupportsCommandIntake:        boolPtr(n.SupportsCommandIntake),
+		SupportsFirstSendRecovery:    boolPtr(n.SupportsFirstSendRecovery),
+		SupportsGuardedDelivery:      boolPtr(n.SupportsGuardedDelivery),
+		SupportsGuardedResume:        boolPtr(n.SupportsGuardedResume),
+		SupportsProjectDiscovery:     boolPtr(n.SupportsProjectDiscovery),
+		SupportsServerSnooze:         boolPtr(n.SupportsServerSnooze),
+		SupportsServerSearch:         boolPtr(n.SupportsServerSearch),
+		SupportsNodeSettings:         boolPtr(n.SupportsNodeSettings),
+		SupportsAgySharedPermissions: boolPtr(n.SupportsAgySharedPermissions),
+		Capabilities:                 caps,
 	}
 }
 

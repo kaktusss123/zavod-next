@@ -79,7 +79,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   zavod_auto_approve: {
     label: "Автоподтверждение",
-    description: "Завод разрешает действия, включая запросы Ask. Запреты agy сохраняются.",
+    description: "Завод отвечает «Разрешить один раз» даже на запросы Ask. Запреты agy сохраняются.",
     icon: "shield-off",
     defaultEligible: false,
     elevated: true,

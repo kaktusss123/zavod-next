@@ -276,8 +276,8 @@ func TestAgyPermissionConflictPreservesEnvelopeAndRawToolCall(t *testing.T) {
 	}
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
 	dlg, ok := buildPermissionDialog(pending, "turn-conflict", parsed)
-	if !ok || dlg.Kind != "confirm" {
-		t.Fatalf("buildPermissionDialog failed: ok=%v kind=%q", ok, dlg.Kind)
+	if !ok || dlg.Kind != "confirm" || dlg.AutoApproveOnce {
+		t.Fatalf("conflicting actions must remain manual: ok=%v kind=%q auto=%v", ok, dlg.Kind, dlg.AutoApproveOnce)
 	}
 
 	meta, opts := decodePermissionSchema(t, dlg.SchemaJSON)
@@ -389,7 +389,7 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 	// both keep allow_once because each option is uniquely addressable.
 	reqParams := json.RawMessage(`{
 		"sessionId": "native-1",
-		"toolCall": {"title": "Run tool"},
+		"toolCall": {"toolCallId": "tc", "kind": "execute", "title": "Run tool", "rawInput": {"CommandLine":"git status"}},
 		"options": [
 			{"optionId": "id-first", "name": "Allow", "kind": "allow_once"},
 			{"optionId": "id-second", "name": "Allow", "kind": "allow_once"},
@@ -402,8 +402,8 @@ func TestAgyPermissionOptionsCollisionsAndLiveValidation(t *testing.T) {
 	}
 	pending := &pendingDialog{request: transport.IncomingRequest{Method: permissionMethod, Params: reqParams}}
 	dlg, ok := buildPermissionDialog(pending, "turn-c", parsed)
-	if !ok {
-		t.Fatalf("buildPermissionDialog failed: ok=%v", ok)
+	if !ok || dlg.AutoApproveOnce {
+		t.Fatalf("ambiguous permission must remain manual: ok=%v auto=%v", ok, dlg.AutoApproveOnce)
 	}
 	_, opts := decodePermissionSchema(t, dlg.SchemaJSON)
 	if len(opts) != 4 ||
@@ -521,6 +521,9 @@ func TestAgySecretMarkedRequestsRefusedBeforeOpen(t *testing.T) {
 		parsed := parseServerRequest(permissionMethod, json.RawMessage(params.raw))
 		if !parsed.matchesSession("native-1") || !parsed.hasSecretMarker || !parsed.isSecretForTools(nil) || parsed.toolCallID != params.wantSecretID {
 			t.Fatalf("%s: expected refusal with toolCallID=%q, got %+v", name, params.wantSecretID, parsed)
+		}
+		if d, ok := buildPermissionDialog(&pendingDialog{}, "turn", parsed); ok || d.AutoApproveOnce {
+			t.Fatalf("%s: secret request became eligible for approval", name)
 		}
 	}
 

@@ -140,7 +140,7 @@ type bidirTestNode struct {
 	server  *httptest.Server
 }
 
-func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *bidirTestNode {
+func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole, extraDrivers ...domain.HarnessDriver) *bidirTestNode {
 	t.Helper()
 	dataDir := t.TempDir()
 	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID(nodeID))
@@ -148,14 +148,16 @@ func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *
 		t.Fatalf("open store %s: %v", nodeID, err)
 	}
 	ws := workspace.New(dataDir)
+	drivers := map[string]domain.HarnessDriver{"codex": &bidirFakeDriver{name: "codex"}}
+	for _, d := range extraDrivers {
+		drivers[d.Name()] = d
+	}
 	eng, err := engine.New(engine.Config{
 		Store:     st,
 		Workspace: ws,
 		NodeName:  name,
 		NodeRole:  role,
-		Drivers: map[string]domain.HarnessDriver{
-			"codex": &bidirFakeDriver{name: "codex"},
-		},
+		Drivers:   drivers,
 	})
 	if err != nil {
 		_ = st.Close()

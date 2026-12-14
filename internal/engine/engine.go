@@ -445,19 +445,20 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		return domain.NodeInfo{}, err
 	}
 	return domain.NodeInfo{
-		SupportsCommandIntake:     e.supportsIntake(),
-		NodeID:                    meta.NodeID,
-		Name:                      e.nodeName(meta),
-		Role:                      e.cfg.NodeRole,
-		State:                     domain.NodeStateOnline,
-		NodeEpoch:                 meta.NodeEpoch,
-		SupportsFirstSendRecovery: true,
-		SupportsGuardedDelivery:   true,
-		SupportsGuardedResume:     true,
-		SupportsProjectDiscovery:  e.supportsProjectDiscovery(),
-		SupportsServerSnooze:      e.snoozeWake != nil,
-		SupportsServerSearch:      e.searchStore != nil,
-		SupportsNodeSettings:      e.nodeSettingsStore != nil,
+		SupportsCommandIntake:        e.supportsIntake(),
+		NodeID:                       meta.NodeID,
+		Name:                         e.nodeName(meta),
+		Role:                         e.cfg.NodeRole,
+		State:                        domain.NodeStateOnline,
+		NodeEpoch:                    meta.NodeEpoch,
+		SupportsFirstSendRecovery:    true,
+		SupportsGuardedDelivery:      true,
+		SupportsGuardedResume:        true,
+		SupportsProjectDiscovery:     e.supportsProjectDiscovery(),
+		SupportsServerSnooze:         e.snoozeWake != nil,
+		SupportsServerSearch:         e.searchStore != nil,
+		SupportsNodeSettings:         e.nodeSettingsStore != nil,
+		SupportsAgySharedPermissions: e.agyPermissions() != nil,
 	}, nil
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import type { Dialog } from "../../gen/client.js";
   import {
     formatOptionMeta,
@@ -40,6 +40,8 @@
   interface Props {
     active: ActivePermissionCardModel;
     actions: PermissionCardActions;
+    onCreateRule?: (event: MouseEvent) => void;
+    sharedEditor?: Snippet;
     canWrite: boolean;
     writeDisabledReason: string | null;
     touchBtnClass: string;
@@ -51,6 +53,8 @@
   let {
     active,
     actions,
+    onCreateRule,
+    sharedEditor,
     canWrite,
     writeDisabledReason,
     touchBtnClass,
@@ -253,7 +257,7 @@
       disabled={!canWrite}
       onclick={(e) => triggerOption(opt, e)}
     >
-      {opt.label}
+      {onCreateRule && opt.kind === "allow_once" ? "Разрешить один раз" : opt.label}
     </Button>
   {/snippet}
   {#if tipText}
@@ -274,6 +278,9 @@
   data-permission-mode={spec.mode}
   class="permission-card mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[0.875rem] leading-[1.55] text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none"
 >
+  {#if sharedEditor}
+    {@render sharedEditor()}
+  {:else}
   <div class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[0.8125rem] text-[#9e9e97]">
     <div class="flex min-w-0 items-center gap-2">
       <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
@@ -463,10 +470,25 @@
 
       {#if quickOptions.length > 0}
         <div class="flex flex-wrap items-center justify-end gap-2 pt-1.5">
+          {#if onCreateRule}
+            <Button
+              variant="ghost"
+              size="md"
+              class="mr-auto !rounded-full !text-[0.8125rem] {touchBtnClass}"
+              data-testid="permission-create-rule"
+              disabled={!canWrite}
+              onclick={onCreateRule}
+            >
+              <Icon name="shield-check" size={15} />
+              Создать правило…
+            </Button>
+          {/if}
           {#each quickOptions as opt (opt.key)}
             {@const quickMeta = formatOptionMeta(opt.meta)}
             {@const quickDetailId = quickMeta ? `${optionIdPrefix}-${opt.key}-meta` : undefined}
-            {@render optionBtn(opt, quickDetailId)}
+            {#if !onCreateRule || opt.kind !== "cancel"}
+              {@render optionBtn(opt, quickDetailId)}
+            {/if}
           {/each}
         </div>
       {/if}
@@ -580,6 +602,11 @@
         class="space-y-1.5 border-t border-[#2b2c28] pt-2.5 text-xs text-[#999992]"
       >
         <div class="flex flex-wrap items-center gap-2">
+          {#if onCreateRule}
+            {#each quickOptions.filter((opt) => opt.kind === "cancel") as opt (opt.key)}
+              {@render optionBtn(opt)}
+            {/each}
+          {/if}
           {#if spec.canUseRawJson && spec.mode !== "raw_fallback"}
             <button
               type="button"
@@ -644,6 +671,7 @@
       </div>
     {/if}
   </div>
+  {/if}
 </section>
 
 <style>

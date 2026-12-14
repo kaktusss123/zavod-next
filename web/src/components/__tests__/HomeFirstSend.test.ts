@@ -424,6 +424,33 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(stores.firstSend.knownProjects.get("node-remote").paths).toEqual([]);
   });
 
+  it("switches agy approval in the same menu as native modes without editing defaults", async () => {
+    const stores = createTestStores();
+    const node = stores.shell.nodes["node-local"];
+    node.capabilities = [{
+      ...node.capabilities[0],
+      harness: "agy",
+      permissionModes: ["default", "auto", "plan", "zavod-auto-approve"],
+      permissionModeKinds: { default: "manual", auto: "automatic", plan: "plan", "zavod-auto-approve": "zavod_auto_approve" },
+      defaultPermissionMode: "auto",
+    }];
+    await mountApp(stores);
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')!;
+    expect(trigger.getAttribute("aria-label")).toContain("Авто");
+    for (const [mode, label] of [["zavod-auto-approve", "Автоподтверждение"], ["plan", "План"]]) {
+      trigger.click();
+      await flushAll();
+      const menu = document.querySelector('[data-testid="composer-access-menu"]')!;
+      const row = menu.querySelector<HTMLButtonElement>(`[data-permission-mode="${mode}"]`)!;
+      expect(row.textContent).toContain(label);
+      row.click();
+      await flushAll();
+      expect(stores.firstSend.draft.permissionMode).toBe(mode);
+      expect(trigger.dataset.elevated).toBe(mode === "plan" ? "false" : "true");
+      expect(stores.preferences.harnessDefaultModes).toEqual({});
+    }
+  });
+
   it("handles elevated never access, capability conflict banner, send button contrast, and 320px phone controls", async () => {
     const stores = createTestStores();
     stores.shell.nodes["node-local"] = {

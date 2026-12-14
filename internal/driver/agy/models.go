@@ -207,19 +207,7 @@ func (m sessionMetadata) catalog() catalog {
 		}
 	}
 
-	addMode := func(id string) {
-		if id != "" && !slices.Contains(result.modes, id) {
-			result.modes = append(result.modes, id)
-		}
-	}
-	for _, mode := range m.Modes.AvailableModes {
-		addMode(mode.ID)
-	}
-	if len(result.modes) == 0 {
-		for _, mode := range flattenOptions(opts.mode.Options) {
-			addMode(mode.Value)
-		}
-	}
+	result.modes = m.nativeModes(opts)
 	defaultMode := strings.TrimSpace(opts.mode.CurrentValue)
 	if defaultMode == "" {
 		defaultMode = strings.TrimSpace(m.Modes.CurrentModeID)
@@ -228,6 +216,36 @@ func (m sessionMetadata) catalog() catalog {
 		result.defaultPermissionMode = defaultMode
 	}
 	return result
+}
+
+func (m sessionMetadata) nativeModes(opts sessionOptions) []string {
+	var modes []string
+	add := func(id string) {
+		if id != "" && id != domain.PermissionModeZavodAutoApprove && !slices.Contains(modes, id) {
+			modes = append(modes, id)
+		}
+	}
+	for _, mode := range m.Modes.AvailableModes {
+		add(mode.ID)
+	}
+	if len(modes) == 0 {
+		for _, mode := range flattenOptions(opts.mode.Options) {
+			add(mode.Value)
+		}
+	}
+	return modes
+}
+
+func autoApproveBase(modes []string) string {
+	// session/load may omit mode metadata entirely. Use the same ACP
+	// fallback as discovery and require the native setter to succeed.
+	if len(modes) == 0 || slices.Contains(modes, "auto") {
+		return "auto"
+	}
+	if slices.Contains(modes, "default") {
+		return "default"
+	}
+	return ""
 }
 
 func (c catalog) clone() catalog {
@@ -244,13 +262,14 @@ func fallbackCatalog() catalog {
 }
 
 var knownPermissionModeKinds = map[string]domain.PermissionModeKind{
-	"default":      domain.PermissionModeKindManual,
-	"accept-edits": domain.PermissionModeKindAcceptEdits,
-	"auto":         domain.PermissionModeKindAutomatic,
-	"plan":         domain.PermissionModeKindPlan,
+	domain.PermissionModeZavodAutoApprove: domain.PermissionModeKindZavodAutoApprove,
+	"default":                             domain.PermissionModeKindManual,
+	"accept-edits":                        domain.PermissionModeKindAcceptEdits,
+	"auto":                                domain.PermissionModeKindAutomatic,
+	"plan":                                domain.PermissionModeKindPlan,
 }
 
-// permissionModeKinds classifies only advertised ACP modes with verified runtime semantics.
+// permissionModeKinds classifies advertised modes with verified semantics.
 func permissionModeKinds(modes []string) map[string]domain.PermissionModeKind {
 	var kinds map[string]domain.PermissionModeKind
 	for _, mode := range modes {

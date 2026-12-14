@@ -66,6 +66,9 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 	if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
 		defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig())
 	}
+	if autoApproveBase(cat.modes) != "" {
+		cat.modes = append(cat.modes, domain.PermissionModeZavodAutoApprove)
+	}
 	if ctx.Err() != nil {
 		cat.availability = domain.HarnessUnavailable
 	}
@@ -305,6 +308,7 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	s.nativeID = nativeID
 	s.modeUseConfigOption = modeUseConfigOption
 	s.modeConfigID = opts.mode.ID
+	s.autoApproveBase = autoApproveBase(metadata.nativeModes(opts))
 	s.observed = initialObserved
 	s.mu.Unlock()
 	s.baselineParentChildDiscovery(nativeID)
@@ -333,7 +337,9 @@ func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdi
 		return sessionOptions{}, err
 	}
 	updatedOpts := updated.options()
-	if current := updatedOpts.valueFor(target); current != "" && current != value {
+	current := updatedOpts.valueFor(target)
+	mode := strings.TrimSpace(updated.Modes.CurrentModeID)
+	if (current != "" && current != value) || (target == setterTargetMode && mode != "" && mode != value) {
 		return sessionOptions{}, fmt.Errorf("agy did not apply %s %q", label, value)
 	}
 	returned, hasSnapshot := observedFromMetadata(updated, updatedOpts)
@@ -371,21 +377,43 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 		return transport.ErrTransportClosed
 	}
 	s.mu.Lock()
-	closed := s.closed
+	if s.closed || s.nativeID == "" {
+		s.mu.Unlock()
+		return transport.ErrTransportClosed
+	}
 	nativeID := s.nativeID
 	useConfigOption := s.modeUseConfigOption
 	modeConfigID := s.modeConfigID
-	alreadyApplied := s.observed != nil && s.observed.PermissionMode == mode
-	s.mu.Unlock()
-	if closed || nativeID == "" {
-		return transport.ErrTransportClosed
+	// Revocation takes effect even when the next native setter fails.
+	s.autoApprove = false
+	s.modeRevision++
+	revision := s.modeRevision
+	enable := mode == domain.PermissionModeZavodAutoApprove
+	if enable {
+		mode = s.autoApproveBase
 	}
-	if alreadyApplied {
+	if mode == "" {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: agy offers neither auto nor default mode", domain.ErrUnsupportedCapability)
+	}
+	if s.observed != nil && s.observed.PermissionMode == mode {
+		s.autoApprove = enable
+		s.mu.Unlock()
 		return nil
 	}
+	s.mu.Unlock()
 	callCtx, cancel := context.WithTimeout(ctx, s.cfg.InterruptTimeout)
 	defer cancel()
-	return s.applyMode(callCtx, tr, nativeID, mode, useConfigOption, modeConfigID)
+	if err := s.applyMode(callCtx, tr, nativeID, mode, useConfigOption, modeConfigID); err != nil || !enable {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.modeRevision != revision || s.closed {
+		return fmt.Errorf("%w: agy changed mode during auto-approval activation", domain.ErrConflict)
+	}
+	s.autoApprove = true
+	return nil
 }
 
 func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpcStdioTransport, m sessionMetadata, opts sessionOptions) (string, error) {
@@ -422,15 +450,8 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 
-	mode := opts.mode.CurrentValue
-	if mode == "" {
-		mode = m.Modes.CurrentModeID
-	}
-	if requested := s.spec.PermissionMode; requested != "" && mode != requested {
-		useConfigOption := len(m.Modes.AvailableModes) == 0 && opts.mode.ID != ""
-		if err := s.applyMode(ctx, tr, nativeID, requested, useConfigOption, opts.mode.ID); err != nil {
-			return "", err
-		}
+	if err := s.SetPermissionMode(ctx, s.spec.PermissionMode); err != nil {
+		return "", err
 	}
 	return model, nil
 }

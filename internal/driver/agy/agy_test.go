@@ -126,6 +126,10 @@ func runACPHelper(t *testing.T, mode string) int {
 			reply(inbound.ID, map[string]string{"state": strings.TrimPrefix(mode, "status-")})
 		case "session/new":
 			switch mode {
+			case "default-only":
+				reply(inbound.ID, json.RawMessage(`{"sessionId":"native-1","modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"plan"}]}}`))
+			case "config-only", "config-conflict", "mode-conflict":
+				reply(inbound.ID, json.RawMessage(`{"sessionId":"native-1","configOptions":[{"id":"access","category":"mode","currentValue":"plan","options":[{"value":"auto"}]}]}`))
 			case "auth":
 				fail(inbound.ID, -32000, "Authentication required")
 			case "control-file":
@@ -170,6 +174,14 @@ func runACPHelper(t *testing.T, mode string) int {
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_config_option":
+			if mode == "config-conflict" {
+				reply(inbound.ID, json.RawMessage(`{"configOptions":[{"id":"access","category":"mode","currentValue":"plan"}]}`))
+				continue
+			}
+			if mode == "mode-conflict" {
+				reply(inbound.ID, json.RawMessage(`{"modes":{"currentModeId":"plan"}}`))
+				continue
+			}
 			if mode == "confirmed-options" {
 				var params struct {
 					ConfigID string `json:"configId"`
@@ -195,6 +207,10 @@ func runACPHelper(t *testing.T, mode string) int {
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_mode", "session/close":
+			if mode == "reject-plan" && strings.Contains(string(inbound.Params), `"modeId":"plan"`) {
+				fail(inbound.ID, -32602, "Rejected mode")
+				continue
+			}
 			reply(inbound.ID, struct{}{})
 		case "session/prompt":
 			var params promptParams
@@ -344,10 +360,13 @@ func runACPHelper(t *testing.T, mode string) int {
 					"title": "Run command", "_meta": map[string]string{"toolName": "run_command"},
 					"rawInput": map[string]any{"cmd": "SYNTHETIC_STOP_SECRET_4F2E1D"},
 				})
-			case "permission", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
+			case "permission", "permission-secret", "permission-missing-name", "permission-blank-name", "permission-wrong-name-type":
 				outstanding = inbound.ID
+				rawInput := map[string]any{"CommandLine": "git status"}
 				option := map[string]any{"optionId": "option-A", "name": "Allow once", "kind": "allow_once"}
 				switch params.Prompt[0].Text {
+				case "permission-secret":
+					rawInput["isSecret"] = true
 				case "permission-missing-name":
 					delete(option, "name")
 				case "permission-blank-name":
@@ -356,7 +375,10 @@ func runACPHelper(t *testing.T, mode string) int {
 					option["name"] = true
 				}
 				write(map[string]any{"id": "p1", "method": permissionMethod, "params": map[string]any{
-					"sessionId": "native-1", "toolCall": map[string]string{"title": "Run a command"},
+					"sessionId": "native-1", "toolCall": map[string]any{
+						"toolCallId": "cmd", "title": "Run a command", "kind": "execute",
+						"rawInput": rawInput,
+					},
 					"options": []map[string]any{
 						option,
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
@@ -717,7 +739,7 @@ func checkCatalog(t *testing.T, d *Driver) {
 		{ID: "pro", DisplayName: "Pro", ThinkingLevels: []string{"medium", "high"}},
 	}
 	if err != nil || !reflect.DeepEqual(caps.Models, want) ||
-		!slices.Equal(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
+		!slices.Equal(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan", "zavod-auto-approve"}) ||
 		caps.DefaultModelID != "flash" || caps.DefaultThinkingLevel != "low" || caps.DefaultPermissionMode != "default" ||
 		!caps.SupportsNativeResume || !caps.SupportsThinking || !caps.SupportsSubagents || !caps.SupportsSteer ||
 		caps.DialogAnswerMode != domain.DialogAckModeWrittenToStdin {
@@ -1169,12 +1191,13 @@ func TestPermissionModeKinds(t *testing.T) {
 		t.Fatalf("Capabilities failed: %v", err)
 	}
 	wantKinds := map[string]domain.PermissionModeKind{
-		"default":      domain.PermissionModeKindManual,
-		"accept-edits": domain.PermissionModeKindAcceptEdits,
-		"auto":         domain.PermissionModeKindAutomatic,
-		"plan":         domain.PermissionModeKindPlan,
+		"zavod-auto-approve": domain.PermissionModeKindZavodAutoApprove,
+		"default":            domain.PermissionModeKindManual,
+		"accept-edits":       domain.PermissionModeKindAcceptEdits,
+		"auto":               domain.PermissionModeKindAutomatic,
+		"plan":               domain.PermissionModeKindPlan,
 	}
-	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan"}) ||
+	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan", "zavod-auto-approve"}) || caps.DefaultPermissionMode != "" ||
 		!reflect.DeepEqual(caps.PermissionModeKinds, wantKinds) {
 		t.Fatalf("fallback capabilities = (%v, %v), want kinds %v", caps.PermissionModes, caps.PermissionModeKinds, wantKinds)
 	}
