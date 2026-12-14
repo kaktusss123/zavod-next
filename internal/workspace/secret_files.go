@@ -345,7 +345,8 @@ func resolveCanonicalPrefixDepth(p string, depth int) string {
 	for {
 		if target, err := os.Readlink(cur); err == nil {
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(cur), target)
+				baseDir := resolveCanonicalPrefixDepth(filepath.Dir(cur), depth+1)
+				target = filepath.Join(baseDir, target)
 			}
 			parts := make([]string, 0, len(tail)+1)
 			parts = append(parts, target)

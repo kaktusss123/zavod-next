@@ -1539,14 +1539,14 @@ paths:
   /api/nodes/{nodeId}/sessions/{id}/file:
     get:
       operationId: readSessionFile
-      summary: Read an authorized workspace file or session visualization
+      summary: Read a local file on the owning node or a session visualization
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
         - name: path
           in: query
           required: true
-          description: Workspace path or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref.
+          description: Absolute local file path (excluding protected secret storage), session-relative workspace path, or session-scoped zavod-viz reference (SHA-256 or codex/{nativeThread}/{name}.html) without a Git ref.
           schema:
             type: string
             minLength: 1

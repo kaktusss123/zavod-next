@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +170,18 @@ func TestReadAuthorizedFileSymlinksTraversalAndSecrets(t *testing.T) {
 	if err := os.Symlink(filepath.Join(filepath.Dir(secretAbs), "missing.secret"), filepath.Join(outsideDir, "dangling-secret-link.txt")); err != nil {
 		t.Fatalf("symlink dangling-secret-link: %v", err)
 	}
+	// Relative dangling symlink accessed through a symlinked ancestor directory
+	// must resolve its parent directory canonically before joining "../secret-files/...".
+	dataSubDir := filepath.Join(dataDir, "sub")
+	if err := os.MkdirAll(dataSubDir, 0o755); err != nil {
+		t.Fatalf("mkdir dataSubDir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("..", "secret-files", "missing.secret"), filepath.Join(dataSubDir, "dangling-rel.secret")); err != nil {
+		t.Fatalf("symlink dangling-rel: %v", err)
+	}
+	if err := os.Symlink(dataSubDir, filepath.Join(outsideDir, "dirlink")); err != nil {
+		t.Fatalf("symlink dirlink: %v", err)
+	}
 
 	projRef, err := ins.CanonicalizeProject(projDir)
 	if err != nil {
@@ -200,6 +213,7 @@ func TestReadAuthorizedFileSymlinksTraversalAndSecrets(t *testing.T) {
 		filepath.Join(projRef.CanonicalPath, "secret-link.txt"),
 		filepath.Join(outsideDir, "outside-secret-link.txt"),
 		filepath.Join(outsideDir, "dangling-secret-link.txt"),
+		filepath.Join(outsideDir, "dirlink", "dangling-rel.secret"),
 		"../outside/secret.txt",
 		"repo-a/../../etc/passwd",
 		projRef.CanonicalPath + "/../secret.txt",
@@ -221,6 +235,22 @@ func TestReadAuthorizedFileSymlinksTraversalAndSecrets(t *testing.T) {
 	// Directory path -> ErrBadRequest.
 	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, outsideDir); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("directory path error = %v, want ErrBadRequest", err)
+	}
+
+	// Unix domain socket -> ErrForbidden before open().
+	sockDir, err := os.MkdirTemp("", "zv-sock-")
+	if err != nil {
+		t.Fatalf("MkdirTemp sockDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "test.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("net.Listen unix: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	if _, err := ins.ReadAuthorizedFile(ctx, sessionDir, projects, sockPath); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("unix socket error = %v, want ErrForbidden", err)
 	}
 }
 

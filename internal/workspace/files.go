@@ -130,6 +130,9 @@ func (i *Inspector) readLocalFile(
 	if lstatInfo.IsDir() {
 		return domain.FileContent{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
 	}
+	if !lstatInfo.Mode().IsRegular() {
+		return domain.FileContent{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
 
 	parentDir := filepath.Dir(resolved)
 	baseName := filepath.Base(resolved)

@@ -428,4 +428,81 @@ describe("Authoritative not_found cleanup via SessionStore and hash sync via Ses
       app2.destroy();
     }
   });
+
+  it("invalidates only the matching nodeEpoch for host file history steps", () => {
+    const app = createAppStores({ api: createMockApi() });
+    const restored: Array<{ kind: string; path: string | null; revoked: boolean }> = [];
+    const nav = new SessionNavigationController(app.session, app.readingState, {
+      onRestoreStep: (step) => {
+        restored.push({
+          kind: step.kind,
+          path: step.file?.requestedPath ?? null,
+          revoked: Boolean(step.revokedReason),
+        });
+      },
+    });
+    const unmount = nav.mount();
+    try {
+      nav.selectSession("node-a", "sess-1");
+      const oldRoot = {
+        nodeId: "node-a",
+        nodeEpoch: "epoch-1",
+        sessionId: "sess-1",
+        rootKind: "host" as const,
+        projectName: null,
+        bindingId: null,
+        canonicalPath: null,
+        addedAt: null,
+      };
+      const newRoot = {
+        ...oldRoot,
+        nodeEpoch: "epoch-2",
+      };
+
+      const oldStep = nav.pushViewStep({
+        kind: "file",
+        file: {
+          root: oldRoot,
+          fileKey: "/tmp/old.txt",
+          requestedPath: "/tmp/old.txt",
+          filePath: "/tmp/old.txt",
+          targetLine: null,
+          scrollTop: 0,
+          inFileQuery: "",
+          inFileMatchIndex: 0,
+        },
+      });
+      const newStep = nav.pushViewStep({
+        kind: "file",
+        file: {
+          root: newRoot,
+          fileKey: "/tmp/new.txt",
+          requestedPath: "/tmp/new.txt",
+          filePath: "/tmp/new.txt",
+          targetLine: null,
+          scrollTop: 0,
+          inFileQuery: "",
+          inFileMatchIndex: 0,
+        },
+      });
+
+      nav.invalidateRoot(oldRoot);
+
+      expect(nav.currentStep?.key).toBe(newStep.key);
+      expect(nav.currentStep?.kind).toBe("file");
+      expect(nav.currentStep?.file?.requestedPath).toBe("/tmp/new.txt");
+
+      // Navigating back to the revoked epoch-1 step reports revocation without wiping epoch-2.
+      window.history.replaceState({ zavodNavKey: oldStep.key }, "", formatSessionHash("node-a", "sess-1"));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(restored.at(-1)).toEqual({ kind: "file", path: null, revoked: true });
+
+      window.history.replaceState({ zavodNavKey: newStep.key }, "", formatSessionHash("node-a", "sess-1"));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(restored.at(-1)).toEqual({ kind: "file", path: "/tmp/new.txt", revoked: false });
+    } finally {
+      unmount();
+      app.destroy();
+    }
+  });
 });
