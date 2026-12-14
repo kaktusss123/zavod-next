@@ -96,6 +96,7 @@
   } from "./stores/preferences.svelte.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
+    buildHostRootIdentity,
     buildProjectRootIdentity,
     buildSessionRootIdentity,
     isFileRootStillAuthorized,
@@ -1798,12 +1799,14 @@
               ? buildProjectRootIdentity(nodeId, activeNodeEpoch, sessionId, proj)
               : null;
           })()
-        : buildSessionRootIdentity(
-            nodeId,
-            activeNodeEpoch,
-            sessionId,
-            app.session.session?.workspaceDir,
-          );
+        : candidate.rootKind === "host"
+          ? buildHostRootIdentity(nodeId, activeNodeEpoch, sessionId)
+          : buildSessionRootIdentity(
+              nodeId,
+              activeNodeEpoch,
+              sessionId,
+              app.session.session?.workspaceDir,
+            );
     if (!root) {
       navigationNotice = `Корень для файла ${candidate.relativePath} больше не подключён.`;
       return;
@@ -1848,10 +1851,6 @@
         resolved.candidates,
         triggerEl,
       );
-      return;
-    }
-    if (resolved.status === "outside_roots") {
-      navigationNotice = `Путь ${resolved.path} находится за пределами разрешённых корней сессии.`;
       return;
     }
     navigationNotice = resolved.reason;

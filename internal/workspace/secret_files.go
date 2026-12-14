@@ -327,15 +327,33 @@ func isSameOrSubpath(candidate, dir string) bool {
 }
 
 // resolveCanonicalPrefix evaluates symlinks for the longest existing prefix of p
-// and re-attaches any non-existent trailing components cleanly.
+// (including dangling symlinks) and re-attaches any non-existent trailing components cleanly.
 func resolveCanonicalPrefix(p string) string {
+	return resolveCanonicalPrefixDepth(p, 0)
+}
+
+func resolveCanonicalPrefixDepth(p string, depth int) string {
 	clean := filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		return filepath.Clean(resolved)
 	}
+	if depth >= 40 {
+		return clean
+	}
 	var tail []string
 	cur := clean
 	for {
+		if target, err := os.Readlink(cur); err == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(cur), target)
+			}
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, target)
+			for idx := len(tail) - 1; idx >= 0; idx-- {
+				parts = append(parts, tail[idx])
+			}
+			return resolveCanonicalPrefixDepth(filepath.Join(parts...), depth+1)
+		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return clean

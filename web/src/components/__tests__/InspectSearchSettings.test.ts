@@ -531,11 +531,17 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     }
   });
 
-  it("routes agent artifact links through the session viewer and its root checks", async () => {
+  it("routes agent artifact links and outside absolute local paths through the session viewer", async () => {
     const geometry = installReadingGeometryMock();
-    const readSessionFile = vi.fn().mockResolvedValue({
-      path: "/tmp/session/demo.html", content: "Demo", binary: false, sizeBytes: 4, truncated: false,
-    });
+    const readSessionFile = vi.fn().mockImplementation((_nodeId, _sessionId, path: string) =>
+      Promise.resolve({
+        path,
+        content: path === "/other/notes.txt" ? "Outside note" : "Demo",
+        binary: false,
+        sizeBytes: path === "/other/notes.txt" ? 12 : 4,
+        truncated: false,
+      }),
+    );
     const stores = createTestStores({ readSessionFile });
     activateSession(stores, [{
       seq: 1,
@@ -560,14 +566,18 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(links).toHaveLength(2);
       links[1].click();
       await flushAll();
-      expect(readSessionFile).not.toHaveBeenCalled();
-      expect(stores.inspector.viewer.open).toBe(false);
-      expect(host.querySelector('[data-testid="navigation-notice"]')?.textContent).toContain("/other/notes.txt");
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedPath).toBe("/other/notes.txt");
+      expect(stores.inspector.viewer.root?.rootKind).toBe("host");
+      expect(host.querySelector('[data-testid="navigation-notice"]')).toBeNull();
+      expect(readSessionFile).toHaveBeenCalledWith("node-local", "sess-1", "/other/notes.txt");
       links[0].querySelector("strong")!.click();
       await flushAll();
       expect(stores.inspector.viewer.open).toBe(true);
       expect(stores.inspector.viewer.requestedPath).toBe("/tmp/session/demo.html");
-      expect(readSessionFile).toHaveBeenCalledOnce();
+      expect(stores.inspector.viewer.root?.rootKind).toBe("session");
+      expect(readSessionFile).toHaveBeenCalledTimes(2);
+      expect(readSessionFile).toHaveBeenLastCalledWith("node-local", "sess-1", "/tmp/session/demo.html");
     } finally {
       unmount(component);
       geometry.restore();

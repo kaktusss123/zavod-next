@@ -184,12 +184,15 @@ func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
 		t.Fatalf("ReadFile abs wtA = (%+v, %v)", fcAbs, err)
 	}
 
-	// Detaching parent repo revokes access to its linked worktree.
+	// Detaching parent repo removes relative linked worktree resolution while absolute local reads remain available.
 	if err := eng.DetachProject(ctx, sessA.Session.ID, viewA.Projects[0].Project.Name); err != nil {
 		t.Fatalf("DetachProject: %v", err)
 	}
-	if _, err := eng.ReadFile(ctx, sessA.Session.ID, filepath.Join(canonicalWTA, "feature.txt")); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden after parent detach, got %v", err)
+	if _, err := eng.ReadFile(ctx, sessA.Session.ID, gotWT.Name+"/README.md"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for relative worktree path after parent detach, got %v", err)
+	}
+	if fcAfter, err := eng.ReadFile(ctx, sessA.Session.ID, filepath.Join(canonicalWTA, "feature.txt")); err != nil || !strings.Contains(fcAfter.Content, "committed") {
+		t.Fatalf("ReadFile abs wtA after parent detach = (%+v, %v), want committed content", fcAfter, err)
 	}
 }
 

@@ -379,11 +379,23 @@ describe("classifyMarkdownHref and resolveMarkdownFileTarget", () => {
       }
     }
 
-    const outsideParsed = classifyMarkdownHref("/etc/hosts");
+    const outsideParsed = classifyMarkdownHref("/etc/hosts#L12");
     if (outsideParsed.kind === "file") {
       expect(
         resolveMarkdownFileTarget(outsideParsed, projects, "/tmp/session"),
-      ).toEqual({ status: "outside_roots", path: "/etc/hosts" });
+      ).toEqual({
+        status: "resolved",
+        candidate: {
+          rootKind: "host",
+          projectName: null,
+          bindingId: null,
+          canonicalPath: "/",
+          addedAt: null,
+          fullPath: "/etc/hosts",
+          relativePath: "/etc/hosts",
+          line: 12,
+        },
+      });
     }
 
     const relParsed = classifyMarkdownHref("src/app.ts:10");

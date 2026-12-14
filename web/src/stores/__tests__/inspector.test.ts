@@ -1478,4 +1478,44 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.getViewerScrollTop()).toBe(0);
     inspector.destroy();
   });
+
+  it("opens outside absolute paths with host root, survives project detach, and closes on epoch/session change", async () => {
+    const api = createMockApi({
+      readSessionFile: vi.fn<ZavodApi["readSessionFile"]>(async (_n, _s, path) => ({
+        path,
+        content: "# Worktree README\n",
+        binary: false,
+        sizeBytes: 18,
+        truncated: false,
+      })),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    const proj = makeProject("repo-a", "/repo/a");
+    openWithSnapshot(session, "node-A", "sess-A", [proj]);
+
+    const wtFile = "/Users/dev/.agent-kit/tasks/docs/repo-a/README.md";
+    await inspector.openFile("node-A", "sess-A", wtFile, wtFile);
+
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.root?.rootKind).toBe("host");
+    expect(inspector.viewer.file?.content).toBe("# Worktree README\n");
+
+    // Detaching an unrelated project must keep the host file open.
+    session.projects = [];
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-1",
+      projects: [],
+    });
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.requestedPath).toBe(wtFile);
+
+    // Changing nodeEpoch invalidates and closes the host file.
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-2",
+      projects: [],
+    });
+    expect(inspector.viewer.open).toBe(false);
+    inspector.destroy();
+  });
 });
