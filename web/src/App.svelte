@@ -600,7 +600,7 @@
                 : {}),
               filePath: app.inspector.viewer.filePath,
               targetLine: app.inspector.viewer.targetLine,
-              scrollTop: app.inspector.viewer.scrollTop,
+              scrollTop: app.inspector.getViewerScrollTop(),
               inFileQuery: app.inspector.viewer.inFileQuery,
               inFileMatchIndex: app.inspector.viewer.inFileMatchIndex,
             },
@@ -2603,7 +2603,7 @@
   ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
   inFileQuery={app.inspector.viewer.inFileQuery}
   inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}
-  scrollTop={app.inspector.viewer.scrollTop}
+  scrollTop={app.inspector.getViewerScrollTop()}
   isPhone={layout.isPhone}
   canGoBack={navReturn.canGoBack}
   canReturnToMessage={navReturn.canReturnToMessage}

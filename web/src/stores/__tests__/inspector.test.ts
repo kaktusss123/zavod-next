@@ -1435,4 +1435,47 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.changes.getAutoSwitchedRevision("node-A", "sess-A")).toBeNull();
     inspector.destroy();
   });
+
+  it("tracks viewer scrollTop without replacing the reactive viewer snapshot", async () => {
+    const api = createMockApi({
+      readSessionFile: vi.fn<ZavodApi["readSessionFile"]>(async (_n, _s, path) => ({
+        path,
+        content: "a\nb\nc",
+        binary: false,
+        sizeBytes: 5,
+        truncated: false,
+      })),
+    });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [makeProject("repo-a", "/repo/a")]);
+
+    // Closed viewer ignores scroll updates and reports 0.
+    inspector.setViewerScrollTop(400);
+    expect(inspector.getViewerScrollTop()).toBe(0);
+
+    await inspector.openFile("node-A", "sess-A", "k1", "/repo/a/src/a.ts", null, undefined, {
+      scrollTop: 120,
+    });
+    expect(inspector.getViewerScrollTop()).toBe(120);
+
+    const viewerBeforeScroll = inspector.viewer;
+    inspector.setViewerScrollTop(680);
+    expect(inspector.getViewerScrollTop()).toBe(680);
+    // Must not allocate a new viewer snapshot, otherwise Svelte $state.raw invalidates FileViewerModal effects.
+    expect(inspector.viewer).toBe(viewerBeforeScroll);
+
+    inspector.setViewerScrollTop(-15);
+    expect(inspector.getViewerScrollTop()).toBe(0);
+    inspector.setViewerScrollTop(Number.NaN);
+    expect(inspector.getViewerScrollTop()).toBe(0);
+
+    inspector.setViewerScrollTop(540);
+    await inspector.refreshOpenFile();
+    expect(inspector.getViewerScrollTop()).toBe(540);
+
+    inspector.closeFile();
+    expect(inspector.getViewerScrollTop()).toBe(0);
+    inspector.destroy();
+  });
 });

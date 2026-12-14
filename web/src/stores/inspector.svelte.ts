@@ -89,7 +89,6 @@ export interface FileViewerState {
   readonly ambiguousCandidates: readonly FileLinkCandidate[] | null;
   readonly inFileQuery: string;
   readonly inFileMatchIndex: number;
-  readonly scrollTop: number;
 }
 
 export interface ViewerFocusTarget {
@@ -130,7 +129,6 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   ambiguousCandidates: null,
   inFileQuery: "",
   inFileMatchIndex: 0,
-  scrollTop: 0,
 });
 
 function trimTrailingSlash(path: string): string {
@@ -262,6 +260,7 @@ export class InspectorStore {
   private viewerTriggerFilePath: string | null = null;
   private workspaceMutationToken: Record<string, symbol> = {};
   private workspaceScrollTopBySession: Record<string, number> = {};
+  private viewerScrollTop = 0;
   private pendingPathsBySession = $state<Record<string, readonly string[]>>({});
   private workspaceMutationQueues: Record<
     string,
@@ -596,6 +595,7 @@ export class InspectorStore {
     this.viewerTriggerFileKey = null;
     this.viewerTriggerFilePath = requestedPath;
 
+    this.viewerScrollTop = 0;
     this.viewer = {
       open: true,
       nodeId,
@@ -620,7 +620,6 @@ export class InspectorStore {
       ambiguousCandidates: [...candidates],
       inFileQuery: "",
       inFileMatchIndex: 0,
-      scrollTop: 0,
     };
   }
 
@@ -657,6 +656,9 @@ export class InspectorStore {
     const requestedRef = options?.ref?.trim() || null;
     const displayPath = filePath ?? requestedPath;
 
+    const initialScrollTop = options?.scrollTop ?? 0;
+    this.viewerScrollTop = Number.isFinite(initialScrollTop) ? Math.max(0, initialScrollTop) : 0;
+
     this.viewer = {
       open: true,
       nodeId,
@@ -676,7 +678,6 @@ export class InspectorStore {
       ambiguousCandidates: null,
       inFileQuery: options?.inFileQuery ?? "",
       inFileMatchIndex: options?.inFileMatchIndex ?? 0,
-      scrollTop: options?.scrollTop ?? 0,
     };
 
     const isCurrent = (): boolean =>
@@ -739,7 +740,7 @@ export class InspectorStore {
         targetLine: current.targetLine,
         inFileQuery: current.inFileQuery,
         inFileMatchIndex: current.inFileMatchIndex,
-        scrollTop: current.scrollTop,
+        scrollTop: this.viewerScrollTop,
       },
     );
   }
@@ -756,15 +757,19 @@ export class InspectorStore {
     };
   }
 
+  getViewerScrollTop(): number {
+    return this.viewer.open ? this.viewerScrollTop : 0;
+  }
+
   setViewerScrollTop(scrollTop: number): void {
     if (!this.viewer.open) return;
     const clamped = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
-    if (this.viewer.scrollTop === clamped) return;
-    this.viewer = { ...this.viewer, scrollTop: clamped };
+    this.viewerScrollTop = clamped;
   }
 
   closeFile(options?: { clearFocusTarget?: boolean }): void {
     this.viewerRequestSeq += 1;
+    this.viewerScrollTop = 0;
     if (options?.clearFocusTarget) {
       this.viewerTriggerEl = null;
       this.viewerTriggerFileKey = null;
@@ -888,6 +893,7 @@ export class InspectorStore {
   destroy(): void {
     this.workspaceMutationToken = {};
     this.workspaceScrollTopBySession = {};
+    this.viewerScrollTop = 0;
     for (const queued of Object.values(this.workspaceMutationQueues)) {
       for (const item of queued) item.resolve(false);
     }
