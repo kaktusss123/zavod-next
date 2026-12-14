@@ -165,11 +165,11 @@ func (i *Inspector) resolveBranchBase(ctx context.Context, vp *verifiedProject, 
 		baseRef = explicitBase
 	} else {
 		var (
-			branchRes   gitRunResult
-			branchErr   error
-			forEachRes  gitRunResult
-			forEachErr  error
-			wg          sync.WaitGroup
+			branchRes  gitRunResult
+			branchErr  error
+			forEachRes gitRunResult
+			forEachErr error
+			wg         sync.WaitGroup
 		)
 		wg.Add(3)
 		go func() {

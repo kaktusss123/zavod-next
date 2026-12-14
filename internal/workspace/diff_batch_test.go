@@ -863,7 +863,9 @@ func TestLocalDiffCachesImmutableRangesAndSkipsCleanWorkingDiffs(t *testing.T) {
 	if n := countLogMatching(firstOrphanLogs, func(s string) bool { return strings.Contains(s, " merge-base ") }); n != 1 {
 		t.Fatalf("expected 1 merge-base call on first orphan attempt, got %d:\n%s", n, strings.Join(firstOrphanLogs, "\n"))
 	}
-	if n := countLogMatching(firstOrphanLogs, func(s string) bool { return strings.Contains(s, " merge-base ") && strings.HasSuffix(strings.TrimSpace(s), " HEAD") }); n != 0 {
+	if n := countLogMatching(firstOrphanLogs, func(s string) bool {
+		return strings.Contains(s, " merge-base ") && strings.HasSuffix(strings.TrimSpace(s), " HEAD")
+	}); n != 0 {
 		t.Fatalf("merge-base must receive resolved commit SHA instead of mutable HEAD:\n%s", strings.Join(firstOrphanLogs, "\n"))
 	}
 
