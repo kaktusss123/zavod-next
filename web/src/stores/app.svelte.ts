@@ -164,7 +164,6 @@ export function createAppStores(options?: {
       snooze.clearForNodeSessions(nodeId, removedIds);
     } else {
       composer.sessionParams.clearSessions(nodeId, removedIds);
-      firstSend.clearCompletedSessions(nodeId, removedIds);
     }
   }
   const archive = new ArchiveStore(api, shell, ws);

@@ -429,15 +429,7 @@ describe("FirstSendStore: happy path, guards, node switch, and known projects", 
       shouldNavigate: false,
       deliveryState: "delivered",
     });
-    expect(app.firstSend.lastCompletedSession).toEqual({
-      nodeId: "work-mac",
-      sessionId: "sess-new",
-      deliveryState: "delivered",
-    });
     expect(app.composer.getDraft("work-mac", "sess-new").text).toBe("Existing session draft");
-
-    removeSessionFromShell(app, "work-mac", "sess-new");
-    expect(app.firstSend.lastCompletedSession).toBeNull();
     app.destroy();
   });
 
@@ -698,7 +690,6 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     inputGate.resolve();
     expect(await inflight).toEqual({ kind: "aborted" });
     expect(store.attempt).toBeNull();
-    expect(store.lastCompletedSession).toBeNull();
     expect(store.draft.text).toBe("New draft after delete");
   });
 

@@ -14,7 +14,6 @@ import {
   requiresExplicitRemoval,
   resolveThinkingLevelForModel,
   validateLaunchDraft,
-  type CompletedSessionNotice,
   type FirstSendActionResult,
   type FirstSendAttempt,
   type FirstSendDraft,
@@ -196,7 +195,6 @@ export class FirstSendStore {
   attempt = $state<FirstSendAttempt | null>(null);
   activity = $state<"idle" | "submitting">("idle");
   onHomeView = $state(true);
-  lastCompletedSession = $state<CompletedSessionNotice | null>(null);
   lastCompletedHandoff = $state.raw<FirstSendHandoff | null>(null);
   recoveryNotice = $state<string | null>(null);
   preparationError = $state<Schemas["ProjectPreparationError"] | null>(null);
@@ -277,10 +275,6 @@ export class FirstSendStore {
 
   setOnHomeView(active: boolean): void {
     this.onHomeView = active;
-  }
-
-  dismissCompletedSession(): void {
-    this.lastCompletedSession = null;
   }
 
   setText(text: string): void {
@@ -640,21 +634,9 @@ export class FirstSendStore {
     this.reset();
   }
 
-  /** Clears only completed-session notices when rows are hidden/removed from the shell list. */
-  clearCompletedSessions(nodeId: string, removedIds: readonly string[]): void {
-    if (
-      removedIds.length > 0 &&
-      this.lastCompletedSession?.nodeId === nodeId &&
-      removedIds.includes(this.lastCompletedSession.sessionId)
-    ) {
-      this.lastCompletedSession = null;
-    }
-  }
-
-  /** Clears both completed notice and active attempt on confirmed session deletion. */
+  /** Clears active attempt on confirmed session deletion. */
   clearSessions(nodeId: string, removedIds: readonly string[]): void {
     if (removedIds.length === 0) return;
-    this.clearCompletedSessions(nodeId, removedIds);
     if (
       this.attempt?.nodeId === nodeId &&
       this.attempt.sessionId !== null &&
@@ -939,13 +921,6 @@ export class FirstSendStore {
       };
       this.resetAttemptState(true, nodeId);
       this.clearPersistedDraft();
-      if (!shouldNavigate) {
-        this.lastCompletedSession = {
-          nodeId,
-          sessionId,
-          deliveryState,
-        };
-      }
       return {
         kind: "completed",
         target: { nodeId, sessionId },
