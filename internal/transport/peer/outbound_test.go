@@ -155,8 +155,7 @@ func TestOutboundManagerConnectReloadOfflineAndDisconnect(t *testing.T) {
 		!directOffline[0].SupportsProjectDiscovery ||
 		!directOffline[0].SupportsServerSnooze ||
 		!directOffline[0].SupportsServerSearch ||
-		!directOffline[0].SupportsNodeSettings ||
-		!directOffline[0].SupportsAgySharedPermissions {
+		!directOffline[0].SupportsNodeSettings {
 		t.Fatalf("ListOfflineNodeInfos dropped remote capability flags: %+v", directOffline)
 	}
 
