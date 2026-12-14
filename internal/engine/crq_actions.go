@@ -84,7 +84,7 @@ func (h crqHosts) action(p domain.ToolCallEventPayload) (domain.ChangeRequestRef
 			output = text.String()
 		}
 	}
-	args := forgeArgs(cmd, output)
+	args, hostOverride := forgeArgs(cmd, output)
 	if len(args) < 3 {
 		return domain.ChangeRequestRef{}, false
 	}
@@ -131,22 +131,46 @@ func (h crqHosts) action(p domain.ToolCallEventPayload) (domain.ChangeRequestRef
 			return r, r.Provider == provider
 		}
 		n, err := strconv.Atoi(strings.TrimPrefix(args[0], "!"))
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || hostOverride {
 			return domain.ChangeRequestRef{}, false
 		}
-		for i := 1; i < len(args); i++ {
-			if (args[i] == "--repo" || args[i] == "-R") && i+1 < len(args) {
-				return h.numbered(provider, args[i+1], n)
-			}
-			if repo, ok := strings.CutPrefix(args[i], "--repo="); ok {
-				return h.numbered(provider, repo, n)
-			}
-			if args[i] == "--body" || args[i] == "-b" || args[i] == "--message" || args[i] == "-m" || args[i] == "--title" || args[i] == "-t" {
-				i++
-			}
+		if repo := singleForgeRepo(args[1:]); repo != "" {
+			return h.numbered(provider, repo, n)
 		}
 	}
 	return domain.ChangeRequestRef{}, false
+}
+
+// A bare number needs exactly one literal repository. Do not guess precedence
+// for repeated flags, bundled short options, or shell expansions.
+func singleForgeRepo(args []string) string {
+	var repo string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--body", "-b", "--message", "-m", "--title", "-t":
+			i++
+			continue
+		case "", "--":
+			return ""
+		case "--repo", "-R":
+			i++
+			if i >= len(args) || repo != "" || args[i] == "" {
+				return ""
+			}
+			repo = args[i]
+		default:
+			if value, ok := strings.CutPrefix(arg, "--repo="); ok {
+				if repo != "" || value == "" {
+					return ""
+				}
+				repo = value
+			} else if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "R") {
+				return ""
+			}
+		}
+	}
+	return repo
 }
 
 func (h crqHosts) numbered(provider domain.ForgeProvider, repo string, n int) (domain.ChangeRequestRef, bool) {
@@ -210,42 +234,52 @@ func (h crqHosts) structuredAction(p domain.ToolCallEventPayload) (domain.Change
 
 // Parse syntax, without evaluating expansions. A compound script has a shared
 // stdout and exit status, so its output cannot be attributed to one command.
-func forgeArgs(cmd, output string) []string {
+func forgeArgs(cmd, output string) (argv []string, hostOverride bool) {
 	for depth := 0; depth < 3; depth++ {
 		script, err := syntax.NewParser().Parse(strings.NewReader(cmd), "")
 		if err != nil || len(script.Stmts) == 0 {
-			return nil
+			return nil, false
 		}
 		if len(script.Stmts) > 1 {
 			// Some runners append an exit-code marker after the command.
 			if len(script.Stmts) != 2 || strings.TrimSpace(cmd[script.Stmts[1].Pos().Offset():]) != "echo \"exit=$?\"" || !strings.HasSuffix(strings.TrimSpace(output), "\nexit=0") {
-				return nil
+				return nil, false
 			}
 		}
 		stmt := script.Stmts[0]
 		call, ok := stmt.Cmd.(*syntax.CallExpr)
 		if !ok || stmt.Background || stmt.Negated || stmt.Coprocess || stmt.Disown {
-			return nil
+			return nil, false
+		}
+		// A host selected by the caller also affects commands in a shell
+		// wrapper. A complete target URL remains self-contained.
+		for _, assign := range call.Assigns {
+			if assign.Name != nil {
+				switch assign.Name.Value {
+				case "GH_HOST", "GITLAB_HOST", "GITLAB_API_HOST", "GLAB_HOST":
+					hostOverride = true
+				}
+			}
 		}
 		var words []string
 		for _, arg := range call.Args {
 			words = append(words, shellLiteral(arg.Parts))
 		}
 		if len(words) == 0 {
-			return nil
+			return nil, false
 		}
 		switch filepath.Base(words[0]) {
 		case "sh", "bash", "zsh", "dash":
 			// Unknown shell options may run syntax checks only (e.g. bash -n).
 			if len(words) != 3 || (words[1] != "-c" && words[1] != "-lc" && words[1] != "-cl") {
-				return nil
+				return nil, false
 			}
 			cmd = words[2]
 		default:
-			return words
+			return words, hostOverride
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func shellLiteral(parts []syntax.WordPart) string {
