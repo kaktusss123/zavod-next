@@ -16,7 +16,16 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import type { SessionMutationResult, ZavodApi } from "../lib/api.js";
-import type { PreparedStreamHistory } from "../lib/deliveryProjection.js";
+import {
+  collectChildOutcomes,
+  resolveChildRunSummary,
+  type ChildOutcomeRecord,
+  type ChildRunSummary,
+} from "../lib/childVerdict.js";
+import {
+  EMPTY_STREAM_DELIVERY_INDEX,
+  type PreparedStreamHistory,
+} from "../lib/deliveryProjection.js";
 import { computeServerClockOffsetMs } from "../lib/serverClock.js";
 import {
   SessionControlOps,
@@ -25,6 +34,7 @@ import {
   type StopOpState,
   type StopPhase,
 } from "../lib/sessionControlOps.svelte.js";
+import { SessionEventIndex } from "../lib/sessionEventIndex.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
 import {
   hasConfirmedStop,
@@ -32,6 +42,13 @@ import {
   type RootStreamProjection,
 } from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+import {
+  projectStreamPlan,
+  projectStreamTurnsIncremental,
+  type IncrementalTurnsState,
+  type XRayPlan,
+  type XRayTurn,
+} from "../lib/xray.js";
 
 export type { RestartOpState, RestartPhase, StopOpState, StopPhase };
 
@@ -107,8 +124,20 @@ export class SessionStore {
 
   session = $state.raw<Session | null>(null);
   streams = $state.raw<Stream[]>([]);
-  events = $state.raw<StreamEvent[]>([]);
+  private _events = $state.raw<StreamEvent[]>([]);
   queue = $state.raw<QueuedMessage[]>([]);
+
+  get events(): StreamEvent[] {
+    return this._events;
+  }
+
+  set events(next: StreamEvent[]) {
+    this._events = next;
+    this.resetEventIndex(
+      next,
+      this.activeSessionId ?? this.session?.id ?? undefined,
+    );
+  }
   dialogs = $state.raw<Dialog[]>([]);
   projects = $state.raw<ProjectRef[]>([]);
   sandboxRestartRequired = $state(false);
@@ -138,6 +167,23 @@ export class SessionStore {
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
   private readonly now: () => number;
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
+  private readonly eventIndex = new SessionEventIndex();
+  private readonly streamVersions = new SvelteMap<string, number>();
+  private readonly streamControlVersions = new SvelteMap<string, number>();
+  private readonly streamPlanVersions = new SvelteMap<string, number>();
+  private childSummaryCache: Record<
+    string,
+    { key: string; summary: ChildRunSummary }
+  > = Object.create(null);
+  private childTurnsCache: Record<string, IncrementalTurnsState> = Object.create(null);
+  private rootTurnsCache: IncrementalTurnsState | null = null;
+  private indexResetVersion = $state(0);
+  private globalDeliveryVersion = $state(0);
+  private sessionEventsVersion = $state(0);
+  private usageVersion = $state(0);
+  private childOutcomesVersion = $state(0);
+  private dialogVersion = $state(0);
+  private uncertainVersion = $state(0);
   private history = $state.raw<SessionHistoryAssembly | null>(null);
   private pendingResumeSnapshot: ReadOnlyOfflineSnapshot | null = null;
   private activeRequestAbort: AbortController | null = null;
@@ -194,6 +240,43 @@ export class SessionStore {
     );
   });
 
+  rootRelevantEvents = $derived.by<readonly StreamEvent[]>(() => {
+    void this.indexResetVersion;
+    void this.globalDeliveryVersion;
+    void this.sessionEventsVersion;
+    const rootId = this.rootStream?.id;
+    if (!rootId) {
+      return this.eventIndex.getSessionEvents();
+    }
+    void this.streamVersions.get(rootId);
+    return this.eventIndex.getStreamRelevantEvents(rootId, true);
+  });
+
+  usageTurnEvents = $derived.by<readonly StreamEvent[]>(() => {
+    void this.indexResetVersion;
+    void this.usageVersion;
+    return this.eventIndex.getUsageTurnEvents();
+  });
+
+  childOutcomeEvents = $derived.by<readonly StreamEvent[]>(() => {
+    void this.indexResetVersion;
+    void this.childOutcomesVersion;
+    return this.eventIndex.getChildOutcomeEvents();
+  });
+
+  childOutcomesMap = $derived<ReadonlyMap<string, ChildOutcomeRecord>>(
+    collectChildOutcomes(
+      this.childOutcomeEvents,
+      this.activeSessionId ?? undefined,
+    ),
+  );
+
+  dialogEvents = $derived.by<readonly StreamEvent[]>(() => {
+    void this.indexResetVersion;
+    void this.dialogVersion;
+    return this.eventIndex.getDialogEvents();
+  });
+
   /**
    * True only for active unresolved uncertainty in the live session (an
    * uncertain item still in the queue or an uncertain event on the currently
@@ -212,14 +295,9 @@ export class SessionStore {
     }
     const activeTurnId = this.activeRootTurnId;
     if (!activeTurnId) return false;
-    return this.events.some(
-      (e) =>
-        e.turnId === activeTurnId &&
-        e.payload.kind === "turn" &&
-        (e.payload.status === "uncertain" ||
-          e.payload.deliveryState === "uncertain" ||
-          e.payload.deliveryEvidence === "uncertain"),
-    );
+    void this.indexResetVersion;
+    void this.uncertainVersion;
+    return this.eventIndex.hasUncertainTurn(activeTurnId);
   });
 
   hasUncertain = $derived<boolean>(
@@ -236,10 +314,20 @@ export class SessionStore {
   );
 
   rootHistory = $derived.by<RootStreamProjection>(() => {
+    void this.indexResetVersion;
+    void this.globalDeliveryVersion;
+    void this.sessionEventsVersion;
+    const rootId = this.rootStream?.id;
+    if (rootId) {
+      void this.streamControlVersions.get(rootId);
+    }
+    const controlEvents = rootId
+      ? this.eventIndex.getStreamRelevantEvents(rootId, true)
+      : this.eventIndex.getSessionEvents();
     return projectRootStreamState(
       this.session,
       this.streams,
-      this.events,
+      controlEvents,
       this.restarting,
     );
   });
@@ -247,6 +335,40 @@ export class SessionStore {
   rootPreparedHistory = $derived<PreparedStreamHistory | null>(
     this.rootHistory.prepared,
   );
+
+  rootTurns = $derived.by<readonly XRayTurn[]>(() => {
+    const root = this.rootStream;
+    if (!root) {
+      this.rootTurnsCache = null;
+      return [];
+    }
+    const relevant = this.rootRelevantEvents;
+    const skipSyntheticChildLaunches =
+      !this.eventIndex.streamHasSyntheticChildLaunches(root.id);
+    const next = projectStreamTurnsIncremental(
+      this.rootTurnsCache,
+      relevant,
+      root.id,
+      this.eventIndex.getResetEpoch(),
+      {
+        ...(this.activeSessionId ? { sessionId: this.activeSessionId } : {}),
+        skipSyntheticChildLaunches,
+      },
+    );
+    this.rootTurnsCache = next;
+    return next.turns;
+  });
+
+  rootPlan = $derived.by<XRayPlan | null>(() => {
+    void this.indexResetVersion;
+    const root = this.rootStream;
+    if (!root) return null;
+    void this.streamPlanVersions.get(root.id);
+    const relevant = this.eventIndex.getStreamRelevantEvents(root.id, false);
+    return projectStreamPlan(relevant, root.id, {
+      ...(this.activeSessionId ? { sessionId: this.activeSessionId } : {}),
+    });
+  });
 
   activeRootTurnId = $derived<string | null>(this.rootHistory.activeRootTurnId);
 
@@ -509,16 +631,17 @@ export class SessionStore {
         this.offlineSnapshot = null;
         if (incoming.length === 0) return;
 
-        const nextEvents = [...this.events];
+        const nextEvents = [...this._events];
         let highestSeq = minSeq;
         for (const ev of incoming) {
           nextEvents.push(ev);
+          this.appendEventToIndex(ev);
           this.applyEventPayload(ev, nextEvents);
           if (ev.seq > highestSeq) {
             highestSeq = ev.seq;
           }
         }
-        this.events = nextEvents;
+        this._events = nextEvents;
         this.setCursor(frame.nodeId, frame.sessionId, {
           nodeEpoch: frame.nodeEpoch,
           seq: highestSeq,
@@ -670,17 +793,25 @@ export class SessionStore {
     readonly sandboxRestartRequired: boolean;
   }): void {
     const shouldBumpWorkspace = this.resyncing || this.session !== null;
+    this.resetEventIndex(input.events, input.sessionId);
+    const rootStreamId =
+      input.streams.find((s) => s.role === "root")?.id ??
+      input.streams[0]?.id ??
+      "";
+    const stopCheckEvents = rootStreamId
+      ? this.eventIndex.getStreamRelevantEvents(rootStreamId, true)
+      : this.eventIndex.getSessionEvents();
     const nextConfirmedStop = hasConfirmedStop(
       input.session,
       input.streams,
-      input.events,
+      stopCheckEvents,
       this.controlOps.getRestartState(input.nodeId, input.sessionId).phase === "requesting",
     );
     this.history = null;
     this.pendingResumeSnapshot = null;
     this.session = input.session;
     this.streams = input.streams;
-    this.events = input.events;
+    this._events = input.events;
     this.queue = sortQueue(input.queue);
     this.dialogs = input.dialogs;
     this.projects = input.projects;
@@ -720,6 +851,122 @@ export class SessionStore {
 
   selectSubagent(streamId: string | null): void {
     this.selectedSubagentStreamId = streamId;
+  }
+
+  getStreamRelevantEvents(streamId: string): readonly StreamEvent[] {
+    void this.indexResetVersion;
+    void this.globalDeliveryVersion;
+    void this.streamVersions.get(streamId);
+    return this.eventIndex.getStreamRelevantEvents(streamId, false);
+  }
+
+  resolveChildSummary(stream: Stream, isStale: boolean): ChildRunSummary {
+    const resetVer = this.indexResetVersion;
+    const streamVer = this.streamVersions.get(stream.id) ?? 0;
+    const deliveryVer = this.globalDeliveryVersion;
+    const outcomes = this.childOutcomesMap;
+    const ownerRecord = outcomes.get(stream.id) ?? null;
+    const parentStream = stream.parentStreamId
+      ? this.streams.find((s) => s.id === stream.parentStreamId)
+      : undefined;
+    const cacheKey = `${resetVer}:${streamVer}:${deliveryVer}:${isStale ? 1 : 0}:${
+      ownerRecord ? ownerRecord.seq : -1
+    }:${stream.status}:${stream.title ?? ""}:${stream.startedAt ?? ""}:${
+      stream.finishedAt ?? ""
+    }:${parentStream?.id ?? ""}:${parentStream?.role ?? ""}:${parentStream?.title ?? ""}`;
+
+    const cached = this.childSummaryCache[stream.id];
+    if (cached && cached.key === cacheKey && cached.summary.stream === stream) {
+      return cached.summary;
+    }
+
+    const relevant = this.eventIndex.getStreamRelevantEvents(stream.id, false);
+    const skipSyntheticChildLaunches =
+      !this.eventIndex.streamHasSyntheticChildLaunches(stream.id);
+    const prepared: PreparedStreamHistory | undefined =
+      !this.eventIndex.streamHasUserMessages(stream.id)
+        ? {
+            ...(this.activeSessionId ? { sessionId: this.activeSessionId } : {}),
+            streamId: stream.id,
+            scopedEvents: relevant,
+            deliveries: EMPTY_STREAM_DELIVERY_INDEX,
+          }
+        : undefined;
+    const nextTurnsState = projectStreamTurnsIncremental(
+      this.childTurnsCache[stream.id] ?? null,
+      relevant,
+      stream.id,
+      this.eventIndex.getResetEpoch(),
+      {
+        ...(this.activeSessionId ? { sessionId: this.activeSessionId } : {}),
+        ...(prepared ? { prepared } : {}),
+        skipSyntheticChildLaunches,
+      },
+    );
+    this.childTurnsCache[stream.id] = nextTurnsState;
+    const summary = resolveChildRunSummary(stream, relevant, this.streams, {
+      ...(this.activeSessionId ? { sessionId: this.activeSessionId } : {}),
+      isStale,
+      childOutcomes: outcomes,
+      projectedTurns: nextTurnsState.turns,
+    });
+    this.childSummaryCache[stream.id] = { key: cacheKey, summary };
+    return summary;
+  }
+
+  private resetEventIndex(events: readonly StreamEvent[], sessionId?: string): void {
+    this.eventIndex.reset(events, sessionId);
+    this.streamVersions.clear();
+    this.streamControlVersions.clear();
+    this.streamPlanVersions.clear();
+    this.childSummaryCache = Object.create(null);
+    this.childTurnsCache = Object.create(null);
+    this.rootTurnsCache = null;
+    this.indexResetVersion += 1;
+    this.globalDeliveryVersion = this.eventIndex.getGlobalDeliveryVersion();
+    this.sessionEventsVersion = this.eventIndex.getSessionEventsVersion();
+    this.usageVersion = this.eventIndex.getUsageVersion();
+    this.childOutcomesVersion = this.eventIndex.getChildOutcomesVersion();
+    this.dialogVersion = this.eventIndex.getDialogVersion();
+    this.uncertainVersion = this.eventIndex.getUncertainVersion();
+  }
+
+  private appendEventToIndex(ev: StreamEvent): void {
+    const delta = this.eventIndex.append([ev]);
+    if (delta.appendedCount === 0) return;
+    for (const streamId of delta.touchedStreamIds) {
+      this.streamVersions.set(streamId, this.eventIndex.getStreamVersion(streamId));
+    }
+    for (const streamId of delta.controlTouchedStreamIds) {
+      this.streamControlVersions.set(
+        streamId,
+        this.eventIndex.getStreamControlVersion(streamId),
+      );
+    }
+    for (const streamId of delta.planTouchedStreamIds) {
+      this.streamPlanVersions.set(
+        streamId,
+        this.eventIndex.getStreamPlanVersion(streamId),
+      );
+    }
+    if (delta.globalDeliveryTouched) {
+      this.globalDeliveryVersion = this.eventIndex.getGlobalDeliveryVersion();
+    }
+    if (delta.sessionEventsTouched) {
+      this.sessionEventsVersion = this.eventIndex.getSessionEventsVersion();
+    }
+    if (delta.usageTouched) {
+      this.usageVersion = this.eventIndex.getUsageVersion();
+    }
+    if (delta.childOutcomesTouched) {
+      this.childOutcomesVersion = this.eventIndex.getChildOutcomesVersion();
+    }
+    if (delta.dialogTouched) {
+      this.dialogVersion = this.eventIndex.getDialogVersion();
+    }
+    if (delta.uncertainTouched) {
+      this.uncertainVersion = this.eventIndex.getUncertainVersion();
+    }
   }
 
   getRestartEpoch(nodeId: string, sessionId: string): number {
@@ -1024,7 +1271,7 @@ export class SessionStore {
       savedAtMs: this.now(),
       session: { ...this.session },
       streams: [...this.streams],
-      events: [...this.events],
+      events: this.events,
       queue: [...this.queue],
       dialogs: [...this.dialogs],
       projects: [...this.projects],
@@ -1101,7 +1348,8 @@ export class SessionStore {
 
   private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
     this.pendingResumeSnapshot = null;
-    this.events = [];
+    this.resetEventIndex([], sessionId);
+    this._events = [];
     this.dialogs = [];
     this.streams = [];
     this.clearCursor(nodeId, sessionId);
@@ -1123,7 +1371,8 @@ export class SessionStore {
     this.pendingResumeSnapshot = null;
     this.session = null;
     this.streams = [];
-    this.events = [];
+    this.resetEventIndex([]);
+    this._events = [];
     this.queue = [];
     this.dialogs = [];
     this.projects = [];
@@ -1219,10 +1468,17 @@ export class SessionStore {
 
       case "session": {
         if (payload.session) {
+          const rootId =
+            this.streams.find((s) => s.role === "root")?.id ??
+            this.streams[0]?.id ??
+            "";
+          const stopEvents = rootId
+            ? this.eventIndex.getStreamRelevantEvents(rootId, true)
+            : this.eventIndex.getSessionEvents();
           const nextConfirmedStop = hasConfirmedStop(
             payload.session,
             this.streams,
-            eventsWithCurrent,
+            stopEvents.length > 0 ? stopEvents : eventsWithCurrent,
             this.restarting,
           );
           this.session = payload.session;

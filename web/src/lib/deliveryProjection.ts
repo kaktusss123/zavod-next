@@ -532,6 +532,14 @@ export function indexStreamDeliveries(
   };
 }
 
+export const EMPTY_STREAM_DELIVERY_INDEX: StreamDeliveryIndex = {
+  byInitialSeq: new Map<number, ProjectedUserAttempt>(),
+  registeredAtSeq: new Map<number, readonly ProjectedUserAttempt[]>(),
+  inlineByInitialSeq: new Map<number, XRayDeliveryProjection>(),
+  mergedInlineSeqs: new Set<number>(),
+  mergedInlineTargetBySeq: new Map<number, number>(),
+};
+
 /**
  * Normalizes scoped events and indexes deliveries for a single stream in one
  * reusable pass without introducing a stateful cache.

@@ -50,16 +50,26 @@
   );
 
   const childOutcomesMap = $derived(
-    collectChildOutcomes(session.events, session.activeSessionId ?? undefined),
+    !active
+      ? new Map()
+      : session.childOutcomesMap ??
+          collectChildOutcomes(
+            session.childOutcomeEvents ?? session.events,
+            session.activeSessionId ?? undefined,
+          ),
   );
 
   const allRunSummaries = $derived.by<ChildRunSummary[]>(() => {
+    if (!active) return [];
+    const useCached = typeof session.resolveChildSummary === "function";
     return session.subagentStreams.map((stream) =>
-      resolveChildRunSummary(stream, session.events, session.streams, {
-        ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-        isStale,
-        childOutcomes: childOutcomesMap,
-      }),
+      useCached
+        ? session.resolveChildSummary(stream, isStale)
+        : resolveChildRunSummary(stream, session.events, session.streams, {
+            ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
+            isStale,
+            childOutcomes: childOutcomesMap,
+          }),
     );
   });
 
@@ -164,10 +174,10 @@
   );
 
   const unavailableSummary = $derived(
-    requestedId && !selectedRun
+    active && requestedId && !selectedRun
       ? resolveUnavailableChildSummary(
           requestedId,
-          session.events,
+          session.childOutcomeEvents ?? session.events,
           session.activeSessionId ?? undefined,
           childOutcomesMap,
         )
@@ -610,7 +620,13 @@
         ancestorStreamIds={new Set([selectedRun.stream.id])}
         {readingState}
         streamId={selectedRun.stream.id}
-        events={session.events}
+        projectedTurns={selectedRun.turns}
+        events={typeof session.getStreamRelevantEvents === "function"
+          ? session.getStreamRelevantEvents(selectedRun.stream.id)
+          : session.events}
+        getStreamEvents={typeof session.getStreamRelevantEvents === "function"
+          ? (id) => session.getStreamRelevantEvents(id)
+          : undefined}
         streams={session.streams}
         searchQuery={searchOpen ? searchQuery : ""}
         activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}

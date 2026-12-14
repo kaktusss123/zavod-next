@@ -439,6 +439,7 @@ export function resolveChildRunSummary(
     readonly sessionId?: string;
     readonly isStale?: boolean;
     readonly childOutcomes?: ReadonlyMap<string, ChildOutcomeRecord>;
+    readonly projectedTurns?: readonly XRayTurn[];
   },
 ): ChildRunSummary {
   const isStale = Boolean(options?.isStale);
@@ -446,9 +447,11 @@ export function resolveChildRunSummary(
   const outcomesMap =
     options?.childOutcomes ?? collectChildOutcomes(scopedEvents, options?.sessionId);
   const ownerRecord = outcomesMap.get(stream.id) ?? null;
-  const turns = projectStreamTurns(scopedEvents, stream.id, {
-    ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
-  });
+  const turns =
+    options?.projectedTurns ??
+    projectStreamTurns(scopedEvents, stream.id, {
+      ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+    });
 
   const turnStartSeqById = new Map<string, number>();
   for (const ev of scopedEvents) {

@@ -68,11 +68,25 @@ function summarizePreviewText(raw: string, maxChars: number): string {
   return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
+const markByTurnCache = new WeakMap<
+  XRayTurn,
+  { readonly turnIndex: number; readonly mark: MinimapMark | null }
+>();
+
 export function buildMinimapMarks(turns: readonly XRayTurn[]): readonly MinimapMark[] {
   const marks: MinimapMark[] = [];
   for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
     const turn = turns[turnIndex];
-    if (!turn || turn.userMessages.length === 0) continue;
+    if (!turn) continue;
+    const cached = markByTurnCache.get(turn);
+    if (cached && cached.turnIndex === turnIndex) {
+      if (cached.mark) marks.push(cached.mark);
+      continue;
+    }
+    if (turn.userMessages.length === 0) {
+      markByTurnCache.set(turn, { turnIndex, mark: null });
+      continue;
+    }
     const primaryUser =
       turn.userMessages.find((m) => m.inputMode !== "steer") ?? turn.userMessages[0];
     const questionText = summarizePreviewText(primaryUser.text, 160);
@@ -93,12 +107,14 @@ export function buildMinimapMarks(turns: readonly XRayTurn[]): readonly MinimapM
       }
     }
 
-    marks.push({
+    const mark: MinimapMark = {
       turnId: turn.id,
       turnIndex,
       question,
       answer,
-    });
+    };
+    markByTurnCache.set(turn, { turnIndex, mark });
+    marks.push(mark);
   }
   return marks;
 }
