@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 
@@ -114,6 +115,10 @@ func (s *crqScanner) scan(ev domain.StreamEvent) {
 	}
 }
 
+// Tokenize the enclosing URL before parsing its path. A link embedded in a
+// redirect query or a prefix of a malformed ID is not a separate target.
+var crqMessageURL = regexp.MustCompile(`(?:^|[[:space:]<("'\[])(https?://[^[:space:]<>()"'\[\]]+)`)
+
 func (s *crqScanner) message(text string) {
 	if !strings.Contains(text, "://") {
 		return
@@ -151,8 +156,10 @@ func (s *crqScanner) message(text string) {
 			}
 		}
 	}
-	for _, ref := range domain.ExtractChangeRequestRefs(prose.String(), s.hosts.github, s.hosts.gitlab) {
-		s.add(ref, domain.ChangeRequestSourceMessage)
+	for _, m := range crqMessageURL.FindAllStringSubmatch(prose.String(), -1) {
+		if ref, ok := s.hosts.link(strings.TrimRight(m[1], ".,;:!?")); ok {
+			s.add(ref, domain.ChangeRequestSourceMessage)
+		}
 	}
 }
 

@@ -97,7 +97,15 @@ export function changeRequestUrl(raw: string): string | null {
   const path = url.pathname.match(
     /^\/(?:[\w.-]+\/[\w.-]+\/pull|[\w.-]+(?:\/[\w.-]+)+\/merge_requests)\/[1-9]\d*(?=\/|$)/,
   );
-  return path ? url.origin + path[0] : null;
+  // URL.origin drops explicit default ports, which are part of the stored key.
+  const port = raw.trim().split("/")[2]?.match(/:\d+$/)?.[0] ?? "";
+  return path ? url.protocol + "//" + url.hostname + port + path[0] : null;
+}
+
+// The navigation URL may have changed after a redirect or a repository rename.
+export function storedChangeRequestUrl(crq: ChangeRequest): string {
+  const route = crq.provider === "github" ? "/pull/" : "/-/merge_requests/";
+  return "https://" + crq.host + "/" + crq.repoPath + route + crq.number;
 }
 
 export function formatChangeRequestNumber(crq: Pick<ChangeRequest, "provider" | "number">): string {

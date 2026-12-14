@@ -59,6 +59,10 @@ func TestDelegatedReviewWithoutCheckout(t *testing.T) {
 		{"user", "root", "> see " + target, 0},
 		{"assistant", "root", "I found " + target, 0},
 		{"user", "child", target, 0},
+		{"user", "root", target + "bad", 0},
+		{"user", "root", "See https://example.org/?next=" + target, 0},
+		{"user", "root", "See <" + target + "#discussion>.", 1},
+		{"user", "root", "Review [request](" + target + "?diff=split).", 1},
 	} {
 		ev := linkEvent(t, domain.StreamEventKindMessage, domain.MessageEventPayload{Role: tc.role, Text: tc.text})
 		ev.StreamID = tc.stream
@@ -92,11 +96,21 @@ func TestCompletedActionsOnly(t *testing.T) {
 	test("quoted command", run("bash", "cat <<EOF\ngh pr create\nEOF", target), 0)
 	test("failed compound", run("bash", "gh pr create || echo "+target, target), 0)
 	test("list followed by create", run("bash", "gh pr list; gh pr create", target), 0)
+	test("help after repo", run("bash", "gh pr review 62 -R acme/widget --help", "Usage"), 0)
+	test("syntax check", run("bash", "bash -n -c 'gh pr review 62 -R acme/widget --approve'", ""), 0)
+	test("short noexec", run("bash", "sh -nc 'gh pr review 62 -R acme/widget --approve'", ""), 0)
+	test("preview", run("bash", "gh pr create --dry-run --body '"+target+"'", target), 0)
+	test("help equals", run("bash", "gh pr merge "+target+" --help=true", ""), 0)
 	test("view", run("bash", "gh pr view "+target, target), 0)
 	test("search tool", run("read", "gh pr create", target), 0)
 	test("gitlab note", run("exec_command", "glab mr note "+gitlab+" -m '"+target+"'", target), 23)
 	test("gitlab review", run("shell", "glab mr approve 23 --repo acme/group/service", target), 23)
 	test("gitlab list", run("run_command", "glab mr list", gitlab), 0)
+	pi := run("bash", "", fmt.Sprintf(`{"content":[{"type":"text","text":"%s\n"}],"details":{"note":%q}}`, target, examplePR(33)))
+	pi.RawArguments = `{"command":"gh pr create"}`
+	test("Pi create", pi, 62)
+	pi.RawArguments = `{"command":"gh pr list"}`
+	test("Pi list", pi, 0)
 	agy := run("run_command", "", "Working...\r\n"+gitlab+"\r\n")
 	agy.RawArguments = `{"CommandLine":"glab mr create --yes"}`
 	test("agy create", agy, 23)

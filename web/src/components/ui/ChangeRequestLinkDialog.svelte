@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { untrack } from "svelte";
-  import { changeRequestUrl, formatChangeRequestNumber, type ChangeRequestEdit } from "../../lib/crq.js";
+  import { changeRequestUrl, formatChangeRequestNumber, storedChangeRequestUrl, type ChangeRequestEdit } from "../../lib/crq.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Button from "./Button.svelte";
 
@@ -22,7 +22,7 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (pending || disabledReason) return;
-    const href = changeRequestUrl(url);
+    const href = unlink ? storedChangeRequestUrl(unlink) : changeRequestUrl(url);
     if (!href) {
       error = "Укажите ссылку на PR в GitHub или MR в GitLab.";
       return;

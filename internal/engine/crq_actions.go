@@ -59,7 +59,32 @@ func (h crqHosts) action(p domain.ToolCallEventPayload) (domain.ChangeRequestRef
 	if !strings.Contains(cmd, "gh") && !strings.Contains(cmd, "glab") {
 		return domain.ChangeRequestRef{}, false
 	}
-	args := forgeArgs(cmd, p.Output)
+	output := p.Output
+	if strings.HasPrefix(strings.TrimSpace(output), "{") {
+		// Pi carries the command output as typed content blocks. Only text blocks
+		// are stdout; metadata may include unrelated URLs.
+		var envelope struct {
+			Content []struct {
+				Type string
+				Text string
+			}
+			IsError bool
+		}
+		if json.Unmarshal([]byte(output), &envelope) == nil && envelope.Content != nil {
+			if envelope.IsError {
+				return domain.ChangeRequestRef{}, false
+			}
+			var text strings.Builder
+			for _, block := range envelope.Content {
+				if block.Type == "text" {
+					text.WriteString(block.Text)
+					text.WriteByte('\n')
+				}
+			}
+			output = text.String()
+		}
+	}
+	args := forgeArgs(cmd, output)
 	if len(args) < 3 {
 		return domain.ChangeRequestRef{}, false
 	}
@@ -71,6 +96,14 @@ func (h crqHosts) action(p domain.ToolCallEventPayload) (domain.ChangeRequestRef
 	}
 	op := args[2]
 	args = args[3:]
+	// Help, previews and browser redirects can succeed without acting on a PR.
+	for _, arg := range args {
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "--help", "-h", "--dry-run", "--web", "-w", "--preview", "--print":
+			return domain.ChangeRequestRef{}, false
+		}
+	}
 	switch op {
 	case "create":
 		if p.OutputTruncated {
@@ -79,7 +112,7 @@ func (h crqHosts) action(p domain.ToolCallEventPayload) (domain.ChangeRequestRef
 		// Both CLIs print a standalone result URL. Never scan a description,
 		// echoed command line, JSON array, warning, or hint for additional URLs.
 		var result domain.ChangeRequestRef
-		for line := range strings.SplitSeq(p.Output, "\n") {
+		for line := range strings.SplitSeq(output, "\n") {
 			ref, ok := h.link(line)
 			if !ok || ref.Provider != provider {
 				continue
@@ -203,11 +236,11 @@ func forgeArgs(cmd, output string) []string {
 		}
 		switch filepath.Base(words[0]) {
 		case "sh", "bash", "zsh", "dash":
-			inner, ok := extractShellDashCCommand(words[1:])
-			if !ok {
+			// Unknown shell options may run syntax checks only (e.g. bash -n).
+			if len(words) != 3 || (words[1] != "-c" && words[1] != "-lc" && words[1] != "-cl") {
 				return nil
 			}
-			cmd = inner
+			cmd = words[2]
 		default:
 			return words
 		}

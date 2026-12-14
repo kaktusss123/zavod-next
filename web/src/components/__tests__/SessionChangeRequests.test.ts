@@ -52,6 +52,26 @@ const openLink = async (url: string) => {
 };
 
 describe("session change request links", () => {
+  it("unlinks the stored identity even if the navigation URL was redirected or normalized", async () => {
+    const setSessionChangeRequestLink = vi.fn().mockResolvedValue({ changeRequests: [] });
+    const view = render({ setSessionChangeRequestLink });
+    try {
+      await flushAll();
+      const old = { ...pr, host: "github.com:443", repoPath: "old/repo" };
+      view.updateSummary({ ...view.summary, changeRequests: [old] });
+      await flushAll();
+      button("Отвязать old/repo #42 от сессии").click();
+      await flushAll();
+      submit();
+      await flushAll();
+      expect(setSessionChangeRequestLink).toHaveBeenCalledWith("node-local", "sess-1", {
+        url: "https://" + old.host + "/" + old.repoPath + "/pull/" + old.number, linked: false,
+      });
+    } finally {
+      await view.destroy();
+    }
+  });
+
   it("links from an empty workspace, then confirms unlink and updates both lists without waiting for a socket frame", async () => {
     const setSessionChangeRequestLink = vi.fn()
       .mockResolvedValueOnce({ changeRequests: [{ ...pr, source: "manual" }] })
