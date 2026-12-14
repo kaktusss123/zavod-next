@@ -150,6 +150,7 @@
       shell.sessionsByNode,
       ws.status,
       shell.nodeSummarySynced,
+      snooze ? (nodeId, sessionId) => snooze.get(nodeId, sessionId) !== null : undefined,
     ),
   );
 

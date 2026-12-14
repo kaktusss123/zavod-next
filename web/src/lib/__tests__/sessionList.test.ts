@@ -655,4 +655,87 @@ describe("sessionList domain rules", () => {
       }),
     ).toBe("Done\n- Fixed a.ts");
   });
+
+  it("excludes timed and indefinite snoozed sessions from sidebar signal counts and restores them when unsnoozed", () => {
+    const nodes: NodeInfo[] = [
+      { nodeId: "node-a", name: "Mac", role: "local", state: "online", capabilities: [] },
+      { nodeId: "node-b", name: "VM", role: "node", state: "online", capabilities: [] },
+    ];
+    const synced = { "node-a": true, "node-b": true };
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    const expiredIso = new Date(Date.now() - 60_000).toISOString();
+    const sessionsByNode: Record<string, SessionSummary[]> = {
+      "node-a": [
+        makeSummary({ id: "run-1", nodeId: "node-a", status: "running" }),
+        makeSummary({
+          id: "res-forever",
+          nodeId: "node-a",
+          status: "idle",
+          result: { turnId: "t1", status: "completed", text: "Done" },
+          snoozeIndefinite: true,
+        }),
+        makeSummary({
+          id: "res-timed",
+          nodeId: "node-a",
+          status: "idle",
+          result: { turnId: "t2", status: "completed", text: "Done" },
+          snoozedUntil: futureIso,
+        }),
+        makeSummary({
+          id: "res-expired",
+          nodeId: "node-a",
+          status: "idle",
+          result: { turnId: "t3", status: "completed", text: "Done" },
+          snoozedUntil: expiredIso,
+        }),
+      ],
+      "node-b": [
+        makeSummary({
+          id: "err-snoozed",
+          nodeId: "node-b",
+          status: "error",
+          hasUncertain: true,
+        }),
+      ],
+    };
+
+    // Without custom predicate: server snooze fields exclude forever and unexpired timed snoozes
+    const serverOnly = computeSidebarSignals(nodes, sessionsByNode, "connected", synced);
+    expect(serverOnly.running).toBe(1);
+    expect(serverOnly.result).toBe(1);
+    expect(serverOnly.error).toBe(1);
+    expect(serverOnly.uncertain).toBe(1);
+    expect(serverOnly.active).toBe(3);
+    expect(serverOnly.byNode["node-a"].result).toBe(1);
+    expect(serverOnly.byNode["node-a"].active).toBe(2);
+
+    // With explicit isSnoozed predicate (reflecting SnoozeStore): authoritative for all nodes
+    const snoozedKeys = new Set(["node-a:res-forever", "node-a:res-timed", "node-b:err-snoozed"]);
+    const withStore = computeSidebarSignals(
+      nodes,
+      sessionsByNode,
+      "connected",
+      synced,
+      (nodeId, sessionId) => snoozedKeys.has(`${nodeId}:${sessionId}`),
+    );
+    expect(withStore.running).toBe(1);
+    expect(withStore.result).toBe(1);
+    expect(withStore.error).toBe(0);
+    expect(withStore.uncertain).toBe(0);
+    expect(withStore.active).toBe(2);
+    expect(withStore.byNode["node-b"].error).toBe(0);
+    expect(withStore.byNode["node-b"].active).toBe(0);
+
+    // Returning a snoozed session restores its underlying result signal immediately
+    snoozedKeys.delete("node-a:res-forever");
+    const afterReturn = computeSidebarSignals(
+      nodes,
+      sessionsByNode,
+      "connected",
+      synced,
+      (nodeId, sessionId) => snoozedKeys.has(`${nodeId}:${sessionId}`),
+    );
+    expect(afterReturn.result).toBe(2);
+    expect(afterReturn.active).toBe(3);
+  });
 });

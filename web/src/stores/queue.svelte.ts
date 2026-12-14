@@ -90,6 +90,7 @@ export class QueueStore {
 
   private readonly api: ZavodApi;
   private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
+  private readonly onActivityAccepted?: (nodeId: string, sessionId: string) => void;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private nextAttemptId = 0;
 
@@ -98,11 +99,17 @@ export class QueueStore {
     options?: {
       readonly generateId?: () => string;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
+      readonly onActivityAccepted?: (nodeId: string, sessionId: string) => void;
     },
   ) {
     this.api = api;
     this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
-    this.promote = new QueuePromoteStore(api, options);
+    this.onActivityAccepted = options?.onActivityAccepted;
+    this.promote = new QueuePromoteStore(api, {
+      generateId: options?.generateId,
+      getRestartEpoch: options?.getRestartEpoch,
+      onPromoteAccepted: options?.onActivityAccepted,
+    });
   }
 
   getState(nodeId: string, sessionId: string): SessionQueueState {
@@ -208,7 +215,7 @@ export class QueueStore {
     edit.error = null;
 
     try {
-      await this.api.updateQueuedMessageVersion(
+      const updated = await this.api.updateQueuedMessageVersion(
         nodeId,
         sessionId,
         msgId,
@@ -228,6 +235,9 @@ export class QueueStore {
       }
       latest.phase = "awaiting_sync";
       latest.error = null;
+      if ("state" in updated && (updated.state === "queued" || updated.state === "dispatching")) {
+        this.onActivityAccepted?.(nodeId, sessionId);
+      }
     } catch (err) {
       const latest = this.bySession[key]?.edits[msgId];
       if (!latest || latest.attemptId !== attemptId || latest.phase !== "submitting") {
@@ -340,6 +350,7 @@ export class QueueStore {
       await this.api.resumeQueueGuarded(nodeId, sessionId, frozenCursor);
       if (!isCurrent()) return;
       resetResumeState(this.bySession[key].resume);
+      this.onActivityAccepted?.(nodeId, sessionId);
     } catch (err) {
       if (!isCurrent()) return;
       const live = this.bySession[key].resume;
@@ -409,6 +420,9 @@ export class QueueStore {
         ) {
           if (live && live.version > edit.baseVersion && live.text === edit.text) {
             delete state.edits[msgId];
+            if (live.state === "queued" || live.state === "dispatching") {
+              this.onActivityAccepted?.(nodeId, sessionId);
+            }
             continue;
           }
         }
@@ -469,7 +483,11 @@ export class QueueStore {
           state.resume.uncertain ||
           state.resume.restartRequired)
       ) {
+        const wasUncertainResume = state.resume.uncertain;
         resetResumeState(state.resume);
+        if (wasUncertainResume) {
+          this.onActivityAccepted?.(nodeId, sessionId);
+        }
       } else if (queuePaused && state.resume.uncertain) {
         if (supersededByEpoch || supersededByEvent) {
           resetResumeState(state.resume);

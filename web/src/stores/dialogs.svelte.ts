@@ -73,6 +73,7 @@ export class DialogStore {
   private readonly drafts = new DialogDraftState();
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
+  private readonly onResponseAccepted?: (nodeId: string, sessionId: string) => void;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private readonly lastKnownServerState: Record<string, DialogState> =
     Object.create(null);
@@ -80,9 +81,13 @@ export class DialogStore {
   constructor(
     api: ZavodApi,
     generateId: () => string = uuidv7,
+    options?: {
+      readonly onResponseAccepted?: (nodeId: string, sessionId: string) => void;
+    },
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.onResponseAccepted = options?.onResponseAccepted;
   }
 
   get edits(): Record<string, DialogEditDraft> {
@@ -347,15 +352,24 @@ export class DialogStore {
       presentKeys[key] = true;
       this.lastKnownServerState[key] = dialog.state;
 
+      const prevOp = this.operations[key];
       const transition = reconcileDialogWithServer(
         dialog,
-        this.operations[key],
+        prevOp,
         this.drafts.edits[key],
         eventIndex?.[dialog.requestId],
         isFreshSnapshot,
         dialogAnswerMode,
       );
       this.applyTransition(key, transition);
+      if (
+        prevOp &&
+        (prevOp.kind === "submitting" || prevOp.kind === "network_uncertain") &&
+        dialog.state === "answered" &&
+        transition.operation === null
+      ) {
+        this.onResponseAccepted?.(nodeId, sessionId);
+      }
     }
 
     if (isFreshSnapshot) {
@@ -466,15 +480,20 @@ export class DialogStore {
         ...exactValue,
       );
       if (!isStillActiveAttempt()) return res;
-      this.applyTransition(
-        key,
-        resolveHttpReceiptTransition(
-          attempt,
-          res,
-          this.lastKnownServerState[key],
-          this.drafts.edits[key],
-        ),
+      const transition = resolveHttpReceiptTransition(
+        attempt,
+        res,
+        this.lastKnownServerState[key],
+        this.drafts.edits[key],
       );
+      this.applyTransition(key, transition);
+      if (
+        transition.operation === null ||
+        transition.operation?.kind === "accepted" ||
+        transition.operation?.kind === "dispatching"
+      ) {
+        this.onResponseAccepted?.(attempt.nodeId, attempt.sessionId);
+      }
       return res;
     } catch (err) {
       if (!isStillActiveAttempt()) return null;

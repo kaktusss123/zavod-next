@@ -290,3 +290,243 @@ func TestSessionSnoozeAutoWakeAndExpiry(t *testing.T) {
 		t.Fatalf("unexpected post-wake state: s1=%+v s2=%+v", s1, s2)
 	}
 }
+
+func TestSessionSnoozeClearsOnAcceptedUserActivity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	st, err := Open(ctx, ":memory:", WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	createAndSnooze := func(id string, timed bool) {
+		t.Helper()
+		if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+			SessionID: id,
+			Title:     id,
+			Harness:   "pi",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", id, err)
+		}
+		patch := &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever}
+		if timed {
+			until := now.Add(2 * time.Hour)
+			patch = &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until}
+		}
+		if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: id,
+			Snooze:    patch,
+		}); err != nil {
+			t.Fatalf("PatchSession(snooze %s): %v", id, err)
+		}
+	}
+
+	assertUnsnoozed := func(id string) {
+		t.Helper()
+		sess, err := st.GetSession(ctx, id)
+		if err != nil {
+			t.Fatalf("GetSession(%s): %v", id, err)
+		}
+		if sess.SnoozeIndefinite || sess.SnoozedUntil != nil {
+			t.Fatalf("expected %s to be unsnoozed, got %+v", id, sess)
+		}
+		summary, err := st.GetShellSession(ctx, "local", id)
+		if err != nil {
+			t.Fatalf("GetShellSession(%s): %v", id, err)
+		}
+		if summary.SnoozeIndefinite || summary.SnoozedUntil != nil {
+			t.Fatalf("expected shell summary for %s to be unsnoozed, got %+v", id, summary)
+		}
+	}
+
+	// 1. Direct input wakes an indefinitely snoozed session.
+	createAndSnooze("s-direct-forever", false)
+	if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		SessionID: "s-direct-forever",
+		StreamID:  rootStreamID("s-direct-forever"),
+		TurnID:    "turn-1",
+		Mode:      domain.InputModeSend,
+		Text:      "wake up",
+		CommandID: "cmd-direct-1",
+		BodyHash:  "hash-direct-1",
+	}); err != nil {
+		t.Fatalf("BeginDirectInput: %v", err)
+	}
+	assertUnsnoozed("s-direct-forever")
+
+	// 2. Direct input wakes a timed-snoozed session too; rejected input leaves snooze intact.
+	createAndSnooze("s-direct-timed", true)
+	if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		SessionID: "s-direct-timed",
+		StreamID:  rootStreamID("s-direct-timed"),
+		TurnID:    "turn-bad",
+		Mode:      domain.InputModeSend,
+		QueuedMessage: &domain.SteerQueuedMessageRef{
+			ID:      "missing",
+			Version: 1,
+		},
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("BeginDirectInput(invalid) err = %v, want ErrBadRequest", err)
+	}
+	stillSnoozed, err := st.GetSession(ctx, "s-direct-timed")
+	if err != nil {
+		t.Fatalf("GetSession(s-direct-timed): %v", err)
+	}
+	if stillSnoozed.SnoozedUntil == nil {
+		t.Fatalf("rejected direct input must not clear snooze, got %+v", stillSnoozed)
+	}
+	if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		SessionID: "s-direct-timed",
+		StreamID:  rootStreamID("s-direct-timed"),
+		TurnID:    "turn-2",
+		Mode:      domain.InputModeSend,
+		Text:      "resume now",
+		CommandID: "cmd-direct-2",
+		BodyHash:  "hash-direct-2",
+	}); err != nil {
+		t.Fatalf("BeginDirectInput(timed): %v", err)
+	}
+	assertUnsnoozed("s-direct-timed")
+
+	// 3. EnqueueMessage wakes a snoozed session.
+	createAndSnooze("s-enqueue", false)
+	if _, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: "s-enqueue",
+		Text:      "queued message",
+		CommandID: "cmd-enq-1",
+		BodyHash:  "hash-enq-1",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+	assertUnsnoozed("s-enqueue")
+
+	// 4. Resuming a paused queue with runnable messages wakes a snoozed session.
+	createAndSnooze("s-resume-queue", false)
+	if _, err := st.SetQueuePaused(ctx, "s-resume-queue", true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	if _, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: "s-resume-queue",
+		Text:      "paused item",
+	}); err != nil {
+		t.Fatalf("EnqueueMessage(paused): %v", err)
+	}
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-resume-queue",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze s-resume-queue: %v", err)
+	}
+	if _, err := st.SetQueuePaused(ctx, "s-resume-queue", false); err != nil {
+		t.Fatalf("SetQueuePaused(false): %v", err)
+	}
+	assertUnsnoozed("s-resume-queue")
+
+	// 5. Answering a pending dialog wakes a manually re-snoozed session.
+	createAndSnooze("s-dialog-answer", false)
+	if _, err := st.OpenDialog(ctx, domain.Dialog{
+		RequestID: "req-ans-1",
+		SessionID: "s-dialog-answer",
+		StreamID:  rootStreamID("s-dialog-answer"),
+		Kind:      "confirm",
+		State:     domain.DialogStatePending,
+	}); err != nil {
+		t.Fatalf("OpenDialog: %v", err)
+	}
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-dialog-answer",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze s-dialog-answer: %v", err)
+	}
+	if _, err := st.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		SessionID:  "s-dialog-answer",
+		RequestID:  "req-ans-1",
+		AnswerJSON: json.RawMessage(`{"decision":"allow"}`),
+		CommandID:  "cmd-dlg-1",
+		BodyHash:   "hash-dlg-1",
+	}); err != nil {
+		t.Fatalf("BeginDialogAnswer: %v", err)
+	}
+	assertUnsnoozed("s-dialog-answer")
+
+	// 6. Editing a queued message (queued -> queued) and oversized -> queued both wake a snoozed session.
+	createAndSnooze("s-edit-queue", false)
+	qMsg, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: "s-edit-queue",
+		Text:      "initial queued",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueMessage(s-edit-queue): %v", err)
+	}
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-edit-queue",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze s-edit-queue: %v", err)
+	}
+	qMsg, _, err = st.UpdateQueuedMessage(ctx, "s-edit-queue", qMsg.ID, "edited queued")
+	if err != nil {
+		t.Fatalf("UpdateQueuedMessage(queued->queued): %v", err)
+	}
+	assertUnsnoozed("s-edit-queue")
+
+	if _, err := st.writer.ExecContext(ctx, "UPDATE queued_messages SET state = 'oversized' WHERE id = ?", qMsg.ID); err != nil {
+		t.Fatalf("mark queued message oversized: %v", err)
+	}
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-edit-queue",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze oversized s-edit-queue: %v", err)
+	}
+	if _, _, err := st.UpdateQueuedMessage(ctx, "s-edit-queue", qMsg.ID, "trimmed queued"); err != nil {
+		t.Fatalf("UpdateQueuedMessage(oversized->queued): %v", err)
+	}
+	assertUnsnoozed("s-edit-queue")
+
+	// 7. ClaimNextQueuedForDispatch wakes a snoozed session.
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-edit-queue",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze before claim: %v", err)
+	}
+	claimed, err := st.ClaimNextQueuedForDispatch(ctx, "s-edit-queue")
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimNextQueuedForDispatch = (%+v, %v), want lease", claimed, err)
+	}
+	assertUnsnoozed("s-edit-queue")
+
+	// 8. Promoting a queued message via BeginDirectInput(steer) wakes a snoozed session.
+	createAndSnooze("s-promote", false)
+	promoMsg, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: "s-promote",
+		Text:      "promote me",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueMessage(s-promote): %v", err)
+	}
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-promote",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("re-snooze s-promote: %v", err)
+	}
+	if _, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		SessionID: "s-promote",
+		StreamID:  rootStreamID("s-promote"),
+		TurnID:    "turn-promote",
+		Mode:      domain.InputModeSteer,
+		CommandID: "cmd-promote-1",
+		BodyHash:  "hash-promote-1",
+		QueuedMessage: &domain.SteerQueuedMessageRef{
+			ID:      promoMsg.ID,
+			Version: promoMsg.Version,
+		},
+	}); err != nil {
+		t.Fatalf("BeginDirectInput(promote): %v", err)
+	}
+	assertUnsnoozed("s-promote")
+}

@@ -1,6 +1,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, SessionSummary } from "../../gen/client.js";
+import { ApiError } from "../../lib/api.js";
 import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
 import { SnoozeStore } from "../../stores/snooze.svelte.js";
 import SessionHeader from "../feed/SessionHeader.svelte";
@@ -906,6 +907,345 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(stores.snooze.get("node-local", "sess-running")).toBeNull();
     } finally {
       unmount(headerMount);
+      stores.destroy();
+    }
+  });
+
+  it("excludes snoozed sessions from NodeSwitcher counters, mutes their cards, and restores blue or green tone on return", async () => {
+    const stores = createTestStores();
+    stores.shell.nodes = {
+      "node-local": {
+        nodeId: "node-local",
+        name: "Mac",
+        role: "local",
+        state: "online",
+        capabilities: [],
+      },
+      "node-vm": {
+        nodeId: "node-vm",
+        name: "VM",
+        role: "node",
+        state: "online",
+        capabilities: [],
+      },
+    };
+    stores.shell.nodeSummarySynced = { "node-local": true, "node-vm": true };
+    const until = Date.now() + 2 * 3_600_000;
+    stores.snooze.snoozeForever("node-local", "res-forever", { silent: true });
+    stores.snooze.snoozeTimed("node-local", "res-timed", until, { silent: true });
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeSummary({ id: "run-1", title: "Running task 1", status: "running" }),
+        makeSummary({ id: "run-2", title: "Running task 2", status: "running" }),
+        makeSummary({
+          id: "res-forever",
+          title: "Indefinitely snoozed result",
+          status: "idle",
+          result: { turnId: "t1", status: "completed", text: "Completed" },
+        }),
+        makeSummary({
+          id: "res-timed",
+          title: "Timed snoozed result",
+          status: "idle",
+          result: { turnId: "t2", status: "completed", text: "Completed" },
+        }),
+      ],
+      "node-vm": [],
+    };
+
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze: stores.snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const counters = () =>
+        host.querySelector<HTMLElement>('[data-testid="node-switcher-counters"]')!;
+
+      // Only the 2 running sessions appear in NodeSwitcher counters; snoozed results are excluded
+      expect(counters().querySelector('[data-signal="running"]')?.textContent).toContain("2");
+      expect(counters().querySelector('[data-signal="result"]')).toBeNull();
+
+      // Open "Без срока" drawer: card is marked data-snoozed="true" (muted gray) while keeping its underlying tone
+      host.querySelector<HTMLButtonElement>('[data-testid="snoozed-forever-toggle"]')!.click();
+      await flushAll();
+      const foreverCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-res-forever"]',
+      )!;
+      expect(foreverCard).not.toBeNull();
+      expect(foreverCard.dataset.snoozed).toBe("true");
+      expect(foreverCard.dataset.tone).toBe("result");
+      expect(foreverCard.querySelector('[data-testid="card-activity-bars"]')).toBeNull();
+
+      // Returning via button moves it back to main list as blue ("result") and restores the blue counter
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-unsnooze-btn-node-local-res-forever"]')!
+        .click();
+      await flushAll();
+      const restoredBlueCard = host.querySelector<HTMLElement>(
+        '[data-testid="sidebar-main-list"] [data-testid="session-card-node-local-res-forever"]',
+      )!;
+      expect(restoredBlueCard).not.toBeNull();
+      expect(restoredBlueCard.dataset.snoozed).toBe("false");
+      expect(restoredBlueCard.dataset.tone).toBe("result");
+      expect(counters().querySelector('[data-signal="result"]')?.textContent).toContain("1");
+      expect(counters().querySelector('[data-signal="running"]')?.textContent).toContain("2");
+
+      // Returning the timed-snoozed session via accepted user message moves it to main list as green ("running")
+      stores.snooze.wakeOnAcceptedActivity("node-local", "res-timed");
+      stores.shell.sessionsByNode = {
+        ...stores.shell.sessionsByNode,
+        "node-local": stores.shell.sessionsByNode["node-local"].map((item) =>
+          item.id === "res-timed" ? { ...item, status: "running" } : item,
+        ),
+      };
+      await flushAll();
+      const wokenGreenCard = host.querySelector<HTMLElement>(
+        '[data-testid="sidebar-main-list"] [data-testid="session-card-node-local-res-timed"]',
+      )!;
+      expect(wokenGreenCard).not.toBeNull();
+      expect(wokenGreenCard.dataset.snoozed).toBe("false");
+      expect(wokenGreenCard.dataset.tone).toBe("running");
+      expect(counters().querySelector('[data-signal="running"]')?.textContent).toContain("3");
+      expect(counters().querySelector('[data-signal="result"]')?.textContent).toContain("1");
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("clears legacy local snooze via createAppStores only when composer input is accepted", async () => {
+    const submitInput = vi
+      .fn()
+      .mockResolvedValueOnce({
+        accepted: false,
+        commandId: "cmd-1",
+        deliveryState: "not_sent",
+      })
+      .mockResolvedValueOnce({
+        accepted: true,
+        commandId: "cmd-2",
+        deliveryState: "sent",
+      });
+    const stores = createTestStores({ submitInput });
+    try {
+      stores.shell.nodes = {
+        "node-legacy": {
+          nodeId: "node-legacy",
+          name: "Legacy",
+          role: "node",
+          state: "online",
+          capabilities: [],
+          supportsServerSnooze: false,
+        },
+      };
+      stores.snooze.snoozeForever("node-legacy", "sess-legacy", { silent: true });
+      stores.composer.setDraftText("node-legacy", "sess-legacy", "wake up");
+
+      // Rejected (not_sent) submission must keep snooze intact
+      await stores.composer.submitInput("node-legacy", "sess-legacy", "send");
+      expect(stores.snooze.get("node-legacy", "sess-legacy")).toEqual({ kind: "forever" });
+
+      // Accepted submission clears local snooze on legacy node
+      await stores.composer.submitInput("node-legacy", "sess-legacy", "send");
+      expect(stores.snooze.get("node-legacy", "sess-legacy")).toBeNull();
+    } finally {
+      stores.destroy();
+    }
+  });
+
+  it("clears legacy local snooze via createAppStores on queue resume/edit/promote and dialog answers (including WS-before-HTTP)", async () => {
+    const resumeQueueGuarded = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "stale cursor"))
+      .mockResolvedValueOnce(undefined);
+    const updateQueuedMessageVersion = vi.fn().mockResolvedValue({
+      commandId: "cmd-edit-1",
+      state: "applied" as const,
+      sessionId: "sess-edit",
+      resultId: "msg-1",
+      seq: 7,
+    });
+    const steerSession = vi.fn().mockResolvedValue({
+      accepted: true,
+      commandId: "cmd-promote",
+      deliveryState: "sent",
+    });
+    let resolveDialogHttp!: (value: {
+      accepted: boolean;
+      commandId: string;
+      requestId: string;
+      deliveryState: "sent";
+    }) => void;
+    const respondDialog = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "dialog rejected"))
+      .mockImplementationOnce(
+        async (_nodeId: string, _sessionId: string, requestId: string, commandId: string) => ({
+          accepted: true,
+          commandId,
+          requestId,
+          deliveryState: "sent" as const,
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDialogHttp = resolve;
+          }),
+      );
+
+    const stores = createTestStores({
+      resumeQueueGuarded,
+      updateQueuedMessageVersion,
+      steerSession,
+      respondDialog,
+    });
+    try {
+      stores.shell.nodes = {
+        "node-legacy": {
+          nodeId: "node-legacy",
+          name: "Legacy",
+          role: "node",
+          state: "online",
+          capabilities: [],
+          supportsServerSnooze: false,
+        },
+      };
+
+      // 1. Queue resume: failed resume keeps snooze, accepted resume clears it
+      stores.snooze.snoozeForever("node-legacy", "sess-resume", { silent: true });
+      await stores.queue.resumeQueue("node-legacy", "sess-resume", {
+        nodeEpoch: "ep-1",
+        seq: 5,
+      });
+      expect(stores.snooze.get("node-legacy", "sess-resume")).toEqual({ kind: "forever" });
+
+      await stores.queue.resumeQueue("node-legacy", "sess-resume", {
+        nodeEpoch: "ep-1",
+        seq: 5,
+      });
+      expect(stores.snooze.get("node-legacy", "sess-resume")).toBeNull();
+
+      // 2. Queue edit returning IntakeReceipt wakes on WS reconciliation even when item is already dispatching
+      stores.snooze.snoozeForever("node-legacy", "sess-edit", { silent: true });
+      stores.queue.startEdit("node-legacy", "sess-edit", {
+        id: "msg-1",
+        sessionId: "sess-edit",
+        position: 0,
+        intakeCommandId: "cmd-edit-1",
+        version: 1,
+        text: "oversized draft",
+        attachments: [],
+        state: "oversized",
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-10T00:00:00Z",
+      });
+      stores.queue.setEditText("node-legacy", "sess-edit", "msg-1", "now runnable");
+      await stores.queue.saveEdit("node-legacy", "sess-edit", "msg-1");
+      // IntakeReceipt alone does not reveal the resulting queue state; WS reconciliation wakes it
+      expect(stores.snooze.get("node-legacy", "sess-edit")).toEqual({ kind: "forever" });
+      stores.queue.reconcileWithSession(
+        "node-legacy",
+        "sess-edit",
+        [
+          {
+            id: "msg-1",
+            sessionId: "sess-edit",
+            position: 0,
+            intakeCommandId: "cmd-edit-1",
+            version: 2,
+            text: "now runnable",
+            attachments: [],
+            state: "dispatching",
+            createdAt: "2026-12-10T00:00:00Z",
+            updatedAt: "2026-12-10T00:01:00Z",
+          },
+        ],
+        [],
+        "sess-edit:root",
+        false,
+      );
+      expect(stores.snooze.get("node-legacy", "sess-edit")).toBeNull();
+
+      // 3. Queue promote-to-steer clears snooze
+      stores.snooze.snoozeForever("node-legacy", "sess-promote", { silent: true });
+      await stores.queue.promote.promote(
+        "node-legacy",
+        "sess-promote",
+        { id: "msg-2", version: 1, text: "steer now" },
+        "turn-1",
+      );
+      expect(stores.snooze.get("node-legacy", "sess-promote")).toBeNull();
+
+      // 4. Dialog answer: rejected keeps snooze; HTTP-first accepted clears snooze
+      stores.snooze.snoozeForever("node-legacy", "sess-dlg-http", { silent: true });
+      await stores.dialogs.submitDialogAnswer("node-legacy", "sess-dlg-http", "req-http", {
+        decision: "allow",
+      });
+      expect(stores.snooze.get("node-legacy", "sess-dlg-http")).toEqual({ kind: "forever" });
+
+      await stores.dialogs.submitDialogAnswer("node-legacy", "sess-dlg-http", "req-http", {
+        decision: "allow",
+      });
+      expect(stores.snooze.get("node-legacy", "sess-dlg-http")).toBeNull();
+
+      // 5. Dialog answer: WS delivers answered BEFORE HTTP resolves
+      stores.snooze.snoozeForever("node-legacy", "sess-dlg-ws", { silent: true });
+      const wsFirstPromise = stores.dialogs.submitDialogAnswer(
+        "node-legacy",
+        "sess-dlg-ws",
+        "req-ws",
+        { decision: "allow" },
+      );
+      const wsCmdId = respondDialog.mock.calls[2]?.[3] as string;
+      const answeredDialog = {
+        requestId: "req-ws",
+        sessionId: "sess-dlg-ws",
+        streamId: "sess-dlg-ws:root",
+        kind: "approval",
+        schemaJson: {},
+        payloadJson: {},
+        state: "answered" as const,
+        createdAt: "2026-12-10T00:00:00Z",
+      };
+      stores.dialogs.reconcileWithSession(
+        "node-legacy",
+        "sess-dlg-ws",
+        [answeredDialog],
+        [
+          {
+            seq: 10,
+            sessionId: "sess-dlg-ws",
+            streamId: "sess-dlg-ws:root",
+            createdAt: "2026-12-10T00:00:01Z",
+            payload: {
+              kind: "dialog",
+              commandId: wsCmdId,
+              dialog: answeredDialog,
+            },
+          },
+        ],
+      );
+      expect(stores.snooze.get("node-legacy", "sess-dlg-ws")).toBeNull();
+      resolveDialogHttp({
+        accepted: true,
+        commandId: wsCmdId,
+        requestId: "req-ws",
+        deliveryState: "sent",
+      });
+      await wsFirstPromise;
+      expect(stores.snooze.get("node-legacy", "sess-dlg-ws")).toBeNull();
+    } finally {
       stores.destroy();
     }
   });

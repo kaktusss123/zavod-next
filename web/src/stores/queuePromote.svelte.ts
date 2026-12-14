@@ -44,6 +44,7 @@ export class QueuePromoteStore {
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly getRestartEpoch: (nodeId: string, sessionId: string) => number;
+  private readonly onPromoteAccepted?: (nodeId: string, sessionId: string) => void;
   private nextAttemptSeq = 0;
 
   constructor(
@@ -51,11 +52,13 @@ export class QueuePromoteStore {
     options?: {
       readonly generateId?: () => string;
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
+      readonly onPromoteAccepted?: (nodeId: string, sessionId: string) => void;
     },
   ) {
     this.api = api;
     this.generateId = options?.generateId ?? uuidv7;
     this.getRestartEpoch = options?.getRestartEpoch ?? (() => 0);
+    this.onPromoteAccepted = options?.onPromoteAccepted;
   }
 
   getPromotes(nodeId: string, sessionId: string): readonly PendingQueuePromote[] {
@@ -259,6 +262,7 @@ export class QueuePromoteStore {
       } else {
         this.bySession[key] = remaining;
       }
+      this.onPromoteAccepted?.(nodeId, sessionId);
     }
   }
 
@@ -287,6 +291,7 @@ export class QueuePromoteStore {
       if (outcome.kind === "accepted") {
         live.status = "awaiting_sync";
         live.error = null;
+        this.onPromoteAccepted?.(nodeId, sessionId);
       } else if (outcome.kind === "owner_uncertain") {
         live.status = "owner_uncertain";
         live.error = outcome.message;

@@ -107,6 +107,9 @@ func (s *Store) EnqueueMessage(
 		if err != nil {
 			return err
 		}
+		if _, err := clearSessionSnoozeTx(ctx, q, cmd.SessionID, nowStr); err != nil {
+			return err
+		}
 
 		createdEv, err := s.appendEventTx(ctx, q, cmd.SessionID, rootStreamID(cmd.SessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
 			Kind:                domain.StreamEventKindQueue,
@@ -269,6 +272,11 @@ func (s *Store) updateQueuedMessage(
 		if becameRunnable {
 			restored, err = restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
 			if err != nil {
+				return err
+			}
+		}
+		if state == domain.QueuedMessageStateQueued {
+			if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
 				return err
 			}
 		}
@@ -470,6 +478,9 @@ func (s *Store) setQueuePausedTx(ctx context.Context, q *db.Queries, sessionID s
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return domain.StreamEvent{}, fmt.Errorf("check runnable queued messages on resume: %w", err)
 		}
+		if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
+			return domain.StreamEvent{}, err
+		}
 	}
 
 	action := domain.QueueActionResumed
@@ -544,6 +555,9 @@ func (s *Store) ClaimNextQueuedForDispatch(
 
 		restored, err := restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
 		if err != nil {
+			return err
+		}
+		if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
 			return err
 		}
 

@@ -261,6 +261,9 @@ func (s *Store) BeginDialogAnswer(
 		if err != nil {
 			return err
 		}
+		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
+			return err
+		}
 
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, dlg.StreamID, "", domain.StreamEventKindDialog, domain.DialogEventPayload{
 			Kind:                domain.StreamEventKindDialog,

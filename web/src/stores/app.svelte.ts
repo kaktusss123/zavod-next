@@ -82,12 +82,24 @@ export function createAppStores(options?: {
   );
   const getRestartEpoch = (nodeId: string, sessionId: string) =>
     session.getRestartEpoch(nodeId, sessionId);
-  const queue = new QueueStore(api, { getRestartEpoch });
-  const dialogs = new DialogStore(api);
+  const queue = new QueueStore(api, {
+    getRestartEpoch,
+    onActivityAccepted: (nodeId, sessionId) => {
+      snooze.wakeOnAcceptedActivity(nodeId, sessionId);
+    },
+  });
+  const dialogs = new DialogStore(api, undefined, {
+    onResponseAccepted: (nodeId, sessionId) => {
+      snooze.wakeOnAcceptedActivity(nodeId, sessionId);
+    },
+  });
   const composer = new ComposerStore(api, undefined, {
     getRestartEpoch,
     onClarificationSettled: (submission, result) => {
       dialogs.recordClarificationResult(submission, result);
+    },
+    onInputAccepted: (nodeId, sessionId) => {
+      snooze.wakeOnAcceptedActivity(nodeId, sessionId);
     },
   });
   const shell: ShellStore = new ShellStore(

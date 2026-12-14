@@ -70,6 +70,7 @@ export interface ComposerSubmissionHost {
     submission: PendingSubmission,
     result: ClarificationResult,
   ): void;
+  onInputAccepted?(nodeId: string, sessionId: string): void;
 }
 
 function readMatchingPending(
@@ -127,6 +128,7 @@ function clearConfirmedSubmission(
       ? { kind: "queued", mode: "queue" }
       : { kind: "accepted", mode: submission.mode },
   );
+  host.onInputAccepted?.(submission.nodeId, submission.sessionId);
 }
 
 export function reconcilePendingDraftWithHistory(

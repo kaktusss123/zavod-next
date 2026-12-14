@@ -829,4 +829,28 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(storedAfter["local\u0000sess-same"]).toBeUndefined();
     store.destroy();
   });
+
+  it("wakes legacy local snooze silently on accepted user activity without patching server-backed nodes", () => {
+    const persistSnooze = vi.fn(async () => ({ seq: 1, nodeEpoch: "ep-1" }));
+    const store = new SnoozeStore({
+      supportsServerSnooze: (nodeId) => nodeId === "server-node",
+      persistSnooze,
+    });
+    store.snoozeForever("legacy-node", "sess-legacy", { silent: true });
+    store.snoozeForever("server-node", "sess-server", { silent: true });
+    persistSnooze.mockClear();
+
+    // Legacy node: cleared locally without undo toast or server PATCH
+    store.wakeOnAcceptedActivity("legacy-node", "sess-legacy");
+    expect(store.get("legacy-node", "sess-legacy")).toBeNull();
+    expect(store.undoToast).toBeNull();
+    expect(persistSnooze).not.toHaveBeenCalled();
+
+    // Server-backed node: waits for authoritative server delta, no redundant PATCH
+    store.wakeOnAcceptedActivity("server-node", "sess-server");
+    expect(store.get("server-node", "sess-server")).toEqual({ kind: "forever" });
+    expect(persistSnooze).not.toHaveBeenCalled();
+
+    store.destroy();
+  });
 });
