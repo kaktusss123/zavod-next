@@ -2,7 +2,7 @@ import { mount, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import StreamFeed from "../feed/StreamFeed.svelte";
-import type { FileContent } from "../../gen/client.js";
+import type { FileContent, StreamEvent } from "../../gen/client.js";
 import { visualizationReader, visualizationToggle, type VisualizationReader } from "../../lib/visualization.js";
 import { buildSixtyParagraphEvents, settleFrames } from "./readingFixtures.js";
 import { makeRootStream } from "./shellFixtures.js";
@@ -25,13 +25,18 @@ describe("visual replies", () => {
   let cleanup: () => void;
 
   async function open(text: string, streaming = false, end?: "failed" | "interrupted" | "uncertain" | "completed") {
-    document.body.appendChild(host);
-    const address = new SvelteMap([["node", "node-local"]]);
     const events = buildSixtyParagraphEvents("sess-1");
     events[0].payload = { kind: "message", role: "user", text: marker };
     events[1].payload = { kind: "message", role: "assistant", text, delta: streaming, messageId: "reply" };
     if (end) events[2].payload = { kind: "turn", status: end };
     else if (streaming) events.pop();
+    return mountFeed(events);
+  }
+
+  async function mountFeed(initial: StreamEvent[]) {
+    document.body.appendChild(host);
+    const address = new SvelteMap([["node", "node-local"]]);
+    const feed = new SvelteMap([["events", initial]]);
     const component = mount(StreamFeed, {
       target: host,
       context: new Map<symbol, unknown>([[visualizationReader, read], [visualizationToggle, onToggle]]),
@@ -39,7 +44,7 @@ describe("visual replies", () => {
         get nodeId() { return address.get("node"); },
         sessionId: "sess-1",
         streamId: "stream-root",
-        events,
+        get events() { return feed.get("events")!; },
         streams: [makeRootStream()],
         nested: true,
       },
@@ -49,7 +54,7 @@ describe("visual replies", () => {
       host.remove();
     };
     await settleFrames();
-    return address;
+    return { address, feed };
   }
 
   afterEach(() => {
@@ -134,7 +139,7 @@ describe("visual replies", () => {
   it("ignores a late reply from a previous node with the same session and file IDs", async () => {
     let resolveOld!: (file: FileContent) => void;
     read.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
-    const address = await open(marker);
+    const { address } = await open(marker);
     expect(host.textContent).toContain("Загружаем визуализацию");
     address.set("node", "node-other");
     await settleFrames();
@@ -142,6 +147,20 @@ describe("visual replies", () => {
     resolveOld({ ...page(path), content: "stale" });
     await settleFrames();
     expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
+  });
+
+  it("keeps the live frame loaded when a trailing compaction moves into completed work", async () => {
+    const events = buildSixtyParagraphEvents("sess-1");
+    events[1].payload = { kind: "message", role: "assistant", text: marker, messageId: "reply" };
+    const end = events.pop()!;
+    events.push({ ...end, payload: { kind: "compaction", phase: "completed", tokensAfter: 32000 } });
+    const { feed } = await mountFeed(events);
+    const contentWindow = host.querySelector("iframe")!.contentWindow!;
+    expect(host.querySelector('[data-testid="compaction-divider"]')).not.toBeNull();
+    feed.set("events", [...events, { ...end, seq: end.seq + 1 }]);
+    await settleFrames();
+    expect(host.querySelector('[data-testid="compaction-divider"]')).toBeNull();
+    expect(host.querySelector("iframe")?.contentWindow === contentWindow).toBe(true);
   });
 
   it("reveals a focused control beneath the fade only for the active frame", async () => {

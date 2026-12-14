@@ -838,7 +838,8 @@
     </div>
   {/if}
 
-  {#each foldPartition?.segments ?? turn.segments as segment, segIndex (segment.id)}
+  <!-- Recreate compaction rows on folding so keyed reordering never detaches an answer iframe. -->
+  {#each foldPartition?.segments ?? turn.segments as segment, segIndex (segment.kind === "compaction" && foldPartition ? `work-${segment.id}` : segment.id)}
     {#if foldPartition && segIndex === foldPartition.workStartIndex}
       <button
         type="button"
