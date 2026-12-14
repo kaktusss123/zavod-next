@@ -225,7 +225,7 @@ describe("ComposerFileAndSlashCatalog", () => {
 
     const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
       inputId: "in-1",
-      mode: "message",
+      mode: "send",
       queueLength: 0,
       turnId: "turn-1",
     });
@@ -435,7 +435,7 @@ describe("ComposerFileAndSlashCatalog", () => {
 
     const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
       inputId: "in-1",
-      mode: "message",
+      mode: "send",
       queueLength: 0,
       turnId: "turn-1",
     });
@@ -540,7 +540,7 @@ describe("ComposerFileAndSlashCatalog", () => {
       });
     const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
       inputId: "in-2",
-      mode: "message",
+      mode: "send",
       queueLength: 0,
       turnId: "turn-2",
     });
