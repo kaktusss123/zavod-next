@@ -23,19 +23,23 @@ const (
 	defaultMetaHTTPTimeout     = 20 * time.Second
 	defaultDownloadHTTPTimeout = 10 * time.Minute
 	activityReadTimeout        = 2 * time.Second
+	schemaReadTimeout          = 2 * time.Second
 	updateSubBufSize           = 16
+	updateChannelFileName      = "update-channel"
 )
 
 // Config configures the built-in node update checker and self-updater.
 type Config struct {
 	Repo               string
 	APIBaseURL         string
+	DataDir            string
 	Current            domain.UpdateBuildInfo
 	ExecPath           string
 	HTTPClient         *http.Client
 	DownloadClient     *http.Client
 	TokenResolver      func(context.Context) string
 	ActivityFunc       func(context.Context) (domain.UpdateActivity, error)
+	SchemaVersionFunc  func(context.Context) (int64, error)
 	BinaryVerifier     func(ctx context.Context, stagedPath, expectedCommit string) error
 	OnRestartReady     func(ctx context.Context, plan *RestartPlan) error
 	Clock              func() time.Time
@@ -103,13 +107,15 @@ func (u *updateSub) closeLocked() {
 // and live status subscriptions for a single node.
 type Service struct {
 	gh                 *githubClient
+	dataDir            string
 	current            domain.UpdateBuildInfo
-	channel            domain.UpdateChannel
+	buildChannel       domain.UpdateChannel
 	execPath           string
 	canSelfUpdate      bool
 	disabledReason     string
 	activityFunc       func(context.Context) (domain.UpdateActivity, error)
-	binaryVerifier     func(ctx context.Context, stagedPath, expectedCommit string) error
+	schemaVersionFunc  func(context.Context) (int64, error)
+	verifyBinary       func(ctx context.Context, stagedPath, expectedCommit string) (buildinfo.Info, error)
 	clock              func() time.Time
 	pollInterval       time.Duration
 	initialCheckDelay  time.Duration
@@ -120,21 +126,23 @@ type Service struct {
 	// Lock hierarchy: broadcastMu -> mu, broadcastMu -> subMu.
 	broadcastMu sync.Mutex
 
-	mu             sync.Mutex
-	state          domain.UpdateState
-	available      *domain.UpdateRelease
-	progress       *domain.UpdateProgress
-	lastCheckedAt  *time.Time
-	nextCheckAt    *time.Time
-	lastError      string
-	etag           string
-	cachedRelease  *fetchedRelease
-	checkDone      chan struct{}
-	onRestartReady func(ctx context.Context, plan *RestartPlan) error
-	started        bool
-	closed         bool
-	baseCtx        context.Context
-	baseCancel     context.CancelFunc
+	mu               sync.Mutex
+	channel          domain.UpdateChannel
+	state            domain.UpdateState
+	noStableReleases bool
+	available        *domain.UpdateRelease
+	progress         *domain.UpdateProgress
+	lastCheckedAt    *time.Time
+	nextCheckAt      *time.Time
+	lastError        string
+	etag             string
+	cachedRelease    *fetchedRelease
+	checkDone        chan struct{}
+	onRestartReady   func(ctx context.Context, plan *RestartPlan) error
+	started          bool
+	closed           bool
+	baseCtx          context.Context
+	baseCancel       context.CancelFunc
 
 	subMu      sync.Mutex
 	subsClosed bool
@@ -169,12 +177,19 @@ func New(cfg Config) *Service {
 		cur.Arch = runtime.GOARCH
 	}
 
-	channel := InferChannel(cur.Version)
+	buildChannel := InferChannel(cur.Version)
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	channel := buildChannel
+	if buildChannel != domain.UpdateChannelDev && dataDir != "" {
+		if saved, ok := loadSavedChannel(dataDir); ok {
+			channel = saved
+		}
+	}
 	execPath := strings.TrimSpace(cfg.ExecPath)
 	if strings.HasSuffix(execPath, " (deleted)") {
 		execPath = ""
 	}
-	canSelfUpdate, disabledReason := inspectSelfUpdateCapability(execPath, cur.OS, cur.Arch, channel)
+	canSelfUpdate, disabledReason := inspectSelfUpdateCapability(execPath, cur.OS, cur.Arch, buildChannel)
 
 	repo := strings.TrimSpace(cfg.Repo)
 	if repo == "" {
@@ -200,9 +215,12 @@ func New(cfg Config) *Service {
 	if tokenResolver == nil {
 		tokenResolver = DefaultTokenResolver
 	}
-	binaryVerifier := cfg.BinaryVerifier
-	if binaryVerifier == nil {
-		binaryVerifier = defaultVerifyBinary
+	verifyBinary := defaultVerifyBinaryInfo
+	if cfg.BinaryVerifier != nil {
+		customVerifier := cfg.BinaryVerifier
+		verifyBinary = func(ctx context.Context, stagedPath, expectedCommit string) (buildinfo.Info, error) {
+			return buildinfo.Info{}, customVerifier(ctx, stagedPath, expectedCommit)
+		}
 	}
 	clockFn := cfg.Clock
 	if clockFn == nil {
@@ -230,7 +248,7 @@ func New(cfg Config) *Service {
 	}
 
 	var nextCheck *time.Time
-	if channel != domain.UpdateChannelDev {
+	if buildChannel != domain.UpdateChannelDev {
 		t := NextScheduledCheck(clockFn().UTC())
 		nextCheck = &t
 	}
@@ -244,13 +262,16 @@ func New(cfg Config) *Service {
 			downloadClient: downloadClient,
 			tokenResolver:  tokenResolver,
 		},
+		dataDir:            dataDir,
 		current:            cur,
+		buildChannel:       buildChannel,
 		channel:            channel,
 		execPath:           execPath,
 		canSelfUpdate:      canSelfUpdate,
 		disabledReason:     disabledReason,
 		activityFunc:       cfg.ActivityFunc,
-		binaryVerifier:     binaryVerifier,
+		schemaVersionFunc:  cfg.SchemaVersionFunc,
+		verifyBinary:       verifyBinary,
 		clock:              clockFn,
 		pollInterval:       pollInterval,
 		initialCheckDelay:  initialDelay,
@@ -322,7 +343,7 @@ func (s *Service) Start(ctx context.Context) {
 			stop()
 		}()
 	}
-	if s.channel == domain.UpdateChannelDev {
+	if s.buildChannel == domain.UpdateChannelDev {
 		s.mu.Unlock()
 		return
 	}
@@ -417,12 +438,72 @@ func (s *Service) CheckNow(ctx context.Context) (domain.NodeUpdateStatus, error)
 	return s.CheckForUpdates(ctx)
 }
 
+// SetUpdateChannel persists a new release channel (edge or stable) for non-dev builds
+// and immediately runs an update check on that channel without modifying nextCheckAt.
+func (s *Service) SetUpdateChannel(ctx context.Context, channel domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.buildChannel == domain.UpdateChannelDev {
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: dev builds cannot switch release channels", domain.ErrBadRequest)
+	}
+	if channel != domain.UpdateChannelEdge && channel != domain.UpdateChannelStable {
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: unsupported update channel %q", domain.ErrBadRequest, channel)
+	}
+
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return domain.NodeUpdateStatus{}, fmt.Errorf("%w: updater is shutting down", domain.ErrConflict)
+		}
+		if isApplyingState(s.state) {
+			s.mu.Unlock()
+			return domain.NodeUpdateStatus{}, fmt.Errorf("%w: cannot change channel while update is in progress", domain.ErrConflict)
+		}
+		if s.checkDone != nil {
+			waitCh := s.checkDone
+			s.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return domain.NodeUpdateStatus{}, ctx.Err()
+			}
+		}
+		if s.channel == channel {
+			status := s.snapshotLocked()
+			s.mu.Unlock()
+			status.Activity = s.readActivity(ctx)
+			return status, nil
+		}
+		if s.dataDir != "" {
+			if err := saveChannelAtomic(s.dataDir, channel); err != nil {
+				s.mu.Unlock()
+				return domain.NodeUpdateStatus{}, fmt.Errorf("persist update channel: %w", err)
+			}
+		}
+		s.channel = channel
+		s.etag = ""
+		s.cachedRelease = nil
+		s.available = nil
+		s.noStableReleases = false
+		s.lastError = ""
+		s.state = domain.UpdateStateIdle
+		s.mu.Unlock()
+		break
+	}
+
+	s.broadcastCurrent(ctx)
+	return s.CheckForUpdates(ctx)
+}
+
 // CheckForUpdates triggers an immediate single-flight update check without modifying nextCheckAt.
 func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.channel == domain.UpdateChannelDev {
+	if s.buildChannel == domain.UpdateChannelDev {
 		now := s.clock().UTC()
 		s.mu.Lock()
 		s.lastCheckedAt = &now
@@ -458,6 +539,7 @@ func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus,
 	done := make(chan struct{})
 	s.checkDone = done
 	s.state = domain.UpdateStateChecking
+	reqChannel := s.channel
 	etag := s.etag
 	cached := s.cachedRelease
 	s.mu.Unlock()
@@ -465,32 +547,44 @@ func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus,
 	s.broadcastCurrent(ctx)
 
 	checkCtx, cancelCheck := context.WithTimeout(s.baseCtx, 30*time.Second)
-	fetched, newETag, err := s.gh.fetchRelease(checkCtx, s.channel, etag, cached)
+	fetched, newETag, err := s.gh.fetchRelease(checkCtx, reqChannel, etag, cached)
 	cancelCheck()
 
 	var avail *domain.UpdateRelease
 	if err == nil {
-		avail, err = s.evaluateAvailability(fetched)
+		avail, err = s.evaluateAvailability(reqChannel, fetched)
 	}
 
 	now := s.clock().UTC()
 	s.mu.Lock()
 	// Manual and scheduled checks NEVER overwrite nextCheckAt here; only the
 	// wall-clock scheduler advances nextCheckAt at :00/:30 boundaries.
-	s.lastCheckedAt = &now
-	if !isApplyingState(s.state) {
-		if err != nil {
-			s.lastError = err.Error()
-			s.state = domain.UpdateStateError
-		} else {
-			s.etag = newETag
-			s.cachedRelease = fetched
-			s.available = avail
-			s.lastError = ""
-			if avail != nil {
-				s.state = domain.UpdateStateAvailable
-			} else {
+	if s.channel == reqChannel {
+		s.lastCheckedAt = &now
+		if !isApplyingState(s.state) {
+			switch {
+			case errors.Is(err, errNoStableRelease):
+				s.etag = ""
+				s.cachedRelease = nil
+				s.available = nil
+				s.noStableReleases = true
+				s.lastError = ""
 				s.state = domain.UpdateStateIdle
+			case err != nil:
+				s.noStableReleases = false
+				s.lastError = err.Error()
+				s.state = domain.UpdateStateError
+			default:
+				s.etag = newETag
+				s.cachedRelease = fetched
+				s.available = avail
+				s.noStableReleases = false
+				s.lastError = ""
+				if avail != nil && !avail.IsDowngrade {
+					s.state = domain.UpdateStateAvailable
+				} else {
+					s.state = domain.UpdateStateIdle
+				}
 			}
 		}
 	}
@@ -506,7 +600,7 @@ func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus,
 
 // ApplyUpdate validates eligibility and starts downloading, verifying, and applying
 // the currently available release asynchronously.
-func (s *Service) ApplyUpdate(ctx context.Context) (domain.NodeUpdateStatus, error) {
+func (s *Service) ApplyUpdate(ctx context.Context, opts domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -533,7 +627,13 @@ func (s *Service) ApplyUpdate(ctx context.Context) (domain.NodeUpdateStatus, err
 		s.mu.Unlock()
 		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: no update is available", domain.ErrConflict)
 	}
+	if s.available.IsDowngrade && !opts.AllowDowngrade {
+		tag := s.available.Tag
+		s.mu.Unlock()
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: release %s is older than current build; confirm downgrade explicitly", domain.ErrBadRequest, tag)
+	}
 
+	reqChannel := s.channel
 	target := *s.available
 	cached := s.cachedRelease
 	s.state = domain.UpdateStateDownloading
@@ -548,13 +648,13 @@ func (s *Service) ApplyUpdate(ctx context.Context) (domain.NodeUpdateStatus, err
 
 	go func() {
 		defer s.wg.Done()
-		s.runApply(target, cached)
+		s.runApply(reqChannel, target, cached)
 	}()
 
 	return status, nil
 }
 
-func (s *Service) runApply(target domain.UpdateRelease, cached *fetchedRelease) {
+func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.UpdateRelease, cached *fetchedRelease) {
 	applyCtx := s.baseCtx
 	var plan *RestartPlan
 	handedOff := false
@@ -611,7 +711,7 @@ func (s *Service) runApply(target domain.UpdateRelease, cached *fetchedRelease) 
 
 	rel := cached
 	if rel == nil || rel.info.Commit != target.Commit || rel.info.Tag != target.Tag {
-		fetched, _, fetchErr := s.gh.fetchRelease(applyCtx, s.channel, "", nil)
+		fetched, _, fetchErr := s.gh.fetchRelease(applyCtx, reqChannel, "", nil)
 		if fetchErr != nil {
 			fail(fmt.Errorf("fetch release for apply: %w", fetchErr))
 			return
@@ -717,9 +817,26 @@ func (s *Service) runApply(target domain.UpdateRelease, cached *fetchedRelease) 
 		fail(fmt.Errorf("chmod staged binary: %w", err))
 		return
 	}
-	if err := s.binaryVerifier(applyCtx, stagedPath, target.Commit); err != nil {
+	stagedInfo, err := s.verifyBinary(applyCtx, stagedPath, target.Commit)
+	if err != nil {
 		fail(fmt.Errorf("verify staged binary: %w", err))
 		return
+	}
+	if s.schemaVersionFunc != nil && stagedInfo.SchemaVersion > 0 {
+		schemaCtx, cancelSchema := context.WithTimeout(applyCtx, schemaReadTimeout)
+		curSchema, sErr := s.schemaVersionFunc(schemaCtx)
+		cancelSchema()
+		if sErr != nil {
+			fail(fmt.Errorf("read current DB schema version: %w", sErr))
+			return
+		}
+		if curSchema > 0 && stagedInfo.SchemaVersion < curSchema {
+			fail(fmt.Errorf(
+				"release %s uses DB schema v%d, older than current DB schema v%d; wait for a newer release",
+				target.Tag, stagedInfo.SchemaVersion, curSchema,
+			))
+			return
+		}
 	}
 
 	s.mu.Lock()
@@ -841,12 +958,13 @@ func (s *Service) readActivity(ctx context.Context) domain.UpdateActivity {
 
 func (s *Service) snapshotLocked() domain.NodeUpdateStatus {
 	out := domain.NodeUpdateStatus{
-		Channel:        s.channel,
-		State:          s.state,
-		CanSelfUpdate:  s.canSelfUpdate,
-		DisabledReason: s.disabledReason,
-		Current:        s.current,
-		LastError:      s.lastError,
+		Channel:          s.channel,
+		State:            s.state,
+		CanSelfUpdate:    s.canSelfUpdate,
+		DisabledReason:   s.disabledReason,
+		NoStableReleases: s.noStableReleases,
+		Current:          s.current,
+		LastError:        s.lastError,
 	}
 	if s.available != nil {
 		cp := *s.available
@@ -871,7 +989,7 @@ func (s *Service) snapshotLocked() domain.NodeUpdateStatus {
 	return out
 }
 
-func (s *Service) evaluateAvailability(fetched *fetchedRelease) (*domain.UpdateRelease, error) {
+func (s *Service) evaluateAvailability(reqChannel domain.UpdateChannel, fetched *fetchedRelease) (*domain.UpdateRelease, error) {
 	if fetched == nil {
 		return nil, nil
 	}
@@ -885,7 +1003,7 @@ func (s *Service) evaluateAvailability(fetched *fetchedRelease) (*domain.UpdateR
 		}
 	}
 
-	switch s.channel {
+	switch reqChannel {
 	case domain.UpdateChannelEdge:
 		if !IsValidCommitSHA(s.current.Commit) {
 			return nil, nil
@@ -894,23 +1012,112 @@ func (s *Service) evaluateAvailability(fetched *fetchedRelease) (*domain.UpdateR
 			return nil, nil
 		}
 		cp := fetched.info
+		cp.IsDowngrade = false
 		return &cp, nil
 
 	case domain.UpdateChannelStable:
-		curVer, curOK := ParseStableVersion(s.current.Version)
 		remVer, remOK := ParseStableVersion(fetched.info.Tag)
-		if !curOK || !remOK {
+		if !remOK {
 			return nil, nil
 		}
-		if CompareStableVersions(remVer, curVer) <= 0 {
+		if s.buildChannel == domain.UpdateChannelStable {
+			curVer, curOK := ParseStableVersion(s.current.Version)
+			if !curOK || CompareStableVersions(remVer, curVer) <= 0 {
+				return nil, nil
+			}
+			cp := fetched.info
+			cp.IsDowngrade = false
+			return &cp, nil
+		}
+		// Switching from edge to stable: if already on the exact same commit, no swap is needed.
+		if IsValidCommitSHA(s.current.Commit) && fetched.info.Commit == s.current.Commit {
 			return nil, nil
 		}
 		cp := fetched.info
+		curTime, curOK := parseBuildTimestamp(s.current.BuiltAt)
+		remTime, remOK := releaseTimestamp(fetched.info)
+		cp.IsDowngrade = !curOK || !remOK || !remTime.After(curTime)
 		return &cp, nil
 
 	default:
 		return nil, nil
 	}
+}
+
+func parseBuildTimestamp(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func releaseTimestamp(rel domain.UpdateRelease) (time.Time, bool) {
+	if t, ok := parseBuildTimestamp(rel.BuiltAt); ok {
+		return t, true
+	}
+	if rel.PublishedAt != nil && !rel.PublishedAt.IsZero() {
+		return rel.PublishedAt.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func loadSavedChannel(dataDir string) (domain.UpdateChannel, bool) {
+	raw, err := os.ReadFile(filepath.Join(dataDir, updateChannelFileName))
+	if err != nil {
+		return "", false
+	}
+	switch domain.UpdateChannel(strings.TrimSpace(string(raw))) {
+	case domain.UpdateChannelEdge:
+		return domain.UpdateChannelEdge, true
+	case domain.UpdateChannelStable:
+		return domain.UpdateChannelStable, true
+	default:
+		return "", false
+	}
+}
+
+func saveChannelAtomic(dataDir string, channel domain.UpdateChannel) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dataDir, ".update-channel-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(string(channel) + "\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(dataDir, updateChannelFileName)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func isApplyingState(st domain.UpdateState) bool {
@@ -919,20 +1126,26 @@ func isApplyingState(st domain.UpdateState) bool {
 		st == domain.UpdateStateRestarting
 }
 
-func defaultVerifyBinary(ctx context.Context, stagedPath, expectedCommit string) error {
+func defaultVerifyBinaryInfo(ctx context.Context, stagedPath, expectedCommit string) (buildinfo.Info, error) {
 	vCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(vCtx, stagedPath, "version", "--json")
-	out, err := cmd.Output()
+	out, err := exec.CommandContext(vCtx, stagedPath, "version", "--json", "--schema").Output()
 	if err != nil {
-		return fmt.Errorf("execute staged binary version check: %w", err)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && vCtx.Err() == nil {
+			// Older releases predate --schema; fall back to plain version --json.
+			out, err = exec.CommandContext(vCtx, stagedPath, "version", "--json").Output()
+		}
+	}
+	if err != nil {
+		return buildinfo.Info{}, fmt.Errorf("execute staged binary version check: %w", err)
 	}
 	var info buildinfo.Info
 	if err := json.Unmarshal(out, &info); err != nil {
-		return fmt.Errorf("parse staged binary version output: %w", err)
+		return buildinfo.Info{}, fmt.Errorf("parse staged binary version output: %w", err)
 	}
 	if strings.TrimSpace(info.Commit) != expectedCommit {
-		return fmt.Errorf("staged binary commit %q does not match expected %q", info.Commit, expectedCommit)
+		return buildinfo.Info{}, fmt.Errorf("staged binary commit %q does not match expected %q", info.Commit, expectedCommit)
 	}
-	return nil
+	return info, nil
 }

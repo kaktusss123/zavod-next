@@ -45,6 +45,7 @@ type UpdateRelease struct {
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	HTMLURL     string     `json:"htmlUrl,omitempty"`
 	Prerelease  bool       `json:"prerelease,omitempty"`
+	IsDowngrade bool       `json:"isDowngrade,omitempty"`
 }
 
 // UpdateProgress tracks incremental progress while applying an update.
@@ -61,19 +62,25 @@ type UpdateActivity struct {
 	OtherBlockingSessions int `json:"otherBlockingSessions"`
 }
 
+// ApplyUpdateOptions configures an update apply request.
+type ApplyUpdateOptions struct {
+	AllowDowngrade bool `json:"allowDowngrade,omitempty"`
+}
+
 // NodeUpdateStatus is the complete update snapshot for a single node.
 type NodeUpdateStatus struct {
-	Channel        UpdateChannel   `json:"channel"`
-	State          UpdateState     `json:"state"`
-	CanSelfUpdate  bool            `json:"canSelfUpdate"`
-	DisabledReason string          `json:"disabledReason,omitempty"`
-	Current        UpdateBuildInfo `json:"current"`
-	Available      *UpdateRelease  `json:"available,omitempty"`
-	Progress       *UpdateProgress `json:"progress,omitempty"`
-	Activity       UpdateActivity  `json:"activity"`
-	LastCheckedAt  *time.Time      `json:"lastCheckedAt,omitempty"`
-	NextCheckAt    *time.Time      `json:"nextCheckAt,omitempty"`
-	LastError      string          `json:"lastError,omitempty"`
+	Channel          UpdateChannel   `json:"channel"`
+	State            UpdateState     `json:"state"`
+	CanSelfUpdate    bool            `json:"canSelfUpdate"`
+	DisabledReason   string          `json:"disabledReason,omitempty"`
+	NoStableReleases bool            `json:"noStableReleases,omitempty"`
+	Current          UpdateBuildInfo `json:"current"`
+	Available        *UpdateRelease  `json:"available,omitempty"`
+	Progress         *UpdateProgress `json:"progress,omitempty"`
+	Activity         UpdateActivity  `json:"activity"`
+	LastCheckedAt    *time.Time      `json:"lastCheckedAt,omitempty"`
+	NextCheckAt      *time.Time      `json:"nextCheckAt,omitempty"`
+	LastError        string          `json:"lastError,omitempty"`
 }
 
 // UpdateSubscription streams live NodeUpdateStatus updates after an atomic initial snapshot.
@@ -83,12 +90,13 @@ type UpdateSubscription interface {
 	Close()
 }
 
-// NodeUpdateService is the narrow consumer-side port for checking, applying,
-// and observing software updates on a node.
+// NodeUpdateService is the narrow consumer-side port for checking, switching channels,
+// applying, and observing software updates on a node.
 type NodeUpdateService interface {
 	GetUpdateStatus(ctx context.Context) (NodeUpdateStatus, error)
 	CheckForUpdates(ctx context.Context) (NodeUpdateStatus, error)
-	ApplyUpdate(ctx context.Context) (NodeUpdateStatus, error)
+	SetUpdateChannel(ctx context.Context, channel UpdateChannel) (NodeUpdateStatus, error)
+	ApplyUpdate(ctx context.Context, opts ApplyUpdateOptions) (NodeUpdateStatus, error)
 	SubscribeUpdates(ctx context.Context) (UpdateSubscription, error)
 }
 

@@ -112,7 +112,11 @@ func (u *stubUpdater) GetUpdateStatus(context.Context) (domain.NodeUpdateStatus,
 func (u *stubUpdater) CheckForUpdates(context.Context) (domain.NodeUpdateStatus, error) {
 	return u.status, nil
 }
-func (u *stubUpdater) ApplyUpdate(context.Context) (domain.NodeUpdateStatus, error) {
+func (u *stubUpdater) SetUpdateChannel(_ context.Context, ch domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	u.status.Channel = ch
+	return u.status, nil
+}
+func (u *stubUpdater) ApplyUpdate(context.Context, domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
 	return u.status, nil
 }
 func (u *stubUpdater) SubscribeUpdates(context.Context) (domain.UpdateSubscription, error) {

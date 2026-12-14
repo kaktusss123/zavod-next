@@ -403,12 +403,50 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/update/channel:
+    put:
+      operationId: setNodeUpdateChannel
+      summary: Persist a new release channel (edge or stable) on the owning node and immediately check for updates
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetNodeUpdateChannelRequest'
+      responses:
+        '200':
+          description: Refreshed software update status after switching the release channel
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeUpdateStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/update/apply:
     post:
       operationId: applyNodeUpdate
       summary: Start downloading, verifying, and applying an available update on the owning node
       parameters:
         - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyNodeUpdateRequest'
       responses:
         '200':
           description: Updated software update status after starting the apply workflow
@@ -5094,6 +5132,8 @@ components:
           type: string
         prerelease:
           type: boolean
+        isDowngrade:
+          type: boolean
 
     UpdateProgress:
       type: object
@@ -5134,6 +5174,8 @@ components:
           type: boolean
         disabledReason:
           type: string
+        noStableReleases:
+          type: boolean
         current:
           $ref: '#/components/schemas/UpdateBuildInfo'
         available:
@@ -5150,3 +5192,17 @@ components:
           format: date-time
         lastError:
           type: string
+
+    SetNodeUpdateChannelRequest:
+      type: object
+      required: [channel]
+      properties:
+        channel:
+          type: string
+          enum: [edge, stable]
+
+    ApplyNodeUpdateRequest:
+      type: object
+      properties:
+        allowDowngrade:
+          type: boolean

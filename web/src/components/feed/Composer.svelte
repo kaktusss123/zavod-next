@@ -1630,6 +1630,8 @@
             thinkingState={activeParamEntry.thinkingLevel}
             runtimeComparison={runtimeComparison}
             restartAvailability={applyRestartAvailability}
+            refreshingModels={nodesLoading}
+            onRefreshModels={onRetryNodes}
             {isPhone}
             onRequestApplyRestart={openApplyRestartModal}
             onSelectHarness={(nextHarness) => {

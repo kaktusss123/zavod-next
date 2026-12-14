@@ -10,6 +10,7 @@
     formatProgressPercent,
     formatUpdateCheckTime,
     hasActiveSessionsNotice,
+    isDowngradeAvailable,
     isUpdateActionable,
     isUpdateAvailable,
     isUpdateBusy,
@@ -105,6 +106,31 @@
       isUpdateAvailable(updates.statusByNode[node.nodeId]),
     ).length,
   );
+
+  const mixedChannelsNotice = $derived.by<string | null>(() => {
+    let hasEdge = false;
+    let hasStable = false;
+    let localChannel: string | null = null;
+    let remoteHasEdge = false;
+
+    for (const node of orderedNodes) {
+      if (node.state !== "online") continue;
+      const ch = updates.statusByNode[node.nodeId]?.channel;
+      if (ch !== "edge" && ch !== "stable") continue;
+      if (ch === "edge") hasEdge = true;
+      if (ch === "stable") hasStable = true;
+      if (isLocalNode(node)) {
+        localChannel = ch;
+      } else if (ch === "edge") {
+        remoteHasEdge = true;
+      }
+    }
+    if (!hasEdge || !hasStable) return null;
+    if (localChannel === "stable" && remoteHasEdge) {
+      return "Узлы на разных каналах: Hub на stable, а удалённый узел на edge. Новые возможности edge-узла не появятся в интерфейсе, пока Hub не обновится.";
+    }
+    return "Узлы на разных каналах (edge и stable). Базовый протокол совместим, но новые функции edge будут недоступны на stable-узлах до выхода релиза.";
+  });
 
   const checkTiming = $derived.by(() => {
     let latestCheckedMs = -Infinity;
@@ -273,6 +299,15 @@
             {/if}
           </div>
 
+          {#if mixedChannelsNotice}
+            <div
+              data-testid="updates-mixed-channels-notice"
+              class="rounded-lg border border-status-warning/25 bg-status-warning-soft px-3 py-2 text-xs leading-relaxed text-status-warning"
+            >
+              {mixedChannelsNotice}
+            </div>
+          {/if}
+
           {#if orderedNodes.length === 0}
             <div class="rounded-lg border border-border-subtle bg-bg-surface/60 px-4 py-6 text-center text-xs text-text-muted">
               Узлы пока не обнаружены.
@@ -284,14 +319,22 @@
                 {@const isOnline = node.state === "online"}
                 {@const status = updates.statusByNode[node.nodeId]}
                 {@const checking = Boolean(updates.checkingByNode[node.nodeId])}
+                {@const switchingChannel = Boolean(
+                  updates.switchingChannelByNode[node.nodeId],
+                )}
                 {@const applying = Boolean(updates.applyingByNode[node.nodeId])}
                 {@const loading = Boolean(updates.loadingByNode[node.nodeId])}
                 {@const available = isUpdateAvailable(status)}
+                {@const downgradeAvailable = isDowngradeAvailable(status)}
                 {@const busy = isUpdateBusy(status)}
                 {@const actionable =
                   isOnline &&
                   node.supportsUpdates === true &&
                   isUpdateActionable(status, true)}
+                {@const canSwitchChannel =
+                  isOnline &&
+                  node.supportsUpdates === true &&
+                  Boolean(status && status.channel !== "dev")}
                 {@const releaseUrl = safeReleaseUrl(status?.available?.htmlUrl)}
                 {@const progressPct =
                   status?.state === "downloading"
@@ -320,7 +363,36 @@
                         <span class="text-[0.6875rem] text-text-muted">
                           {isLocal ? "этот узел" : "удалённый узел"}
                         </span>
-                        {#if status}
+                        {#if canSwitchChannel && status}
+                          <div
+                            role="group"
+                            aria-label="Канал обновлений для {getNodeName(node)}"
+                            class="inline-flex items-center rounded-md border border-border-default bg-bg-panel/80 p-0.5 font-mono text-[0.6875rem]"
+                          >
+                            {#each ["edge", "stable"] as const as ch (ch)}
+                              {@const active = status.channel === ch}
+                              <button
+                                type="button"
+                                data-testid="update-channel-btn-{node.nodeId}-{ch}"
+                                aria-pressed={active}
+                                disabled={checking ||
+                                  switchingChannel ||
+                                  applying ||
+                                  busy ||
+                                  updates.applyingAll}
+                                onclick={() =>
+                                  void updates.setChannel(node.nodeId, ch)}
+                                class="rounded px-1.5 py-0.5 transition-colors disabled:opacity-50 cursor-pointer disabled:cursor-default {active
+                                  ? ch === 'edge'
+                                    ? 'bg-accent/18 text-accent'
+                                    : 'bg-status-online/18 text-status-online'
+                                  : 'text-text-muted hover:text-text-primary'}"
+                              >
+                                {ch}
+                              </button>
+                            {/each}
+                          </div>
+                        {:else if status}
                           <Badge tone={channelBadgeTone(status)} mono>
                             {formatChannelLabel(status.channel)}
                           </Badge>
@@ -330,11 +402,15 @@
                       {#if status}
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                           <span class="font-mono text-text-secondary">
-                            {formatBuildLabel(status.current, status.channel)}
+                            {formatBuildLabel(status.current)}
                           </span>
-                          {#if status.available && (available || busy)}
+                          {#if status.available && (available || downgradeAvailable || busy)}
                             <span aria-hidden="true" class="text-text-faint">→</span>
-                            <span class="font-mono font-medium text-accent">
+                            <span
+                              class="font-mono font-medium {downgradeAvailable
+                                ? 'text-status-warning'
+                                : 'text-accent'}"
+                            >
                               {formatBuildLabel(status.available, status.channel)}
                             </span>
                             {#if releaseUrl}
@@ -400,6 +476,11 @@
                           <Icon name="loader-circle" size={13} class="animate-spin" />
                           <span>Перезапуск…</span>
                         </span>
+                      {:else if switchingChannel}
+                        <span class="inline-flex items-center gap-1.5 text-xs text-text-muted">
+                          <Icon name="loader-circle" size={13} class="animate-spin" />
+                          <span>Переключение…</span>
+                        </span>
                       {:else if status.state === "checking" || checking}
                         <span class="inline-flex items-center gap-1.5 text-xs text-text-muted">
                           <Icon name="loader-circle" size={13} class="animate-spin" />
@@ -430,6 +511,45 @@
                             {formatDisabledReason(status.disabledReason, true)}
                           </span>
                         {/if}
+                      {:else if downgradeAvailable && status.available}
+                        {#if status.canSelfUpdate}
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            data-testid="update-rollback-btn-{node.nodeId}"
+                            disabled={applying || updates.applyingAll}
+                            onclick={() =>
+                              void updates.applyNode(node.nodeId, {
+                                allowDowngrade: true,
+                              })}
+                            class={isPhone ? "min-h-[44px]" : ""}
+                          >
+                            <Icon
+                              name={applying ? "loader-circle" : "rotate-ccw"}
+                              size={13}
+                              class={applying ? "animate-spin" : ""}
+                            />
+                            <span>
+                              {applying
+                                ? "Запуск…"
+                                : `Откатить на ${formatBuildLabel(status.available, status.channel)}`}
+                            </span>
+                          </Button>
+                        {:else}
+                          <span
+                            data-testid="update-disabled-reason-{node.nodeId}"
+                            class="max-w-[14rem] text-right text-xs text-text-muted"
+                          >
+                            {formatDisabledReason(status.disabledReason, true)}
+                          </span>
+                        {/if}
+                      {:else if status.noStableReleases}
+                        <span
+                          data-testid="update-no-stable-{node.nodeId}"
+                          class="text-xs text-text-muted"
+                        >
+                          Стабильных релизов пока нет
+                        </span>
                       {:else if !status.canSelfUpdate && status.disabledReason}
                         <span
                           data-testid="update-disabled-reason-{node.nodeId}"
@@ -458,6 +578,16 @@
                     </div>
                   </div>
 
+                  <!-- Downgrade policy notice -->
+                  {#if status && downgradeAvailable}
+                    <div
+                      data-testid="update-downgrade-notice-{node.nodeId}"
+                      class="mt-2.5 rounded-md border border-status-warning/25 bg-status-warning-soft px-3 py-2 text-xs leading-relaxed text-status-warning"
+                    >
+                      Канал переключён на stable — переход произойдёт с выходом более нового релиза. Откат на более старый релиз доступен вручную; перед перезапуском проверится совместимость схемы БД.
+                    </div>
+                  {/if}
+
                   <!-- Download progress bar -->
                   {#if status?.state === "downloading"}
                     <div class="mt-2.5 space-y-1">
@@ -485,8 +615,8 @@
                     </div>
                   {/if}
 
-                  <!-- Active session notice when update is ready -->
-                  {#if status && available && hasActiveSessionsNotice(status.activity)}
+                  <!-- Active session notice when update or rollback is ready -->
+                  {#if status && (available || downgradeAvailable) && hasActiveSessionsNotice(status.activity)}
                     <div
                       data-testid="update-activity-notice-{node.nodeId}"
                       class="mt-2.5 space-y-0.5 rounded-md border border-status-warning/25 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
@@ -522,7 +652,7 @@
                           variant="ghost"
                           size="xs"
                           data-testid="update-retry-btn-{node.nodeId}"
-                          disabled={checking || applying}
+                          disabled={checking || switchingChannel || applying}
                           onclick={() =>
                             void (actionable
                               ? updates.applyNode(node.nodeId)

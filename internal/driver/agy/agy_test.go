@@ -837,6 +837,78 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 			t.Fatalf("launch must surface auth error: %v", err)
 		}
 	})
+	t.Run("live session open refreshes cached auth failure immediately", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "legacy")
+		cfg.ModelListFailureCooldown = time.Hour
+		d := New(cfg)
+		// Seed a cached auth_required failure as if startup probed while proxy was down.
+		d.catalogCache.mu.Lock()
+		d.catalogCache.result = fallbackCatalog()
+		d.catalogCache.result.availability = domain.HarnessAuthRequired
+		d.catalogCache.expires = time.Now().Add(time.Hour)
+		d.catalogCache.mu.Unlock()
+
+		before, err := d.Capabilities(t.Context())
+		if err != nil || before.Availability != domain.HarnessAuthRequired || len(before.Models) != 0 {
+			t.Fatalf("before open = (%+v, %v), want auth_required + empty models", before, err)
+		}
+
+		sess, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { _ = sess.Close(t.Context()) }()
+
+		after, err := d.Capabilities(t.Context())
+		if err != nil || after.Availability != domain.HarnessReady || len(after.Models) == 0 {
+			t.Fatalf("after open = (%+v, %v), want ready + populated models", after, err)
+		}
+
+		// Healthy unexpired cache must not be overwritten by subsequent session openings.
+		d.catalogCache.mu.Lock()
+		d.catalogCache.result.defaultModelID = "pinned-global-default"
+		d.catalogCache.mu.Unlock()
+		gen := d.catalogGeneration()
+		d.recordOpenedCatalog(gen, true, catalog{
+			models:         []domain.ModelInfo{{ID: "other-model", DisplayName: "Other"}},
+			defaultModelID: "other-model",
+		})
+		healthy, err := d.Capabilities(t.Context())
+		if err != nil || healthy.DefaultModelID != "pinned-global-default" {
+			t.Fatalf("healthy cache overwritten: got default %q, want pinned-global-default (err=%v)", healthy.DefaultModelID, err)
+		}
+	})
+	t.Run("session/load clears failed cooldown without caching partial metadata", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "legacy")
+		cfg.ModelListFailureCooldown = time.Hour
+		d := New(cfg)
+		d.catalogCache.mu.Lock()
+		d.catalogCache.result = fallbackCatalog()
+		d.catalogCache.result.availability = domain.HarnessAuthRequired
+		d.catalogCache.expires = time.Now().Add(time.Hour)
+		d.catalogCache.mu.Unlock()
+
+		// Simulate session/load returning only a partial single-model stub.
+		gen := d.catalogGeneration()
+		d.recordOpenedCatalog(gen, false, catalog{
+			models:         []domain.ModelInfo{{ID: "session-only-stub", DisplayName: "session-only-stub"}},
+			defaultModelID: "session-only-stub",
+		})
+		d.catalogCache.mu.Lock()
+		expired := d.catalogCache.expires.IsZero()
+		cachedModels := len(d.catalogCache.result.models)
+		d.catalogCache.mu.Unlock()
+		if !expired || cachedModels != 0 {
+			t.Fatalf("session/load should clear cooldown without caching partial models: expired=%v cachedModels=%d", expired, cachedModels)
+		}
+
+		// Next Capabilities call immediately runs a fresh session/new discovery probe.
+		caps, err := d.Capabilities(t.Context())
+		if err != nil || caps.Availability != domain.HarnessReady || len(caps.Models) == 0 {
+			t.Fatalf("post-load Capabilities = (%+v, %v), want ready + discovered models", caps, err)
+		}
+		wantMethods(t, log, "initialize", "session/new", "session/close")
+	})
 	t.Run("missing binary", func(t *testing.T) {
 		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), CloseGrace: 25 * time.Millisecond})
 		caps, err := d.Capabilities(t.Context())

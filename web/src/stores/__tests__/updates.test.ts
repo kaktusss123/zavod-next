@@ -11,6 +11,7 @@ import {
   formatNodeUpdateSummary,
   formatProgressPercent,
   formatSidebarUpdateLabel,
+  isDowngradeAvailable,
   isUpdateActionable,
   isUpdateAvailable,
   isUpdateBusy,
@@ -110,10 +111,25 @@ describe("update formatting helpers", () => {
       progress: { phase: "download", bytesDownloaded: 420, bytesTotal: 1000 },
     });
 
+    const downgrade = makeStatus({
+      channel: "stable",
+      state: "idle",
+      available: {
+        tag: "v1.0.0",
+        version: "v1.0.0",
+        commit: "3333333ccccccccccccccccccccccccccccccccc",
+        isDowngrade: true,
+      },
+    });
+
     expect(isUpdateAvailable(idle)).toBe(false);
     expect(isUpdateAvailable(avail)).toBe(true);
     expect(isUpdateAvailable(errorWithAvail)).toBe(true);
     expect(isUpdateAvailable(downloading)).toBe(false);
+    expect(isUpdateAvailable(downgrade)).toBe(false);
+    expect(isDowngradeAvailable(downgrade)).toBe(true);
+    expect(isDowngradeAvailable(avail)).toBe(false);
+    expect(isDowngradeAvailable({ ...downgrade, state: "downloading" })).toBe(false);
 
     expect(isUpdateBusy(idle)).toBe(false);
     expect(isUpdateBusy(downloading)).toBe(true);
@@ -123,10 +139,15 @@ describe("update formatting helpers", () => {
     expect(isUpdateActionable(avail, true)).toBe(true);
     expect(isUpdateActionable(avail, false)).toBe(false);
     expect(isUpdateActionable({ ...avail, canSelfUpdate: false }, true)).toBe(false);
+    expect(isUpdateActionable(downgrade, true)).toBe(false);
 
     expect(formatBuildLabel(idle.current, "edge")).toBe("edge · 1111111");
+    expect(formatBuildLabel(idle.current)).toBe("edge · 1111111");
     expect(
       formatBuildLabel({ version: "v1.2.3", commit: "abcdef1234567" }, "stable"),
+    ).toBe("v1.2.3");
+    expect(
+      formatBuildLabel({ version: "v1.2.3", commit: "abcdef1234567" }),
     ).toBe("v1.2.3");
     expect(
       formatBuildLabel({ version: "dev", commit: "unknown" }, "dev"),
@@ -147,7 +168,8 @@ describe("update formatting helpers", () => {
     expect(safeReleaseUrl("http://github.com/org/repo")).toBeNull();
     expect(safeReleaseUrl("javascript:alert(1)")).toBeNull();
 
-    expect(formatSidebarUpdateLabel(1, [])).toBe("Обновление");
+    expect(formatSidebarUpdateLabel(0, [])).toBe("Обновления");
+    expect(formatSidebarUpdateLabel(1, [])).toBe("Доступно обновление");
     expect(formatSidebarUpdateLabel(2, [])).toBe("Обновления · 2");
     expect(formatSidebarUpdateLabel(1, ["downloading"])).toBe("Обновление…");
     expect(formatSidebarUpdateLabel(1, ["restarting"])).toBe("Перезапуск…");
@@ -161,7 +183,7 @@ describe("UpdatesStore", () => {
     vi.restoreAllMocks();
   });
 
-  it("routes WS node.update frames without touching shellCursor or sessionCursor and toggles showFooterButton accurately", () => {
+  it("routes WS node.update frames without touching shellCursor or sessionCursor and tracks available/busy node sets accurately", () => {
     const api = createMockApi();
     const app = createAppStores({
       api,
@@ -182,13 +204,12 @@ describe("UpdatesStore", () => {
       const ws = FakeWebSocket.instances[0]!;
       ws.emitOpen();
 
-      // Idle status keeps footer button strictly hidden
+      // Idle status keeps available and busy sets empty
       ws.emitFrame({
         type: "node.update",
         nodeId: "node-local",
         status: makeStatus({ state: "idle" }),
       });
-      expect(app.updates.showFooterButton).toBe(false);
       expect(app.updates.availableNodeIds).toEqual([]);
       expect(app.updates.busyNodeIds).toEqual([]);
       expect(app.shell.shellCursor["node-local"]).toEqual({ nodeEpoch: "e-1", seq: 42 });
@@ -199,7 +220,25 @@ describe("UpdatesStore", () => {
         "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       );
 
-      // Available update shows footer button
+      // Downgrade-only candidate does not enter availableNodeIds
+      ws.emitFrame({
+        type: "node.update",
+        nodeId: "node-peer",
+        status: makeStatus({
+          channel: "stable",
+          state: "idle",
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "3333333ccccccccccccccccccccccccccccccccc",
+            isDowngrade: true,
+          },
+        }),
+      });
+      expect(app.updates.availableNodeIds).toEqual([]);
+      expect(app.updates.busyNodeIds).toEqual([]);
+
+      // Normal available update adds node to availableNodeIds
       ws.emitFrame({
         type: "node.update",
         nodeId: "node-peer",
@@ -212,10 +251,9 @@ describe("UpdatesStore", () => {
           },
         }),
       });
-      expect(app.updates.showFooterButton).toBe(true);
       expect(app.updates.availableNodeIds).toEqual(["node-peer"]);
 
-      // Busy downloading keeps footer button visible
+      // Busy downloading moves node from availableNodeIds to busyNodeIds
       ws.emitFrame({
         type: "node.update",
         nodeId: "node-peer",
@@ -224,17 +262,17 @@ describe("UpdatesStore", () => {
           progress: { phase: "download", bytesDownloaded: 50, bytesTotal: 100 },
         }),
       });
-      expect(app.updates.showFooterButton).toBe(true);
       expect(app.updates.availableNodeIds).toEqual([]);
       expect(app.updates.busyNodeIds).toEqual(["node-peer"]);
 
-      // Back to idle hides footer button again
+      // Back to idle clears both sets
       ws.emitFrame({
         type: "node.update",
         nodeId: "node-peer",
         status: makeStatus({ state: "idle" }),
       });
-      expect(app.updates.showFooterButton).toBe(false);
+      expect(app.updates.availableNodeIds).toEqual([]);
+      expect(app.updates.busyNodeIds).toEqual([]);
       expect(app.shell.shellCursor["node-local"]).toEqual({ nodeEpoch: "e-1", seq: 42 });
       expect(app.session.sessionCursor).toEqual({
         "node-local": { "sess-1": { nodeEpoch: "e-1", seq: 17 } },
@@ -832,11 +870,124 @@ describe("UpdatesStore", () => {
     }
   });
 
-  it("formatNodeUpdateSummary shows checking label even when status is undefined", () => {
+  it("switches release channel via setChannel, excludes downgrades from applyAll, and forwards allowDowngrade on explicit applyNode", async () => {
+    const setNodeUpdateChannel = vi.fn(async (_nodeId: string, channel: "edge" | "stable") =>
+      makeStatus({
+        channel,
+        state: "idle",
+        noStableReleases: channel === "stable",
+      }),
+    );
+    const applyNodeUpdate = vi.fn(async () => makeStatus({ state: "downloading" }));
+    const store = new UpdatesStore(
+      createMockApi({ setNodeUpdateChannel, applyNodeUpdate }),
+      {
+        getLocalNodeId: () => "node-local",
+        fetchHealth: vi.fn(),
+        reload: vi.fn(),
+      },
+    );
+
+    const nodes = [
+      makeNode({ nodeId: "node-local", state: "online", supportsUpdates: true }),
+      makeNode({ nodeId: "node-peer", role: "node", state: "online", supportsUpdates: true }),
+    ];
+
+    try {
+      store.handleFrame({
+        type: "node.update",
+        nodeId: "node-local",
+        status: makeStatus({ channel: "edge", state: "idle" }),
+      });
+
+      // Same-channel call is a no-op
+      await store.setChannel("node-local", "edge");
+      expect(setNodeUpdateChannel).not.toHaveBeenCalled();
+
+      // Switch to stable
+      const switched = await store.setChannel("node-local", "stable");
+      expect(setNodeUpdateChannel).toHaveBeenCalledWith("node-local", "stable");
+      expect(switched?.channel).toBe("stable");
+      expect(store.statusByNode["node-local"]?.noStableReleases).toBe(true);
+
+      // Error recorded on failure
+      setNodeUpdateChannel.mockRejectedValueOnce(new Error("dev builds cannot switch"));
+      const failed = await store.setChannel("node-local", "edge");
+      expect(failed).toBeNull();
+      expect(store.errorByNode["node-local"]).toBe("dev builds cannot switch");
+
+      // Downgrade-only peer is excluded from availableNodeIds and applyAll
+      store.handleFrame({
+        type: "node.update",
+        nodeId: "node-peer",
+        status: makeStatus({
+          channel: "stable",
+          state: "idle",
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "3333333ccccccccccccccccccccccccccccccccc",
+            isDowngrade: true,
+          },
+        }),
+      });
+      store.handleFrame({
+        type: "node.update",
+        nodeId: "node-local",
+        status: makeStatus({
+          channel: "edge",
+          state: "available",
+          available: {
+            tag: "edge",
+            version: "edge",
+            commit: "9999999ccccccccccccccccccccccccccccccccc",
+          },
+        }),
+      });
+      expect(store.availableNodeIds).toEqual(["node-local"]);
+
+      await store.applyAll(nodes, "node-local");
+      expect(applyNodeUpdate).toHaveBeenCalledTimes(1);
+      expect(applyNodeUpdate).toHaveBeenCalledWith("node-local", undefined);
+
+      // Explicit rollback forwards allowDowngrade: true
+      await store.applyNode("node-peer", { allowDowngrade: true });
+      expect(applyNodeUpdate).toHaveBeenCalledWith("node-peer", {
+        allowDowngrade: true,
+      });
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("formatNodeUpdateSummary handles checking, noStableReleases, and downgrade states accurately", () => {
     expect(formatNodeUpdateSummary(undefined, true, true)).toBe(
       "Проверка обновлений…",
     );
     expect(formatNodeUpdateSummary(undefined, true, false)).toBe("Нет данных");
     expect(formatNodeUpdateSummary(undefined, false, true)).toBe("Не в сети");
+    expect(
+      formatNodeUpdateSummary(
+        makeStatus({ channel: "stable", state: "idle", noStableReleases: true }),
+        true,
+        false,
+      ),
+    ).toBe("Стабильных релизов пока нет");
+    expect(
+      formatNodeUpdateSummary(
+        makeStatus({
+          channel: "stable",
+          state: "idle",
+          available: {
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            commit: "3333333",
+            isDowngrade: true,
+          },
+        }),
+        true,
+        false,
+      ),
+    ).toBe("Ожидание нового стабильного релиза");
   });
 });

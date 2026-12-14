@@ -8,9 +8,10 @@ var (
 )
 
 type Info struct {
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	BuiltAt string `json:"builtAt"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit"`
+	BuiltAt       string `json:"builtAt"`
+	SchemaVersion int64  `json:"schemaVersion,omitempty"`
 }
 
 func Current() Info {

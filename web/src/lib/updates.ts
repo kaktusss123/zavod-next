@@ -23,8 +23,13 @@ export function shortCommit(commit?: string | null): string | null {
 }
 
 export function isUpdateAvailable(status?: NodeUpdateStatus | null): boolean {
-  if (!status?.available) return false;
+  if (!status?.available || status.available.isDowngrade === true) return false;
   return status.state === "available" || status.state === "error";
+}
+
+export function isDowngradeAvailable(status?: NodeUpdateStatus | null): boolean {
+  if (!status?.available || status.available.isDowngrade !== true) return false;
+  return !isUpdateBusy(status);
 }
 
 export function isUpdateBusy(status?: NodeUpdateStatus | null): boolean {
@@ -176,7 +181,10 @@ export function formatSidebarUpdateLabel(
   if (availableCount > 1) {
     return `Обновления · ${availableCount}`;
   }
-  return "Обновление";
+  if (availableCount === 1) {
+    return "Доступно обновление";
+  }
+  return "Обновления";
 }
 
 export function formatNodeUpdateSummary(
@@ -197,6 +205,12 @@ export function formatNodeUpdateSummary(
   if (isUpdateAvailable(status)) {
     const target = formatBuildLabel(status.available, status.channel);
     return `Доступно обновление: ${target}`;
+  }
+  if (status.noStableReleases) {
+    return "Стабильных релизов пока нет";
+  }
+  if (isDowngradeAvailable(status)) {
+    return "Ожидание нового стабильного релиза";
   }
   if (!status.canSelfUpdate && status.disabledReason) {
     return formatDisabledReason(status.disabledReason, true);

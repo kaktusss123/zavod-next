@@ -90,6 +90,7 @@ const (
 	MethodUpdateAgySharedPermissions = "update_agy_shared_permissions"
 	MethodGetUpdateStatus            = "get_update_status"
 	MethodCheckUpdates               = "check_updates"
+	MethodSetUpdateChannel           = "set_update_channel"
 	MethodApplyUpdate                = "apply_update"
 )
 

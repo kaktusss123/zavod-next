@@ -351,10 +351,12 @@ func serve(
 		execPath, _ = os.Executable()
 	}
 	upd := updater.New(updater.Config{
-		Repo:         opts.updateRepo,
-		ExecPath:     execPath,
-		ActivityFunc: st.CountUpdateActivity,
-		Logger:       logger,
+		Repo:              opts.updateRepo,
+		DataDir:           opts.dataDir,
+		ExecPath:          execPath,
+		ActivityFunc:      st.CountUpdateActivity,
+		SchemaVersionFunc: st.CurrentSchemaVersion,
+		Logger:            logger,
 	})
 	defer func() {
 		_ = upd.Close()

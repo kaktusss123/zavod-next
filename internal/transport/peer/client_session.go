@@ -308,12 +308,29 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.CheckForUpdates(ctx)
 
+	case MethodSetUpdateChannel:
+		svc, ok := eng.(domain.NodeUpdateService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req setUpdateChannelReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.SetUpdateChannel(ctx, req.Channel)
+
 	case MethodApplyUpdate:
 		svc, ok := eng.(domain.NodeUpdateService)
 		if !ok {
 			return nil, domain.ErrUnsupportedCapability
 		}
-		return svc.ApplyUpdate(ctx)
+		var opts domain.ApplyUpdateOptions
+		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && trimmed != "null" {
+			if err := json.Unmarshal(raw, &opts); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.ApplyUpdate(ctx, opts)
 
 	case MethodShellSnapshot:
 		sub, err := eng.SubscribeShell(ctx)

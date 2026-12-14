@@ -329,4 +329,170 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
 
     unmount(comp);
   });
+
+  it("auto-refreshes empty or degraded model catalogs on open with a 10s throttle and supports manual retry", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"));
+    try {
+      const degradedCap: Capabilities = {
+        harness: "agy",
+        availability: "auth_required",
+        models: [],
+        permissionModes: ["workspace-write"],
+        supportsSteer: true,
+        supportsThinking: true,
+        supportsNativeResume: true,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+      };
+      const healthyCap: Capabilities = {
+        harness: "codex",
+        models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["high"] }],
+        permissionModes: ["workspace-write"],
+        supportsSteer: true,
+        supportsThinking: true,
+        supportsNativeResume: true,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+      };
+
+      // Healthy catalog with omitted availability (including legitimate empty models) does NOT auto-refresh on open
+      const onRefreshHealthy = vi.fn();
+      const healthyComp = mount(ComposerModelMenu, {
+        target: host,
+        props: {
+          open: true,
+          mode: "session",
+          params: {
+            capabilitiesList: [healthyCap],
+            activeCapability: healthyCap,
+            catalogKnown: true,
+            harness: "codex",
+            modelId: "gpt-5.4",
+            thinkingLevel: "high",
+            permissionMode: "workspace-write",
+            permissionModeMetadataChanged: false,
+          },
+          onRefreshModels: onRefreshHealthy,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      expect(onRefreshHealthy).not.toHaveBeenCalled();
+      unmount(healthyComp);
+
+      const emptyHealthyCap: Capabilities = { ...healthyCap, models: [] };
+      const onRefreshEmptyHealthy = vi.fn();
+      const emptyHealthyComp = mount(ComposerModelMenu, {
+        target: host,
+        props: {
+          open: true,
+          mode: "session",
+          params: {
+            capabilitiesList: [emptyHealthyCap],
+            activeCapability: emptyHealthyCap,
+            catalogKnown: true,
+            harness: "codex",
+            modelId: null,
+            thinkingLevel: null,
+            permissionMode: "workspace-write",
+            permissionModeMetadataChanged: false,
+          },
+          onRefreshModels: onRefreshEmptyHealthy,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      expect(onRefreshEmptyHealthy).not.toHaveBeenCalled();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="composer-model-refresh"]')!
+        .click();
+      flushSync();
+      expect(onRefreshEmptyHealthy).toHaveBeenCalledTimes(1);
+      unmount(emptyHealthyComp);
+
+      // Empty/degraded catalog auto-refreshes on open and renders manual retry button
+      const onRefreshDegraded = vi.fn();
+      const degradedParams: ComposerParamsView = {
+        capabilitiesList: [degradedCap],
+        activeCapability: degradedCap,
+        catalogKnown: true,
+        harness: "agy",
+        modelId: "gemini-4-neon",
+        thinkingLevel: "xhigh",
+        permissionMode: "workspace-write",
+        permissionModeMetadataChanged: false,
+      };
+      const degradedComp = mount(ComposerModelMenu, {
+        target: host,
+        props: {
+          open: false,
+          mode: "session",
+          params: degradedParams,
+          refreshingModels: false,
+          onRefreshModels: onRefreshDegraded,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      expect(onRefreshDegraded).not.toHaveBeenCalled();
+
+      const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+      trigger.click();
+      flushSync();
+      expect(onRefreshDegraded).toHaveBeenCalledTimes(1);
+
+      // Reopening within 10s cooldown does NOT spam refresh
+      trigger.click();
+      flushSync();
+      vi.advanceTimersByTime(5_000);
+      trigger.click();
+      flushSync();
+      expect(onRefreshDegraded).toHaveBeenCalledTimes(1);
+
+      // Manual retry button triggers refresh immediately even inside cooldown
+      const retryBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-model-refresh"]',
+      )!;
+      expect(retryBtn).not.toBeNull();
+      expect(retryBtn.textContent).toContain("Обновить список");
+      retryBtn.click();
+      flushSync();
+      expect(onRefreshDegraded).toHaveBeenCalledTimes(2);
+
+      // Reopening after 10s cooldown auto-refreshes again
+      trigger.click();
+      flushSync();
+      vi.advanceTimersByTime(10_001);
+      trigger.click();
+      flushSync();
+      expect(onRefreshDegraded).toHaveBeenCalledTimes(3);
+      unmount(degradedComp);
+
+      // While refreshing, button is disabled and shows progress label without duplicate auto-refresh
+      const onRefreshBusy = vi.fn();
+      const busyComp = mount(ComposerModelMenu, {
+        target: host,
+        props: {
+          open: true,
+          mode: "session",
+          params: degradedParams,
+          refreshingModels: true,
+          onRefreshModels: onRefreshBusy,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      expect(onRefreshBusy).not.toHaveBeenCalled();
+      const busyBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-model-refresh"]',
+      )!;
+      expect(busyBtn.disabled).toBe(true);
+      expect(busyBtn.textContent).toContain("Обновление…");
+
+      unmount(busyComp);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

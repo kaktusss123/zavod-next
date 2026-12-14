@@ -47,12 +47,20 @@ func (e *Engine) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus, 
 	return e.updater.CheckForUpdates(ctx)
 }
 
-// ApplyUpdate starts applying an available update on this node.
-func (e *Engine) ApplyUpdate(ctx context.Context) (domain.NodeUpdateStatus, error) {
+// SetUpdateChannel persists a new release channel on this node and triggers a check.
+func (e *Engine) SetUpdateChannel(ctx context.Context, channel domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
 	if e.updater == nil {
 		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: updates are not supported", domain.ErrUnsupportedCapability)
 	}
-	return e.updater.ApplyUpdate(ctx)
+	return e.updater.SetUpdateChannel(ctx, channel)
+}
+
+// ApplyUpdate starts applying an available update on this node.
+func (e *Engine) ApplyUpdate(ctx context.Context, opts domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
+	if e.updater == nil {
+		return domain.NodeUpdateStatus{}, fmt.Errorf("%w: updates are not supported", domain.ErrUnsupportedCapability)
+	}
+	return e.updater.ApplyUpdate(ctx, opts)
 }
 
 // SubscribeUpdates streams live update status transitions for this node.

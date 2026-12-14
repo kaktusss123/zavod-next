@@ -80,9 +80,22 @@ func (u *fakePeerUpdater) CheckForUpdates(context.Context) (domain.NodeUpdateSta
 	return next, nil
 }
 
-func (u *fakePeerUpdater) ApplyUpdate(context.Context) (domain.NodeUpdateStatus, error) {
+func (u *fakePeerUpdater) SetUpdateChannel(_ context.Context, ch domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	u.mu.Lock()
+	u.status.Channel = ch
+	u.status.State = domain.UpdateStateIdle
+	next := u.status
+	u.mu.Unlock()
+	u.setStatus(next)
+	return next, nil
+}
+
+func (u *fakePeerUpdater) ApplyUpdate(_ context.Context, opts domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
 	u.mu.Lock()
 	u.status.State = domain.UpdateStateDownloading
+	if opts.AllowDowngrade && u.status.Available != nil {
+		u.status.Available.IsDowngrade = true
+	}
 	next := u.status
 	u.mu.Unlock()
 	u.setStatus(next)
@@ -207,6 +220,12 @@ func TestPeerUpdatesRPCsPushFramesAndLegacyGating(t *testing.T) {
 			t.Fatalf("GetUpdateStatus = (%+v, %v), want idle", st, err)
 		}
 
+		// RPC SetUpdateChannel switches channel and pushes node.update frame.
+		switched, err := nodeA.hub.SetUpdateChannel(ctx, "node-b", domain.UpdateChannelStable)
+		if err != nil || switched.Channel != domain.UpdateChannelStable {
+			t.Fatalf("SetUpdateChannel = (%+v, %v), want stable", switched, err)
+		}
+
 		// RPC CheckForUpdates triggers live node.update push too.
 		checked, err := nodeA.hub.CheckForUpdates(ctx, "node-b")
 		if err != nil || checked.State != domain.UpdateStateAvailable || checked.Available == nil {
@@ -214,10 +233,10 @@ func TestPeerUpdatesRPCsPushFramesAndLegacyGating(t *testing.T) {
 		}
 		waitForUpdateEvent(t, updateEvents, domain.UpdateStateAvailable)
 
-		// RPC ApplyUpdate triggers downloading push.
-		applied, err := nodeA.hub.ApplyUpdate(ctx, "node-b")
-		if err != nil || applied.State != domain.UpdateStateDownloading {
-			t.Fatalf("ApplyUpdate = (%+v, %v), want downloading", applied, err)
+		// RPC ApplyUpdate forwards AllowDowngrade and triggers downloading push.
+		applied, err := nodeA.hub.ApplyUpdate(ctx, "node-b", domain.ApplyUpdateOptions{AllowDowngrade: true})
+		if err != nil || applied.State != domain.UpdateStateDownloading || applied.Available == nil || !applied.Available.IsDowngrade {
+			t.Fatalf("ApplyUpdate = (%+v, %v), want downloading with isDowngrade=true", applied, err)
 		}
 		waitForUpdateEvent(t, updateEvents, domain.UpdateStateDownloading)
 	})
@@ -235,7 +254,10 @@ func TestPeerUpdatesRPCsPushFramesAndLegacyGating(t *testing.T) {
 		if _, err := hub.CheckForUpdates(ctx, "legacy-upd-peer"); !errors.Is(err, domain.ErrUnsupportedCapability) {
 			t.Fatalf("CheckForUpdates(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
-		if _, err := hub.ApplyUpdate(ctx, "legacy-upd-peer"); !errors.Is(err, domain.ErrUnsupportedCapability) {
+		if _, err := hub.SetUpdateChannel(ctx, "legacy-upd-peer", domain.UpdateChannelStable); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("SetUpdateChannel(legacy) err = %v, want ErrUnsupportedCapability", err)
+		}
+		if _, err := hub.ApplyUpdate(ctx, "legacy-upd-peer", domain.ApplyUpdateOptions{}); !errors.Is(err, domain.ErrUnsupportedCapability) {
 			t.Fatalf("ApplyUpdate(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
 	})

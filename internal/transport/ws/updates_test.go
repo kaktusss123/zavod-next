@@ -61,7 +61,10 @@ func (e *wsMockUpdateEngine) GetUpdateStatus(context.Context) (domain.NodeUpdate
 func (e *wsMockUpdateEngine) CheckForUpdates(context.Context) (domain.NodeUpdateStatus, error) {
 	return e.sub.initial, nil
 }
-func (e *wsMockUpdateEngine) ApplyUpdate(context.Context) (domain.NodeUpdateStatus, error) {
+func (e *wsMockUpdateEngine) SetUpdateChannel(context.Context, domain.UpdateChannel) (domain.NodeUpdateStatus, error) {
+	return e.sub.initial, nil
+}
+func (e *wsMockUpdateEngine) ApplyUpdate(context.Context, domain.ApplyUpdateOptions) (domain.NodeUpdateStatus, error) {
 	return e.sub.initial, nil
 }
 func (e *wsMockUpdateEngine) SubscribeUpdates(context.Context) (domain.UpdateSubscription, error) {

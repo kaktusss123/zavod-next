@@ -56,6 +56,7 @@ const SAFE_REASON_TEXT = new Map<string, string>([
   ["agy_prompt_cancelled", "Выполнение хода было прервано."],
   ["transport_closed", "Соединение с процессом исполнителя закрылось."],
   ["launch_superseded", "Запуск отменили новой командой."],
+  ["launch_unavailable", "Не удалось запустить исполнителя."],
   ["process_restarted", "Процесс был перезапущен."],
   ["process_exited", "Процесс завершился."],
   ["attachment_verification_failed", "Не прошла проверка вложения."],

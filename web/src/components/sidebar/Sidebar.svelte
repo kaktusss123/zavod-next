@@ -89,9 +89,7 @@
     updatesButtonEl = $bindable(null),
   }: Props = $props();
 
-  const showUpdatesButton = $derived(
-    Boolean(onOpenUpdates && updates?.showFooterButton),
-  );
+  const showUpdatesButton = $derived(Boolean(onOpenUpdates));
   const updatesBusyStates = $derived.by<UpdateState[]>(() => {
     if (!updates) return [];
     const states: UpdateState[] = [];
@@ -102,6 +100,10 @@
     return states;
   });
   const updatesIsBusy = $derived(updatesBusyStates.length > 0);
+  const updatesHasAvailable = $derived(
+    (updates?.availableNodeIds.length ?? 0) > 0,
+  );
+  const updatesHighlighted = $derived(updatesHasAvailable || updatesIsBusy);
   const updatesButtonLabel = $derived(
     formatSidebarUpdateLabel(
       updates?.availableNodeIds.length ?? 0,
@@ -1086,7 +1088,7 @@
   {/if}
   </div>
 
-  <!-- Calm footer: Settings on left, contextual Updates button on right only when available/busy -->
+  <!-- Calm footer: Settings on left, compact icon-only Updates button on right (gray idle, blue when available/busy) -->
   {#if onOpenSettings || showUpdatesButton}
     <div
       data-testid="sidebar-nodes-footer"
@@ -1108,36 +1110,34 @@
       {/if}
 
       {#if showUpdatesButton && onOpenUpdates}
-        <button
-          bind:this={updatesButtonEl}
-          type="button"
-          onclick={(e) => onOpenUpdates(e.currentTarget)}
-          aria-label={updatesButtonLabel}
-          data-testid="sidebar-updates-btn"
-          data-busy={updatesIsBusy ? "true" : "false"}
-          class="zavod-sidebar-settings-btn zavod-sidebar-updates-btn {isPhone
-            ? 'min-h-[44px]'
-            : ''}"
-        >
-          {#if updatesIsBusy}
-            <Icon
-              name="loader-circle"
-              size={13}
-              class="shrink-0 animate-spin text-accent"
-            />
-          {:else}
-            <span
-              aria-hidden="true"
-              class="zavod-sidebar-updates-dot shrink-0"
-            ></span>
-            <Icon
-              name="circle-arrow-up"
-              size={14}
-              class="shrink-0 text-accent"
-            />
-          {/if}
-          <span class="truncate">{updatesButtonLabel}</span>
-        </button>
+        <Tooltip text={updatesButtonLabel} placement="top">
+          <button
+            bind:this={updatesButtonEl}
+            type="button"
+            onclick={(e) => onOpenUpdates(e.currentTarget)}
+            aria-label={updatesButtonLabel}
+            data-testid="sidebar-updates-btn"
+            data-has-update={updatesHasAvailable ? "true" : "false"}
+            data-busy={updatesIsBusy ? "true" : "false"}
+            class="zavod-sidebar-updates-icon-btn {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
+          >
+            {#if updatesIsBusy}
+              <Icon
+                name="loader-circle"
+                size={14}
+                class="shrink-0 animate-spin text-accent"
+              />
+            {:else}
+              <Icon
+                name="circle-arrow-up"
+                size={15}
+                class="shrink-0 {updatesHighlighted
+                  ? 'text-accent'
+                  : 'text-text-muted'}"
+              />
+            {/if}
+          </button>
+        </Tooltip>
       {/if}
     </div>
   {/if}
@@ -1251,17 +1251,33 @@
     color: var(--chalk, #ecebe6);
   }
 
-  .zavod-sidebar-updates-btn {
-    min-width: 0;
-    gap: 0.375rem;
+  .zavod-sidebar-updates-icon-btn {
+    display: inline-flex;
+    width: 2.125rem;
+    height: 2.125rem;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-sidebar-updates-icon-btn:hover {
+    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+  }
+
+  .zavod-sidebar-updates-icon-btn[data-has-update="false"][data-busy="false"]:hover :global(svg) {
     color: var(--chalk, #ecebe6);
   }
 
-  .zavod-sidebar-updates-dot {
-    width: 0.375rem;
-    height: 0.375rem;
-    border-radius: 999px;
-    background: var(--zavod-accent, #94c7f2);
+  .zavod-sidebar-updates-icon-btn:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: -2px;
   }
 
   button.zavod-sidebar-collapse-btn:focus-visible {
@@ -1270,7 +1286,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .zavod-sidebar-settings-btn {
+    .zavod-sidebar-settings-btn,
+    .zavod-sidebar-updates-icon-btn {
       transition: none;
     }
   }

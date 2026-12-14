@@ -25,6 +25,7 @@ func NodeUpdateStatusToAPI(s domain.NodeUpdateStatus) api.NodeUpdateStatus {
 			PublishedAt: s.Available.PublishedAt,
 			HtmlUrl:     strPtr(s.Available.HTMLURL),
 			Prerelease:  boolPtr(s.Available.Prerelease),
+			IsDowngrade: boolPtr(s.Available.IsDowngrade),
 		}
 	}
 
@@ -38,10 +39,11 @@ func NodeUpdateStatusToAPI(s domain.NodeUpdateStatus) api.NodeUpdateStatus {
 	}
 
 	return api.NodeUpdateStatus{
-		Channel:        api.UpdateChannel(s.Channel),
-		State:          api.UpdateState(s.State),
-		CanSelfUpdate:  s.CanSelfUpdate,
-		DisabledReason: strPtr(s.DisabledReason),
+		Channel:          api.UpdateChannel(s.Channel),
+		State:            api.UpdateState(s.State),
+		CanSelfUpdate:    s.CanSelfUpdate,
+		DisabledReason:   strPtr(s.DisabledReason),
+		NoStableReleases: boolPtr(s.NoStableReleases),
 		Current: api.UpdateBuildInfo{
 			Version: s.Current.Version,
 			Commit:  s.Current.Commit,
