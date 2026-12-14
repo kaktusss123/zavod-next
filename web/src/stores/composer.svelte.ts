@@ -60,6 +60,7 @@ export class ComposerStore {
         submission: PendingSubmission,
         result: ClarificationResult,
       ) => void;
+      readonly onInputAccepted?: (nodeId: string, sessionId: string) => void;
     },
   ) {
     this.api = api;
@@ -74,6 +75,7 @@ export class ComposerStore {
       getGeneration: (key) => this.getSessionGeneration(key),
       getRestartEpoch: options?.getRestartEpoch,
       onClarificationSettled: options?.onClarificationSettled,
+      onInputAccepted: options?.onInputAccepted,
     };
   }
 

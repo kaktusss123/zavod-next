@@ -106,4 +106,36 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 	if !sess.SnoozeIndefinite || sess.SnoozedUntil != nil {
 		t.Fatalf("expected intake snooze forever, got %+v", sess)
 	}
+
+	// Submitting a queued message to the snoozed session clears snooze atomically
+	// and broadcasts a shell.delta without snooze flags.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: sid,
+		Mode:      domain.InputModeQueue,
+		Text:      "wake via message",
+		CommandID: "22222222-2222-4222-8222-222222222222",
+	}); err != nil {
+		t.Fatalf("SubmitInput(queue): %v", err)
+	}
+	sawWokenByInput := false
+	deadline2 := time.After(3 * time.Second)
+	for !sawWokenByInput {
+		select {
+		case delta := <-sub.Events():
+			for _, u := range delta.Upserts {
+				if u.ID == sid && !u.SnoozeIndefinite && u.SnoozedUntil == nil && u.QueuedCount > 0 {
+					sawWokenByInput = true
+				}
+			}
+		case <-deadline2:
+			t.Fatalf("timed out waiting for shell.delta clearing snooze after SubmitInput")
+		}
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetSession after SubmitInput: %v", err)
+	}
+	if sess.SnoozeIndefinite || sess.SnoozedUntil != nil {
+		t.Fatalf("expected SubmitInput to clear snooze, got %+v", sess)
+	}
 }

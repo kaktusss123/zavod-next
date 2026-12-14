@@ -73,6 +73,7 @@ export class DialogStore {
   private readonly drafts = new DialogDraftState();
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
+  private readonly onResponseAccepted?: (nodeId: string, sessionId: string) => void;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private readonly lastKnownServerState: Record<string, DialogState> =
     Object.create(null);
@@ -80,9 +81,13 @@ export class DialogStore {
   constructor(
     api: ZavodApi,
     generateId: () => string = uuidv7,
+    options?: {
+      readonly onResponseAccepted?: (nodeId: string, sessionId: string) => void;
+    },
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.onResponseAccepted = options?.onResponseAccepted;
   }
 
   get edits(): Record<string, DialogEditDraft> {
@@ -466,15 +471,20 @@ export class DialogStore {
         ...exactValue,
       );
       if (!isStillActiveAttempt()) return res;
-      this.applyTransition(
-        key,
-        resolveHttpReceiptTransition(
-          attempt,
-          res,
-          this.lastKnownServerState[key],
-          this.drafts.edits[key],
-        ),
+      const transition = resolveHttpReceiptTransition(
+        attempt,
+        res,
+        this.lastKnownServerState[key],
+        this.drafts.edits[key],
       );
+      this.applyTransition(key, transition);
+      if (
+        transition.operation === null ||
+        transition.operation?.kind === "accepted" ||
+        transition.operation?.kind === "dispatching"
+      ) {
+        this.onResponseAccepted?.(attempt.nodeId, attempt.sessionId);
+      }
       return res;
     } catch (err) {
       if (!isStillActiveAttempt()) return null;

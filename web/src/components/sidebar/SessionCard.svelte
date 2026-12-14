@@ -255,7 +255,7 @@
   const addressKey = $derived(sessionAddressKey(item.nodeId, item.id));
 
   const activityBars = $derived(
-    computeActivityBars(item, openSessionStreams, stale),
+    computeActivityBars(item, openSessionStreams, stale || snoozeEntry !== null),
   );
   const changeRequests = $derived<readonly ChangeRequest[]>(
     item.changeRequests ?? [],
@@ -577,7 +577,7 @@
                 {#if item.hasUncertain}
                   <span
                     data-testid="card-uncertain-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 {stale || isArchived
+                    class="inline-flex shrink-0 items-center gap-0.5 {stale || isArchived || snoozeEntry !== null
                       ? 'text-text-muted'
                       : 'text-status-uncertain'}"
                   >
@@ -589,7 +589,7 @@
                 {#if item.queuedCount > 0}
                   <span
                     data-testid="card-queue-indicator"
-                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale || isArchived
+                    class="inline-flex shrink-0 items-center gap-0.5 tabular-nums {stale || isArchived || snoozeEntry !== null
                       ? 'text-text-muted'
                       : item.queuePaused
                         ? 'text-status-warning'
@@ -1081,49 +1081,51 @@
   }
 
   /* Soft status-tinted fills for non-idle live cards */
-  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="running"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="false"][data-tone="running"] {
     background: rgba(79, 214, 156, 0.08);
   }
 
-  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="result"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="false"][data-tone="result"] {
     background: rgba(115, 183, 255, 0.09);
   }
 
-  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="attention"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="false"][data-tone="attention"] {
     background: rgba(255, 198, 88, 0.1);
   }
 
-  .zavod-session-card[data-archived="false"][data-stale="false"][data-tone="error"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="false"][data-tone="error"] {
     background: rgba(255, 118, 110, 0.1);
   }
 
-  .zavod-session-card[data-archived="false"][data-stale="true"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="true"] {
     --sig: #999992;
     background: transparent;
   }
 
-  .zavod-session-card[data-archived="false"][data-tone="calm"]:hover,
-  .zavod-session-card[data-archived="false"][data-stale="true"]:hover {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-tone="calm"]:hover,
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="true"]:hover {
     background: rgba(240, 236, 224, 0.04);
   }
 
-  .zavod-session-card[data-archived="false"][data-active="true"][data-tone="calm"],
-  .zavod-session-card[data-archived="false"][data-active="true"][data-stale="true"] {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-active="true"][data-tone="calm"],
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-active="true"][data-stale="true"] {
     background: rgba(240, 236, 224, 0.05);
   }
 
-  /* Archived cards stay calm neutral; snoozed cards retain their status fill */
-  .zavod-session-card[data-archived="true"] {
+  /* Archived and snoozed cards stay calm neutral gray; returning restores the underlying tone */
+  .zavod-session-card[data-archived="true"],
+  .zavod-session-card[data-snoozed="true"] {
     --sig: #999992;
     background: #171817;
     color: #e5e6e3;
   }
 
-  .zavod-session-card[data-archived="true"]:hover {
+  .zavod-session-card[data-archived="true"]:hover,
+  .zavod-session-card[data-snoozed="true"]:hover {
     background: rgba(240, 236, 224, 0.045);
   }
 
-  .zavod-session-card[data-archived="false"][data-stale="false"]:not([data-tone="calm"]):hover {
+  .zavod-session-card[data-archived="false"][data-snoozed="false"][data-stale="false"]:not([data-tone="calm"]):hover {
     filter: brightness(1.12);
   }
 

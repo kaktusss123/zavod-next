@@ -330,16 +330,35 @@ export function matchesSessionFilter(
   );
 }
 
+function isServerSnoozedSummary(
+  item: SessionSummary,
+  nowMs: number = Date.now(),
+): boolean {
+  if (item.snoozeIndefinite === true) {
+    return true;
+  }
+  if (item.snoozedUntil) {
+    const parsed = Date.parse(item.snoozedUntil);
+    if (Number.isFinite(parsed) && parsed > nowMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Aggregates sidebar signal counters per node and across all nodes.
  * Live colored signals are counted only when WS is connected, the node is
  * online, and a fresh `shell.snapshot` has reconciled that node.
+ * Archived and snoozed (timed or indefinite) sessions are excluded from active
+ * and colored signal counters.
  */
 export function computeSidebarSignals(
   nodes: readonly NodeInfo[],
   sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>,
   wsStatus: WSConnectionStatus,
   nodeSummarySynced: Readonly<Record<string, boolean>>,
+  isSnoozed?: (nodeId: string, sessionId: string) => boolean,
 ): SidebarSignalSummary {
   const wsConnected = wsStatus === "connected";
   const byNode: Record<string, NodeSignalCounts> = {};
@@ -379,6 +398,9 @@ export function computeSidebarSignals(
     for (const item of items) {
       if (isArchivedGroupItem(item)) {
         nArchived += 1;
+        continue;
+      }
+      if (isSnoozed ? isSnoozed(node.nodeId, item.id) : isServerSnoozedSummary(item)) {
         continue;
       }
       nActive += 1;

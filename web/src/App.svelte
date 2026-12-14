@@ -973,6 +973,7 @@
       app.shell.sessionsByNode,
       app.ws.status,
       app.shell.nodeSummarySynced,
+      (nodeId, sessionId) => app.snooze.get(nodeId, sessionId) !== null,
     ),
   );
   const activeNodeSummarySynced = $derived(

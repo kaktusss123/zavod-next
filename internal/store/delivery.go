@@ -261,6 +261,9 @@ func (s *Store) BeginDirectInput(
 		if err != nil {
 			return err
 		}
+		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
+			return err
+		}
 
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind:                domain.StreamEventKindMessage,

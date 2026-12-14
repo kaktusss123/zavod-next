@@ -1274,6 +1274,17 @@ export class SnoozeStore {
     );
   }
 
+  /**
+   * Clears local snooze state after user-initiated session activity is accepted
+   * on a legacy node. Server-backed nodes clear snooze atomically in SQLite and
+   * reconcile via shell deltas without a redundant PATCH.
+   */
+  wakeOnAcceptedActivity(nodeId: string, sessionId: string): void {
+    this.clearWoken(nodeId, sessionId);
+    if (this.serverSnoozeSupport(nodeId) !== false) return;
+    this.unsnooze(nodeId, sessionId, { silent: true });
+  }
+
   unsnooze(
     nodeId: string,
     sessionId: string,
