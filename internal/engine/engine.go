@@ -260,12 +260,17 @@ func (e *Engine) Start(ctx context.Context) error {
 		}
 	}
 
+	resumeCandidates, err := e.loadAndFilterUpdateResumePlan(ctx)
+	if err != nil {
+		e.cfg.Logger.Warn("load update resume plan before recovery", "err", err)
+	}
+
 	if _, err := e.store.MarkInflightUncertain(ctx); err != nil {
 		return fmt.Errorf("mark inflight uncertain: %w", err)
 	}
 
-	if err := e.resumeUpdatedSessionsOnStart(ctx); err != nil {
-		e.cfg.Logger.Warn("resume sessions after update restart", "err", err)
+	if len(resumeCandidates) > 0 {
+		e.resumeUpdatedSessionsOnStart(ctx, resumeCandidates)
 	}
 
 	if err := e.pruneSecretFilesOnStart(ctx); err != nil {

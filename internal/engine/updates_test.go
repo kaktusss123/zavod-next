@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,11 +475,11 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		seedInterrupted(st, "s1", "nat-1", domain.SessionStatusInterrupted, false, false)
 		writePlan(dir, testBuildCommitV2, time.Now().UTC().Add(-1*time.Minute), []string{"s1"})
 
-		called := false
+		var called atomic.Bool
 		drv := &mockDriver{
 			name: "codex",
 			onStart: func(context.Context, domain.LaunchSpec, func(domain.RuntimeLease) error, domain.DriverEventSink) (domain.DriverSession, error) {
-				called = true
+				called.Store(true)
 				return nil, errors.New("should not start")
 			},
 		}
@@ -489,9 +490,11 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		if err := eng.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = eng.Shutdown(ctx) }()
+		if err := eng.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
 
-		if called {
+		if called.Load() {
 			t.Fatalf("expired update-resume.json must not launch driver")
 		}
 		if _, err := os.Stat(filepath.Join(dir, "update-resume.json")); !errors.Is(err, os.ErrNotExist) {
@@ -505,11 +508,11 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		seedInterrupted(st, "s1", "nat-1", domain.SessionStatusInterrupted, false, false)
 		writePlan(dir, testBuildCommitV2, time.Now().UTC().Add(5*time.Minute), []string{"s1"})
 
-		called := false
+		var called atomic.Bool
 		drv := &mockDriver{
 			name: "codex",
 			onStart: func(context.Context, domain.LaunchSpec, func(domain.RuntimeLease) error, domain.DriverEventSink) (domain.DriverSession, error) {
-				called = true
+				called.Store(true)
 				return nil, errors.New("should not start")
 			},
 		}
@@ -520,9 +523,11 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		if err := eng.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = eng.Shutdown(ctx) }()
+		if err := eng.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
 
-		if called {
+		if called.Load() {
 			t.Fatalf("commit-mismatched update-resume.json must not launch driver")
 		}
 		if _, err := os.Stat(filepath.Join(dir, "update-resume.json")); !errors.Is(err, os.ErrNotExist) {
@@ -532,23 +537,24 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 
 	t.Run("skips uncertain, queue_paused, empty native_session_id, and non-interrupted sessions", func(t *testing.T) {
 		dir := t.TempDir()
-		st := newMockStore("n1", "e1")
-		seedInterrupted(st, "s-uncertain", "nat-u", domain.SessionStatusInterrupted, false, true)
-		seedInterrupted(st, "s-paused", "nat-p", domain.SessionStatusInterrupted, true, false)
-		seedInterrupted(st, "s-no-native", "", domain.SessionStatusInterrupted, false, false)
-		seedInterrupted(st, "s-idle", "nat-i", domain.SessionStatusIdle, false, false)
-		seedInterrupted(st, "s-waiting", "nat-w", domain.SessionStatusWaitingInput, false, false)
-		seedInterrupted(st, "s-stopping", "nat-s", domain.SessionStatusStopping, false, false)
+		base := newMockStore("n1", "e1")
+		st := &sqliteRecoveryMockStore{mockStore: base}
+		seedInterrupted(base, "s-uncertain", "nat-u", domain.SessionStatusInterrupted, false, true)
+		seedInterrupted(base, "s-paused", "nat-p", domain.SessionStatusInterrupted, true, false)
+		seedInterrupted(base, "s-no-native", "", domain.SessionStatusInterrupted, false, false)
+		seedInterrupted(base, "s-idle", "nat-i", domain.SessionStatusIdle, false, false)
+		seedInterrupted(base, "s-waiting", "nat-w", domain.SessionStatusWaitingInput, false, false)
+		seedInterrupted(base, "s-stopping", "nat-s", domain.SessionStatusStopping, false, false)
 
 		writePlan(dir, testBuildCommitV2, time.Now().UTC().Add(5*time.Minute), []string{
 			"s-uncertain", "s-paused", "s-no-native", "s-idle", "s-waiting", "s-stopping",
 		})
 
-		called := false
+		var called atomic.Bool
 		drv := &mockDriver{
 			name: "codex",
 			onStart: func(context.Context, domain.LaunchSpec, func(domain.RuntimeLease) error, domain.DriverEventSink) (domain.DriverSession, error) {
-				called = true
+				called.Store(true)
 				return nil, errors.New("should not start")
 			},
 		}
@@ -559,10 +565,34 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		if err := eng.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = eng.Shutdown(ctx) }()
+		if err := eng.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
 
-		if called {
+		if called.Load() {
 			t.Fatalf("ineligible sessions must never be auto-resumed")
 		}
 	})
+}
+
+// sqliteRecoveryMockStore mirrors SQLite MarkActiveSessionsInterrupted, which transitions
+// running, stopping, and waiting_input sessions to interrupted during Engine.Start.
+type sqliteRecoveryMockStore struct {
+	*mockStore
+}
+
+func (s *sqliteRecoveryMockStore) MarkInflightUncertain(ctx context.Context) (int64, error) {
+	n, err := s.mockStore.MarkInflightUncertain(ctx)
+	if err != nil {
+		return n, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sid, sess := range s.sessions {
+		if sess.Status == domain.SessionStatusWaitingInput {
+			sess.Status = domain.SessionStatusInterrupted
+			s.sessions[sid] = sess
+		}
+	}
+	return n, nil
 }

@@ -186,17 +186,21 @@ func (e *Engine) PrepareUpdateRestart(ctx context.Context, targetCommit string) 
 	return writeErr
 }
 
-func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context) error {
+// loadAndFilterUpdateResumePlan consumes the one-shot update-resume.json file before
+// MarkInflightUncertain runs, filtering out sessions whose pre-recovery persisted status
+// was not running or interrupted (e.g. stopping or waiting_input, which recovery collapses
+// to interrupted).
+func (e *Engine) loadAndFilterUpdateResumePlan(ctx context.Context) ([]string, error) {
 	if e.cfg.DataDir == "" {
-		return nil
+		return nil, nil
 	}
 	planPath := filepath.Join(e.cfg.DataDir, updateResumeFileName)
 	raw, err := os.ReadFile(planPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("read update resume plan: %w", err)
+		return nil, fmt.Errorf("read update resume plan: %w", err)
 	}
 	// Delete immediately (one-shot) before parsing or dispatching to prevent crash loops.
 	if rmErr := os.Remove(planPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -205,18 +209,19 @@ func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context) error {
 
 	var plan updateResumePlan
 	if err := json.Unmarshal(raw, &plan); err != nil {
-		return fmt.Errorf("parse update resume plan: %w", err)
+		return nil, fmt.Errorf("parse update resume plan: %w", err)
 	}
 	now := time.Now().UTC()
 	if plan.ExpiresAt.IsZero() || now.After(plan.ExpiresAt) {
-		return nil
+		return nil, nil
 	}
 	buildCommit := strings.TrimSpace(e.cfg.BuildCommit)
 	if isHexSHA40(buildCommit) && !strings.EqualFold(strings.TrimSpace(plan.TargetCommit), buildCommit) {
-		return nil
+		return nil, nil
 	}
 
 	seen := make(map[string]struct{}, len(plan.SessionIDs))
+	candidates := make([]string, 0, len(plan.SessionIDs))
 	for _, rawID := range plan.SessionIDs {
 		sessionID := strings.TrimSpace(rawID)
 		if sessionID == "" {
@@ -226,9 +231,28 @@ func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context) error {
 			continue
 		}
 		seen[sessionID] = struct{}{}
+
+		sess, err := e.store.GetSession(ctx, sessionID)
+		if err != nil {
+			continue
+		}
+		if (sess.Status != domain.SessionStatusInterrupted && sess.Status != domain.SessionStatusRunning) ||
+			sess.DeletedAt != nil ||
+			sess.ArchivedAt != nil ||
+			sess.QueuePaused ||
+			sess.HasUncertain ||
+			strings.TrimSpace(sess.NativeSessionID) == "" {
+			continue
+		}
+		candidates = append(candidates, sessionID)
+	}
+	return candidates, nil
+}
+
+func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context, sessionIDs []string) {
+	for _, sessionID := range sessionIDs {
 		e.resumeSingleUpdatedSession(ctx, sessionID)
 	}
-	return nil
 }
 
 func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID string) {
