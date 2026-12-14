@@ -356,7 +356,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
         dialogAnswerMode: "protocol_acked",
       };
 
-      // Healthy catalog with omitted availability does NOT auto-refresh on open
+      // Healthy catalog with omitted availability (including legitimate empty models) does NOT auto-refresh on open
       const onRefreshHealthy = vi.fn();
       const healthyComp = mount(ComposerModelMenu, {
         target: host,
@@ -380,6 +380,36 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       flushSync();
       expect(onRefreshHealthy).not.toHaveBeenCalled();
       unmount(healthyComp);
+
+      const emptyHealthyCap: Capabilities = { ...healthyCap, models: [] };
+      const onRefreshEmptyHealthy = vi.fn();
+      const emptyHealthyComp = mount(ComposerModelMenu, {
+        target: host,
+        props: {
+          open: true,
+          mode: "session",
+          params: {
+            capabilitiesList: [emptyHealthyCap],
+            activeCapability: emptyHealthyCap,
+            catalogKnown: true,
+            harness: "codex",
+            modelId: null,
+            thinkingLevel: null,
+            permissionMode: "workspace-write",
+            permissionModeMetadataChanged: false,
+          },
+          onRefreshModels: onRefreshEmptyHealthy,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      expect(onRefreshEmptyHealthy).not.toHaveBeenCalled();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="composer-model-refresh"]')!
+        .click();
+      flushSync();
+      expect(onRefreshEmptyHealthy).toHaveBeenCalledTimes(1);
+      unmount(emptyHealthyComp);
 
       // Empty/degraded catalog auto-refreshes on open and renders manual retry button
       const onRefreshDegraded = vi.fn();

@@ -213,7 +213,6 @@
   $effect(() => {
     if (!open || !onRefreshModels) return;
     const needsRefresh =
-      models.length === 0 ||
       activeCapability?.availability === "auth_required" ||
       activeCapability?.availability === "unavailable";
     if (!needsRefresh) return;
