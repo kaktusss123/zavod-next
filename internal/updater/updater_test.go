@@ -1152,11 +1152,15 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 	t.Parallel()
 
 	stagedOlderSchemaBin := []byte(fmt.Sprintf(
-		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":19}\\n'\n  exit 0\nfi\nexit 1\n",
+		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ] && [ \"$3\" = \"--schema\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":19}\\n'\n  exit 0\nfi\nexit 1\n",
 		commitNew,
 	))
 	stagedMatchingSchemaBin := []byte(fmt.Sprintf(
-		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":21}\\n'\n  exit 0\nfi\nexit 1\n",
+		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ] && [ \"$3\" = \"--schema\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":21}\\n'\n  exit 0\nfi\nexit 1\n",
+		commitNew,
+	))
+	stagedLegacyNoSchemaFlagBin := []byte(fmt.Sprintf(
+		"#!/bin/sh\nif [ \"$#\" -eq 2 ] && [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\"}\\n'\n  exit 0\nfi\nexit 2\n",
 		commitNew,
 	))
 
@@ -1344,6 +1348,19 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 		plan.Cleanup()
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for OnRestartReady on compatible-schema rollback")
+	}
+
+	// Legacy pre-schema staged binary that rejects --schema falls back cleanly to version --json.
+	legacyBinPath := filepath.Join(t.TempDir(), "legacy-zavod")
+	if err := os.WriteFile(legacyBinPath, stagedLegacyNoSchemaFlagBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyInfo, err := defaultVerifyBinaryInfo(context.Background(), legacyBinPath, commitNew)
+	if err != nil {
+		t.Fatalf("defaultVerifyBinaryInfo(legacy binary): %v", err)
+	}
+	if legacyInfo.Commit != commitNew || legacyInfo.SchemaVersion != 0 {
+		t.Fatalf("legacyInfo = %+v, want commit=%s schemaVersion=0", legacyInfo, commitNew)
 	}
 
 	// 6. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available).

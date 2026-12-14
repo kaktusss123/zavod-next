@@ -1129,8 +1129,14 @@ func isApplyingState(st domain.UpdateState) bool {
 func defaultVerifyBinaryInfo(ctx context.Context, stagedPath, expectedCommit string) (buildinfo.Info, error) {
 	vCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(vCtx, stagedPath, "version", "--json")
-	out, err := cmd.Output()
+	out, err := exec.CommandContext(vCtx, stagedPath, "version", "--json", "--schema").Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && vCtx.Err() == nil {
+			// Older releases predate --schema; fall back to plain version --json.
+			out, err = exec.CommandContext(vCtx, stagedPath, "version", "--json").Output()
+		}
+	}
 	if err != nil {
 		return buildinfo.Info{}, fmt.Errorf("execute staged binary version check: %w", err)
 	}
