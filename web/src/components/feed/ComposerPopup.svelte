@@ -542,7 +542,7 @@
                 <span class="flex items-center justify-between gap-2">
                   <span
                     class="min-w-0 truncate text-[0.84375rem] leading-[1.15rem] font-[450] text-[#ededed] {item.kind ===
-                      'project-file' || item.kind === 'harness-command'
+                      'project-file' || item.kind === 'harness-command' || item.kind === 'harness-skill'
                       ? 'font-mono text-[0.8125rem]'
                       : ''}"
                   >

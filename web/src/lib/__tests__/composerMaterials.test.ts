@@ -8,6 +8,7 @@ import {
 import {
   buildCommandPopupItems,
   buildMaterialPopupItems,
+  buildSkillPopupItems,
   findCursorTrigger,
   formatBacktickPath,
   matchExactAppCommand,
@@ -42,7 +43,100 @@ describe("composerTriggers", () => {
     { text: "/usr/local/bin", cursor: 14, expected: null },
     { text: "/usr/local/bin", cursor: 3, expected: null },
   ])("detects leading slash command only for $text at $cursor", ({ text, cursor, expected }) => {
-    expect(findCursorTrigger(text, cursor, ["@", "/"])).toEqual(expected);
+    expect(findCursorTrigger(text, cursor, ["@", "/", "$"])).toEqual(expected);
+  });
+
+  it.each([
+    { text: "$", cursor: 1, expected: { trigger: "$", start: 0, end: 1, query: "" } },
+    { text: "use $sim", cursor: 8, expected: { trigger: "$", start: 4, end: 8, query: "sim" } },
+    { text: "($simple-design) tail", cursor: 8, expected: { trigger: "$", start: 1, end: 15, query: "simple" } },
+    { text: "проверь через $code-review, потом", cursor: 19, expected: { trigger: "$", start: 14, end: 26, query: "code" } },
+    { text: "foo$bar", cursor: 7, expected: null },
+    { text: "$HOME/bin", cursor: 9, expected: null },
+    { text: "$HOME/bin", cursor: 4, expected: null },
+    { text: "@dir/$file", cursor: 10, expected: { trigger: "@", start: 0, end: 10, query: "dir/$file" } },
+  ])("detects inline $ skill trigger for $text at $cursor", ({ text, cursor, expected }) => {
+    expect(findCursorTrigger(text, cursor, ["@", "/", "$"])).toEqual(expected);
+  });
+
+  it("separates / commands and prompts from $ skills with uniform $name mentions", () => {
+    const harnessCommands = [
+      {
+        name: "plan",
+        command: "/plan",
+        kind: "command" as const,
+        source: "builtin",
+        ownerLabel: "AGY",
+        actionHint: "команда среды",
+        description: "Спланировать задачу",
+      },
+      {
+        name: "pr-summary",
+        command: "/pr-summary",
+        kind: "prompt" as const,
+        source: "user",
+        ownerLabel: "Pi",
+        actionHint: "шаблон промпта",
+        description: "Сводка PR",
+      },
+      {
+        name: "simple-design",
+        command: "/skill:simple-design",
+        kind: "skill" as const,
+        source: "project",
+        ownerLabel: "Pi",
+        actionHint: "раскроет навык",
+        description: "Простое проектирование",
+      },
+      {
+        name: "code-review",
+        command: "/code-review",
+        kind: "skill" as const,
+        source: "user",
+        ownerLabel: "AGY",
+        actionHint: "навык",
+        description: "Независимое ревью диффа",
+      },
+    ];
+
+    const slashItems = buildCommandPopupItems({
+      mode: "session",
+      query: "",
+      harnessCommands,
+      canOpenModel: true,
+      canOpenAccess: true,
+      showProjects: true,
+      canOpenProjects: true,
+      canPickFile: true,
+    });
+    expect(slashItems.map((i) => i.label)).toContain("/plan");
+    expect(slashItems.map((i) => i.label)).toContain("/pr-summary");
+    expect(slashItems.some((i) => i.label.includes("simple-design") || i.label.includes("code-review"))).toBe(false);
+
+    const skillItems = buildSkillPopupItems({
+      query: "",
+      harnessCommands,
+    });
+    expect(skillItems).toMatchObject([
+      {
+        kind: "harness-skill",
+        label: "$simple-design",
+        value: "$simple-design",
+        badge: "Pi · навык проекта",
+      },
+      {
+        kind: "harness-skill",
+        label: "$code-review",
+        value: "$code-review",
+        badge: "AGY · навык",
+      },
+    ]);
+
+    const filteredSkills = buildSkillPopupItems({
+      query: "review",
+      harnessCommands,
+    });
+    expect(filteredSkills.map((i) => i.value)).toEqual(["$code-review"]);
   });
 
   it("matches only supported app commands and ignores paths/URLs/unknown commands", () => {

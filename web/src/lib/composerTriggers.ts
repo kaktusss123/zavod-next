@@ -5,7 +5,7 @@ import { matchesProjectQuery } from "./projectPaths.js";
 export type ProjectFileMatch = Schemas["ProjectFileMatch"];
 export type HarnessCommandItem = Schemas["HarnessCommandItem"];
 
-export type ComposerTriggerChar = "@" | "/";
+export type ComposerTriggerChar = "@" | "/" | "$";
 
 export interface CursorTriggerMatch {
   readonly trigger: ComposerTriggerChar;
@@ -23,7 +23,8 @@ export type ComposerPopupItemKind =
   | "mr-link"
   | "secret-files"
   | "command"
-  | "harness-command";
+  | "harness-command"
+  | "harness-skill";
 
 export type ComposerCommandId = "model" | "access" | "projects" | "files";
 
@@ -75,7 +76,12 @@ export interface BuildCommandItemsOptions {
   readonly fileDisabledReason?: string;
 }
 
-const AT_BOUNDARY_RE = /[\s([{"']/;
+export interface BuildSkillItemsOptions {
+  readonly query: string;
+  readonly harnessCommands?: readonly HarnessCommandItem[];
+}
+
+const INLINE_TRIGGER_BOUNDARY_RE = /[\s([{"']/;
 const TOKEN_END_STOP_RE = /[\s)\]}",;!?'`]/;
 const TRAILING_PUNCT_RE = /[.,;:!?)\]}"'`]/;
 const EXACT_SLASH_TOKEN_RE = /^\/[^\s/]+$/;
@@ -125,17 +131,17 @@ const APP_COMMAND_SPECS: readonly AppCommandSpec[] = [
   },
 ];
 
-export const UNAVAILABLE_SKILLS_NOTE =
-  "Каталог навыков среды недоступен в этой версии — показаны только команды приложения.";
+export const UNAVAILABLE_COMMANDS_NOTE =
+  "Каталог команд среды недоступен в этой версии — показаны только команды приложения.";
 
 /**
- * Detects an active inline trigger token (`@query` or leading `/query`) around
- * the cursor. Searches by the prefix before the cursor while computing `[start, end)`
- * across the entire token so mid-token selection replaces the full token without
- * leaving a stray tail or swallowing surrounding punctuation.
+ * Detects an active inline trigger token (`@query`, `$query`, or leading `/query`)
+ * around the cursor. Searches by the prefix before the cursor while computing
+ * `[start, end)` across the entire token so mid-token selection replaces the full
+ * token without leaving a stray tail or swallowing surrounding punctuation.
  *
- * Rejects embedded `@` (emails), mid-phrase `/`, URLs, and multi-segment paths
- * such as `/usr/local/bin`.
+ * Rejects embedded `@`/`$` (emails, identifiers), mid-phrase `/`, URLs, and
+ * multi-segment paths such as `/usr/local/bin` or `$HOME/bin`.
  */
 export function findCursorTrigger(
   text: string,
@@ -149,9 +155,9 @@ export function findCursorTrigger(
     if (/\s/.test(ch)) return null;
     if (triggers.includes(ch as ComposerTriggerChar)) {
       const trigger = ch as ComposerTriggerChar;
-      if (trigger === "@") {
+      if (trigger === "@" || trigger === "$") {
         const prev = i > 0 ? text[i - 1] : "";
-        const validBoundary = i === 0 || AT_BOUNDARY_RE.test(prev);
+        const validBoundary = i === 0 || INLINE_TRIGGER_BOUNDARY_RE.test(prev);
         if (!validBoundary) continue;
       } else {
         // Slash commands are recognized only at the leading position of the message.
@@ -169,8 +175,8 @@ export function findCursorTrigger(
       }
 
       const fullBody = text.slice(i + 1, end);
-      if (trigger === "/" && fullBody.includes("/")) {
-        // Multi-segment path like `/usr/local/bin` is never a slash command.
+      if ((trigger === "/" || trigger === "$") && fullBody.includes("/")) {
+        // Multi-segment path like `/usr/local/bin` or `$HOME/bin` is never a command or skill.
         return null;
       }
 
@@ -475,6 +481,7 @@ export function buildCommandPopupItems(
   const rawHarness = options.harnessCommands ?? [];
   for (let idx = 0; idx < rawHarness.length; idx += 1) {
     const hc = rawHarness[idx]!;
+    if (hc.kind === "skill") continue;
     const cmdLower = hc.command.toLowerCase();
     const cmdBare =
       cmdLower.startsWith("/") || cmdLower.startsWith("$")
@@ -505,12 +512,7 @@ export function buildCommandPopupItems(
       item: {
         id: `harness:${hc.source}:${hc.command}`,
         kind: "harness-command",
-        icon:
-          hc.kind === "skill"
-            ? "sparkles"
-            : hc.kind === "prompt"
-              ? "file-text"
-              : "terminal",
+        icon: hc.kind === "prompt" ? "file-text" : "terminal",
         label: hc.command,
         detail: hc.description || `${hc.ownerLabel}: ${hc.actionHint}`,
         badge: `${hc.ownerLabel} · ${hc.actionHint}`,
@@ -523,6 +525,82 @@ export function buildCommandPopupItems(
   }
 
   return [...appItems, ...scoredHarness.map((entry) => entry.item)];
+}
+
+/**
+ * Builds `$` skill autocomplete items across all harnesses. Inserts a uniform
+ * `$<name>` mention anywhere in the message without forcing harness-specific
+ * slash expansion.
+ */
+export function buildSkillPopupItems(
+  options: BuildSkillItemsOptions,
+): ComposerPopupItem[] {
+  const needle = options.query.trim().toLowerCase();
+  const seen = new Set<string>();
+  const scored: Array<{
+    readonly item: ComposerPopupItem;
+    readonly score: number;
+    readonly order: number;
+  }> = [];
+  const rawHarness = options.harnessCommands ?? [];
+
+  for (let idx = 0; idx < rawHarness.length; idx += 1) {
+    const hc = rawHarness[idx]!;
+    if (hc.kind !== "skill") continue;
+    const rawName = hc.name.trim();
+    if (!rawName) continue;
+    const bareName = rawName.startsWith("$") ? rawName.slice(1) : rawName;
+    if (!bareName) continue;
+    const nameLower = bareName.toLowerCase();
+    if (seen.has(nameLower)) continue;
+    seen.add(nameLower);
+
+    const token = `$${bareName}`;
+    const tokenLower = token.toLowerCase();
+    const descLower = (hc.description ?? "").toLowerCase();
+
+    let score = 0;
+    if (!needle) {
+      score = 100;
+    } else if (nameLower === needle || tokenLower === needle) {
+      score = 1000;
+    } else if (nameLower.startsWith(needle)) {
+      score = 800;
+    } else if (nameLower.includes(needle)) {
+      score = 500;
+    } else if (descLower.includes(needle)) {
+      score = 200;
+    } else {
+      continue;
+    }
+
+    const skillKindLabel = hc.source === "project" ? "навык проекта" : "навык";
+    const badge = hc.ownerLabel
+      ? `${hc.ownerLabel} · ${skillKindLabel}`
+      : skillKindLabel;
+
+    scored.push({
+      score,
+      order: idx,
+      item: {
+        id: `skill:${hc.source}:${bareName}`,
+        kind: "harness-skill",
+        icon: "sparkles",
+        label: token,
+        detail:
+          hc.description ||
+          (hc.ownerLabel ? `${hc.ownerLabel}: ${skillKindLabel}` : skillKindLabel),
+        badge,
+        value: token,
+      },
+    });
+  }
+
+  if (needle) {
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
+  }
+
+  return scored.map((entry) => entry.item);
 }
 
 /**

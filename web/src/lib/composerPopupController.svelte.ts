@@ -128,6 +128,22 @@ export class ComposerPopupController {
     this.dismissedTriggerKey = null;
   }
 
+  /**
+   * Closes the popup and suppresses immediate re-opening if the caret remains
+   * inside a trigger token at `cursor` (for example after inserting `$skill`
+   * before punctuation or an existing space). Editing the token changes its
+   * key and re-enables suggestions naturally.
+   */
+  dismissAt(text: string, cursor: number): void {
+    const match = findCursorTrigger(text, cursor, this.triggers);
+    this.source = "closed";
+    this.triggerMatch = null;
+    this.activeIndex = 0;
+    this.dismissedTriggerKey = match
+      ? `${match.trigger}:${match.start}:${match.query}`
+      : null;
+  }
+
   toggleButton(): boolean {
     if (this.source === "button") {
       this.close();
