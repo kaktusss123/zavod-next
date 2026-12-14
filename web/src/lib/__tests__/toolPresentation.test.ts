@@ -50,31 +50,31 @@ describe("toolPresentation", () => {
     expect(repoFile.dir).toBe("zavod-next/web/src/components/feed/");
 
     const deepFile = parseCleanPath(
-      "File /Users/vekomarnitskiy/repos/zavod-next/web/src/components/feed/nested/deep/VeryLongPathFile.svelte",
+      "File /Users/dev/repos/zavod-next/web/src/components/feed/nested/deep/VeryLongPathFile.svelte",
     );
     expect(deepFile.name).toBe("VeryLongPathFile.svelte");
     expect(deepFile.dir).toBe("…/nested/deep/");
 
     const traversedHome = parseCleanPath(
-      "File ../../../../../Users/vekomarnitskiy/repos/zavod-next/README.md",
+      "File ../../../../../Users/dev/repos/zavod-next/README.md",
     );
     expect(traversedHome.name).toBe("README.md");
     expect(traversedHome.dir).toBe("zavod-next/");
   });
 
   it("parses rg, git -C compound commands, and redacts secret env vars", () => {
-    const rg = parseShellCommand("rg -n --files /Users/vekomarnitskiy/repos/zavod-next | head -n 120");
+    const rg = parseShellCommand("rg -n --files /Users/dev/repos/zavod-next | head -n 120");
     expect(rg.parsed).toBe(true);
     expect(rg.title).toBe("rg · --files ~/repos/zavod-next");
     expect(rg.firstProg).toBe("rg");
 
     const rgSearch = parseShellCommand(
-      'rg -n "project|Project|folder" /Users/vekomarnitskiy/repos/zavod-next/web/src',
+      'rg -n "project|Project|folder" /Users/dev/repos/zavod-next/web/src',
     );
     expect(rgSearch.title).toBe("rg · project|Project|folder");
 
     const gitCompound = parseShellCommand(
-      "git -C /Users/vekomarnitskiy/repos/zavod-next status && git -C /Users/vekomarnitskiy/repos/zavod-next log -n 5 --oneline",
+      "git -C /Users/dev/repos/zavod-next status && git -C /Users/dev/repos/zavod-next log -n 5 --oneline",
     );
     expect(gitCompound.parsed).toBe(true);
     expect(gitCompound.title).toBe("git · 2 commands");
@@ -187,7 +187,7 @@ describe("toolPresentation", () => {
         makeTool({
           category: "bash",
           name: "bash",
-          summary: "npm --prefix /Users/vekomarnitskiy/.agent-kit/tasks/feat~2Fworktree_perm_plan_sticky/zavod-next/web run test",
+          summary: "npm --prefix /Users/dev/.agent-kit/tasks/feat~2Fworktree_perm_plan_sticky/zavod-next/web run test",
         }),
       ),
     ).toEqual({ verb: "Выполняю", detail: "npm · run test" });
@@ -197,7 +197,7 @@ describe("toolPresentation", () => {
         makeTool({
           category: "bash",
           name: "bash",
-          summary: "go -C /Users/vekomarnitskiy/.agent-kit/tasks/feat/zavod-next test ./internal/engine/...",
+          summary: "go -C /Users/dev/.agent-kit/tasks/feat/zavod-next test ./internal/engine/...",
         }),
       ),
     ).toEqual({ verb: "Выполняю", detail: "go · test ./internal/engine/..." });

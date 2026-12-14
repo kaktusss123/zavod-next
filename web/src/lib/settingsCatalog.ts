@@ -197,7 +197,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     icon: "shield-check",
     label: "Режимы доступа для новых сессий",
     description:
-      "Режим доступа по умолчанию для codex, agy, pi и claude при запуске новых сессий.",
+      "Режим доступа по умолчанию для codex, agy и pi при запуске новых сессий.",
     keywords: [
       "права",
       "разрешения",
@@ -210,7 +210,6 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "codex",
       "agy",
       "pi",
-      "claude",
       "новые",
       "сессии",
     ],
@@ -239,7 +238,6 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "codex",
       "agy",
       "pi",
-      "claude",
     ],
     localField: "permissionRules",
   },
@@ -355,12 +353,6 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
 
 export function getSettingsSection(id: string): SettingCatalogSection | undefined {
   return SETTINGS_SECTIONS.find((section) => section.id === id);
-}
-
-export function getSettingsFieldsForSection(
-  sectionId: SettingsSectionId,
-): readonly SettingCatalogField[] {
-  return SETTINGS_FIELDS.filter((field) => field.sectionId === sectionId);
 }
 
 export function findSettingsMatches(

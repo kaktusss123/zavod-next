@@ -47,7 +47,7 @@ func TestProbeStatusMultiHostAndProxyClassification(t *testing.T) {
 hosts:
     gitlab.com:
         api_protocol: https
-    git.sbercloud.tech:
+    gitlab.example.com:
         api_protocol: https
 `), 0o600); err != nil {
 		t.Fatal(err)
@@ -71,9 +71,9 @@ hosts:
 				}
 			case strings.HasSuffix(req.Binary, "/glab") && args == "--version":
 				return ExecResult{Stdout: []byte("glab version 1.53.0\n")}
-			case strings.HasSuffix(req.Binary, "/glab") && strings.Contains(args, "--hostname git.sbercloud.tech"):
+			case strings.HasSuffix(req.Binary, "/glab") && strings.Contains(args, "--hostname gitlab.example.com"):
 				return ExecResult{
-					Stdout: []byte("git.sbercloud.tech\n  ✓ Logged in to git.sbercloud.tech as vekomarnitskiy\n  ✓ Git operations for git.sbercloud.tech configured to use ssh protocol.\n"),
+					Stdout: []byte("gitlab.example.com\n  ✓ Logged in to gitlab.example.com as devuser\n  ✓ Git operations for gitlab.example.com configured to use ssh protocol.\n"),
 				}
 			case strings.HasSuffix(req.Binary, "/glab") && strings.Contains(args, "--hostname gitlab.com"):
 				return ExecResult{
@@ -93,7 +93,7 @@ hosts:
 	}
 
 	status, err := client.ProbeStatus(context.Background(), map[domain.ForgeProvider][]string{
-		domain.ForgeProviderGitLab: {"git.sbercloud.tech"},
+		domain.ForgeProviderGitLab: {"gitlab.example.com"},
 	}, true)
 	if err != nil {
 		t.Fatalf("ProbeStatus: %v", err)
@@ -112,7 +112,7 @@ hosts:
 		t.Fatalf("unexpected glab status: %+v", gl)
 	}
 	// Repo-detected host sorts first and is authenticated independently of gitlab.com.
-	if gl.Hosts[0].Host != "git.sbercloud.tech" || gl.Hosts[0].Status != domain.ForgeHostStatusAuthenticated || gl.Hosts[0].Username != "vekomarnitskiy" || !gl.Hosts[0].DetectedFromRepos {
+	if gl.Hosts[0].Host != "gitlab.example.com" || gl.Hosts[0].Status != domain.ForgeHostStatusAuthenticated || gl.Hosts[0].Username != "devuser" || !gl.Hosts[0].DetectedFromRepos {
 		t.Fatalf("unexpected primary glab host: %+v", gl.Hosts[0])
 	}
 	if gl.Hosts[1].Host != "gitlab.com" || gl.Hosts[1].Status != domain.ForgeHostStatusUnauthenticated {
@@ -238,10 +238,10 @@ func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
 			apiCalls++
 			joined := strings.Join(req.Args, " ")
 			if strings.Contains(joined, "source_branch=") {
-				return ExecResult{Stdout: []byte(`[{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/merge_requests/93","source_branch":"feat/recovery"}]`)}
+				return ExecResult{Stdout: []byte(`[{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://gitlab.example.com/org/platform/demo-kit/-/merge_requests/93","source_branch":"feat/recovery"}]`)}
 			}
 			if strings.Contains(joined, "merge_requests/93") {
-				return ExecResult{Stdout: []byte(`{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/merge_requests/93","source_branch":"feat/recovery","head_pipeline":{"id":9307,"status":"failed","web_url":"https://git.sbercloud.tech/dp/platform/agent-kit/-/pipelines/9307"}}`)}
+				return ExecResult{Stdout: []byte(`{"iid":93,"title":"Draft: Fix recovery","state":"opened","draft":true,"web_url":"https://gitlab.example.com/org/platform/demo-kit/-/merge_requests/93","source_branch":"feat/recovery","head_pipeline":{"id":9307,"status":"failed","web_url":"https://gitlab.example.com/org/platform/demo-kit/-/pipelines/9307"}}`)}
 			}
 			return ExecResult{}
 		},
@@ -251,9 +251,9 @@ func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.knownGitLab["git.sbercloud.tech"] = struct{}{}
+	client.knownGitLab["gitlab.example.com"] = struct{}{}
 
-	items, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.sbercloud.tech", "dp/platform/agent-kit", "feat/recovery", false)
+	items, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "gitlab.example.com", "org/platform/demo-kit", "feat/recovery", false)
 	if err != nil {
 		t.Fatalf("QueryByBranch: %v", err)
 	}
@@ -261,13 +261,13 @@ func TestGitLabNestedSubgroupQueryAndCache(t *testing.T) {
 		t.Fatalf("got %d items, want 1", len(items))
 	}
 	got := items[0]
-	if got.State != domain.ChangeRequestStateDraft || got.CIState != domain.ChangeRequestCIStateFailed || got.CIRunID != "9307" || got.CIURL != "https://git.sbercloud.tech/dp/platform/agent-kit/-/pipelines/9307" {
+	if got.State != domain.ChangeRequestStateDraft || got.CIState != domain.ChangeRequestCIStateFailed || got.CIRunID != "9307" || got.CIURL != "https://gitlab.example.com/org/platform/demo-kit/-/pipelines/9307" {
 		t.Fatalf("unexpected GitLab MR: %+v", got)
 	}
 
 	// Second call within TTL hits cache (no extra CLI invocations).
 	before := apiCalls
-	_, err = client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "git.sbercloud.tech", "dp/platform/agent-kit", "feat/recovery", false)
+	_, err = client.QueryByBranch(context.Background(), domain.ForgeProviderGitLab, "gitlab.example.com", "org/platform/demo-kit", "feat/recovery", false)
 	if err != nil {
 		t.Fatalf("cached QueryByBranch: %v", err)
 	}

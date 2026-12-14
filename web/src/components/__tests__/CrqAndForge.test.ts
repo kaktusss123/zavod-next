@@ -71,15 +71,15 @@ describe("CRQ badges & Forge integrations UI", () => {
         },
         {
           provider: "gitlab",
-          host: "git.sbercloud.tech",
-          repoPath: "dp/agent-kit",
+          host: "gitlab.example.com",
+          repoPath: "org/demo-kit",
           number: 93,
-          projectName: "agent-kit",
+          projectName: "demo-kit",
           title: "Verify worktree recovery",
-          url: "https://git.sbercloud.tech/dp/agent-kit/-/merge_requests/93",
+          url: "https://gitlab.example.com/org/demo-kit/-/merge_requests/93",
           state: "draft",
           ciState: "failed",
-          ciUrl: "https://git.sbercloud.tech/dp/agent-kit/-/pipelines/9307",
+          ciUrl: "https://gitlab.example.com/org/demo-kit/-/pipelines/9307",
           ciRunId: "9307",
           source: "event",
           updatedAt: "2026-12-11T10:05:00Z",
@@ -162,11 +162,11 @@ describe("CRQ badges & Forge integrations UI", () => {
         {
           provider: "github",
           host: "github.com",
-          repoPath: "kaktusss123/agent-kit",
+          repoPath: "example/demo-kit",
           number: 113,
-          projectName: "agent-kit",
+          projectName: "demo-kit",
           title: "Remove review screen",
-          url: "https://github.com/kaktusss123/agent-kit/pull/113",
+          url: "https://github.com/example/demo-kit/pull/113",
           state: "merged",
           ciState: "none",
           source: "branch",
@@ -250,12 +250,12 @@ describe("CRQ badges & Forge integrations UI", () => {
           resolvedPath: "/opt/homebrew/bin/glab",
           hosts: [
             {
-              host: "git.sbercloud.tech",
+              host: "gitlab.example.com",
               status: "unauthenticated",
               detectedFromRepos: true,
-              message: "Вход на git.sbercloud.tech не выполнен",
+              message: "Вход на gitlab.example.com не выполнен",
               tokenUrl:
-                "https://git.sbercloud.tech/-/user_settings/personal_access_tokens?name=ZAVOD&scopes=api,read_repository",
+                "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=ZAVOD&scopes=api,read_repository",
             },
           ],
         },
@@ -270,9 +270,9 @@ describe("CRQ badges & Forge integrations UI", () => {
           ...initialStatus.providers[1]!,
           hosts: [
             {
-              host: "git.sbercloud.tech",
+              host: "gitlab.example.com",
               status: "authenticated",
-              username: "vekomarnitskiy",
+              username: "devuser",
               detectedFromRepos: true,
             },
           ],
@@ -300,12 +300,12 @@ describe("CRQ badges & Forge integrations UI", () => {
     await flushMicrotasks();
 
     const hostRow = host.querySelector<HTMLElement>(
-      '[data-testid="forge-host-gitlab-git.sbercloud.tech"]',
+      '[data-testid="forge-host-gitlab-gitlab.example.com"]',
     );
     expect(hostRow).not.toBeNull();
 
     const connectBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="forge-connect-host-gitlab-git.sbercloud.tech"]',
+      '[data-testid="forge-connect-host-gitlab-gitlab.example.com"]',
     );
     connectBtn?.click();
     await flushMicrotasks();
@@ -326,14 +326,14 @@ describe("CRQ badges & Forge integrations UI", () => {
 
     expect(onLoginHost).toHaveBeenCalledWith("node-local", {
       provider: "gitlab",
-      host: "git.sbercloud.tech",
+      host: "gitlab.example.com",
       token: "glpat-test-token",
       gitProtocol: "ssh",
     });
 
     const updatedHostRow = host.querySelector<HTMLElement>(
-      '[data-testid="forge-host-gitlab-git.sbercloud.tech"]',
+      '[data-testid="forge-host-gitlab-gitlab.example.com"]',
     );
-    expect(updatedHostRow?.textContent).toContain("@vekomarnitskiy");
+    expect(updatedHostRow?.textContent).toContain("@devuser");
   });
 });

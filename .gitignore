@@ -17,6 +17,14 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 .zavod/
+.zavod-next/
+
+# Secrets / local env / tooling artifacts
+.env
+.env.*
+*.pem
+*.key
+.playwright-cli/
 
 # OS / editors
 .DS_Store

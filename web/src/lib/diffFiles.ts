@@ -108,36 +108,6 @@ export function diffSideLabel(file: Pick<DiffFile, "staged" | "status">): string
   return file.staged ? "HEAD → индекс" : "Индекс → рабочее дерево";
 }
 
-export function diffStatusTone(
-  status: DiffFile["status"],
-): "online" | "warning" | "danger" | "accent" | "neutral" {
-  switch (status) {
-    case "added":
-      return "online";
-    case "modified":
-      return "warning";
-    case "deleted":
-      return "danger";
-    case "renamed":
-      return "accent";
-    case "untracked":
-      return "neutral";
-  }
-}
-
-export function diffLineClass(line: string): string {
-  if (line.startsWith("+") && !line.startsWith("+++")) {
-    return "bg-diff-add-bg text-diff-add-text";
-  }
-  if (line.startsWith("-") && !line.startsWith("---")) {
-    return "bg-diff-del-bg text-diff-del-text";
-  }
-  if (line.startsWith("@@")) {
-    return "bg-diff-hunk-bg text-diff-hunk-text";
-  }
-  return "text-text-secondary";
-}
-
 export type UnifiedDiffLineKind =
   | "meta"
   | "hunk"
@@ -277,23 +247,6 @@ export function parseUnifiedDiffPatch(patch: string): UnifiedDiffLine[] {
   }
 
   return result;
-}
-
-export function unifiedDiffLineClass(kind: UnifiedDiffLineKind): string {
-  switch (kind) {
-    case "add":
-      return "bg-diff-add-bg text-diff-add-text";
-    case "del":
-      return "bg-diff-del-bg text-diff-del-text";
-    case "hunk":
-      return "bg-diff-hunk-bg text-diff-hunk-text";
-    case "no_newline":
-      return "text-text-faint italic";
-    case "meta":
-      return "text-text-muted";
-    case "context":
-      return "text-text-secondary";
-  }
 }
 
 export interface FileLineTarget {
