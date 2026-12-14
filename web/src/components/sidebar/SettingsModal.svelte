@@ -2145,6 +2145,8 @@
                   </h3>
 
                   {#if session}
+                    {@const currentCap = accessNode?.capabilities.find((cap) => cap.harness === session.harness)}
+                    {@const modeMeta = session.permissionMode && getPermissionModeMeta(session.permissionMode, currentCap?.permissionModeKinds)}
                     <div class="boxM">
                       <div
                         data-setting-field="session.permissionMode"
@@ -2156,12 +2158,12 @@
                         <div class="txtM">
                           <div class="ttlM">Режим доступа</div>
                           <div class="hintM">
-                            Политика выполнения команд и правок для текущей задачи на узле-владельце.
+                            {modeMeta ? modeMeta.description : "Политика выполнения команд и правок для текущей задачи."}
                           </div>
                         </div>
                         <div class="ctlM">
-                          <span class="pillM monoM">
-                            {session.permissionMode || "По умолчанию"}
+                          <span class="pillM" class:warmModeM={modeMeta && modeMeta.warmAccent}>
+                            {modeMeta ? modeMeta.label : "По умолчанию"}
                           </span>
                         </div>
                       </div>
@@ -2276,12 +2278,9 @@
                         class="boxM"
                       >
                         {#each accessNode.capabilities as cap (cap.harness)}
-                          {@const safeDefaultMode = pickDefaultPermissionMode(cap)}
-                          {@const selectedDefault =
-                            (harnessDefaultModes[cap.harness] &&
-                            cap.permissionModes.includes(harnessDefaultModes[cap.harness]!)
-                              ? harnessDefaultModes[cap.harness]!
-                              : safeDefaultMode?.mode) ?? ""}
+                          {@const picked = pickDefaultPermissionMode(cap, harnessDefaultModes)}
+                          {@const selectedDefault = picked?.mode ?? ""}
+                          {@const selectedMeta = picked && getPermissionModeMeta(picked.mode, cap.permissionModeKinds)}
                           <div class="rowM {accessHighlighted ? 'hitM' : ''}">
                             <div class="txtM">
                               <div class="ttlM">
@@ -2289,12 +2288,16 @@
                                 <span>{cap.harness}</span>
                               </div>
                               <div class="hintM">
-                                {cap.permissionModes.length > 0
-                                  ? getPermissionModeMeta(
-                                      selectedDefault || cap.permissionModes[0]!,
-                                      cap.permissionModeKinds,
-                                    ).description
-                                  : "В этом профиле действия выполняются без вопросов."}
+                                {#if selectedMeta}
+                                  {selectedMeta.description}
+                                  {#if picked?.kind === "zavod_auto_approve"}
+                                    Для всех новых сессий agy на узлах с этим режимом.
+                                  {/if}
+                                {:else if cap.permissionModes.length > 0}
+                                  Выберите режим перед отправкой.
+                                {:else}
+                                  Среда сама управляет разрешениями.
+                                {/if}
                               </div>
                             </div>
                             <div class="ctlM">
@@ -2303,6 +2306,7 @@
                                   <select
                                     aria-label="Режим доступа по умолчанию для {cap.harness}"
                                     data-testid="pref-access-mode-{cap.harness}"
+                                    class:warmModeM={selectedMeta?.warmAccent}
                                     value={selectedDefault}
                                     onchange={(e) =>
                                       setHarnessDefaultMode(
@@ -2310,6 +2314,9 @@
                                         e.currentTarget.value,
                                       )}
                                   >
+                                    {#if !selectedDefault}
+                                      <option value="" disabled>Выбрать доступ</option>
+                                    {/if}
                                     {#each cap.permissionModes as modeOpt (modeOpt)}
                                       <option value={modeOpt}>
                                         {getPermissionModeMeta(modeOpt, cap.permissionModeKinds).label}
@@ -2321,7 +2328,7 @@
                                   </span>
                                 </div>
                               {:else}
-                                <span class="valM">Без запросов</span>
+                                <span class="valM">Задаёт среда</span>
                               {/if}
                             </div>
                           </div>
@@ -3483,6 +3490,11 @@
     font-size: 0.90625rem;
     cursor: pointer;
     text-overflow: ellipsis;
+  }
+
+  .selM select.warmModeM,
+  .pillM.warmModeM {
+    color: #efb17e;
   }
 
   .selM select:hover {

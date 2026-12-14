@@ -8,7 +8,6 @@ import { launchProblem } from "./harnessAvailability.js";
 import type { ApiErrorCode } from "./api.js";
 import {
   canCarryOverPermissionMode,
-  getPermissionModeKind,
   hasPermissionModeMetadataConflict,
   pickDefaultPermissionMode,
   type PermissionModeKind,
@@ -467,27 +466,6 @@ export function resolveThinkingLevelForModel(
   return levels[0] ?? null;
 }
 
-function pickPreferredOrDefaultPermissionMode(
-  cap: Capabilities,
-  preferredPermissionModes?: Readonly<Record<string, string>>,
-): { readonly mode: string; readonly kind: PermissionModeKind } | null {
-  const preferred = preferredPermissionModes?.[cap.harness]?.trim();
-  if (preferred && cap.permissionModes.includes(preferred)) {
-    const kind = getPermissionModeKind(cap.permissionModeKinds, preferred);
-    if (kind !== null) {
-      return { mode: preferred, kind };
-    }
-  }
-  const nativeDefault = cap.defaultPermissionMode;
-  if (nativeDefault && cap.permissionModes.includes(nativeDefault)) {
-    const kind = getPermissionModeKind(cap.permissionModeKinds, nativeDefault);
-    if (kind !== null) {
-      return { mode: nativeDefault, kind };
-    }
-  }
-  return pickDefaultPermissionMode(cap);
-}
-
 function defaultHarness(capabilities: readonly Capabilities[]): Capabilities {
   return capabilities.find((cap) => cap.availability === "ready") ??
     capabilities.find((cap) => !launchProblem(cap)) ?? capabilities[0];
@@ -526,7 +504,7 @@ export function reconcileDraftWithCapabilities(
     permissionMode = draft.permissionMode;
     permissionModeKind = draft.permissionModeKind;
   } else {
-    const picked = pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes);
+    const picked = pickDefaultPermissionMode(cap, preferredPermissionModes);
     permissionMode = picked?.mode ?? null;
     permissionModeKind = picked?.kind ?? null;
   }
@@ -568,7 +546,7 @@ export function populateMissingDraftCapabilities(
       : draft.thinkingLevel;
   const defaultPermission =
     draft.permissionMode === null
-      ? pickPreferredOrDefaultPermissionMode(cap, preferredPermissionModes)
+      ? pickDefaultPermissionMode(cap, preferredPermissionModes)
       : null;
   const permissionMode =
     draft.permissionMode === null
