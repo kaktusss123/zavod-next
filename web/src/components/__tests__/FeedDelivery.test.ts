@@ -1343,4 +1343,103 @@ describe("Feed delivery rendering and steer placement", () => {
       unmount(component);
     }
   });
+
+  it("hides TurnCard waiting placeholder while StartupChecklist is active and avoids misleading 'Думаю' before agent activity", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "t1",
+        createdAt: "2026-06-01T10:15:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Start session",
+          inputMode: "send",
+          deliveryState: "delivered",
+        },
+      },
+    ];
+    const startupSteps = [
+      { id: "prepare-session", label: "Подготовка сессии", status: "done" as const },
+      { id: "deliver-prompt", label: "Ожидание первого ответа", status: "active" as const },
+    ];
+
+    const withChecklist = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        startupSteps,
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="session-startup-checklist"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="turn-waiting-status"]')).toBeNull();
+      expect(host.textContent).not.toContain("Думаю");
+    } finally {
+      unmount(withChecklist);
+    }
+
+    const withoutChecklist = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+      const waiting = host.querySelector('[data-testid="turn-waiting-status"]');
+      expect(waiting?.textContent?.trim()).toBe("Ожидание ответа…");
+      expect(host.textContent).not.toContain("Думаю");
+    } finally {
+      unmount(withoutChecklist);
+    }
+
+    const dispatchingEvents: StreamEvent[] = [
+      {
+        ...events[0],
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Dispatching message",
+          inputMode: "send",
+          deliveryState: "dispatching",
+        },
+      },
+    ];
+    const dispatchingView = mount(StreamFeed, {
+      target: host,
+      props: {
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        events: dispatchingEvents,
+        streams: [makeStream()],
+        sessionStatus: "running",
+        nested: true,
+      },
+    });
+    try {
+      flushSync();
+      expect(host.querySelector('[data-testid="turn-waiting-status"]')?.textContent?.trim()).toBe(
+        "Передача сообщения…",
+      );
+      expect(host.textContent).not.toContain("Думаю");
+    } finally {
+      unmount(dispatchingView);
+    }
+  });
 });

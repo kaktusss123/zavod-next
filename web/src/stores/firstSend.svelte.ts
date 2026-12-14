@@ -193,6 +193,8 @@ export class FirstSendStore {
   private gitMode = $derived<"worktree" | "checkout">(
     this.draft.worktreeBranch.trim() ? "worktree" : "checkout",
   );
+  syncCheckout = $derived(this.syncPreferences.checkout);
+  syncWorktree = $derived(this.syncPreferences.worktree);
   syncRepos = $derived(this.syncPreferences[this.gitMode]);
   readonly knownProjects: KnownProjectsCatalog;
 
@@ -363,16 +365,16 @@ export class FirstSendStore {
     }
   }
 
-  setSyncRepos(enabled: boolean): void {
+  setSyncRepos(enabled: boolean, mode: "worktree" | "checkout" = this.gitMode): void {
     if (this.isLaunchLocked) return;
     this.preparationError = null;
-    this.syncPreferences[this.gitMode] = enabled;
-    if (this.gitMode === "checkout" && !enabled) {
+    this.syncPreferences[mode] = enabled;
+    if (mode === "checkout" && !enabled && !this.draft.worktreeBranch.trim()) {
       this.draft = { ...this.draft, baseByProject: {} };
       this.persistDraft();
     }
     try {
-      window.localStorage.setItem("zavod.syncRepos." + this.gitMode, enabled ? "1" : "0");
+      window.localStorage.setItem("zavod.syncRepos." + mode, enabled ? "1" : "0");
     } catch {
       // The preference remains usable in memory.
     }

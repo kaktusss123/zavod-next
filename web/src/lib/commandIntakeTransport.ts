@@ -88,7 +88,7 @@ export function createIntakeApiAdapter(
               throw deps.createConflictError("Узел отклонил приглашение. Проверьте адрес и срок действия приглашения.");
           }
         }
-        throw deps.createConflictError("Владелец подтвердил, что действие не выполнено.");
+        throw deps.createConflictError("Машина подтвердила, что действие не выполнено.");
       }
       throw deps.createUncertainError("Команда принята. Результат пока не подтверждён.");
     },

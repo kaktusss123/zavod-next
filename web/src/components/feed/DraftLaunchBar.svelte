@@ -1,9 +1,27 @@
+<script lang="ts" module>
+  function bindTriggerRef(
+    node: HTMLButtonElement,
+    setRef: (el: HTMLButtonElement | null) => void,
+  ) {
+    setRef(node);
+    return {
+      update(nextSetRef: (el: HTMLButtonElement | null) => void) {
+        nextSetRef(node);
+      },
+      destroy() {
+        setRef(null);
+      },
+    };
+  }
+</script>
+
 <script lang="ts">
   import { Popover } from "bits-ui";
   import { tick, untrack } from "svelte";
   import type { NodeInfo } from "../../gen/client.js";
   import {
     formatNodeDisplayName,
+    formatProjectsSummary,
     hasDuplicateNodeName,
     shouldShowNodePicker,
   } from "../../lib/firstSendTarget.js";
@@ -47,8 +65,6 @@
   let nodeMenuOpen = $state(false);
   let nodeTriggerEl = $state<HTMLButtonElement | null>(null);
   let nodeMenuEl = $state<HTMLElement | null>(null);
-  let worktreeBranchOpen = $state(false);
-  let worktreeBranchInputEl = $state<HTMLInputElement | null>(null);
 
   const effectiveNodeId = $derived(
     firstSend.attempt?.nodeId ?? firstSend.draft.nodeId,
@@ -94,7 +110,7 @@
 
   const knownProjects = $derived(firstSend.knownProjects.get(effectiveNodeId));
 
-  // Eagerly load the project catalog for the active online node so recent chips render before opening the popover.
+  // Eagerly load the project catalog for the active online node so recent quick-picks render before opening the popover.
   // Also track supportsProjectDiscovery & nodesLoaded so discovery loads immediately once GET /api/nodes resolves.
   $effect(() => {
     const targetNodeId = effectiveNodeId;
@@ -167,10 +183,6 @@
         return kind === undefined || kind === "repo";
       }),
   );
-  const showWorktreeBranchInput = $derived(
-    canCreateSessionWorktree &&
-      (worktreeBranchOpen || firstSend.draft.worktreeBranch.length > 0),
-  );
 
   // If the user removes the last Git repository (leaving only plain dirs or
   // existing worktrees), clear any hidden worktreeBranch so submit never fails
@@ -178,24 +190,12 @@
   $effect(() => {
     if (!canCreateSessionWorktree && !firstSend.isLaunchLocked) {
       untrack(() => {
-        worktreeBranchOpen = false;
         if (firstSend.draft.worktreeBranch.length > 0) {
           firstSend.setWorktreeBranch("");
         }
       });
     }
   });
-
-  function openWorktreeBranchInput(): void {
-    if (projectsDisabled) return;
-    worktreeBranchOpen = true;
-    void tick().then(() => worktreeBranchInputEl?.focus());
-  }
-
-  function clearWorktreeBranch(): void {
-    worktreeBranchOpen = false;
-    firstSend.setWorktreeBranch("");
-  }
 
   function handleToggleDraftPath(path: string, nextSelected: boolean): void {
     if (projectsDisabled) return;
@@ -300,327 +300,320 @@
   }
 </script>
 
+{#snippet projectsTrigger(
+  triggerProps: Record<string, unknown>,
+  setRef: (el: HTMLButtonElement | null) => void,
+)}
+  {@const hasSelected = selectedEffectivePaths.length > 0}
+  <button
+    {...triggerProps}
+    use:bindTriggerRef={setRef}
+    type="button"
+    disabled={projectsDisabled}
+    data-testid="draft-projects"
+    aria-label={hasSelected
+      ? `Проекты сессии: ${formatProjectsSummary(selectedEffectivePaths)}`
+      : "Выбрать проекты сессии"}
+    class="inline-flex max-w-full shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {hasSelected
+      ? isPhone
+        ? 'min-h-[44px] min-w-[44px] px-2.5 text-text-muted'
+        : 'h-7 w-7 text-text-muted'
+      : isPhone
+        ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
+        : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
+  >
+    {#if hasSelected}
+      <Icon name="plus" size={13} />
+    {:else}
+      <Icon name="folder" size={13} class="shrink-0" />
+      <span class="truncate">Проекты</span>
+      <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet recentQuickButtons()}
+  {#each recentSuggestionItems as item (item.path)}
+    {@const label = formatProjectChipLabel(item.path, visibleChipPaths)}
+    {@const fullCompact = formatCompactProjectPath(item.path, knownProjects.homeDir)}
+    <Tooltip text={fullCompact} placement="bottom">
+      <button
+        type="button"
+        disabled={projectsDisabled}
+        data-testid="draft-project-recent-chip"
+        data-project-path={item.path}
+        aria-label="Добавить проект {label}"
+        onclick={() => handleToggleDraftPath(item.path, true)}
+        class="relative inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.375rem] bg-transparent px-2 text-[0.72rem] leading-[1.125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+          ? 'min-h-[2rem] before:absolute before:-inset-y-1.5 before:inset-x-0'
+          : 'h-6'}"
+      >
+        <Icon name="plus" size={10} class="shrink-0" />
+        <span class="truncate">{label}</span>
+      </button>
+    </Tooltip>
+  {/each}
+{/snippet}
+
 <div
   data-testid="draft-launch-bar"
-  class="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 pl-[0.1875rem] text-[#acacac]"
+  class="flex flex-col gap-1 px-1 text-text-secondary"
 >
-  {#if showNodePicker}
-    <Tooltip
-      text="Целевая машина"
-      detail={firstSend.isLaunchLocked
-        ? "Машина зафиксирована для текущей попытки"
-        : nodeIsOffline
-          ? "Выбранная машина не в сети или недоступна"
-          : undefined}
-      disabled={nodeMenuOpen || (!firstSend.isLaunchLocked && !nodeIsOffline)}
-      placement="bottom"
-    >
-      <Popover.Root bind:open={nodeMenuOpen}>
-        <Popover.Trigger disabled={firstSend.isLaunchLocked}>
-          {#snippet child({ props })}
-            {@const { onkeydown: triggerOnKeydown, ...triggerProps } = props}
-            <button
-              {...triggerProps}
-              bind:this={nodeTriggerEl}
-              type="button"
-              disabled={firstSend.isLaunchLocked}
-              data-testid="draft-node"
-              aria-label={nodeAriaLabel}
-              onkeydown={(e) => handleNodeTriggerKeydown(e, triggerOnKeydown)}
-              class="inline-flex max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
-                ? 'min-h-[44px]'
-                : 'min-h-[1.875rem]'} {nodeIsOffline
-                ? 'text-status-warning'
-                : 'text-[#b8b8b8] hover:text-[#f2f2f2] data-[state=open]:text-[#f2f2f2]'}"
-            >
-              <span class="truncate">{nodeLabel}</span>
-              {#if nodeIsOffline}
-                <Icon name="wifi-off" size={13} class="shrink-0 text-status-warning" />
-              {/if}
-              <Icon name="chevron-down" size={12} class="shrink-0 text-[#888888]" />
-            </button>
-          {/snippet}
-        </Popover.Trigger>
+  <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
+    {#if showNodePicker}
+      <Tooltip
+        text="Целевая машина"
+        detail={firstSend.isLaunchLocked
+          ? "Машина зафиксирована для текущей попытки"
+          : nodeIsOffline
+            ? "Выбранная машина не в сети или недоступна"
+            : undefined}
+        disabled={nodeMenuOpen || (!firstSend.isLaunchLocked && !nodeIsOffline)}
+        placement="bottom"
+      >
+        <Popover.Root bind:open={nodeMenuOpen}>
+          <Popover.Trigger disabled={firstSend.isLaunchLocked}>
+            {#snippet child({ props })}
+              {@const { onkeydown: triggerOnKeydown, ...triggerProps } = props}
+              <button
+                {...triggerProps}
+                bind:this={nodeTriggerEl}
+                type="button"
+                disabled={firstSend.isLaunchLocked}
+                data-testid="draft-node"
+                aria-label={nodeAriaLabel}
+                onkeydown={(e) => handleNodeTriggerKeydown(e, triggerOnKeydown)}
+                class="inline-flex max-w-full items-center gap-1.5 rounded-[0.4375rem] px-2 text-[0.78125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+                  ? 'min-h-[44px]'
+                  : 'min-h-[1.75rem]'} {nodeIsOffline
+                  ? 'text-status-warning'
+                  : 'text-text-secondary hover:text-text-primary data-[state=open]:text-text-primary'}"
+              >
+                <span
+                  aria-hidden="true"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full {nodeIsOffline
+                    ? 'bg-status-warning'
+                    : 'bg-status-online'}"
+                ></span>
+                <span class="truncate">{nodeLabel}</span>
+                {#if nodeIsOffline}
+                  <Icon name="wifi-off" size={12} class="shrink-0 text-status-warning" />
+                {/if}
+                <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+              </button>
+            {/snippet}
+          </Popover.Trigger>
 
-        <Popover.Portal>
-          <Popover.Content
-            bind:ref={nodeMenuEl}
-            side="bottom"
-            align="start"
-            sideOffset={6}
-            collisionPadding={8}
-            avoidCollisions={true}
-            sticky="always"
-            onOpenAutoFocus={(e) => {
-              e.preventDefault();
-              focusInitialNodeOption();
-            }}
-            onCloseAutoFocus={(e) => {
-              e.preventDefault();
-              restoreFocusWithoutTooltip(nodeTriggerEl);
-            }}
-            onkeydown={handleNodeMenuKeydown}
-            data-testid="draft-node-menu"
-            style="z-index: var(--zavod-z-menu);"
-            class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
-          >
-            <div class="px-2.5 py-1.5 text-[0.75rem] font-normal text-[#b7b7b7]">
-              Машина запуска
-            </div>
-            {#if !nodesLoaded && nodesLoading}
-              <div class="px-2.5 py-1.5 text-xs text-[#aaaaaa]">
-                Загрузка списка машин…
+          <Popover.Portal>
+            <Popover.Content
+              bind:ref={nodeMenuEl}
+              side="bottom"
+              align="start"
+              sideOffset={6}
+              collisionPadding={8}
+              avoidCollisions={true}
+              sticky="always"
+              onOpenAutoFocus={(e) => {
+                e.preventDefault();
+                focusInitialNodeOption();
+              }}
+              onCloseAutoFocus={(e) => {
+                e.preventDefault();
+                restoreFocusWithoutTooltip(nodeTriggerEl);
+              }}
+              onkeydown={handleNodeMenuKeydown}
+              data-testid="draft-node-menu"
+              style="z-index: var(--zavod-z-menu);"
+              class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-border-default bg-[#151513] p-[0.3125rem] text-text-primary shadow-[0_12px_36px_rgba(0,0,0,0.48),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+            >
+              <div class="px-2.5 py-1.5 text-[0.75rem] font-normal text-text-muted">
+                Машина запуска
               </div>
-            {:else if !nodesLoaded && nodesError}
-              <div class="px-2.5 py-1.5 text-xs text-status-warning">
-                Не удалось загрузить каталог машин.
-              </div>
-            {/if}
-            {#if nodes.length === 0}
-              {#if nodesLoaded}
-                <div class="px-2.5 py-2 text-xs text-[#aaaaaa]">
-                  Нет подключённых машин.
+              {#if !nodesLoaded && nodesLoading}
+                <div class="px-2.5 py-1.5 text-xs text-text-muted">
+                  Загрузка списка машин…
+                </div>
+              {:else if !nodesLoaded && nodesError}
+                <div class="px-2.5 py-1.5 text-xs text-status-warning">
+                  Не удалось загрузить каталог машин.
                 </div>
               {/if}
-            {:else}
-              <div class="space-y-0.5">
-                {#if effectiveNodeId && !selectedNode}
-                  <div class="flex items-start gap-2 rounded-[0.5rem] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
-                    <Icon name="wifi-off" size={13} class="mt-0.5 shrink-0" />
-                    <span class="min-w-0 break-all">Недоступна ({effectiveNodeId})</span>
+              {#if nodes.length === 0}
+                {#if nodesLoaded}
+                  <div class="px-2.5 py-2 text-xs text-text-muted">
+                    Нет подключённых машин.
                   </div>
                 {/if}
-                {#each nodes as node (node.nodeId)}
-                  {@const active = node.nodeId === effectiveNodeId}
-                  {@const offline = node.state !== "online"}
-                  {@const duplicate = hasDuplicateNodeName(node, nodes)}
-                  <button
-                    type="button"
-                    data-node-option="true"
-                    data-node-id={node.nodeId}
-                    aria-current={active ? "true" : undefined}
-                    aria-pressed={active}
-                    onclick={() => handleSelectNode(node.nodeId)}
-                    aria-label={duplicate
-                      ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
-                      : `${node.name}${offline ? " (не в сети)" : ""}`}
-                    class="flex w-full items-start justify-between gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left text-[0.875rem] leading-[1.1875rem] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-                      ? 'min-h-[44px]'
-                      : ''} {active
-                      ? 'bg-[#232323] text-white'
-                      : 'text-[#ededed]'}"
-                  >
-                    <span class="flex min-w-0 items-start gap-2.5">
-                      <span
-                        class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full {offline
-                          ? 'bg-status-warning'
-                          : 'bg-status-online'}"
-                      ></span>
-                      <span class="min-w-0 flex-1">
-                        <span class="block truncate">
-                          {duplicate ? formatNodeDisplayName(node, nodes) : node.name}
-                        </span>
-                        {#if duplicate}
-                          <span class="block break-all font-mono text-[0.625rem] leading-snug text-[#aaaaaa]">
-                            {node.nodeId}
+              {:else}
+                <div class="space-y-0.5">
+                  {#if effectiveNodeId && !selectedNode}
+                    <div class="flex items-start gap-2 rounded-[0.5rem] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
+                      <Icon name="wifi-off" size={13} class="mt-0.5 shrink-0" />
+                      <span class="min-w-0 break-all">Недоступна ({effectiveNodeId})</span>
+                    </div>
+                  {/if}
+                  {#each nodes as node (node.nodeId)}
+                    {@const active = node.nodeId === effectiveNodeId}
+                    {@const offline = node.state !== "online"}
+                    {@const duplicate = hasDuplicateNodeName(node, nodes)}
+                    <button
+                      type="button"
+                      data-node-option="true"
+                      data-node-id={node.nodeId}
+                      aria-current={active ? "true" : undefined}
+                      aria-pressed={active}
+                      onclick={() => handleSelectNode(node.nodeId)}
+                      aria-label={duplicate
+                        ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
+                        : `${node.name}${offline ? " (не в сети)" : ""}`}
+                      class="flex w-full items-start justify-between gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left text-[0.875rem] leading-[1.1875rem] transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                        ? 'min-h-[44px]'
+                        : ''} {active
+                        ? 'bg-bg-elevated text-text-primary'
+                        : 'text-text-secondary'}"
+                    >
+                      <span class="flex min-w-0 items-start gap-2.5">
+                        <span
+                          class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full {offline
+                            ? 'bg-status-warning'
+                            : 'bg-status-online'}"
+                        ></span>
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate">
+                            {duplicate ? formatNodeDisplayName(node, nodes) : node.name}
                           </span>
+                          {#if duplicate}
+                            <span class="block break-all font-mono text-[0.625rem] leading-snug text-text-muted">
+                              {node.nodeId}
+                            </span>
+                          {/if}
+                        </span>
+                      </span>
+                      <span class="mt-0.5 flex shrink-0 items-center gap-1.5">
+                        {#if offline}
+                          <span class="text-[0.6875rem] text-status-warning">не в сети</span>
+                        {/if}
+                        {#if active}
+                          <Icon name="check" size={15} class="text-text-primary" />
                         {/if}
                       </span>
-                    </span>
-                    <span class="mt-0.5 flex shrink-0 items-center gap-1.5">
-                      {#if offline}
-                        <span class="text-[0.6875rem] text-status-warning">не в сети</span>
-                      {/if}
-                      {#if active}
-                        <Icon name="check" size={15} class="text-[#eaeaea]" />
-                      {/if}
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
 
-            <div class="mt-1.5 border-t border-[#303030] pt-1.5">
+              <div class="mt-1.5 border-t border-border-subtle pt-1.5">
+                <button
+                  type="button"
+                  onclick={() => {
+                    nodeMenuOpen = false;
+                    onOpenPeers(nodeTriggerEl);
+                  }}
+                  class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                    ? 'min-h-[44px]'
+                    : ''}"
+                >
+                  <Icon name="network" size={13} class="shrink-0" />
+                  <span>Подключить машину…</span>
+                </button>
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      </Tooltip>
+      <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
+    {/if}
+
+    {#if selectedEffectivePaths.length > 0}
+      <div
+        data-testid="draft-selected-project-chips"
+        class="flex flex-wrap items-center gap-1.5"
+      >
+        {#each selectedEffectivePaths as path (path)}
+          {@const label = formatProjectChipLabel(path, visibleChipPaths)}
+          {@const kind = kindByPath[path] ?? "dir"}
+          {@const fullCompact = formatCompactProjectPath(path, knownProjects.homeDir)}
+          <Tooltip text={fullCompact} placement="bottom">
+            <span
+              data-testid="draft-project-selected-chip"
+              data-project-path={path}
+              class="inline-flex max-w-[12.5rem] items-center gap-1.5 rounded-[0.4375rem] border border-border-default bg-bg-surface pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-text-primary {isPhone
+                ? 'min-h-[2rem] pl-2.5'
+                : 'min-h-[1.75rem]'}"
+            >
+              <Icon
+                name={kind === "worktree" ? "git-branch" : "folder"}
+                size={12}
+                class="shrink-0 text-text-muted"
+              />
+              <span class="truncate">{label}</span>
               <button
                 type="button"
-                onclick={() => {
-                  nodeMenuOpen = false;
-                  onOpenPeers(nodeTriggerEl);
-                }}
-                class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left text-[0.8125rem] text-[#dddddd] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-                  ? 'min-h-[44px]'
-                  : ''}"
+                disabled={projectsDisabled}
+                data-testid="draft-project-chip-remove"
+                aria-label="Убрать проект {label}"
+                onclick={() => handleRemoveDraftChip(path)}
+                class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                  ? 'h-6 w-6 before:absolute before:-inset-2'
+                  : 'h-5 w-5'}"
               >
-                <Icon name="network" size={13} class="shrink-0" />
-                <span>Подключить машину…</span>
+                <Icon name="x" size={11} />
               </button>
-            </div>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
-    </Tooltip>
-  {/if}
+            </span>
+          </Tooltip>
+        {/each}
+      </div>
+    {/if}
 
-  <ProjectPickerPopover
-    bind:open={projectsMenuOpen}
-    mode="draft"
-    nodeId={effectiveNodeId}
-    nodeDisplayName={selectedNode ? formatNodeDisplayName(selectedNode, nodes) : ""}
-    selectedPaths={firstSend.draft.projectPaths}
-    catalog={knownProjects}
-    disabled={projectsDisabled}
-    disabledReason={projectsDisabledReason}
-    {isPhone}
-    onLoadCatalog={(nId) => void firstSend.knownProjects.load(nId)}
-    onListDirectories={(nId, path, includeHidden) =>
-      firstSend.knownProjects.listDirectories(nId, path, includeHidden)}
-    onCloneProject={(nId, req, signal) =>
-      firstSend.knownProjects.cloneProject(nId, req, signal ? { signal } : undefined)}
-    onTogglePath={handleToggleDraftPath}
-    onClearAll={() => firstSend.setProjectPaths([])}
-  />
-
-  {#if selectedEffectivePaths.length > 0}
-    <div
-      data-testid="draft-selected-project-chips"
-      class="flex flex-wrap items-center gap-1.5"
-    >
-      {#each selectedEffectivePaths as path (path)}
-        {@const label = formatProjectChipLabel(path, visibleChipPaths)}
-        {@const kind = kindByPath[path] ?? "dir"}
-        {@const fullCompact = formatCompactProjectPath(path, knownProjects.homeDir)}
-        <Tooltip text={fullCompact} placement="bottom">
-          <span
-            data-testid="draft-project-selected-chip"
-            data-project-path={path}
-            class="inline-flex max-w-[12.5rem] items-center gap-1 pl-2 pr-1 text-[0.75rem] leading-[1.125rem] {isPhone
-              ? 'min-h-[2rem] rounded-[0.5rem] border border-[#343532] bg-[#20211f] pl-2.5 text-[#ecebe6]'
-              : 'min-h-[1.75rem] rounded-[0.4375rem] border border-[#3f3f3f] bg-[#262626] text-[#ededed]'}"
-          >
-            <Icon
-              name={kind === "repo" || kind === "worktree" ? "git-branch" : "folder"}
-              size={12}
-              class="shrink-0 text-[#a8a9a3]"
-            />
-            <span class="truncate">{label}</span>
-            <button
-              type="button"
-              disabled={projectsDisabled}
-              data-testid="draft-project-chip-remove"
-              aria-label="Убрать проект {label}"
-              onclick={() => handleRemoveDraftChip(path)}
-              class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#9a9b95] transition-colors hover:bg-[#323330] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-                ? 'h-6 w-6 before:absolute before:-inset-2'
-                : 'h-5 w-5'}"
-            >
-              <Icon name="x" size={11} />
-            </button>
-          </span>
-        </Tooltip>
-      {/each}
-
-      {#if showWorktreeBranchInput}
-        <span
-          data-testid="draft-worktree-branch-control"
-          class="inline-flex items-center gap-1 pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-[#ededed] focus-within:border-[#7c9fc9] {isPhone
-            ? 'min-h-[2rem] rounded-[0.5rem] border border-[#343532] bg-[#20211f] pl-2.5'
-            : 'min-h-[1.75rem] rounded-[0.4375rem] border border-[#4a4a4a] bg-[#1e1e1e]'}"
-        >
-          <Icon name="git-branch" size={12} class="shrink-0 text-[#9ebce3]" />
-          <input
-            bind:this={worktreeBranchInputEl}
-            type="text"
-            data-testid="draft-worktree-branch-input"
-            aria-label="Ветка задачи для worktree"
-            placeholder="feat/my-branch"
-            disabled={projectsDisabled}
-            value={firstSend.draft.worktreeBranch}
-            oninput={(e) => firstSend.setWorktreeBranch(e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                clearWorktreeBranch();
-              }
-            }}
-            onblur={() => {
-              if (firstSend.draft.worktreeBranch.trim() === "") {
-                worktreeBranchOpen = false;
-              }
-            }}
-            class="w-[9.5rem] bg-transparent font-mono text-[0.75rem] text-[#ededed] placeholder-[#787878] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-          />
-          <button
-            type="button"
-            disabled={projectsDisabled}
-            data-testid="draft-worktree-branch-clear"
-            aria-label="Отменить создание worktree"
-            onclick={clearWorktreeBranch}
-            class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-[#aaaaaa] transition-colors hover:bg-[#383838] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'h-6 w-6 before:absolute before:-inset-y-1.5 before:-right-1.5 before:left-0'
-              : 'h-5 w-5'}"
-          >
-            <Icon name="x" size={11} />
-          </button>
-        </span>
-      {:else if canCreateSessionWorktree}
-        <Tooltip
-          text="Создать отдельный worktree на новой или существующей ветке для каждого выбранного Git-репозитория"
-          placement="bottom"
-        >
-          <button
-            type="button"
-            disabled={projectsDisabled}
-            data-testid="draft-worktree-branch-toggle"
-            onclick={openWorktreeBranchInput}
-            class="relative inline-flex items-center gap-1 rounded-[0.5rem] px-2.5 text-[0.75rem] leading-[1.125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'min-h-[2rem] border border-transparent bg-white/[0.04] text-[#9b9c96] hover:border-[#343532] hover:bg-[#20211f] hover:text-[#ecebe6] before:absolute before:-inset-y-1.5 before:inset-x-0'
-              : 'min-h-[1.75rem] rounded-[0.4375rem] border border-dashed border-[#383838] bg-transparent px-2 text-[#9a9a9a] hover:border-[#555555] hover:bg-[#1e1e1e] hover:text-[#ededed]'}"
-          >
-            <Icon name="git-branch" size={11} class="shrink-0" />
-            <span>Создать worktree</span>
-          </button>
-        </Tooltip>
-      {/if}
-    </div>
-  {/if}
-
-  {#if canCreateSessionWorktree && effectiveNodeId}
-    <DraftGitOptions
-      {firstSend}
-      {isPhone}
-      {onRetry}
-      disabled={projectsDisabled}
+    <ProjectPickerPopover
+      bind:open={projectsMenuOpen}
+      mode="draft"
       nodeId={effectiveNodeId}
-      paths={selectedEffectivePaths}
-      {kindByPath}
+      nodeDisplayName={selectedNode ? formatNodeDisplayName(selectedNode, nodes) : ""}
+      selectedPaths={firstSend.draft.projectPaths}
+      catalog={knownProjects}
+      disabled={projectsDisabled}
+      disabledReason={projectsDisabledReason}
+      {isPhone}
+      triggerSnippet={projectsTrigger}
+      onLoadCatalog={(nId) => void firstSend.knownProjects.load(nId)}
+      onListDirectories={(nId, path, includeHidden) =>
+        firstSend.knownProjects.listDirectories(nId, path, includeHidden)}
+      onCloneProject={(nId, req, signal) =>
+        firstSend.knownProjects.cloneProject(nId, req, signal ? { signal } : undefined)}
+      onTogglePath={handleToggleDraftPath}
+      onClearAll={() => firstSend.setProjectPaths([])}
     />
-  {/if}
 
-  {#if recentSuggestionItems.length > 0}
+    {#if selectedEffectivePaths.length === 0 && recentSuggestionItems.length > 0}
+      <div
+        data-testid="draft-recent-project-chips"
+        class="flex flex-wrap items-center gap-0.5"
+      >
+        {@render recentQuickButtons()}
+      </div>
+    {/if}
+
+    {#if canCreateSessionWorktree && effectiveNodeId}
+      <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
+      <DraftGitOptions
+        {firstSend}
+        {isPhone}
+        {onRetry}
+        disabled={projectsDisabled}
+        nodeId={effectiveNodeId}
+        paths={selectedEffectivePaths}
+        {kindByPath}
+      />
+    {/if}
+  </div>
+
+  {#if selectedEffectivePaths.length > 0 && recentSuggestionItems.length > 0}
     <div
       data-testid="draft-recent-project-chips"
-      class="flex flex-wrap items-center gap-1.5"
+      class="flex flex-wrap items-center gap-0.5 pl-0.5"
     >
-      {#each recentSuggestionItems as item (item.path)}
-        {@const label = formatProjectChipLabel(item.path, visibleChipPaths)}
-        {@const fullCompact = formatCompactProjectPath(item.path, knownProjects.homeDir)}
-        <Tooltip text={fullCompact} placement="bottom">
-          <button
-            type="button"
-            disabled={projectsDisabled}
-            data-testid="draft-project-recent-chip"
-            data-project-path={item.path}
-            aria-label="Добавить проект {label}"
-            onclick={() => handleToggleDraftPath(item.path, true)}
-            class="relative inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.5rem] px-2.5 text-[0.75rem] leading-[1.125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'min-h-[2rem] border border-transparent bg-white/[0.04] text-[#9b9c96] hover:border-[#343532] hover:bg-[#20211f] hover:text-[#ecebe6] before:absolute before:-inset-y-1.5 before:inset-x-0'
-              : 'min-h-[1.75rem] border border-dashed border-[#303030] bg-transparent text-[#888888] hover:border-[#4a4a4a] hover:bg-[#1e1e1e] hover:text-[#dddddd]'}"
-          >
-            <Icon name="plus" size={11} class="shrink-0" />
-            <span class="truncate">{label}</span>
-          </button>
-        </Tooltip>
-      {/each}
+      {@render recentQuickButtons()}
     </div>
   {/if}
 </div>

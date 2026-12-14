@@ -2025,6 +2025,13 @@
     />
     <CommandIntakeStatus
       intake={app.intake}
+      activeNodeId={isSessionRoute ? app.session.activeNodeId : null}
+      activeSessionId={isSessionRoute ? app.session.activeSessionId : null}
+      activeSessionOnline={isSessionRoute &&
+        app.session.session !== null &&
+        !subscriptionError &&
+        !activeNodeOffline &&
+        app.ws.status === "connected"}
       onOpenSession={handleSelectSession}
       revokeInvite={app.api.revokePeerInvite}
       onFocusFallback={getIntakeFocusFallback}

@@ -491,7 +491,8 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     }));
     await flushAll();
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
-    expect(trigger.textContent).toContain("Создать 2 · Продолжить 1");
+    expect(trigger.textContent).toContain("feat/export");
+    expect(trigger.textContent).toContain("создать 2 · продолжить 1");
     firstSend.setText("Export");
     trigger.click();
     await flushAll();
@@ -519,6 +520,198 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(firstSend.preparationError).toBeNull();
     firstSend.setWorktreeBranch("feat/export-v2");
     expect(firstSend.draft.baseByProject).toEqual({ "/web": "refs/remotes/origin/release" });
+  });
+
+  it("manages checkout git pull and worktree git fetch inside one popover, validates empty branch, and preserves pending bases", async () => {
+    const getProjectBranches = vi.fn(async (_node: string, path: string) => ({
+      kind: "repo" as const,
+      current: path === "/api" ? "main" : "master",
+      upstream: path === "/api" ? "refs/remotes/origin/main" : "refs/remotes/origin/master",
+      branches: [
+        path === "/api" ? "refs/heads/main" : "refs/heads/master",
+        path === "/api" ? "refs/remotes/origin/main" : "refs/remotes/origin/master",
+        "refs/remotes/origin/release",
+      ],
+      truncated: false,
+    }));
+    const stores = createTestStores({ getProjectBranches });
+    const firstSend = stores.firstSend;
+    firstSend.setNodeId("node-local");
+    firstSend.setProjectPaths(["/api", "/web"]);
+    firstSend.setSyncRepos(false, "checkout");
+    firstSend.setSyncRepos(false, "worktree");
+
+    mounted.push(mount(DraftLaunchBar, {
+      target: host,
+      props: {
+        firstSend,
+        nodes: Object.values(stores.shell.nodes),
+        onOpenPeers: vi.fn(),
+        onRetry: vi.fn(),
+      },
+    }));
+    await flushAll();
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
+    expect(trigger.textContent).toContain("2 репо");
+    trigger.click();
+    await flushAll();
+
+    // Checkout tab: toggle git pull --ff-only
+    const checkoutSync = document.querySelector<HTMLButtonElement>('[data-testid="draft-git-sync-switch"]')!;
+    expect(checkoutSync.textContent).toContain("git pull --ff-only");
+    checkoutSync.click();
+    await flushAll();
+    expect(firstSend.syncCheckout).toBe(true);
+    expect(firstSend.syncWorktree).toBe(false);
+    expect(trigger.textContent).toContain("2/2");
+    expect(trigger.textContent).toContain("pull");
+
+    // Switch to Worktree tab: toggle git fetch independently without altering checkout pull
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-git-mode-worktree"]')!.click();
+    await flushAll();
+    const worktreeSync = document.querySelector<HTMLButtonElement>('[data-testid="draft-git-sync-switch"]')!;
+    expect(worktreeSync.textContent).toContain("git fetch");
+    worktreeSync.click();
+    await flushAll();
+    expect(firstSend.syncWorktree).toBe(true);
+    expect(firstSend.syncCheckout).toBe(true);
+
+    // Submitting with empty branch shows honest inline validation and keeps popover open
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-worktree-apply"]')!.click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="draft-worktree-branch-error"]')?.textContent).toContain("Укажите имя ветки");
+    expect(firstSend.draft.worktreeBranch).toBe("");
+
+    // Pick a custom base BEFORE committing branch name -> preserved when applying worktree
+    document.querySelector<HTMLButtonElement>('[data-path="/web"]')!.click();
+    await flushAll();
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Поиск ветки"]')!;
+    search.value = "release";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    pressKey(search, "Enter");
+    await flushAll();
+
+    const branchInput = document.querySelector<HTMLInputElement>('[data-testid="draft-worktree-branch-input"]')!;
+    branchInput.value = "feat/unified-git-popover";
+    branchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-worktree-apply"]')!.click();
+    await flushAll();
+
+    expect(firstSend.draft.worktreeBranch).toBe("feat/unified-git-popover");
+    expect(firstSend.draft.baseByProject).toEqual({ "/web": "refs/remotes/origin/release" });
+    expect(host.querySelector('[data-testid="draft-bases"]')?.textContent).toContain("feat/unified-git-popover");
+    expect(host.querySelector('[data-testid="draft-bases"]')?.textContent).toContain("fetch");
+
+    // Quick-clear × returns to checkout mode cleanly while keeping the SAME trigger DOM node (no detached popover anchor)
+    const triggerBeforeClear = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-worktree-branch-clear"]')!.click();
+    await flushAll();
+    expect(firstSend.draft.worktreeBranch).toBe("");
+    const triggerAfterClear = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
+    expect(triggerAfterClear).toBe(triggerBeforeClear);
+    expect(triggerAfterClear.textContent).toContain("pull");
+
+    // Reopening after checkout <-> worktree transition still opens cleanly and preserves manual base on tab switch
+    firstSend.setWorktreeBranch("feat/keep-bases");
+    firstSend.setProjectBase("/web", "refs/remotes/origin/release");
+    await flushAll();
+    triggerAfterClear.click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="draft-git-popover"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-git-mode-checkout"]')!.click();
+    await flushAll();
+    expect(firstSend.draft.worktreeBranch).toBe("");
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-git-mode-worktree"]')!.click();
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-worktree-apply"]')!.click();
+    await flushAll();
+    expect(firstSend.draft.worktreeBranch).toBe("feat/keep-bases");
+    expect(firstSend.draft.baseByProject).toEqual({ "/web": "refs/remotes/origin/release" });
+  });
+
+  it("surfaces single-repo git pull skip state, deduplicates default branch in search, and keeps branch view open on refresh", async () => {
+    let resolveReload: (() => void) | null = null;
+    let callCount = 0;
+    const getProjectBranches = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 2) {
+        await new Promise<void>((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      return {
+        kind: "repo" as const,
+        current: "main",
+        upstream: "refs/remotes/origin/main",
+        branches: ["refs/heads/main", "refs/remotes/origin/main", "refs/heads/feat/extra"],
+        truncated: false,
+      };
+    });
+    const stores = createTestStores({ getProjectBranches });
+    const firstSend = stores.firstSend;
+    firstSend.setNodeId("node-local");
+    firstSend.setProjectPaths(["/api"]);
+    firstSend.setSyncRepos(true, "checkout");
+    firstSend.setSyncRepos(true, "worktree");
+
+    mounted.push(mount(DraftLaunchBar, {
+      target: host,
+      props: {
+        firstSend,
+        nodes: Object.values(stores.shell.nodes),
+        onOpenPeers: vi.fn(),
+        onRetry: vi.fn(),
+      },
+    }));
+    await flushAll();
+
+    // Simulate preparation failure -> user clicks "Пропустить git pull" for the sole repo
+    firstSend.preparationError = { path: "/api", reason: "dirty", message: "dirty" };
+    await flushAll();
+    const skipBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Пропустить git pull"),
+    )!;
+    skipBtn.click();
+    await flushAll();
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="draft-bases"]')!;
+    expect(trigger.textContent).toContain("без pull");
+    expect(trigger.textContent).not.toContain("pull\n");
+
+    // Opening checkout tab shows the skipped sole repo as toggleable so the user can re-enable git pull
+    trigger.click();
+    await flushAll();
+    const soleRow = document.querySelector<HTMLButtonElement>('[data-path="/api"]')!;
+    expect(soleRow.getAttribute("aria-pressed")).toBe("false");
+    soleRow.click();
+    await flushAll();
+    expect(firstSend.draft.baseByProject).toEqual({});
+    expect(trigger.textContent).toContain("pull");
+    expect(trigger.textContent).not.toContain("без pull");
+
+    // Switch to Worktree -> edit /api base -> searching "origin/main" must NOT duplicate default row
+    document.querySelector<HTMLButtonElement>('[data-testid="draft-git-mode-worktree"]')!.click();
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-path="/api"]')!.click();
+    await flushAll();
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Поиск ветки"]')!;
+    search.value = "origin/main";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    const branchButtons = Array.from(document.querySelectorAll<HTMLButtonElement>(".branch-option"));
+    expect(branchButtons).toHaveLength(1);
+    expect(branchButtons[0].textContent).toContain("Отслеживаемая");
+
+    // Clicking refresh inside branch picker keeps branch view open with loading state and Escape still exits editing
+    document.querySelector<HTMLButtonElement>('[aria-label="Перечитать ветки с диска"]')!.click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="draft-git-popover"]')?.textContent).toContain("Загрузка веток…");
+    resolveReload!();
+    await flushAll();
+    expect(document.querySelector('[aria-label="Поиск ветки"]')).not.toBeNull();
   });
 
   it("supports keyboard open, wrap-around navigation, Home/End, and Escape focus restore in DraftLaunchBar node menu", async () => {
