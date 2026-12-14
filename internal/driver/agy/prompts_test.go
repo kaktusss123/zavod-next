@@ -489,6 +489,27 @@ func TestSteerBeforePrimaryDoesNotRegisterQueuedSteer(t *testing.T) {
 	)
 }
 
+func waitForAssistantMessage(t *testing.T, sink *testSink, wantText string) []domain.NewStreamEvent {
+	t.Helper()
+	var seen []domain.NewStreamEvent
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ev := receive(t, sink.events)
+		seen = append(seen, ev)
+		if ev.Kind == domain.StreamEventKindMessage {
+			var payload domain.MessageEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Role == "assistant" && payload.Text == wantText {
+				return seen
+			}
+		}
+	}
+	t.Fatalf("timed out waiting for assistant message %q", wantText)
+	return nil
+}
+
 func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 	t.Run("stop_turn", func(t *testing.T) {
 		cfg, _ := fakeConfig(t, "normal")
@@ -496,22 +517,25 @@ func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 
 		sendWithAttempt(t, session, "turn-stop", "steer-primary", "att-primary")
+		preEvents := waitForAssistantMessage(t, sink, "Primary accepted")
 		steerWithAttempt(t, session, "turn-stop", "steer-hold", "att-steer")
 		if err := session.StopTurn(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 
-		end, events := terminal(t, sink, "turn-stop")
+		end, postEvents := terminal(t, sink, "turn-stop")
 		if end.Status != domain.TurnStatusInterrupted {
 			t.Fatalf("terminal status = %+v, want interrupted", end)
 		}
-		ev := extractEvidence(t, events)
-		for _, attemptID := range []string{"att-primary", "att-steer"} {
-			assertEvidenceSequence(t, ev, "turn-stop", attemptID,
-				recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-				recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
-			)
-		}
+		ev := extractEvidence(t, append(preEvents, postEvents...))
+		assertEvidenceSequence(t, ev, "turn-stop", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+		assertEvidenceSequence(t, ev, "turn-stop", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+		)
 	})
 
 	t.Run("transport_exit", func(t *testing.T) {
@@ -520,26 +544,29 @@ func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 
 		sendWithAttempt(t, session, "turn-exit", "steer-primary", "att-primary")
+		preEvents := waitForAssistantMessage(t, sink, "Primary accepted")
 		steerWithAttempt(t, session, "turn-exit", "steer-hold", "att-steer")
 		if _, err := session.tr.Load().Notify(t.Context(), "test/exit", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 
-		end, events := terminal(t, sink, "turn-exit")
+		end, postEvents := terminal(t, sink, "turn-exit")
 		if end.Status != domain.TurnStatusFailed {
 			t.Fatalf("terminal status = %+v, want failed", end)
 		}
 		if err := receive(t, sink.exits); err == nil {
 			t.Fatal("expected process exit error")
 		}
-		ev := extractEvidence(t, events)
-		for _, attemptID := range []string{"att-primary", "att-steer"} {
-			got := evidenceForAttempt(ev, attemptID)
-			if len(got) != 2 || got[0].evidence != domain.DeliveryEvidenceWritten ||
-				got[1].evidence != domain.DeliveryEvidenceUncertain ||
-				!slices.Contains([]string{"transport_closed", deliveryErrTransport}, got[1].errorCode) {
-				t.Fatalf("attempt %q exit evidence = %+v", attemptID, got)
-			}
+		ev := extractEvidence(t, append(preEvents, postEvents...))
+		assertEvidenceSequence(t, ev, "turn-exit", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+		gotSteer := evidenceForAttempt(ev, "att-steer")
+		if len(gotSteer) != 2 || gotSteer[0].evidence != domain.DeliveryEvidenceWritten ||
+			gotSteer[1].evidence != domain.DeliveryEvidenceUncertain ||
+			!slices.Contains([]string{"transport_closed", deliveryErrTransport}, gotSteer[1].errorCode) {
+			t.Fatalf("attempt %q exit evidence = %+v", "att-steer", gotSteer)
 		}
 	})
 
@@ -549,6 +576,7 @@ func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 
 		sendWithAttempt(t, session, "turn-close", "steer-primary", "att-primary")
+		preEvents := waitForAssistantMessage(t, sink, "Primary accepted")
 		steerWithAttempt(t, session, "turn-close", "steer-hold", "att-steer")
 		closeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -556,19 +584,187 @@ func TestSteerStopTurnAndTransportExitEvidence(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 
-		end, events := terminal(t, sink, "turn-close")
+		end, postEvents := terminal(t, sink, "turn-close")
 		if end.Status != domain.TurnStatusInterrupted || end.ErrorCode != "" || end.ErrorMessage != "" {
 			t.Fatalf("terminal status = %+v, want clean interrupted", end)
 		}
-		ev := extractEvidence(t, events)
-		for _, attemptID := range []string{"att-primary", "att-steer"} {
-			got := evidenceForAttempt(ev, attemptID)
-			if len(got) != 2 || got[0].evidence != domain.DeliveryEvidenceWritten ||
-				got[1].evidence != domain.DeliveryEvidenceUncertain ||
-				!slices.Contains([]string{"transport_closed", deliveryErrTransport}, got[1].errorCode) {
-				t.Fatalf("attempt %q close evidence = %+v", attemptID, got)
-			}
+		ev := extractEvidence(t, append(preEvents, postEvents...))
+		assertEvidenceSequence(t, ev, "turn-close", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+		gotSteer := evidenceForAttempt(ev, "att-steer")
+		if len(gotSteer) != 2 || gotSteer[0].evidence != domain.DeliveryEvidenceWritten ||
+			gotSteer[1].evidence != domain.DeliveryEvidenceUncertain ||
+			!slices.Contains([]string{"transport_closed", deliveryErrTransport}, gotSteer[1].errorCode) {
+			t.Fatalf("attempt %q close evidence = %+v", "att-steer", gotSteer)
 		}
+	})
+}
+
+func TestPrimaryInterruptedAfterObservedActivityEmitsRegisteredNotUncertain(t *testing.T) {
+	t.Run("stop_turn_before_any_activity_stays_uncertain", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-silent-stop", "hold-silent", "att-primary")
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		end, events := terminal(t, sink, "turn-silent-stop")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-silent-stop", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+		)
+	})
+
+	t.Run("explicit_close_before_any_activity_stays_uncertain", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-silent-close", "hold-silent", "att-primary")
+		closeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := session.Close(closeCtx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		end, events := terminal(t, sink, "turn-silent-close")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		got := evidenceForAttempt(extractEvidence(t, events), "att-primary")
+		if len(got) != 2 || got[0].evidence != domain.DeliveryEvidenceWritten ||
+			got[1].evidence != domain.DeliveryEvidenceUncertain ||
+			!slices.Contains([]string{"transport_closed", deliveryErrTransport}, got[1].errorCode) {
+			t.Fatalf("attempt %q close evidence = %+v", "att-primary", got)
+		}
+	})
+
+	t.Run("stop_turn_after_agent_message_chunk", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-obs-msg", "hold-silent", "att-primary")
+		session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working..."}}}`))
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		end, events := terminal(t, sink, "turn-obs-msg")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-obs-msg", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+	})
+
+	t.Run("explicit_close_after_tool_call", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-obs-tool", "hold-silent", "att-primary")
+		session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"Run tests","status":"in_progress"}}`))
+		closeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := session.Close(closeCtx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		end, events := terminal(t, sink, "turn-obs-tool")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-obs-tool", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+	})
+
+	t.Run("stop_turn_after_parent_journal_user_input", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		dir := filepath.Join(cfg.AppDataDir, "brain", "native-1", ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(dir, "transcript.jsonl")
+		if err := os.WriteFile(journalPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-obs-journal", "hold-silent", "att-primary")
+		if err := os.WriteFile(journalPath, []byte(`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		end, events := terminal(t, sink, "turn-obs-journal")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-obs-journal", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+	})
+
+	t.Run("stop_turn_after_dialog_request", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-obs-dialog", "hold-silent", "att-primary")
+		if _, err := session.tr.Load().Notify(t.Context(), "test/open-permission", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		_ = receive(t, sink.dialogs)
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		end, events := terminal(t, sink, "turn-obs-dialog")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-obs-dialog", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+		)
+	})
+
+	t.Run("stop_turn_after_usage_update_only_stays_uncertain", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
+
+		sendWithAttempt(t, session, "turn-meta-only", "hold-silent", "att-primary")
+		session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":100,"size":1000}}`))
+		if err := session.StopTurn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		end, events := terminal(t, sink, "turn-meta-only")
+		if end.Status != domain.TurnStatusInterrupted {
+			t.Fatalf("terminal status = %+v, want interrupted", end)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-meta-only", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceUncertain, errorCode: deliveryErrPromptCancelled},
+		)
 	})
 }
 

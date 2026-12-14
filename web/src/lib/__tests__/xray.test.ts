@@ -1551,7 +1551,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(ownerUnc.delivery?.outcome).toBe("uncertain");
     expect(ownerUnc.delivery?.lateEvidence).toEqual(["registered"]);
     const view = resolveUserMessageDeliveryView(ownerUnc, "completed");
-    expect(view.headline).toBe("Позже в журнале отмечена регистрация в ходе");
+    expect(view.headline).toBe("Позже исполнитель принял сообщение в ход");
     expect(view.details).toContain("Квитанция отправки была неопределённой.");
     expect(view.details).not.toContain(RESTART_PROCESS_HINT);
   });
@@ -2355,7 +2355,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
         headline: "Противоречивые сведения о доставке",
       });
       expect(view.details).toContain("Сведения о доставке противоречат друг другу.");
-      expect(view.details).toContain("Проверьте журнал перед повторной отправкой.");
+      expect(view.details).toContain("Проверьте историю чата перед повторной отправкой.");
       expect(view.details).toContain(NO_AUTO_RETRY_NOTE);
     }
   });
@@ -2450,7 +2450,7 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       outcome: "rejected",
       conflict: true,
       headline: "Исполнитель отклонил сообщение",
-      need: ["При этом в журнале отмечена регистрация в ходе.", "Сведения о доставке противоречат друг другу."],
+      need: ["При этом исполнитель принял сообщение в ход.", "Сведения о доставке противоречат друг другу."],
     });
     assertCase("send", [receiptEv("not_sent", "untrusted_payload_code")], {
       outcome: "not_sent",
@@ -2474,8 +2474,8 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
       });
       for (const row of [
         { ev: "acknowledged" as const, mode: "send" as const, early: "Исполнитель подтвердил получение сообщения", late: "Позже исполнитель подтвердил получение сообщения", extra: ["Применение сообщения этим не доказано."] },
-        { ev: "registered" as const, mode: "steer" as const, early: "В журнале отмечена регистрация в ходе", late: "Позже в журнале отмечена регистрация в ходе", extra: [] },
-        { ev: "completed" as const, mode: "send" as const, early: "В журнале отмечено завершение обработки", late: "Позже в журнале отмечено завершение обработки", extra: [] },
+        { ev: "registered" as const, mode: "steer" as const, early: "Исполнитель принял сообщение в ход", late: "Позже исполнитель принял сообщение в ход", extra: [] },
+        { ev: "completed" as const, mode: "send" as const, early: "Обработка сообщения завершилась", late: "Позже пришло подтверждение: сообщение обработано", extra: [] },
       ]) {
         assertCase(row.mode, order(evOf(row.ev), receiptEv("uncertain")), {
           outcome: "uncertain",
@@ -2485,6 +2485,146 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
         });
       }
     }
+  });
+
+  it("suppresses primary uncertain delivery notice when turn already has agent activity, while preserving steer, conflict, and no-output notices", () => {
+    const mkEvents = (
+      mode: "send" | "steer",
+      errorCode: string,
+      opts?: { ownerUncertain?: boolean; conflict?: boolean },
+    ): StreamEvent[] => {
+      const list: StreamEvent[] = [
+        {
+          seq: 1,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:01Z",
+          payload: {
+            kind: "message",
+            role: "user",
+            text: "Prompt",
+            inputMode: mode,
+            deliveryAttemptId: "att-1",
+            deliveryState: "dispatching",
+          },
+        },
+        {
+          seq: 2,
+          sessionId: "s1",
+          streamId: "",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:02Z",
+          payload: {
+            kind: "turn",
+            status: opts?.ownerUncertain ? "uncertain" : "started",
+            deliveryAttemptId: "att-1",
+            deliveryState: opts?.ownerUncertain ? "uncertain" : "delivered",
+            ...(opts?.ownerUncertain ? { errorCode: "process_restarted" } : {}),
+          },
+        },
+        {
+          seq: 3,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:03Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-1",
+            deliveryEvidence: "written",
+          },
+        },
+        {
+          seq: 4,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:04Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-1",
+            deliveryEvidence: "uncertain",
+            errorCode,
+          },
+        },
+      ];
+      if (opts?.conflict) {
+        list.push({
+          seq: 5,
+          sessionId: "s1",
+          streamId: "root",
+          turnId: "t1",
+          createdAt: "2026-01-01T00:00:05Z",
+          payload: {
+            kind: "turn",
+            status: "started",
+            deliveryAttemptId: "att-1",
+            deliveryEvidence: "completed",
+          },
+        });
+      }
+      return list;
+    };
+
+    const [cancelledTurn] = projectStreamTurns(mkEvents("send", "agy_prompt_cancelled"), "root", { sessionId: "s1" });
+    const cancelledPrimary = cancelledTurn.userMessages[0];
+
+    // Without agent activity in the turn, the warning stays visible with the safe interruption reason.
+    const noActivityView = resolveUserMessageDeliveryView(cancelledPrimary, "interrupted", {
+      turnHasAgentActivity: false,
+    });
+    expect(noActivityView.showNotice).toBe(true);
+    expect(noActivityView.headline).toBe("Неизвестно, обработано ли сообщение");
+    expect(noActivityView.details).toContain("Выполнение хода было прервано.");
+    expect(noActivityView.details).toContain("Проверьте историю чата перед повторной отправкой.");
+    expect(noActivityView.details.join(" ").toLowerCase()).not.toContain("журнал");
+
+    // Once the turn has observed agent activity, primary uncertain notice is suppressed.
+    const withActivityView = resolveUserMessageDeliveryView(cancelledPrimary, "interrupted", {
+      turnHasAgentActivity: true,
+    });
+    expect(withActivityView.showNotice).toBe(false);
+    expect(withActivityView.bubbleVariant).toBe("normal");
+
+    // Owner-uncertain primary with agent activity is also suppressed when non-conflicting.
+    const [ownerUncTurn] = projectStreamTurns(
+      mkEvents("send", "transport_closed", { ownerUncertain: true }),
+      "root",
+      { sessionId: "s1" },
+    );
+    expect(
+      resolveUserMessageDeliveryView(ownerUncTurn.userMessages[0], "interrupted", {
+        turnHasAgentActivity: true,
+      }).showNotice,
+    ).toBe(false);
+    expect(
+      resolveUserMessageDeliveryView(ownerUncTurn.userMessages[0], "interrupted", {
+        turnHasAgentActivity: false,
+      }).details,
+    ).toContain("Соединение с процессом исполнителя закрылось.");
+
+    // Steer uncertain notice must NOT be suppressed by primary turn activity.
+    const [steerTurn] = projectStreamTurns(mkEvents("steer", "agy_prompt_cancelled"), "root", { sessionId: "s1" });
+    const steerView = resolveUserMessageDeliveryView(steerTurn.userMessages[0], "interrupted", {
+      turnHasAgentActivity: true,
+    });
+    expect(steerView.showNotice).toBe(true);
+    expect(steerView.details).toContain("Выполнение хода было прервано.");
+
+    // Conflicting primary evidence must NOT be suppressed even with agent activity.
+    const [conflictTurn] = projectStreamTurns(
+      mkEvents("send", "agy_prompt_cancelled", { conflict: true }),
+      "root",
+      { sessionId: "s1" },
+    );
+    const conflictView = resolveUserMessageDeliveryView(conflictTurn.userMessages[0], "interrupted", {
+      turnHasAgentActivity: true,
+    });
+    expect(conflictView.showNotice).toBe(true);
+    expect(conflictView.details).toContain("Сведения о доставке противоречат друг другу.");
   });
 });
 

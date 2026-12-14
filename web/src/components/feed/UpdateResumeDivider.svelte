@@ -10,12 +10,20 @@
     segmentId: string;
     message: XRayMessage;
     turnStatus?: TurnStatus;
+    turnHasAgentActivity?: boolean;
   }
 
-  let { segmentId, message, turnStatus }: Props = $props();
+  let {
+    segmentId,
+    message,
+    turnStatus,
+    turnHasAgentActivity = false,
+  }: Props = $props();
 
   const label = "Автопродолжение после обновления";
-  const view = $derived(resolveUserMessageDeliveryView(message, turnStatus));
+  const view = $derived(
+    resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
+  );
   const showDeliveryIssue = $derived(
     Boolean(
       view.showNotice &&

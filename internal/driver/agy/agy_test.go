@@ -266,6 +266,8 @@ func runACPHelper(t *testing.T, mode string) int {
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 					},
 				}})
+			case "hold-silent":
+				outstanding = inbound.ID
 			case "permission-delayed":
 				outstanding = inbound.ID
 				chunk("agent_message_chunk", "Waiting before permission")
