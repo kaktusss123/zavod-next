@@ -143,6 +143,7 @@ type toolUpdate struct {
 
 type toolSnapshot struct {
 	payload        domain.ToolCallEventPayload
+	nativeName     string
 	kind           string
 	secret         bool
 	capturedSecret bool
@@ -403,12 +404,29 @@ func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage
 	if update.Kind != "" {
 		t.kind = update.Kind
 	}
-	p.Name = firstText(update.Meta.ToolName, update.Name, p.Name, update.Title, update.Kind, "tool")
-	p.Category = toolCategory(p.Name, t.kind)
-	if update.Title != "" {
-		p.Summary = boundedText(update.Title, 4096)
-	} else if p.Summary == "" && len(update.Locations) > 0 {
-		p.Summary = boundedText(update.Locations[0].Path, 4096)
+	t.nativeName = firstText(update.Meta.ToolName, update.Name, t.nativeName)
+	if isMCPWrapper(t.nativeName) {
+		p.Category = domain.ToolCallCategoryOther
+		// A status-only update must keep the last resolved target.
+		input, inputErr := decodeMCPInput(update.RawInput)
+		args, argsErr := decodeMCPInput(update.Args)
+		switch {
+		case inputErr != nil || argsErr != nil:
+			p.Name = t.nativeName
+		case input != nil || args != nil:
+			p.Name = firstText(mcpToolTarget(input, args), t.nativeName)
+		case p.Name == "":
+			p.Name = t.nativeName
+		}
+		p.Summary = p.Name
+	} else {
+		p.Name = firstText(t.nativeName, p.Name, update.Title, update.Kind, "tool")
+		p.Category = toolCategory(p.Name, t.kind)
+		if update.Title != "" {
+			p.Summary = boundedText(update.Title, 4096)
+		} else if p.Summary == "" && len(update.Locations) > 0 {
+			p.Summary = boundedText(update.Locations[0].Path, 4096)
+		}
 	}
 	if trackStartTime {
 		switch update.Status {

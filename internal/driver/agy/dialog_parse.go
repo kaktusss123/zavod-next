@@ -245,6 +245,26 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 	if !ok {
 		return meta
 	}
+	name, _ := toolCall["name"].(string)
+	extra, extraOK := toolCall["_meta"].(map[string]any)
+	metaName, _ := extra["toolName"].(string)
+	if isMCPWrapper(name) || isMCPWrapper(metaName) {
+		// ACP uses execute for this wrapper. Only the structured invocation,
+		// never title or toolSummary, identifies the action being approved.
+		meta.ActionKind = domain.PermissionActionKindMCP
+		if !extraOK && toolCall["_meta"] != nil {
+			return meta
+		}
+		kind := toolCall["kind"]
+		if command != "" || (kind != nil && kind != "" && kind != "execute" && kind != "mcp") ||
+			(toolCall["name"] != nil && !isMCPWrapper(name)) || (extra["toolName"] != nil && !isMCPWrapper(metaName)) {
+			return meta
+		}
+		meta.Cwd = cwd
+		meta.Target = mcpToolTarget(rawMap, argsMap)
+		meta.Summary = meta.Target
+		return meta
+	}
 	actionKind, ok := classifyAgyPermissionAction(toolCall, command)
 	if !ok {
 		return meta

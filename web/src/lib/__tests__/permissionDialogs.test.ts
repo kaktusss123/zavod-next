@@ -45,6 +45,26 @@ function makeVerifiedSchema(
 }
 
 describe("permissionDialogs invariants", () => {
+  it("keeps ambiguous MCP calls on the review path with both inputs available", () => {
+    const toolCall = {
+      name: "call_mcp_tool",
+      title: "MCP Tool list",
+      rawInput: { ServerName: "one", ToolName: "list", Arguments: {} },
+      args: { ServerName: "two", ToolName: "list", Arguments: {} },
+    };
+    const spec = inspectPermissionDialog(makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+        { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+      ], { actionKind: "mcp" }),
+      payloadJson: { toolCall, availableDecisions: ["approved", "denied"] },
+    }));
+    expect(spec.mcpArguments).toBeNull();
+    expect(spec.actionDetails?.toolCall).toEqual(toolCall);
+    expect(spec.actionNote).toContain("Детали");
+    expect(spec.options.map((option) => option.requiresConfirmation)).toEqual([true, false]);
+  });
+
   it("matches object key permutations structurally while preserving array order, whitespace, and rejecting non-JSON", () => {
     expect(canonicalJson({ b: 2, a: { d: 4, c: 3 } })).toBe(
       canonicalJson({ a: { c: 3, d: 4 }, b: 2 }),
