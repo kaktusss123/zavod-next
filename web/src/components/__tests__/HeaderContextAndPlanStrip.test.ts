@@ -57,9 +57,14 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       // Close left panel: compact muted node pill appears beside session title trigger.
       layout.closeLeft();
       await flushAll();
+      const desktopTitleTrigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-title-menu-trigger"]',
+      )!;
       const nodeBadge = host.querySelector<HTMLElement>('[data-testid="header-node-badge"]');
       expect(nodeBadge).not.toBeNull();
       expect(nodeBadge?.textContent?.trim()).toBe("work-mac");
+      expect(nodeBadge?.getAttribute("data-layout")).toBe("inline");
+      expect(desktopTitleTrigger.contains(nodeBadge)).toBe(false);
       expect(nodeBadge?.getAttribute("title")).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
@@ -83,7 +88,42 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       const header = host.querySelector<HTMLElement>('[data-testid="center-header"]')!;
       expect(header.querySelectorAll("[title]").length).toBe(0);
 
-      // Reopen both panels: both badges disappear cleanly.
+      // On phone width, stack the node name as a subtitle under the title so the title keeps full width.
+      layout.setViewportWidth(390);
+      await flushAll();
+      const phoneTitleTrigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-title-menu-trigger"]',
+      )!;
+      const phoneNodeBadges = host.querySelectorAll<HTMLElement>(
+        '[data-testid="header-node-badge"]',
+      );
+      expect(phoneNodeBadges.length).toBe(1);
+      expect(phoneTitleTrigger.classList.contains("is-stacked")).toBe(true);
+      expect(phoneTitleTrigger.contains(phoneNodeBadges[0])).toBe(true);
+      expect(phoneNodeBadges[0].getAttribute("data-layout")).toBe("stacked");
+      expect(phoneNodeBadges[0].textContent?.trim()).toBe("work-mac");
+      expect(phoneNodeBadges[0].getAttribute("title")).toBeNull();
+      expect(
+        host.querySelector('[data-testid="session-title"]')?.textContent?.trim(),
+      ).toBe("Verify draft persistence with a deliberately long conversation title");
+
+      // Tapping the stacked mobile trigger opens the session title menu normally.
+      phoneTitleTrigger.click();
+      await flushAll();
+      expect(
+        document.body.querySelector('[data-testid="session-title-menu"]'),
+      ).not.toBeNull();
+      phoneTitleTrigger.click();
+      await flushAll();
+
+      // Opening the left drawer on phone hides the stacked node subtitle cleanly.
+      layout.openLeft();
+      await flushAll();
+      expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
+      expect(phoneTitleTrigger.classList.contains("is-stacked")).toBe(false);
+
+      // Return to desktop and reopen both panels: both badges disappear cleanly.
+      layout.setViewportWidth(1440);
       layout.openLeft();
       layout.openRight();
       await flushAll();

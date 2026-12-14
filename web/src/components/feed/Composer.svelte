@@ -976,6 +976,14 @@
     });
   }
 
+  function openLocalFilePicker(): void {
+    if (attachDisabled) return;
+    if (addButtonEl && document.activeElement === addButtonEl) {
+      addButtonEl.blur();
+    }
+    fileInputEl?.click();
+  }
+
   function executeAppCommand(commandId: ComposerCommandId): void {
     if (commandId === "model") openParameterMenu("model");
     else if (commandId === "access") openParameterMenu("access");
@@ -983,7 +991,7 @@
       if (mode === "draft") openParameterMenu("projects");
       else onOpenWorkspace?.();
     } else if (commandId === "files" && !attachDisabled) {
-      fileInputEl?.click();
+      openLocalFilePicker();
     }
   }
 
@@ -1085,7 +1093,7 @@
         setActiveDraftText(replaced.text);
         restoreTextareaCursor(replaced.cursor, false);
       }
-      fileInputEl?.click();
+      openLocalFilePicker();
       return;
     }
 
@@ -1158,6 +1166,9 @@
     const input = event.currentTarget as HTMLInputElement;
     const pickedFiles = input.files ? Array.from(input.files) : [];
     input.value = "";
+    if (addButtonEl && document.activeElement === addButtonEl) {
+      addButtonEl.blur();
+    }
     if (pickedFiles.length > 0) ingestFiles(pickedFiles);
   }
 

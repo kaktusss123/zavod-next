@@ -447,4 +447,167 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
       unmount(component);
     }
   });
+
+  it("suppresses focus tooltips on window focus return and touch taps on enabled controls, while keeping keyboard focus working afterward", async () => {
+    const dispatchTouch = (
+      el: EventTarget,
+      type: "pointerdown" | "pointerup",
+      id: number,
+    ): void => {
+      const init = { bubbles: true, cancelable: true, clientX: 16, clientY: 16 };
+      const ev =
+        typeof PointerEvent === "function"
+          ? new PointerEvent(type, { ...init, pointerType: "touch", pointerId: id })
+          : Object.assign(new MouseEvent(type, init), {
+              pointerType: "touch",
+              pointerId: id,
+            });
+      el.dispatchEvent(ev);
+    };
+
+    const btnSnippet = createRawSnippet(() => ({
+      render: () => `<button type="button" data-testid="return-tip-btn">Add</button>`,
+    }));
+    const otherBtn = document.createElement("button");
+    otherBtn.type = "button";
+    otherBtn.textContent = "Other";
+    host.appendChild(otherBtn);
+
+    const tipHost = document.createElement("div");
+    host.appendChild(tipHost);
+    const component = mount(Tooltip, {
+      target: tipHost,
+      props: {
+        text: "Добавить материалы",
+        children: btnSnippet,
+      },
+    });
+
+    try {
+      await flushAll();
+      const btn = tipHost.querySelector<HTMLButtonElement>('[data-testid="return-tip-btn"]')!;
+      const wrapper = btn.parentElement!;
+
+      // Keyboard focus opens tooltip; window blur closes it and suppresses return focusin
+      btn.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Добавить материалы",
+      );
+
+      window.dispatchEvent(new Event("blur"));
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      window.dispatchEvent(new Event("focus"));
+      btn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Moving focus to another element clears window-return suppression; next keyboard focus opens tooltip
+      otherBtn.focus();
+      await flushAll();
+      btn.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Добавить материалы",
+      );
+
+      otherBtn.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Touch tap on an enabled button suppresses synthetic post-pointerup focusin
+      dispatchTouch(wrapper, "pointerdown", 1);
+      dispatchTouch(wrapper, "pointerup", 1);
+      btn.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Leaving focus clears touch suppression so later keyboard focus still works
+      otherBtn.focus();
+      await flushAll();
+      btn.focus();
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "Добавить материалы",
+      );
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("does not leave the Добавить материалы tooltip stuck after adding a file or cancelling the native file picker", async () => {
+    const stores = createTestStores();
+    stores.firstSend.setNodeId("node-local");
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const addBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!;
+      const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const fileInputClickSpy = vi
+        .spyOn(fileInput, "click")
+        .mockImplementation(() => {
+          // Native OS file picker blurs the browser window when it opens.
+          window.dispatchEvent(new Event("blur"));
+        });
+
+      // Open material popup from focused + button and choose local file
+      addBtn.focus();
+      addBtn.click();
+      await flushAll();
+      const localFileBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-popup-item"][data-item-kind="local-file"]',
+      )!;
+      expect(localFileBtn).not.toBeNull();
+
+      localFileBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      localFileBtn.click();
+      await flushAll();
+
+      expect(fileInputClickSpy).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).not.toBe(addBtn);
+
+      // Simulate returning from the native file picker with a chosen image
+      const screenshot = new File(["img"], "Screenshot_20261214_21242.jpg", {
+        type: "image/jpeg",
+      });
+      Object.defineProperty(fileInput, "files", {
+        configurable: true,
+        value: [screenshot],
+      });
+      window.dispatchEvent(new Event("focus"));
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushAll();
+
+      expect(stores.firstSend.files.map((f) => f.file?.name)).toContain(
+        "Screenshot_20261214_21242.jpg",
+      );
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Re-open picker and cancel (browser refocuses window without firing change)
+      addBtn.focus();
+      addBtn.click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-popup-item"][data-item-kind="local-file"]',
+        )!
+        .click();
+      await flushAll();
+
+      window.dispatchEvent(new Event("focus"));
+      await flushAll();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });
