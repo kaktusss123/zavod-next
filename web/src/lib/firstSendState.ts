@@ -100,12 +100,6 @@ export interface FirstSendAttempt {
   readonly issue: FirstSendIssue | null;
 }
 
-export interface CompletedSessionNotice {
-  readonly nodeId: string;
-  readonly sessionId: string;
-  readonly deliveryState: Schemas["DeliveryState"] | null;
-}
-
 export interface FirstSendHandoff {
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];

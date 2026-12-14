@@ -144,40 +144,6 @@
   });
 </script>
 
-{#if firstSend.lastCompletedSession}
-  <div
-    role="status"
-    data-testid="draft-completed-notice"
-    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-online/30 bg-status-online-soft px-3 py-2 text-xs text-text-primary"
-  >
-    <div class="min-w-0 flex-1">
-      Сессия создана, первое сообщение доставлено.
-    </div>
-    <div class="flex shrink-0 items-center gap-1.5">
-      <Button
-        variant="primary"
-        size="xs"
-        data-testid="draft-open-created"
-        onclick={() => {
-          const target = firstSend.lastCompletedSession;
-          if (!target) return;
-          firstSend.dismissCompletedSession();
-          onOpenSession(target.nodeId, target.sessionId);
-        }}
-      >
-        Открыть сессию
-      </Button>
-      <Button
-        variant="ghost"
-        size="xs"
-        onclick={() => firstSend.dismissCompletedSession()}
-      >
-        Скрыть
-      </Button>
-    </div>
-  </div>
-{/if}
-
 {#if !nodesLoaded && nodesError && !firstSend.showRecoveryPanel}
   <div
     role="alert"

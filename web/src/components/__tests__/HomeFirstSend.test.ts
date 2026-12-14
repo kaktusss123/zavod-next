@@ -1855,4 +1855,54 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     });
     expect(fromCorrupt.draft.text).toBe("");
   });
+
+  it("does not show a completed-session notice when returning to home view after late first-send completion", async () => {
+    let releaseInput!: () => void;
+    const inputGate = new Promise<void>((resolve) => {
+      releaseInput = resolve;
+    });
+    const created = makeSession({ id: "sess-late", title: "Late session" });
+    const other = makeSession({ id: "sess-other", title: "Other session" });
+    const createSession = vi.fn<ZavodApi["createSession"]>(async (_nodeId, commandId) => ({
+      commandId,
+      created: true,
+      session: created,
+    }));
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_nodeId, _sessionId, commandId) => {
+      await inputGate;
+      return {
+        commandId,
+        mode: "send" as const,
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "del-late",
+        deliveryState: "delivered" as const,
+      };
+    });
+
+    const stores = createTestStores({ createSession, submitInput });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    stores.firstSend.setText("Start in background");
+    await flushAll();
+    sendButton(host).click();
+    await flushAll();
+
+    // Leave home view while first-send input submission is still in flight.
+    await deliverSessionSnapshot(stores, other);
+    expect(stores.firstSend.onHomeView).toBe(false);
+
+    releaseInput();
+    await flushAll();
+    expect(stores.session.activeSessionId).toBe("sess-other");
+
+    // Return to home view to start another session: no stale completion banner should appear.
+    stores.session.close();
+    await flushAll();
+    expect(stores.firstSend.onHomeView).toBe(true);
+    expect(host.querySelector('[data-testid="draft-completed-notice"]')).toBeNull();
+    expect(host.querySelector('[data-testid="draft-open-created"]')).toBeNull();
+    expect(host.textContent).not.toContain("Сессия создана, первое сообщение доставлено.");
+  });
 });
