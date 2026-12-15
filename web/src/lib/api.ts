@@ -5,6 +5,7 @@ import {
   type ErrorCode,
   type ErrorResponse,
   type FileContent,
+  type NodeQuotasResponse,
   type NodeUpdateStatus,
   type QueuedMessage,
   type ResumeQueueGuardedRequest,
@@ -200,6 +201,10 @@ export interface ZavodApi extends AgySharedApi {
     nodeId: string,
     force?: boolean,
   ): Promise<Schemas["NodeForgeStatusResponse"]>;
+  getNodeQuotas?(
+    nodeId: string,
+    force?: boolean,
+  ): Promise<NodeQuotasResponse>;
   updateForgeConfig?(
     nodeId: string,
     body: Schemas["UpdateForgeConfigRequest"],
@@ -786,6 +791,19 @@ export function createZavodApi(
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/forge/status", {
+            params: {
+              path: { nodeId },
+              query: force ? { force: true } : {},
+            },
+          }),
+        ),
+      );
+    },
+
+    getNodeQuotas(nodeId, force) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/quotas", {
             params: {
               path: { nodeId },
               query: force ? { force: true } : {},

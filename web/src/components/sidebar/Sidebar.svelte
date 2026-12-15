@@ -28,13 +28,16 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { ShellStore } from "../../stores/shell.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
+  import type { QuotasStore } from "../../stores/quotas.svelte.js";
   import type { UpdatesStore } from "../../stores/updates.svelte.js";
   import type { WSStore } from "../../stores/ws.svelte.js";
+  import { resolveQuotaContextNodeId } from "../../lib/quotas.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ArchiveErrorBannerList from "./ArchiveErrorBannerList.svelte";
   import ArchiveSection from "./ArchiveSection.svelte";
   import NodeSwitcher from "./NodeSwitcher.svelte";
+  import QuotaRings from "./QuotaRings.svelte";
   import SessionCardList from "./SessionCardList.svelte";
   import SidebarFilterBar from "./SidebarFilterBar.svelte";
   import UndoToast from "./UndoToast.svelte";
@@ -47,6 +50,8 @@
     snooze?: SnoozeStore;
     preferences?: PreferencesStore;
     updates?: UpdatesStore;
+    quotas?: QuotasStore;
+    draftNodeId?: string | null;
     isPhone?: boolean;
     onOpenCreate: (triggerEl?: HTMLElement | null) => void;
     onOpenCommandPalette?: (triggerEl?: HTMLElement | null) => void;
@@ -72,6 +77,8 @@
     snooze,
     preferences,
     updates,
+    quotas,
+    draftNodeId = null,
     isPhone = false,
     onOpenCreate,
     onOpenCommandPalette,
@@ -184,6 +191,15 @@
     preferences
       ? applyNodeAliasesToMap(shell.nodes, preferences.nodeAliases)
       : shell.nodes,
+  );
+  const quotaContextNodeId = $derived(
+    resolveQuotaContextNodeId({
+      selectedNodeFilter: archive.selectedNodeFilter,
+      activeSessionNodeId: session.activeNodeId,
+      draftNodeId,
+      localNodeId: shell.localNodeId,
+      nodes: shell.nodes,
+    }),
   );
 
   const visibleActiveSessions = $derived.by(() => {
@@ -1088,8 +1104,8 @@
   {/if}
   </div>
 
-  <!-- Utility footer: icon-only Settings & Updates grouped on left, open slot on right -->
-  {#if onOpenSettings || showUpdatesButton}
+  <!-- Utility footer: icon-only Settings & Updates grouped on left, quota rings on right -->
+  {#if onOpenSettings || showUpdatesButton || quotas}
     <div
       data-testid="sidebar-nodes-footer"
       data-phone={isPhone ? "true" : "false"}
@@ -1154,7 +1170,17 @@
         {/if}
       </div>
 
-      <div class="flex min-w-0 items-center gap-1.5" data-testid="sidebar-footer-right"></div>
+      <div class="flex min-w-0 items-center gap-1.5" data-testid="sidebar-footer-right">
+        {#if quotas}
+          <QuotaRings
+            {quotas}
+            nodes={displayNodeList}
+            nodesById={displayNodesById}
+            contextNodeId={quotaContextNodeId}
+            {isPhone}
+          />
+        {/if}
+      </div>
     </div>
   {/if}
 </aside>

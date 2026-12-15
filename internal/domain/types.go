@@ -254,6 +254,7 @@ type NodeInfo struct {
 	SupportsNodeSettings         bool `json:",omitempty"`
 	SupportsAgySharedPermissions bool `json:",omitempty"`
 	SupportsUpdates              bool `json:",omitempty"`
+	SupportsQuotas               bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
 

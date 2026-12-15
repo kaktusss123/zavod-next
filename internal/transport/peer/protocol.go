@@ -92,6 +92,7 @@ const (
 	MethodCheckUpdates               = "check_updates"
 	MethodSetUpdateChannel           = "set_update_channel"
 	MethodApplyUpdate                = "apply_update"
+	MethodGetNodeQuotas              = "get_node_quotas"
 )
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.

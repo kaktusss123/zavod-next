@@ -29,6 +29,9 @@ const (
 	defaultKillGraceTimeout   = 500 * time.Millisecond
 	sigkillConfirmTimeout     = 2 * time.Second
 	finalizationTimeout       = 10 * time.Second
+	defaultQuotaCacheTTL      = 5 * time.Minute
+	defaultQuotaErrorCooldown = 45 * time.Second
+	defaultQuotaProbeTimeout  = 15 * time.Second
 
 	// shellPublishTimeout caps cooperative GetShellSession reads under commitPublishMu so a
 	// stalled store does not hold up another session's Stop for long while giving cold/-race
@@ -76,6 +79,9 @@ type Config struct {
 	EventReplayLimit        int
 	StopGraceTimeout        time.Duration
 	HarnessIdleTimeout      time.Duration
+	QuotaCacheTTL           time.Duration
+	QuotaErrorCooldown      time.Duration
+	QuotaProbeTimeout       time.Duration
 	Logger                  *slog.Logger
 }
 
@@ -102,6 +108,15 @@ func (c Config) withDefaults() Config {
 	}
 	if c.StopGraceTimeout <= 0 {
 		c.StopGraceTimeout = defaultStopGraceTimeout
+	}
+	if c.QuotaCacheTTL <= 0 {
+		c.QuotaCacheTTL = defaultQuotaCacheTTL
+	}
+	if c.QuotaErrorCooldown <= 0 {
+		c.QuotaErrorCooldown = defaultQuotaErrorCooldown
+	}
+	if c.QuotaProbeTimeout <= 0 {
+		c.QuotaProbeTimeout = defaultQuotaProbeTimeout
 	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()

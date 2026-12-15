@@ -624,6 +624,19 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.GetForgeStatus(ctx, req.Force)
 
+	case MethodGetNodeQuotas:
+		svc, ok := eng.(domain.NodeQuotasService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req nodeQuotasReq
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.GetNodeQuotas(ctx, req.Force)
+
 	case MethodUpdateForgeConfig:
 		svc, ok := eng.(domain.ForgeService)
 		if !ok {

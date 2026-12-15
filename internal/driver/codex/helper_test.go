@@ -29,8 +29,7 @@ func TestHelperCodexProcess(t *testing.T) {
 	if scenario == "" {
 		return
 	}
-	runFakeCodexServer(scenario)
-	os.Exit(0)
+	os.Exit(runFakeCodexServer(scenario))
 }
 
 type fakeReq struct {
@@ -39,7 +38,7 @@ type fakeReq struct {
 	Params json.RawMessage `json:"params"`
 }
 
-func runFakeCodexServer(scenario string) {
+func runFakeCodexServer(scenario string) int {
 	logPath := os.Getenv("ZAVOD_CODEX_LOG_FILE")
 	markerPath := os.Getenv("ZAVOD_CODEX_MARKER_FILE")
 	releasePath := os.Getenv("ZAVOD_CODEX_RELEASE_FILE")
@@ -120,6 +119,40 @@ func runFakeCodexServer(scenario string) {
 				}
 				if result == "" {
 					result = `{"requiresOpenaiAuth":true,"account":{"type":"apiKey"}}`
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(result)})
+
+			case "account/rateLimits/read":
+				if scenario == "quota_warm_exit_nonzero" && markerPath != "" {
+					if f, createErr := os.OpenFile(markerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); createErr == nil {
+						_ = f.Close()
+						return 2
+					}
+				}
+				if scenario == "quota_warm_sigterm" && markerPath != "" {
+					if f, createErr := os.OpenFile(markerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); createErr == nil {
+						_ = f.Close()
+						// Block until SIGTERM or stdin close from session teardown, then exit
+						// with SIGTERM status so the helper never hangs if signaling is blocked.
+						_, _ = reader.ReadBytes('\n')
+						return 128 + int(syscall.SIGTERM)
+					}
+				}
+				result := os.Getenv("ZAVOD_CODEX_RATE_LIMITS")
+				if msg, ok := strings.CutPrefix(result, "rpc_error:"); ok {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000, "message": msg}})
+					continue
+				}
+				if result == "rpc_error" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000, "message": "rate limit backend unavailable"}})
+					continue
+				}
+				if result == "auth_error" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32001, "message": "authentication required"}})
+					continue
+				}
+				if result == "" {
+					result = `{"rateLimits":null}`
 				}
 				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(result)})
 
@@ -230,7 +263,7 @@ func runFakeCodexServer(scenario string) {
 			}
 		}
 		if err != nil {
-			return
+			return 0
 		}
 	}
 }

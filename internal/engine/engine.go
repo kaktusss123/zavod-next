@@ -154,6 +154,8 @@ type Engine struct {
 	nodeSettingsVersion int64
 	nodeSettingsLoaded  bool
 
+	quotaCache quotaCache
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -474,6 +476,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsNodeSettings:         e.nodeSettingsStore != nil,
 		SupportsAgySharedPermissions: e.agyPermissions() != nil,
 		SupportsUpdates:              e.updater != nil,
+		SupportsQuotas:               true,
 	}, nil
 }
 

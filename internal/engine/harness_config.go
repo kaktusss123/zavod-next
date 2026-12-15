@@ -57,6 +57,7 @@ func (e *Engine) loadHarnessLaunchConfigOnStart() error {
 	e.harnessLaunchCfg = normalized
 	e.applyHarnessLaunchConfigLocked(normalized)
 	e.harnessConfigMu.Unlock()
+	e.invalidateQuotaCache()
 	return nil
 }
 
@@ -96,6 +97,7 @@ func (e *Engine) SetHarnessLaunchConfig(
 
 	e.harnessLaunchCfg = normalized
 	e.applyHarnessLaunchConfigLocked(normalized)
+	e.invalidateQuotaCache()
 	return e.snapshotHarnessLaunchStateLocked(), nil
 }
 

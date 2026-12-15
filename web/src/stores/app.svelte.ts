@@ -11,6 +11,7 @@ import {
   type PreferencesStorage,
 } from "./preferences.svelte.js";
 import { QueueStore } from "./queue.svelte.js";
+import { QuotasStore, type QuotasStoreOptions } from "./quotas.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
 import { SessionStore } from "./session.svelte.js";
 import { ShellStore } from "./shell.svelte.js";
@@ -35,6 +36,7 @@ export interface AppStores {
   readingState: ReadingStateStore;
   preferences: PreferencesStore;
   updates: UpdatesStore;
+  quotas: QuotasStore;
   start(): void;
   destroy(): void;
 }
@@ -45,6 +47,7 @@ export function createAppStores(options?: {
   preferencesStorage?: PreferencesStorage | null;
   firstSendStorage?: FirstSendStorage | null;
   updatesOptions?: UpdatesStoreOptions;
+  quotasOptions?: QuotasStoreOptions;
 }): AppStores {
   const intake = new CommandIntake(
     (nodeId) => shell.getNode(nodeId),
@@ -113,12 +116,15 @@ export function createAppStores(options?: {
       projectCatalog.reconcileNodeCapabilities(Object.keys(shell.nodes));
       updates.syncNodes(shell.nodeList, shell.localNodeId);
       void updates.ensureLoaded(shell.nodeList);
+      quotas.syncNodes(shell.nodeList);
+      void quotas.ensureLoaded(shell.nodeList);
     },
   );
   const updates = new UpdatesStore(api, {
     getLocalNodeId: () => shell.localNodeId,
     ...options?.updatesOptions,
   });
+  const quotas = new QuotasStore(api, options?.quotasOptions);
   const projectCatalog = new KnownProjectsCatalog(
     api,
     (nodeId) => shell.getNode(nodeId),
@@ -194,6 +200,15 @@ export function createAppStores(options?: {
       updates.handleFrame(frame);
       return;
     }
+    const settledHarnesses: string[] = [];
+    if (frame.type === "shell.delta") {
+      for (const upsert of frame.upserts) {
+        const prev = shell.getSessionSummary(frame.nodeId, upsert.id);
+        if (prev?.status === "running" && upsert.status !== "running") {
+          settledHarnesses.push(upsert.harness);
+        }
+      }
+    }
     shell.handleFrame(frame);
     if (frame.type === "shell.snapshot") {
       snooze.syncNodeSnapshot(frame.nodeId, frame.nodeEpoch, frame.seq, frame.items);
@@ -205,8 +220,28 @@ export function createAppStores(options?: {
         frame.upserts,
         frame.removedIds,
       );
+      for (const harness of settledHarnesses) {
+        quotas.notifyTurnSettled(frame.nodeId, harness, shell.getNode(frame.nodeId));
+      }
     }
     session.handleFrame(frame);
+    if (frame.type === "session.events") {
+      const hasTerminalTurn = frame.events.some(
+        (ev) =>
+          ev.payload.kind === "turn" &&
+          (ev.payload.status === "completed" ||
+            ev.payload.status === "interrupted" ||
+            ev.payload.status === "failed" ||
+            ev.payload.status === "uncertain"),
+      );
+      if (hasTerminalTurn) {
+        const harness =
+          session.session?.id === frame.sessionId
+            ? session.session.harness
+            : shell.getSessionSummary(frame.nodeId, frame.sessionId)?.harness;
+        quotas.notifyTurnSettled(frame.nodeId, harness, shell.getNode(frame.nodeId));
+      }
+    }
   });
 
   const offConnect = ws.onConnect(() => {
@@ -236,6 +271,7 @@ export function createAppStores(options?: {
     readingState,
     preferences,
     updates,
+    quotas,
     start() {
       intake.start();
       void updates.captureBootedCommitFromHealth();
@@ -252,6 +288,7 @@ export function createAppStores(options?: {
       firstSend.destroy();
       preferences.destroy();
       updates.destroy();
+      quotas.destroy();
       ws.disconnect();
     },
   };

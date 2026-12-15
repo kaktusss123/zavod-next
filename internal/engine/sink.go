@@ -274,8 +274,11 @@ func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, pay
 
 		published := false
 		if applicable {
-			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
+			updated, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
 			published = err == nil
+			if err == nil && s.engine.driverSupportsQuotas(updated.Harness) {
+				s.engine.invalidateQuotaCache()
+			}
 		}
 		if shouldDispatch {
 			s.engine.triggerQueueDispatch(s.sessionID)

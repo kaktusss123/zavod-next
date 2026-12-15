@@ -18,6 +18,7 @@ const (
 	defaultLateResponseTimeout      = 5 * time.Minute
 	defaultCloseGrace               = 500 * time.Millisecond
 	defaultModelListTimeout         = 5 * time.Second
+	defaultQuotaTimeout             = 15 * time.Second
 	defaultModelListCacheTTL        = 5 * time.Minute
 	defaultModelListFailureCooldown = 15 * time.Second
 )
@@ -69,6 +70,9 @@ type Config struct {
 	// ModelListTimeout bounds dynamic model/list discovery (defaults to 5s).
 	ModelListTimeout time.Duration
 
+	// QuotaTimeout bounds account/rateLimits/read quota probing (defaults to 15s).
+	QuotaTimeout time.Duration
+
 	// ModelListCacheTTL caches successful model/list results (defaults to 5m).
 	ModelListCacheTTL time.Duration
 
@@ -97,6 +101,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.ModelListTimeout <= 0 {
 		c.ModelListTimeout = defaultModelListTimeout
+	}
+	if c.QuotaTimeout <= 0 {
+		c.QuotaTimeout = defaultQuotaTimeout
 	}
 	if c.ModelListCacheTTL <= 0 {
 		c.ModelListCacheTTL = defaultModelListCacheTTL
