@@ -1948,25 +1948,34 @@ describe("Pilot session recovery", () => {
     expect(shell.getNode("agent-dev")?.capabilities).toHaveLength(1);
     expect(shell.isNodeCatalogConfirmed("agent-dev")).toBe(true);
 
-    // Also covers remote peer advertising role="local" (default zavod serve) recovering via shell.snapshot
+    // Already-online remote peer with role="local" (default zavod serve) and same epoch STILL refreshes via isRemoteNode
     peerRole = "local";
-    peerOnline = false;
     await shell.loadNodes();
-    shell.handleFrame({ type: "node.status", nodeId: "agent-dev", state: "offline" });
-    expect(shell.getNode("agent-dev")?.state).toBe("offline");
-
-    peerOnline = true;
-    shell.handleFrame({
-      type: "shell.snapshot",
-      nodeId: "agent-dev",
+    expect(shell.getNode("agent-dev")).toMatchObject({
+      role: "local",
+      state: "online",
       nodeEpoch: "dev-e1",
-      seq: 1,
-      items: [],
+    });
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "agent-dev",
+      state: "online",
+      nodeEpoch: "dev-e1",
     });
     await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(4));
     await Promise.resolve();
     expect(shell.getNode("agent-dev")?.supportsUpdates).toBe(true);
     expect(shell.getNode("agent-dev")?.role).toBe("local");
+
+    // Local node already online with unchanged epoch does NOT trigger redundant loadNodes()
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "mac",
+      state: "online",
+      nodeEpoch: "mac-e1",
+    });
+    await Promise.resolve();
+    expect(listNodes).toHaveBeenCalledTimes(4);
 
     // Stale offline REST response must NOT falsely confirm catalog for an already-online WS node
     peerOnline = false;
