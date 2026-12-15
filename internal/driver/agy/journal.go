@@ -617,15 +617,21 @@ func discoverParentJournalChildSpecsFrom(appDir, parentNativeID string, startOff
 }
 
 // parentJournalTracker incrementally scans the parent session's pinned
-// transcript.jsonl to observe USER_INPUT delivery boundaries for steered prompts.
+// transcript.jsonl for delivery boundaries and completed context checkpoints.
 // All methods must be called under Session.eventMu.
 type parentJournalTracker struct {
-	nativeID string
-	offset   int64
-	active   bool
+	nativeID           string
+	offset             int64
+	active             bool
+	checkpointBaseline bool
+	checkpointDone     bool
 }
 
 func (t *parentJournalTracker) baseline(appDir, nativeID string) {
+	// A recovered journal can include unread checkpoints from an earlier turn.
+	// Only trust checkpoints if we observed this turn's starting offset.
+	t.checkpointBaseline = false
+	t.checkpointDone = false
 	if !validChildID(nativeID) || appDir == "" {
 		return
 	}
@@ -645,6 +651,7 @@ func (t *parentJournalTracker) baseline(appDir, nativeID string) {
 	}
 	t.active = true
 	t.offset = stat.Size()
+	t.checkpointBaseline = true
 }
 
 func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int, active bool) {
@@ -709,12 +716,18 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 				trimmed := bytes.TrimSpace(lineBuf)
 				if len(trimmed) > 0 && trimmed[0] == '{' {
 					var header struct {
-						Type string `json:"type"`
+						Type   string `json:"type"`
+						Source string `json:"source"`
+						Status string `json:"status"`
 					}
 					if json.Unmarshal(trimmed, &header) == nil {
-						entryType := strings.ToUpper(header.Type)
-						if entryType == "USER_INPUT" || entryType == "USER_MESSAGE" {
+						switch strings.ToUpper(header.Type) {
+						case "USER_INPUT", "USER_MESSAGE":
 							userInputs++
+						case "CHECKPOINT":
+							if t.checkpointBaseline && header.Source == "SYSTEM" && header.Status == "DONE" {
+								t.checkpointDone = true
+							}
 						}
 					}
 				}

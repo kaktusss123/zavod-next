@@ -55,6 +55,7 @@ type activeTurn struct {
 	primaryStopReason   string
 	primaryFailed       bool
 	primaryJournalSeen  bool
+	acpCompaction       bool // protected by Session.eventMu
 	steerWatcherStarted bool
 	result              domain.TurnEventPayload
 	stopping            bool
@@ -740,6 +741,14 @@ func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.endThinking(ctx, turn)
+	// Some agy versions only send usage_update and end_turn for /compact.
+	// Prefer explicit ACP reports and never forward the private checkpoint text.
+	if s.parentJournal.checkpointDone && !turn.acpCompaction {
+		_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+			Kind:  domain.StreamEventKindCompaction,
+			Phase: domain.CompactionCompleted,
+		})
+	}
 	for _, dlg := range dialogs {
 		s.cancelOpenedDialog(ctx, dlg)
 	}

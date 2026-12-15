@@ -328,6 +328,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
 	case "compaction", "context_compacted", "history_compacted":
+		turn.acpCompaction = true
 		s.markPrimaryObserved(turn)
 		s.endThinking(ctx, turn)
 		summary := ""
