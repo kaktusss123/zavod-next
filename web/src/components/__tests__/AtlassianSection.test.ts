@@ -96,6 +96,28 @@ describe("Atlassian connections", () => {
     expect(document.body.textContent).not.toContain("Test reader");
   });
 
+  it.each(["jira", "confluence"])("keeps the %s scope in place and restores the draft when toggled", async product => {
+    const status = async () => product === "jira" ? { connections: [] } : configured;
+    await setup({ status, connect: vi.fn(), disconnect: vi.fn() });
+    click("Подключить");
+    const keys = field('input[placeholder="TEAM, DOCS"]');
+    const all = field('input[type="checkbox"]');
+    expect(keys.checkValidity()).toBe(false);
+    fill('input[placeholder="TEAM, DOCS"]', "TEAM, DOCS");
+    all.focus();
+    all.click();
+    await settle();
+    expect(keys.isConnected).toBe(true);
+    expect(keys.disabled).toBe(true);
+    expect(keys.required).toBe(false);
+    expect(document.activeElement).toBe(all);
+    all.click();
+    await settle();
+    expect(keys.disabled).toBe(false);
+    expect(keys.required).toBe(true);
+    expect(keys.value).toBe("TEAM, DOCS");
+  });
+
   it("discards Cloud credentials when switching Confluence to Data Center and requires explicit scope", async () => {
     const connect = vi.fn().mockResolvedValue(configured);
     await setup({ status: async () => configured, connect, disconnect: vi.fn() });

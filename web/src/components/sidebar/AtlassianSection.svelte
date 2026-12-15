@@ -179,11 +179,9 @@
                 <label>{edition === "cloud" ? "API-токен" : "Персональный токен доступа"}
                   <input type="password" autocomplete="new-password" required maxlength="8192" bind:value={token} placeholder={current ? "Введите токен заново" : ""} />
                 </label>
-                {#if !all}
-                  <label>{product.id === "jira" ? "Ключи проектов Jira" : "Ключи пространств Confluence"}
-                    <input type="text" bind:value={keys} placeholder="TEAM, DOCS" required />
-                  </label>
-                {/if}
+                <label>{product.id === "jira" ? "Ключи проектов Jira" : "Ключи пространств Confluence"}
+                  <input type="text" bind:value={keys} placeholder={all ? "Все доступные" : "TEAM, DOCS"} disabled={all} required={!all} />
+                </label>
                 <label class="check"><input type="checkbox" bind:checked={all} />Все {product.id === "jira" ? "проекты" : "пространства"}, доступные учётной записи</label>
                 {#if remote}<p>При сохранении токен пройдёт через Hub на выбранный узел.</p>{/if}
                 {#if error}<p role="alert">{error}</p>{/if}
@@ -218,12 +216,12 @@
   .check { display: flex; min-height: 2.5rem; align-items: center; gap: .5rem; }
   input:not([type="checkbox"]), select, button { min-height: 2.5rem; min-width: 0; border-radius: .4rem; padding: .4rem .65rem; border: 1px solid #454642; color: #ecebe6; background: #101110; }
   input:not([type="checkbox"]), select { width: 100%; }
-  .check input { width: 1rem; height: 1rem; flex-shrink: 0; }
+  input[type="text"]:disabled { background: var(--zavod-bg-hover); border-color: var(--zavod-border-subtle); color: var(--zavod-text-muted); }
+  .check input { width: 1rem; height: 1rem; flex-shrink: 0; accent-color: var(--zavod-accent); }
   form { container-type: inline-size; }
   @container (min-width: 34rem) {
     fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    fieldset > :is(.actions, p) { grid-column: 1 / -1; }
-    .check { align-self: end; }
+    fieldset > :is(.actions, .check, p) { grid-column: 1 / -1; }
   }
   button { cursor: pointer; background: transparent; }
   button:hover:enabled { border-color: #b4b7b1; }
