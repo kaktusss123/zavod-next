@@ -18,15 +18,15 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 	if req.Site == "" || text == "" || len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return out, domain.ErrBadRequest
 	}
-	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site}
+	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID}
 	switch {
 	case strings.Contains(text, "://") || strings.HasPrefix(text, "//"):
 		key := jiraURLKey(req.Site, text)
-		if !issuePattern.MatchString(key) {
+		if domain.JiraProjectKey(key) == "" {
 			return out, domain.ErrBadRequest
 		}
 		q.Operation, q.Key = JiraIssue, key
-	case issuePattern.MatchString(strings.ToUpper(text)):
+	case domain.JiraProjectKey(strings.ToUpper(text)) != "":
 		q.Operation, q.Key = JiraIssue, text
 	case len(text) > 512:
 		return out, domain.ErrBadRequest

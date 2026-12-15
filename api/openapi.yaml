@@ -5197,11 +5197,14 @@ components:
     JiraLookup:
       type: object
       additionalProperties: false
-      required: [site, query]
+      required: [site, cloudId, query]
       properties:
         site:
           type: string
           description: Expected baseUrl from the node's Jira status. Never used as a request destination.
+        cloudId:
+          type: string
+          description: Expected Cloud ID from the same status, empty for a direct connection
         query:
           type: string
           description: Issue key, browse URL on this site, or search text

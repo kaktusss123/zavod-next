@@ -759,11 +759,10 @@
     return dupes;
   });
 
+  // Never offer a different node's login form if the composer target disappears.
   const selectedNode = $derived(
     nodes.find((n) => n.nodeId === selectedNodeId) ??
-      activeNode ??
-      nodes[0] ??
-      null,
+      (jiraLoginNodeId ? null : activeNode ?? nodes[0] ?? null),
   );
   const isSelectedNodeOnline = $derived(selectedNode?.state === "online");
   const accessNode = $derived(activeNode ?? selectedNode);
@@ -3128,6 +3127,11 @@
                         />
                       {/key}
                     {/if}
+                  {:else if jiraLoginNodeId}
+                    <div class="noteM" data-setting-field="nodes.atlassian" role="alert" tabindex="-1">
+                      <strong>Jira и Confluence</strong>
+                      <p>Узел недоступен. Дождитесь подключения или выберите другой узел в настройках.</p>
+                    </div>
                   {:else}
                     <div
                       data-setting-field="nodes.connections"

@@ -1430,6 +1430,7 @@
           subviewFileQuery = q;
         }}
         onInsertReference={(refText) => {
+          if (!refText.trim()) return;
           popup.reset();
           subviewFileQuery = null;
           if (textareaReadonly) return;

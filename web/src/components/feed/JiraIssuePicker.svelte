@@ -19,6 +19,7 @@
   let input: HTMLInputElement;
   let choices: HTMLDivElement;
   let site = $state("");
+  let cloudId = "";
   let query = $state("");
   let result = $state<Result | null>(null);
   let preview = $state<Issue | null>(null);
@@ -58,10 +59,11 @@
           return;
         }
         site = jira.baseUrl;
+        cloudId = jira.cloudId;
         await tick();
         if (!controller.signal.aborted) input.focus();
       } else {
-        const data = await api.lookupJiraIssues(nodeId, { site, query: text }, signal);
+        const data = await api.lookupJiraIssues(nodeId, { site, cloudId, query: text }, signal);
         if (controller.signal.aborted) return;
         const first = data.issues[0];
         if (first?.description !== undefined) {
@@ -73,7 +75,10 @@
       }
     } catch (err) {
       if (controller.signal.aborted) return;
-      if (err instanceof ApiError && (err.isConflict || (!site && err.isNotFound) || err.message.includes("unknown peer method"))) {
+      const unsupported = err instanceof ApiError && err.message.includes("unknown peer method");
+      if (site && unsupported) {
+        error = "Поиск Jira недоступен. Обновите Завод на выбранном узле.";
+      } else if (err instanceof ApiError && (err.isConflict || (!site && (err.isNotFound || unsupported)))) {
         onSettings?.();
       } else if (err instanceof ApiError && err.isNotFound) {
         error = "Задача не найдена или недоступна. Проверьте ключ и права на проект.";

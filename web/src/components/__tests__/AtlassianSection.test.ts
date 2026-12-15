@@ -221,7 +221,7 @@ describe("Atlassian connections", () => {
     const api = createZavodApi(createApiClient({ baseUrl: "https://hub.test", fetch: mockFetch })).atlassian!;
     await api.status("work");
     await api.connect("work", "jira", { baseUrl: "https://jira.test", edition: "datacenter", scope: ["TEAM"], token: "test-token" });
-    await api.lookupJiraIssues("work", { site: "https://jira.test", query: "TEAM-42" });
+    await api.lookupJiraIssues("work", { site: "https://jira.test", cloudId: "", query: "TEAM-42" });
     await api.disconnect("work", "jira");
     expect(calls).toEqual([
       "GET https://hub.test/api/nodes/work/atlassian",

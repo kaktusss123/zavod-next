@@ -2802,6 +2802,9 @@ type JiraIssue struct {
 
 // JiraLookup defines model for JiraLookup.
 type JiraLookup struct {
+	// CloudId Expected Cloud ID from the same status, empty for a direct connection
+	CloudId string `json:"cloudId"`
+
 	// Query Issue key, browse URL on this site, or search text
 	Query string `json:"query"`
 

@@ -186,10 +186,21 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(panel?.classList.contains("highlighted")).toBe(true);
     expect(panel?.querySelector('section[aria-label="Jira"]')?.textContent).toContain("Подключить");
     expect(textarea.value).toBe("Keep this draft");
+
+    delete stores.shell.nodes.work;
+    await flushAll();
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"]')?.textContent).toContain("Узел недоступен");
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] button')).toBeNull();
+    expect(atlassian.status.mock.calls.map(args => args[0])).toEqual(["work", "work"]);
+    document.querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-local"]')!.click();
+    await flushAll();
+    expect(atlassian.status.mock.calls.at(-1)?.[0]).toBe("node-local");
+    expect(textarea.value).toBe("Keep this draft");
   });
 
   it("looks up a Jira task, then inserts the chosen snapshot at the selection without sending", async () => {
     const atlassian = jiraApi();
+    atlassian.status.mockResolvedValue({ connections: [{ ...jira, edition: "cloud", cloudId: "tenant" }] });
     atlassian.lookupJiraIssues.mockResolvedValueOnce({ issues: [issue], truncated: false })
       .mockResolvedValueOnce({ issues: [{ ...issue, description: "Info\nNext" }], truncated: false });
     const stores = createTestStores({ atlassian, submitInput: vi.fn() });
@@ -203,7 +214,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(atlassian.lookupJiraIssues).not.toHaveBeenCalled();
     const input = await lookup("logs");
     expect(atlassian.lookupJiraIssues.mock.calls[0].slice(0, 2)).toEqual([
-      "node-local", { site: jira.baseUrl, query: "logs" },
+      "node-local", { site: jira.baseUrl, cloudId: "tenant", query: "logs" },
     ]);
     expect(textarea.value).toBe("Before SELECT After");
     pressKey(input, "ArrowDown");
@@ -283,6 +294,19 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(atlassian.lookupJiraIssues.mock.calls.map(args => args[1].query)).toEqual(["logs", issue.key, issue.key]);
     await pick("С началом описания");
     expect(stores.firstSend.draft.text).toContain("> Start\n> [Начало описания.");
+  });
+
+  it("does not suggest changing credentials when the node only supports Jira settings", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(400, "bad_request", 'unknown peer method "jira_issue_lookup"'));
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+    await openJira();
+    const field = await lookup("TEAM-7");
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"] [role="alert"]')?.textContent).toContain("Обновите Завод");
+    expect(field.value).toBe("TEAM-7");
   });
 
   it("keeps a failed Jira query editable and opens settings only if the connection is lost", async () => {

@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 const (
@@ -36,7 +38,9 @@ type Query struct {
 	PageID    string `json:"pageId,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
 
-	expectedSite string // Only the composer pins the site chosen when the picker opened.
+	// Only the composer pins the site and Cloud tenant chosen when the picker opened.
+	expectedSite    string
+	expectedCloudID string
 }
 
 type Item struct {
@@ -71,10 +75,9 @@ func (p cursor) encode() string {
 }
 
 var (
-	idPattern    = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	issuePattern = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)-[1-9][0-9]*$`)
-	errCursor    = errors.New("invalid cursor, restart the request")
-	errChanged   = errors.New("content changed, restart the request")
+	idPattern  = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	errCursor  = errors.New("invalid cursor, restart the request")
+	errChanged = errors.New("content changed, restart the request")
 )
 
 func (q Query) position() (cursor, error) {
@@ -108,7 +111,7 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, errStorage
 	}
-	if c == nil || (q.expectedSite != "" && q.expectedSite != c.BaseURL) {
+	if c == nil || (q.expectedSite != "" && (q.expectedSite != c.BaseURL || q.expectedCloudID != c.CloudID)) {
 		return Result{}, errRevoked
 	}
 
@@ -222,7 +225,7 @@ type jiraIssue struct {
 
 func (issue jiraIssue) item(c *connection) (Item, error) {
 	fields := issue.Fields
-	if !idPattern.MatchString(issue.ID) || !issuePattern.MatchString(issue.Key) || fields.Summary == "" {
+	if !idPattern.MatchString(issue.ID) || domain.JiraProjectKey(issue.Key) == "" || strings.TrimSpace(fields.Summary) == "" {
 		return Item{}, errMalformed
 	}
 	if !c.allows(fields.Project.Key) {
@@ -288,8 +291,7 @@ func (s *Service) getIssue(ctx context.Context, c *connection, key string, descr
 
 func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
 	key := strings.ToUpper(strings.TrimSpace(q.Key))
-	match := issuePattern.FindStringSubmatch(key)
-	if len(key) > 128 || match == nil || !c.allows(match[1]) {
+	if !c.allows(domain.JiraProjectKey(key)) {
 		return Result{}, errUnavailable
 	}
 	item, err := s.getIssue(ctx, c, key, q.Operation == JiraIssue)

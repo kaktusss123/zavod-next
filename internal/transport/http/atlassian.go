@@ -28,7 +28,7 @@ func (s *Server) LookupJiraIssues(ctx context.Context, req api.LookupJiraIssuesR
 	if err != nil {
 		return nil, err
 	}
-	query := domain.JiraLookup{Site: req.Body.Site, Query: req.Body.Query}
+	query := domain.JiraLookup{Site: req.Body.Site, CloudID: req.Body.CloudId, Query: req.Body.Query}
 	var result domain.JiraLookupResult
 	if local {
 		svc, ok := s.engine.(domain.AtlassianProvider)

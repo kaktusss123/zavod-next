@@ -2573,6 +2573,8 @@ export interface components {
         JiraLookup: {
             /** @description Expected baseUrl from the node's Jira status. Never used as a request destination. */
             site: string;
+            /** @description Expected Cloud ID from the same status, empty for a direct connection */
+            cloudId: string;
             /** @description Issue key, browse URL on this site, or search text */
             query: string;
         };

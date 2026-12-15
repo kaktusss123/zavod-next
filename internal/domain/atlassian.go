@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"regexp"
+)
 
 // AtlassianConnection is safe to return to the settings UI. A credential
 // belongs only to the connect request and the owning node.
@@ -28,9 +31,23 @@ type AtlassianStatus struct {
 	Unavailable []string              `json:"unavailable,omitempty"`
 }
 
+var jiraIssueKey = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)-[1-9][0-9]*$`)
+
+// JiraProjectKey returns the project of a canonical issue key, or an empty
+// string for an invalid key.
+func JiraProjectKey(key string) string {
+	if len(key) <= 128 {
+		if match := jiraIssueKey.FindStringSubmatch(key); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
 type JiraLookup struct {
-	Site  string `json:"site"`
-	Query string `json:"query"`
+	CloudID string `json:"cloudId"`
+	Site    string `json:"site"`
+	Query   string `json:"query"`
 }
 
 type JiraIssue struct {

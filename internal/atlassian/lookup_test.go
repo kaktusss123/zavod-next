@@ -3,6 +3,7 @@ package atlassian
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -10,6 +11,40 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+type cloudLookupTransport struct {
+	lookups int
+}
+
+func (rt *cloudLookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := `{"accountId":"1"}`
+	if !strings.HasSuffix(r.URL.Path, "/myself") {
+		rt.lookups++
+		body = `{"issues":[]}`
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestJiraLookupPinsCloudID(t *testing.T) {
+	rt := &cloudLookupTransport{}
+	s := New(t.TempDir(), rt)
+	login := domain.AtlassianLogin{BaseURL: "https://team.atlassian.net", Edition: cloud,
+		Token: fixtureToken, Email: "user@example.org", Scope: []string{"*"}}
+	req := domain.JiraLookup{Site: login.BaseURL, Query: "private search"}
+	for _, id := range []string{"site-a", "site-b", ""} {
+		login.CloudID = id
+		mustConnect(t, s, jira, login)
+		before := rt.lookups
+		_, err := s.LookupJiraIssues(t.Context(), req)
+		if !errors.Is(err, domain.ErrConflict) || before != rt.lookups {
+			t.Fatalf("old Cloud ID %q used against %q: %v, requests %d", req.CloudID, id, err, rt.lookups-before)
+		}
+		req.CloudID = id
+		if _, err = s.LookupJiraIssues(t.Context(), req); err != nil || rt.lookups != before+1 {
+			t.Fatalf("current Cloud ID %q failed: %v", id, err)
+		}
+	}
+}
 
 func TestJiraLookup(t *testing.T) {
 	var calls atomic.Int32
