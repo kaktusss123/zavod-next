@@ -465,6 +465,65 @@ func TestAgyKillEdgeCasesEarlyKillDelayedKillAllAndTrailingDrain(t *testing.T) {
 	})
 }
 
+func TestAgyCompactionFromParentCheckpoint(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "native-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "transcript.jsonl")
+	history := `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","step_index":3}` + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{NativeSessionID: "native-1"}, sink).(*Session)
+	run := func(id, rows, update string) []domain.CompactionEventPayload {
+		t.Helper()
+		send(t, session, t.Context(), id, "/compact ")
+		history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + rows + "\n"
+		if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":`+update+`}`))
+		if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		end, events := terminal(t, sink, id)
+		if end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("unexpected terminal status: %+v", end)
+		}
+		var markers []domain.CompactionEventPayload
+		for _, ev := range events {
+			if ev.Kind != domain.StreamEventKindCompaction {
+				continue
+			}
+			var p domain.CompactionEventPayload
+			if ev.StreamID != "root" || ev.TurnID != id || json.Unmarshal(ev.PayloadJSON, &p) != nil {
+				t.Fatalf("invalid compaction: %+v", ev)
+			}
+			markers = append(markers, p)
+		}
+		return markers
+	}
+
+	const usage = `{"sessionUpdate":"usage_update","used":18509,"size":1048576}`
+	const checkpoint = `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","content":"private summary","input_tokens":3196,"output_tokens":1017}`
+	want := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction, Phase: domain.CompactionCompleted}
+	if got := run("compact", checkpoint, usage); len(got) != 1 || got[0] != want {
+		t.Fatalf("expected only the completed marker, got %+v", got)
+	}
+	const skipped = `{"type":"CHECKPOINT","source":"SYSTEM","status":"FAILED"}
+{"type":"CHECKPOINT","source":"USER_EXPLICIT","status":"DONE"}`
+	if got := run("unconfirmed", skipped, usage); len(got) != 0 {
+		t.Fatalf("unexpected checkpoint from history or invalid rows: %+v", got)
+	}
+	const explicit = `{"sessionUpdate":"context_compacted","tokensAfter":1000}`
+	if got := run("both", checkpoint, explicit); len(got) != 1 || got[0].TokensAfter == nil || *got[0].TokensAfter != 1000 {
+		t.Fatalf("expected just the detailed ACP event, got %+v", got)
+	}
+}
+
 func TestAgyCompactionSessionUpdate(t *testing.T) {
 	sink := &agyCompactionSink{}
 	sess := &Session{
