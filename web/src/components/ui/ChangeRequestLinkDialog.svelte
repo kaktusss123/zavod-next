@@ -47,8 +47,13 @@
       class="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-border-default bg-bg-panel p-4 text-text-primary shadow-2xl"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
-        restoreFocusWithoutTooltip(edit.trigger.isConnected ? edit.trigger
-          : document.querySelector<HTMLElement>('[data-testid="workspace-crq-link-btn"]'));
+        restoreFocusWithoutTooltip(
+          edit.trigger?.isConnected
+            ? edit.trigger
+            : document.querySelector<HTMLElement>(
+                '[data-testid="workspace-attach-toggle"], [data-testid="details-toggle-btn"]',
+              ),
+        );
       }}
     >
       <form class="space-y-3" onsubmit={submit} novalidate>

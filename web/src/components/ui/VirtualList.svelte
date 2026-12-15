@@ -745,7 +745,7 @@
   .zavod-jump-bottom-wrap {
     position: absolute;
     bottom: 0.625rem;
-    left: 50%;
+    left: calc(50% - var(--zavod-float-shift, 0px));
     transform: translateX(-50%);
     z-index: 9;
   }

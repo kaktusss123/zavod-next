@@ -87,9 +87,9 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
 
       const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
       expect(shell.dataset.layoutMode).toBe("pinned");
-      expect(shell.dataset.detailsMode).toBe("side");
+      expect(shell.dataset.detailsMode).toBe("floating");
       expect(host.querySelector('[data-testid="pinned-left-pane"]')).not.toBeNull();
-      expect(host.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="pinned-right-pane"]')).toBeNull();
       expect(host.querySelectorAll("[title]").length).toBe(0);
 
       // 1203 -> overlay mode
@@ -244,26 +244,27 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(document.activeElement).toBe(sheetOpenBtn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Switch to pinned mode (1365) and toggle Details -> focus tracks close/open toggle without tooltip
+      // Switch to floating desktop mode (1365) with active session and toggle Zen mode ->
+      // focus stays on header details-toggle-btn without tooltip
+      activateSession(stores, []);
       layout.setViewportWidth(1365);
       await flushAll();
 
-      const pinnedCloseBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="details-close-btn"]',
-      )!;
-      pinnedCloseBtn.click();
-      await flushAll();
-      const pinnedOpenBtn = host.querySelector<HTMLButtonElement>(
+      const floatingToggleBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="details-toggle-btn"]',
       )!;
-      expect(document.activeElement).toBe(pinnedOpenBtn);
+      expect(floatingToggleBtn).not.toBeNull();
+      expect(host.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+      floatingToggleBtn.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="floating-details"]')).toBeNull();
+      expect(document.activeElement).toBe(floatingToggleBtn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      pinnedOpenBtn.click();
+      floatingToggleBtn.click();
       await flushAll();
-      expect(document.activeElement).toBe(
-        host.querySelector<HTMLButtonElement>('[data-testid="details-close-btn"]'),
-      );
+      expect(host.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+      expect(document.activeElement).toBe(floatingToggleBtn);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
       // Pinned left sidebar collapse/open also restores focus via DOM refs without tooltip
@@ -333,22 +334,10 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       await flushAll();
       expect(layout.isResizing).toBe(false);
 
-      // Keyboard resize + Enter reset on right handle
+      // Wide desktop uses floating Details instead of a pinned resizable right wall
       layout.setViewportWidth(1400);
       await flushAll();
-      const rightHandle = host.querySelector<HTMLElement>(
-        '[data-testid="right-resize-handle"]',
-      )!;
-      rightHandle.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true }),
-      );
-      await flushAll();
-      expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH + 24);
-
-      rightHandle.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-      await flushAll();
+      expect(host.querySelector('[data-testid="right-resize-handle"]')).toBeNull();
       expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
     } finally {
       unmount(component);
@@ -393,7 +382,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(footerBefore.dataset.centered).toBe("true");
       expect(host.querySelector('[data-testid="stream-feed"]')).toBeNull();
       // Classic scrollbar width (6px) is reserved before history arrives so column edges never jump
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("6px");
 
       // Focus textarea, enter draft, set selection range
@@ -436,17 +425,17 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       expect(textareaAfter.selectionStart).toBe(5);
       expect(textareaAfter.selectionEnd).toBe(15);
 
-      // Column width matches 1365 (663px) and stays constant when toggling pinned Details
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      // Column width matches 1365 floating layout (757px) and stays constant when toggling Zen mode
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       layout.closeRight();
       await flushAll();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
 
-      // Wide 2048px with both panels open caps reading/input column at 832px
+      // Wide 2048px with left sidebar open caps reading/input column at 832px
       layout.setViewportWidth(2048);
       layout.openRight();
       await flushAll();
-      expect(layout.centerWidth).toBe(1404);
+      expect(layout.centerWidth).toBe(1776);
       expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("832px");
 
       // Project selection remains accessible from the unified home draft form

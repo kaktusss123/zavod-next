@@ -14,9 +14,11 @@
   import ChangesTab, {
     type OpenDiffFileRequest,
   } from "./components/inspector/ChangesTab.svelte";
+  import FloatingDetails from "./components/inspector/FloatingDetails.svelte";
   import RightInspector, {
     type InspectorTab,
   } from "./components/inspector/RightInspector.svelte";
+  import SubagentTab from "./components/inspector/SubagentTab.svelte";
   import CommandPalette from "./components/search/CommandPalette.svelte";
   import SessionSearchBar from "./components/search/SessionSearchBar.svelte";
   import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
@@ -30,6 +32,7 @@
   import AppHeader from "./components/ui/AppHeader.svelte";
   import Button from "./components/ui/Button.svelte";
   import ChangeRequestLinkDialog from "./components/ui/ChangeRequestLinkDialog.svelte";
+  import Icon from "./components/ui/Icon.svelte";
   import SidePanel from "./components/ui/SidePanel.svelte";
   import {
     buildSentAttachmentPreviewTarget,
@@ -166,6 +169,14 @@
 
   let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
   let rightInspectorRef = $state<{ openSubagentSearch(): boolean } | null>(null);
+  let subagentDrawerTabRef = $state<{
+    openSearch(): boolean;
+    isSearchOpen(): boolean;
+    closeSearch(restoreFocus?: boolean): void;
+  } | null>(null);
+  let subagentDrawerOpen = $state(false);
+  let subagentDrawerEl = $state<HTMLElement | null>(null);
+  let subagentDrawerReturnEl: HTMLElement | null = null;
   let sessionSearchRef = $state<{ focusInput(selectAll?: boolean): Promise<void> } | null>(
     null,
   );
@@ -368,7 +379,8 @@
       hasOpenModal() ||
       localSearchOpen ||
       (layout.isOverlay && layout.overlayPanel !== null) ||
-      (hasActiveSession && inspectorTab === "changes" && layout.rightOpen) ||
+      changesOverlayOpen ||
+      effectiveSubagentDrawerOpen ||
       composerRef?.hasOpenOverlay()
     ) {
       return true;
@@ -440,14 +452,16 @@
         void fileViewerRef?.openInFileSearch();
         return;
       }
-      if (hasActiveSession && inspectorTab === "changes" && layout.rightOpen) {
+      if (changesOverlayOpen) {
         return;
       }
       if (
         hasActiveSession &&
-        layout.rightOpen &&
-        inspectorTab === "subagent" &&
-        rightInspectorRef?.openSubagentSearch()
+        ((effectiveSubagentDrawerOpen && subagentDrawerTabRef?.openSearch()) ||
+          (!layout.canFloatDetails &&
+            layout.rightOpen &&
+            inspectorTab === "subagent" &&
+            rightInspectorRef?.openSubagentSearch()))
       ) {
         event.preventDefault();
         return;
@@ -472,15 +486,17 @@
   }
 
   function togglePanel(side: "left" | "right"): void {
+    const isSideOverlay =
+      side === "left" ? layout.isOverlay : !layout.canFloatDetails;
     const openingOverlay =
-      layout.isOverlay &&
+      isSideOverlay &&
       (side === "left" ? !layout.leftOpen : !layout.rightOpen);
     if (openingOverlay) {
       shellFocus.rememberOverlay(shellFocus.toggleRef(side, false));
     }
     if (side === "left") layout.toggleLeft();
     else layout.toggleRight();
-    if (layout.isPinned) {
+    if (!isSideOverlay) {
       void shellFocus.focusToggle(
         side,
         side === "left" ? layout.leftOpen : layout.rightOpen,
@@ -709,7 +725,9 @@
               step.changes.viewMode,
             );
           }
-          layout.openRight();
+          if (!layout.canFloatDetails) {
+            layout.openRight();
+          }
         }
       },
       onStateChange: (summary) => {
@@ -815,6 +833,8 @@
     if (key !== lastSessionKey) {
       lastSessionKey = key;
       changeRequestEdit = null;
+      subagentDrawerOpen = false;
+      subagentDrawerReturnEl = null;
       if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {
         preSearchFocusEl = null;
         localSearchOpen = false;
@@ -944,11 +964,47 @@
   let hasActiveSession = $derived(
     Boolean(app.session.activeNodeId && app.session.session),
   );
+  let showFloatingDetails = $derived(
+    hasActiveSession && layout.canFloatDetails && layout.desktopRightOpen,
+  );
+  let activeFloatShiftPx = $derived(
+    showFloatingDetails ? layout.floatingShiftPx : 0,
+  );
+  let effectiveSubagentDrawerOpen = $derived(
+    hasActiveSession && layout.canFloatDetails && subagentDrawerOpen,
+  );
   let changesOverlayOpen = $derived(
-    hasActiveSession && inspectorTab === "changes" && layout.rightOpen,
+    hasActiveSession &&
+      inspectorTab === "changes" &&
+      (layout.canFloatDetails || layout.rightOpen),
   );
   let changesDismissSuppressed = $derived(hasOpenModal());
+  let subagentDismissSuppressed = $derived(hasOpenModal() || changesOverlayOpen);
   let changesDrawerEl = $state<HTMLElement | null>(null);
+
+  let prevSelectedSubagentId: string | null = null;
+  $effect(() => {
+    const nextId = app.session.selectedSubagentStreamId;
+    const canFloat = layout.canFloatDetails;
+    const active = hasActiveSession;
+    const prevId = prevSelectedSubagentId;
+    prevSelectedSubagentId = nextId;
+    if (!active || !canFloat) {
+      if (subagentDrawerOpen) {
+        subagentDrawerOpen = false;
+        subagentDrawerReturnEl = null;
+      }
+      return;
+    }
+    if (nextId !== null && nextId !== prevId && !subagentDrawerOpen) {
+      subagentDrawerOpen = true;
+    }
+  });
+
+  function closeSubagentDrawer(): void {
+    subagentDrawerOpen = false;
+    app.session.selectSubagent(null);
+  }
   const activeSessionSummary = $derived(
     app.session.activeNodeId && app.session.activeSessionId
       ? app.shell.getSessionSummary(
@@ -1472,14 +1528,16 @@
 
   function openInspectorTab(tab: InspectorTab): void {
     inspectorTab = tab;
-    if (layout.isOverlay) {
+    if (!layout.canFloatDetails) {
       shellFocus.rememberOverlay(
         isUsableFocusTarget(document.activeElement)
           ? document.activeElement
           : rightOpenBtn,
       );
+      layout.openRight();
+    } else if (tab === "workspace") {
+      layout.openRight();
     }
-    layout.openRight();
     if (tab === "changes" && app.session.activeNodeId && app.session.activeSessionId) {
       navigation.pushViewStep({
         kind: "changes",
@@ -1503,7 +1561,15 @@
 
   function handleInspectSubagent(streamId: string): void {
     app.session.selectSubagent(streamId);
-    openInspectorTab("subagent");
+    if (layout.canFloatDetails) {
+      if (!subagentDrawerOpen && typeof document !== "undefined") {
+        const active = document.activeElement;
+        subagentDrawerReturnEl = isUsableFocusTarget(active) ? active : null;
+      }
+      subagentDrawerOpen = true;
+    } else {
+      openInspectorTab("subagent");
+    }
   }
 
   const localSearchMatches = $derived(
@@ -1746,6 +1812,7 @@
                 app.session.activeNodeId,
                 app.session.activeSessionId,
               ),
+              canLinkChangeRequest: linkDisabledReason === null,
             }
           : null,
     });
@@ -1898,6 +1965,10 @@
       if (item.commandId === "check_updates") {
         void app.updates.checkAll(app.shell.nodeList);
         openUpdatesModal("canvas", null);
+      } else if (item.commandId === "link_change_request") {
+        if (!linkDisabledReason) {
+          changeRequestEdit = { trigger: null, urls: [] };
+        }
       }
       return;
     }
@@ -1976,11 +2047,17 @@
 <div
   data-testid="app-shell"
   data-layout-mode={layout.mode}
-  data-details-mode={layout.detailsAsSheet ? "sheet" : "side"}
-  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px;{visualViewportHeight !== null
+  data-details-mode={layout.detailsAsSheet
+    ? "sheet"
+    : layout.canFloatDetails
+      ? "floating"
+      : "side"}
+  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px; --zavod-float-shift: {activeFloatShiftPx}px; --zavod-float-right-extra: {activeFloatShiftPx * 2}px;{visualViewportHeight !== null
     ? ` --zavod-viewport-height: ${visualViewportHeight}px;`
     : ''}"
-  class="relative flex h-[var(--zavod-viewport-height,100dvh)] w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary"
+  class="relative flex h-[var(--zavod-viewport-height,100dvh)] w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary {layout.isResizing
+    ? 'zavod-no-motion'
+    : ''}"
 >
   <SidePanel
     side="left"
@@ -2191,8 +2268,9 @@
                 queueFeed={feedQueue}
                 optimisticPending={activeOptimisticPending}
                 startupSteps={liveSessionStartupSteps}
-                hidePlanStrip={hasDialogSurface}
+                hidePlanStrip={hasDialogSurface || showFloatingDetails}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
+                layoutShiftPx={activeFloatShiftPx}
                 isPhone={layout.isPhone}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
                 searchQuery={localSearchOpen ? localSearchQuery : ""}
@@ -2269,7 +2347,7 @@
       {/if}
     {/if}
 
-    {#if hasDialogSurface && !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
+    {#if !showFloatingDetails && hasDialogSurface && !hasVisibleDialogPopup && rootPlan && rootPlan.entries.length > 0}
       <FeedPlanStrip
         plan={rootPlan}
         isOffline={activeNodeOffline || app.ws.status !== "connected"}
@@ -2445,45 +2523,66 @@
         </div>
       </div>
     {/if}
+    {#if showFloatingDetails}
+      {#key app.session.openGeneration}
+        <FloatingDetails
+          session={app.session}
+          inspector={app.inspector}
+          projectCatalog={app.projectCatalog}
+          nodeDisplayName={activeNode ? activeNode.name : ""}
+          {writeDisabledReason}
+          sessionChangeRequests={activeChangeRequests}
+          suppressEscape={hasOpenModal() || changesOverlayOpen || effectiveSubagentDrawerOpen}
+          onInspectSubagent={handleInspectSubagent}
+          onOpenChanges={() => openInspectorTab("changes")}
+          onJumpToPlanEntry={(entryId, stepTitle) => {
+            streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
+          }}
+          onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+        />
+      {/key}
+    {/if}
   </main>
 
-  <SidePanel
-    side="right"
-    {layout}
-    suppressDismiss={hasOpenModal() || (hasActiveSession && inspectorTab === "changes")}
-    onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
-    onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
-    onRestoredPinned={() =>
-      void shellFocus.focusToggle("right", layout.rightOpen, true)}
-  >
-    {#key app.session.openGeneration}
-      <RightInspector
-        bind:this={rightInspectorRef}
-        session={app.session}
-        inspector={app.inspector}
-        projectCatalog={app.projectCatalog}
-        nodeDisplayName={activeNode ? activeNode.name : ""}
-        isPhone={layout.isPhone}
-        readingState={app.readingState}
-        {writeDisabledReason}
-        activeTab={inspectorTab}
-        asSheet={layout.detailsAsSheet}
-        rightOpen={layout.rightOpen}
-        {hasActiveSession}
-        sessionChangeRequests={activeChangeRequests}
-        onTabChange={(tab) => (inspectorTab = tab)}
-        onClose={() => togglePanel("right")}
-        onJumpToPlanEntry={(entryId, stepTitle) => {
-          if (layout.isOverlay && layout.rightOpen) {
-            layout.closeRight();
-          }
-          streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
-        }}
-        onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
-        bind:closeButtonEl={rightCloseBtn}
-      />
-    {/key}
-  </SidePanel>
+  {#if !layout.canFloatDetails}
+    <SidePanel
+      side="right"
+      {layout}
+      suppressDismiss={hasOpenModal() || (hasActiveSession && inspectorTab === "changes")}
+      onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
+      onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
+      onRestoredPinned={() =>
+        void shellFocus.focusToggle("right", layout.rightOpen, true)}
+    >
+      {#key app.session.openGeneration}
+        <RightInspector
+          bind:this={rightInspectorRef}
+          session={app.session}
+          inspector={app.inspector}
+          projectCatalog={app.projectCatalog}
+          nodeDisplayName={activeNode ? activeNode.name : ""}
+          isPhone={layout.isPhone}
+          readingState={app.readingState}
+          {writeDisabledReason}
+          activeTab={inspectorTab}
+          asSheet={layout.detailsAsSheet}
+          rightOpen={layout.rightOpen}
+          {hasActiveSession}
+          sessionChangeRequests={activeChangeRequests}
+          onTabChange={(tab) => (inspectorTab = tab)}
+          onClose={() => togglePanel("right")}
+          onJumpToPlanEntry={(entryId, stepTitle) => {
+            if (!layout.canFloatDetails && layout.rightOpen) {
+              layout.closeRight();
+            }
+            streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
+          }}
+          onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+          bind:closeButtonEl={rightCloseBtn}
+        />
+      {/key}
+    </SidePanel>
+  {/if}
 </div>
 
 {#if changeRequestEdit}
@@ -2571,6 +2670,106 @@
               />
             {/key}
           {/if}
+        </div>
+      {/snippet}
+    </Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>
+
+<Dialog.Root
+  open={effectiveSubagentDrawerOpen}
+  onOpenChange={(next) => {
+    if (!next && !subagentDismissSuppressed) {
+      closeSubagentDrawer();
+    }
+  }}
+>
+  <Dialog.Portal>
+    <Dialog.Overlay
+      data-testid="subagent-drawer-backdrop"
+      style="z-index: calc(var(--zavod-z-menu) - 1);"
+      class="zavod-changes-scrim fixed inset-0 bg-black/45"
+    />
+    <Dialog.Content
+      data-testid="subagent-drawer"
+      aria-describedby={undefined}
+      escapeKeydownBehavior={subagentDismissSuppressed
+        ? "defer-otherwise-ignore"
+        : "close"}
+      interactOutsideBehavior={subagentDismissSuppressed
+        ? "defer-otherwise-ignore"
+        : "close"}
+      trapFocus={!subagentDismissSuppressed}
+      onEscapeKeydown={(event) => {
+        if (subagentDismissSuppressed) {
+          event.preventDefault();
+          return;
+        }
+        if (subagentDrawerTabRef?.isSearchOpen()) {
+          event.preventDefault();
+          subagentDrawerTabRef.closeSearch(true);
+        }
+      }}
+      onOpenAutoFocus={(event) => {
+        if (subagentDismissSuppressed) {
+          event.preventDefault();
+        }
+      }}
+      onCloseAutoFocus={(event) => {
+        const target = subagentDrawerReturnEl;
+        subagentDrawerReturnEl = null;
+        if (
+          subagentDismissSuppressed ||
+          (document.activeElement instanceof HTMLElement &&
+            document.activeElement !== document.body &&
+            !subagentDrawerEl?.contains(document.activeElement))
+        ) {
+          event.preventDefault();
+          return;
+        }
+        if (target?.isConnected) {
+          event.preventDefault();
+          restoreFocusWithoutTooltip(target);
+        }
+      }}
+      style="z-index: var(--zavod-z-menu); --zavod-float-shift: 0px;"
+      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-[#111110] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(540px,calc(100vw-272px))] min-[961px]:border-l min-[961px]:border-[#393937]"
+    >
+      {#snippet child({ props })}
+        <div
+          bind:this={subagentDrawerEl}
+          {...props}
+          aria-modal={effectiveSubagentDrawerOpen ? "true" : undefined}
+          inert={!effectiveSubagentDrawerOpen ? true : undefined}
+        >
+          <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[rgba(240,236,224,0.07)] px-[0.9375rem]">
+            <Dialog.Title class="min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+              Запуски
+            </Dialog.Title>
+            <button
+              type="button"
+              data-testid="subagent-drawer-close-btn"
+              aria-label="Закрыть панель запусков"
+              onclick={closeSubagentDrawer}
+              class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] {layout.isPhone
+                ? 'h-11 w-11'
+                : 'h-7 w-7'}"
+            >
+              <Icon name="x" size={16} />
+            </button>
+          </div>
+          <div class="min-h-0 flex-1 overflow-hidden">
+            {#if hasActiveSession}
+              {#key app.session.openGeneration}
+                <SubagentTab
+                  bind:this={subagentDrawerTabRef}
+                  session={app.session}
+                  readingState={app.readingState}
+                  active={effectiveSubagentDrawerOpen}
+                />
+              {/key}
+            {/if}
+          </div>
         </div>
       {/snippet}
     </Dialog.Content>

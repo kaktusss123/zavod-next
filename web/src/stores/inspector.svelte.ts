@@ -3,6 +3,7 @@ type ProjectKind = Schemas["ProjectKind"];
 import type { ZavodApi } from "../lib/api.js";
 import {
   resolveTargetLine,
+  type DiffMode,
   type FileLineTarget,
   type LineResolution,
 } from "../lib/diffFiles.js";
@@ -137,6 +138,108 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
 
 function trimTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+export interface WorkspaceChangesOpenPlan {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly projectFilter: string;
+  readonly diffMode: DiffMode;
+  readonly selectedCommit: string;
+  readonly shouldUpdateMode: boolean;
+}
+
+export function resolveWorkspaceChangesPlan(
+  session: SessionStore,
+  inspector: InspectorStore,
+  projectName?: string,
+  preferredMode?: DiffMode,
+): WorkspaceChangesOpenPlan | null {
+  const nodeId = session.activeNodeId;
+  const sessionId = session.activeSessionId;
+  if (!nodeId || !sessionId) return null;
+  const linkedWorktrees = inspector.getLinkedWorktrees(nodeId, sessionId);
+  const projectFilter =
+    projectName && (session.projects.length > 1 || linkedWorktrees.length > 0)
+      ? projectName
+      : "";
+  const currentMode = inspector.changes.getDiffMode(nodeId, sessionId);
+  const currentFilter = inspector.changes.getEffectiveProjectFilter(nodeId, sessionId);
+  const userChoseMode = inspector.changes.hasUserChosenDiffMode(nodeId, sessionId);
+  const commitResetsOnFilterSwitch =
+    currentMode === "commit" && currentFilter !== projectFilter;
+  const shouldUpdateMode = Boolean(preferredMode && !userChoseMode);
+  const diffMode: DiffMode = shouldUpdateMode
+    ? preferredMode!
+    : commitResetsOnFilterSwitch
+      ? "working"
+      : currentMode;
+  const selectedCommit =
+    diffMode === "commit" ? inspector.changes.getSelectedCommit(nodeId, sessionId) : "";
+  return {
+    nodeId,
+    sessionId,
+    projectFilter,
+    diffMode,
+    selectedCommit,
+    shouldUpdateMode,
+  };
+}
+
+export function prefetchWorkspaceChanges(
+  session: SessionStore,
+  inspector: InspectorStore,
+  projectName?: string,
+  preferredMode?: DiffMode,
+): void {
+  const plan = resolveWorkspaceChangesPlan(session, inspector, projectName, preferredMode);
+  if (!plan) return;
+  const linkedWorktrees = inspector.getLinkedWorktrees(plan.nodeId, plan.sessionId);
+  const nodeEpoch = session.getCursor(plan.nodeId, plan.sessionId)?.nodeEpoch ?? null;
+  const scope = buildChangesScope({
+    nodeId: plan.nodeId,
+    sessionId: plan.sessionId,
+    openGeneration: session.openGeneration,
+    nodeEpoch,
+    projectFilter: plan.projectFilter,
+    diffMode: plan.diffMode,
+    selectedCommit: plan.selectedCommit,
+    revision: session.workspaceRevision,
+    projects: session.projects,
+    linkedWorktrees,
+  });
+  inspector.changes.prefetch(scope);
+}
+
+export function applyWorkspaceChangesOpen(
+  session: SessionStore,
+  inspector: InspectorStore,
+  projectName?: string,
+  preferredMode?: DiffMode,
+): void {
+  const plan = resolveWorkspaceChangesPlan(session, inspector, projectName, preferredMode);
+  if (!plan) return;
+  inspector.changes.setProjectFilter(plan.nodeId, plan.sessionId, plan.projectFilter);
+  if (plan.shouldUpdateMode) {
+    inspector.changes.setDiffMode(plan.nodeId, plan.sessionId, plan.diffMode, {
+      userInitiated: false,
+    });
+  }
+  const linkedWorktrees = inspector.getLinkedWorktrees(plan.nodeId, plan.sessionId);
+  const nodeEpoch = session.getCursor(plan.nodeId, plan.sessionId)?.nodeEpoch ?? null;
+  const scope = buildChangesScope({
+    nodeId: plan.nodeId,
+    sessionId: plan.sessionId,
+    openGeneration: session.openGeneration,
+    nodeEpoch,
+    projectFilter: plan.projectFilter,
+    diffMode: plan.diffMode,
+    selectedCommit: plan.selectedCommit,
+    revision: session.workspaceRevision,
+    projects: session.projects,
+    linkedWorktrees,
+  });
+  inspector.changes.prefetch(scope);
 }
 
 export function buildProjectRootIdentity(

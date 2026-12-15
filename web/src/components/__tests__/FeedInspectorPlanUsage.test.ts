@@ -1500,7 +1500,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     const sectionTitles = Array.from(
       target.querySelectorAll('[data-testid="workspace-scroll-list"] .zavod-rl-sec-title'),
     ).map((el) => el.textContent?.trim());
-    expect(sectionTitles).toEqual(["План", "Проекты", "Активные агенты"]);
+    expect(sectionTitles).toEqual(["Проекты", "План", "Активные агенты"]);
 
     // Plan keeps completed steps uncollapsed and renders blocked steps with higher contrast than cancelled steps.
     const planSteps = target.querySelectorAll<HTMLLIElement>("[data-work-plan-step]");

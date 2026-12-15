@@ -95,6 +95,7 @@
     compact?: boolean;
     hidePlanStrip?: boolean;
     reserveScrollbarGutter?: boolean;
+    layoutShiftPx?: number;
     isPhone?: boolean;
     defaultActionGroupExpanded?: boolean;
     searchQuery?: string;
@@ -131,6 +132,7 @@
     compact = false,
     hidePlanStrip = false,
     reserveScrollbarGutter = false,
+    layoutShiftPx = 0,
     isPhone = false,
     defaultActionGroupExpanded = false,
     searchQuery = "",
@@ -761,7 +763,13 @@
     const onScroll = (): void => {
       syncInViewTurns();
     };
+    const onTransitionEnd = (event: TransitionEvent): void => {
+      if (event.propertyName === "padding-right") {
+        syncMinimapGeometry();
+      }
+    };
     scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("transitionend", onTransitionEnd);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => {
@@ -775,8 +783,17 @@
     }
     return () => {
       scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("transitionend", onTransitionEnd);
       ro?.disconnect();
     };
+  });
+
+  $effect(() => {
+    void layoutShiftPx;
+    if (nested || !wrapperEl || !scrollEl) return;
+    untrack(() => {
+      syncMinimapGeometry();
+    });
   });
 
   $effect(() => {
@@ -1052,7 +1069,7 @@
         }}
         class="zavod-feed-scroll h-full {compact
           ? 'pt-2.5 pb-4 px-[0.9375rem]'
-          : 'pt-[1.25rem] pb-[1.125rem] px-[var(--zavod-col-gutter,24px)]'} {reserveScrollbarGutter
+          : 'zavod-feed-column-track pt-[1.25rem] pb-[1.125rem]'} {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
         contentClass={compact ? "w-full min-w-0" : "zavod-column-shell pr-[1px]"}
@@ -1157,7 +1174,7 @@
   .zavod-plan-return-pill {
     position: absolute;
     bottom: 3.5rem;
-    left: 50%;
+    left: calc(50% - var(--zavod-float-shift, 0px));
     transform: translateX(-50%);
     background: #292927;
     color: #ffffff;

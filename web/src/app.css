@@ -90,10 +90,28 @@ body { font-size: 0.875rem; }
   margin-inline: auto;
 }
 
-/* Reserve actual feed scrollbar width on non-scrolling header/composer tracks so edges align */
+/* Reserve actual feed scrollbar width and floating rail clearance so edges align */
 .zavod-column-track {
   padding-left: var(--zavod-col-gutter, 24px);
-  padding-right: calc(var(--zavod-col-gutter, 24px) + var(--zavod-scrollbar-reserve, 0px));
+  padding-right: calc(
+    var(--zavod-col-gutter, 24px) + var(--zavod-scrollbar-reserve, 0px) +
+      var(--zavod-float-right-extra, 0px)
+  );
+  transition: padding-right var(--zavod-panel-duration) var(--zavod-panel-ease);
+}
+
+/* Main scrolling feed owns its classic scrollbar gutter; add only floating rail balance */
+.zavod-feed-column-track {
+  padding-left: var(--zavod-col-gutter, 24px);
+  padding-right: calc(
+    var(--zavod-col-gutter, 24px) + var(--zavod-float-right-extra, 0px)
+  );
+  transition: padding-right var(--zavod-panel-duration) var(--zavod-panel-ease);
+}
+
+.zavod-no-motion .zavod-column-track,
+.zavod-no-motion .zavod-feed-column-track {
+  transition: none !important;
 }
 
 /* Scrollable column regions own their classic scrollbar gutter so nested tracks do not reserve it twice */
@@ -103,7 +121,9 @@ body { font-size: 0.875rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zavod-panel-motion {
+  .zavod-panel-motion,
+  .zavod-column-track,
+  .zavod-feed-column-track {
     transition-duration: 0ms !important;
   }
 }

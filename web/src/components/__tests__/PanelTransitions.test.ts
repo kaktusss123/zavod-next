@@ -102,23 +102,15 @@ describe("Side panel focus recovery and collapse transitions", () => {
       expect(layout.mode).toBe("overlay");
       expect(document.activeElement).toBe(textarea);
 
-      // Right handle reset at 1180px unpins and focuses details-toggle-btn
+      // Floating desktop has no pinned right resize wall; resetting rightWidth returns to overlay cleanly
       layout.setRightWidth(280);
-      layout.openRight();
       await flushAll();
-      const rightHandle = host.querySelector<HTMLElement>(
-        '[data-testid="right-resize-handle"]',
-      )!;
-      rightHandle.focus();
-      rightHandle.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
+      expect(layout.mode).toBe("pinned");
+      expect(host.querySelector('[data-testid="right-resize-handle"]')).toBeNull();
+      layout.resetRightWidth();
       await flushAll();
       expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
       expect(layout.mode).toBe("overlay");
-      expect(document.activeElement).toBe(
-        host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]'),
-      );
 
       // Viewport shrink 1365 -> 980 recovers toggle focus when focus was inside the sidebar
       layout.setViewportWidth(1365);

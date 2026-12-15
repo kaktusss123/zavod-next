@@ -138,7 +138,7 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     expect(layout.rightOpen).toBe(true);
   });
 
-  it("matches desktop and wide column width measurements (docs/design/visual.md) and keeps column width constant when toggling pinned Details", () => {
+  it("matches desktop, floating, and wide column width measurements and keeps column width constant when toggling Zen mode", () => {
     const storage = createMemoryStorage();
     const layout = new LayoutStore({
       viewportWidth: 1365,
@@ -147,32 +147,72 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     });
     layout.openRight();
 
-    // 1365 x 900, both panels (272 + 372), scrollbar 6, gutter 26 -> center 721, column 663
-    expect(layout.centerWidth).toBe(721);
-    expect(layout.columnWidth).toBe(663);
+    // 1365 x 900, left 272 pinned, floating right reserve 308 + min left gutter 28 -> stage 1093, column 757
+    expect(layout.canFloatDetails).toBe(true);
+    expect(layout.centerWidth).toBe(1093);
+    expect(layout.columnWidth).toBe(757);
+    expect(layout.floatingShiftPx).toBe(137);
 
-    // Toggling pinned Details closed shifts the column without changing its width
+    // Toggling Zen mode hides floating Details and re-centers smoothly without reflowing text width
     layout.closeRight();
     expect(layout.centerWidth).toBe(1093);
-    expect(layout.columnWidth).toBe(663);
+    expect(layout.columnWidth).toBe(757);
+    expect(layout.floatingShiftPx).toBe(0);
 
-    // 1204 with scrollbar 6 -> center 560, column 502
-    layout.setViewportWidth(1204);
-    expect(layout.columnWidth).toBe(502);
-
-    // 1360 with scrollbar 6 -> 658; without scrollbar -> 664
-    layout.setViewportWidth(1360);
-    layout.setScrollbarWidth(6);
-    expect(layout.columnWidth).toBe(658);
+    // 1440px with 272px left sidebar -> stage 1168, full 832px column shifted left keeping >=28px left gutter & >=308px right clearance
+    layout.setViewportWidth(1440);
     layout.setScrollbarWidth(0);
-    expect(layout.columnWidth).toBe(664);
+    layout.openRight();
+    expect(layout.canFloatDetails).toBe(true);
+    expect(layout.stageWidth).toBe(1168);
+    expect(layout.columnWidth).toBe(832);
+    expect(layout.floatingShiftPx).toBe(140);
+    const naturalLeft1440 = (1168 - 832) / 2;
+    expect(naturalLeft1440 - layout.floatingShiftPx).toBeGreaterThanOrEqual(28);
+    expect(naturalLeft1440 + layout.floatingShiftPx).toBeGreaterThanOrEqual(308);
 
-    // 2048 wide, both panels (272 + 372), scrollbar 6 -> center 1404, column capped at 832
+    // 1728px with 272px left sidebar -> stage 1456, natural right margin 312 >= 308 -> zero shift (optically centered)
+    layout.setViewportWidth(1728);
+    expect(layout.canFloatDetails).toBe(true);
+    expect(layout.stageWidth).toBe(1456);
+    expect(layout.columnWidth).toBe(832);
+    expect(layout.floatingShiftPx).toBe(0);
+
+    // 1204 with scrollbar 6 -> stage 932, column 596
+    layout.setViewportWidth(1204);
+    layout.setScrollbarWidth(6);
+    expect(layout.canFloatDetails).toBe(true);
+    expect(layout.columnWidth).toBe(596);
+
+    // 1180 -> narrow desktop overlay fallback (never floats over feed text)
+    layout.setViewportWidth(1180);
+    expect(layout.mode).toBe("overlay");
+    expect(layout.canFloatDetails).toBe(false);
+    expect(layout.floatingShiftPx).toBe(0);
+
+    // 1440 with feedColumnWidth === "full" -> left stays pinned, right falls back to overlay drawer
+    layout.setViewportWidth(1440);
+    layout.setFeedColumnWidth("full");
+    expect(layout.isPinned).toBe(true);
+    expect(layout.canFloatDetails).toBe(false);
+    expect(layout.floatingShiftPx).toBe(0);
+    expect(layout.rightOpen).toBe(false);
+    layout.openRight();
+    expect(layout.overlayPanel).toBe("right");
+    expect(layout.rightOpen).toBe(true);
+
+    // Switching back from "full" to "normal" clears transient right overlay and resumes floating mode
+    layout.setFeedColumnWidth("normal");
+    expect(layout.canFloatDetails).toBe(true);
+    expect(layout.overlayPanel).toBeNull();
+
+    // 2048 wide, left 272, scrollbar 6 -> stage 1776, column capped at 832, zero shift
     layout.setViewportWidth(2048);
     layout.setScrollbarWidth(6);
     layout.openRight();
-    expect(layout.centerWidth).toBe(1404);
+    expect(layout.centerWidth).toBe(1776);
     expect(layout.columnWidth).toBe(832);
+    expect(layout.floatingShiftPx).toBe(0);
   });
 
   it("tracks custom widths and restores pinned mode cleanly when resetWidths is called in overlay mode", () => {

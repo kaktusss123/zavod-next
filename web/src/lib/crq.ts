@@ -7,7 +7,7 @@ export type ChangeRequestState = Schemas["ChangeRequestState"];
 export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
 
 export const changeRequestEditor = Symbol("changeRequestEditor");
-export type ChangeRequestEdit = { trigger: HTMLElement } & (
+export type ChangeRequestEdit = { trigger: HTMLElement | null } & (
   | { urls: readonly string[] }
   | { unlink: ChangeRequest }
 );

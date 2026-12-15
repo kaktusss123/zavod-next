@@ -15,7 +15,8 @@
   import type { DiffMode } from "../../lib/diffFiles.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
   import {
-    buildChangesScope,
+    applyWorkspaceChangesOpen,
+    prefetchWorkspaceChanges,
     type InspectorStore,
   } from "../../stores/inspector.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
@@ -123,85 +124,12 @@
     }
   }
 
-  function resolveTargetChangesPlan(
-    projectName?: string,
-    preferredMode?: DiffMode,
-  ): {
-    readonly nodeId: string;
-    readonly sessionId: string;
-    readonly projectFilter: string;
-    readonly diffMode: DiffMode;
-    readonly selectedCommit: string;
-    readonly shouldUpdateMode: boolean;
-  } | null {
-    const nodeId = session.activeNodeId;
-    const sessionId = session.activeSessionId;
-    if (!nodeId || !sessionId) return null;
-    const linkedWorktrees = inspector.getLinkedWorktrees(nodeId, sessionId);
-    const projectFilter =
-      projectName && (session.projects.length > 1 || linkedWorktrees.length > 0)
-        ? projectName
-        : "";
-    const currentMode = inspector.changes.getDiffMode(nodeId, sessionId);
-    const currentFilter = inspector.changes.getEffectiveProjectFilter(nodeId, sessionId);
-    const userChoseMode = inspector.changes.hasUserChosenDiffMode(nodeId, sessionId);
-    const commitResetsOnFilterSwitch =
-      currentMode === "commit" && currentFilter !== projectFilter;
-    const shouldUpdateMode = Boolean(preferredMode && !userChoseMode);
-    const diffMode: DiffMode = shouldUpdateMode
-      ? preferredMode!
-      : commitResetsOnFilterSwitch
-        ? "working"
-        : currentMode;
-    const selectedCommit =
-      diffMode === "commit" ? inspector.changes.getSelectedCommit(nodeId, sessionId) : "";
-    return {
-      nodeId,
-      sessionId,
-      projectFilter,
-      diffMode,
-      selectedCommit,
-      shouldUpdateMode,
-    };
-  }
-
-  function prefetchChangesForPlan(
-    plan: NonNullable<ReturnType<typeof resolveTargetChangesPlan>>,
-  ): void {
-    const linkedWorktrees = inspector.getLinkedWorktrees(plan.nodeId, plan.sessionId);
-    const nodeEpoch = session.getCursor(plan.nodeId, plan.sessionId)?.nodeEpoch ?? null;
-    const scope = buildChangesScope({
-      nodeId: plan.nodeId,
-      sessionId: plan.sessionId,
-      openGeneration: session.openGeneration,
-      nodeEpoch,
-      projectFilter: plan.projectFilter,
-      diffMode: plan.diffMode,
-      selectedCommit: plan.selectedCommit,
-      revision: session.workspaceRevision,
-      projects: session.projects,
-      linkedWorktrees,
-    });
-    inspector.changes.prefetch(scope);
-  }
-
   function handlePrefetchChanges(projectName?: string, preferredMode?: DiffMode): void {
-    const plan = resolveTargetChangesPlan(projectName, preferredMode);
-    if (!plan) return;
-    prefetchChangesForPlan(plan);
+    prefetchWorkspaceChanges(session, inspector, projectName, preferredMode);
   }
 
   function handleOpenChanges(projectName?: string, preferredMode?: DiffMode): void {
-    const plan = resolveTargetChangesPlan(projectName, preferredMode);
-    if (plan) {
-      inspector.changes.setProjectFilter(plan.nodeId, plan.sessionId, plan.projectFilter);
-      if (plan.shouldUpdateMode) {
-        inspector.changes.setDiffMode(plan.nodeId, plan.sessionId, plan.diffMode, {
-          userInitiated: false,
-        });
-      }
-      prefetchChangesForPlan(plan);
-    }
+    applyWorkspaceChangesOpen(session, inspector, projectName, preferredMode);
     onTabChange("changes");
   }
 </script>
@@ -217,7 +145,7 @@
     </h2>
 
     <div class="flex shrink-0 items-center gap-1.5">
-      {#if rightOpen && hasActiveSession && primaryTaskRef}
+      {#if !asSheet && rightOpen && hasActiveSession && primaryTaskRef}
         <span
           data-testid="inspector-task-badge"
           in:receiveTaskBadge={{ key: "session-task-badge" }}

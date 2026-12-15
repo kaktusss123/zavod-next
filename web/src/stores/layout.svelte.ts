@@ -14,6 +14,12 @@ export const READING_COLUMN_MAX_WIDTH = 832;
 export const DESKTOP_GUTTER = 26;
 export const PHONE_GUTTER = 12;
 
+export const FLOAT_RAIL_WIDTH = 284;
+export const FLOAT_RAIL_RESERVE = 308;
+export const FLOAT_MIN_LEFT_GUTTER = 28;
+export const FLOAT_MIN_STAGE_WIDTH =
+  CENTER_MIN_WIDTH + FLOAT_RAIL_RESERVE + DESKTOP_GUTTER;
+
 export const LAYOUT_STORAGE_KEY = "zavod.layout.v1";
 
 export type LayoutMode = "pinned" | "overlay" | "phone";
@@ -103,16 +109,19 @@ function loadPersistedLayout(
 }
 
 /**
- * Adaptive 3-pane shell geometry and panel state store.
+ * Adaptive shell geometry and panel state store.
  *
  * Rules (docs/design/visual.md):
  * - Saved widths: left 272 (210..450), right 372 (270..550).
  * - Pinning threshold = savedLeftWidth + savedRightWidth + 560, even when a side is closed.
- * - At viewportWidth >= pinThreshold: pinned mode.
- * - At 961 <= viewportWidth < pinThreshold: side overlay mode (one panel at a time).
+ * - At viewportWidth >= pinThreshold: pinned left sidebar; wide desktop hosts Details as
+ *   ambient floating plates (unless feedColumnWidth === "full" or stage width cannot fit the
+ *   reading column + floating track), with desktopRightOpen controlling Zen mode visibility.
+ * - At 961 <= viewportWidth < pinThreshold (or full-width fallback): right Details opens as
+ *   a side overlay drawer; left sidebar opens as an overlay drawer when unpinned.
  * - At viewportWidth <= 960: phone mode (left drawer, right Details rises as bottom sheet).
- * - Column width reserves open right panel width in pinned mode so toggling Details shifts
- *   the column without changing line wraps or jumping on the last frame.
+ * - Column width reserves floating right track clearance in normal/narrow modes so toggling
+ *   Zen mode re-centers smoothly without reflowing text lines.
  */
 export class LayoutStore {
   viewportWidth = $state(1365);
@@ -171,36 +180,49 @@ export class LayoutStore {
     this.isPinned ? this.desktopLeftOpen : this.overlayPanel === "left",
   );
 
-  rightOpen = $derived(
-    this.isPinned ? this.desktopRightOpen : this.overlayPanel === "right",
-  );
-
   gutter = $derived(this.isPhone ? PHONE_GUTTER : DESKTOP_GUTTER);
 
-  centerWidth = $derived.by(() => {
+  stageWidth = $derived.by(() => {
     if (!this.isPinned) {
       return Math.max(0, this.viewportWidth);
     }
     const leftSpace = this.leftOpen ? this.leftWidth : 0;
-    const rightSpace = this.rightOpen ? this.rightWidth : 0;
-    return Math.max(0, this.viewportWidth - leftSpace - rightSpace);
+    return Math.max(0, this.viewportWidth - leftSpace);
   });
 
+  canFloatDetails = $derived(
+    this.isPinned &&
+      this.feedColumnWidth !== "full" &&
+      this.stageWidth >= FLOAT_MIN_STAGE_WIDTH,
+  );
+
+  rightOpen = $derived(
+    this.canFloatDetails ? this.desktopRightOpen : this.overlayPanel === "right",
+  );
+
+  centerWidth = $derived(this.stageWidth);
+
   reservedCenterWidth = $derived.by(() => {
-    if (!this.isPinned) {
-      return Math.max(0, this.viewportWidth);
+    if (!this.canFloatDetails) {
+      return this.stageWidth;
     }
-    const leftSpace = this.leftOpen ? this.leftWidth : 0;
-    // Always reserve rightWidth in pinned mode so toggling Details never reflows text.
-    return Math.max(0, this.viewportWidth - leftSpace - this.rightWidth);
+    return Math.max(0, this.stageWidth - FLOAT_RAIL_RESERVE);
   });
 
   columnWidth = $derived.by(() => {
-    const baseCenter =
-      this.feedColumnWidth === "wide" || this.feedColumnWidth === "full"
-        ? this.centerWidth
-        : this.reservedCenterWidth;
-    const available = baseCenter - this.gutter * 2 - this.scrollbarWidth;
+    const symmetricAvailable =
+      this.stageWidth - this.gutter * 2 - this.scrollbarWidth;
+    // Reserve the floating rail track in narrow/normal modes even during Zen mode
+    // so toggling floating Details shifts smoothly without reflowing text.
+    const reserveFloat =
+      this.canFloatDetails &&
+      (this.feedColumnWidth !== "wide" || this.desktopRightOpen);
+    const available = reserveFloat
+      ? Math.min(
+          symmetricAvailable,
+          this.stageWidth - FLOAT_RAIL_RESERVE - FLOAT_MIN_LEFT_GUTTER,
+        )
+      : symmetricAvailable;
     const maxCap =
       this.feedColumnWidth === "narrow"
         ? 640
@@ -212,8 +234,30 @@ export class LayoutStore {
     return Math.max(0, Math.min(maxCap, available));
   });
 
+  floatingShiftPx = $derived.by(() => {
+    if (!this.canFloatDetails || !this.desktopRightOpen) return 0;
+    const freeSpace = Math.max(
+      0,
+      this.stageWidth - this.scrollbarWidth - this.gutter * 2 - this.columnWidth,
+    );
+    const naturalRightFromMain =
+      this.scrollbarWidth + this.gutter + freeSpace / 2;
+    const deficit = Math.max(0, FLOAT_RAIL_RESERVE - naturalRightFromMain);
+    if (deficit <= 0) return 0;
+    return Math.max(0, Math.min(Math.floor(freeSpace / 2), Math.ceil(deficit)));
+  });
+
+  private clearSupersededOverlay(): void {
+    if (this.overlayPanel === "left" && this.isPinned) {
+      this.overlayPanel = null;
+    } else if (this.overlayPanel === "right" && this.canFloatDetails) {
+      this.overlayPanel = null;
+    }
+  }
+
   setFeedColumnWidth(width: FeedColumnWidthPreference): void {
     this.feedColumnWidth = width;
+    this.clearSupersededOverlay();
   }
 
   private persist(): void {
@@ -234,12 +278,8 @@ export class LayoutStore {
   setViewportWidth(width: number): void {
     if (!Number.isFinite(width) || width <= 0) return;
     const next = Math.round(width);
-    const wasPinned = this.isPinned;
     this.viewportWidth = next;
-    // Clear transient overlay when returning to pinned mode so desktop state resumes cleanly.
-    if (!wasPinned && this.isPinned) {
-      this.overlayPanel = null;
-    }
+    this.clearSupersededOverlay();
   }
 
   setScrollbarWidth(width: number): void {
@@ -250,22 +290,16 @@ export class LayoutStore {
   setLeftWidth(width: number): void {
     const clamped = clamp(width, LEFT_MIN_WIDTH, LEFT_MAX_WIDTH);
     if (clamped === this.leftWidth) return;
-    const wasPinned = this.isPinned;
     this.leftWidth = clamped;
-    if (!wasPinned && this.isPinned) {
-      this.overlayPanel = null;
-    }
+    this.clearSupersededOverlay();
     this.persist();
   }
 
   setRightWidth(width: number): void {
     const clamped = clamp(width, RIGHT_MIN_WIDTH, RIGHT_MAX_WIDTH);
     if (clamped === this.rightWidth) return;
-    const wasPinned = this.isPinned;
     this.rightWidth = clamped;
-    if (!wasPinned && this.isPinned) {
-      this.overlayPanel = null;
-    }
+    this.clearSupersededOverlay();
     this.persist();
   }
 
@@ -279,12 +313,9 @@ export class LayoutStore {
 
   resetWidths(): void {
     if (!this.hasCustomWidths) return;
-    const wasPinned = this.isPinned;
     this.leftWidth = LEFT_DEFAULT_WIDTH;
     this.rightWidth = RIGHT_DEFAULT_WIDTH;
-    if (!wasPinned && this.isPinned) {
-      this.overlayPanel = null;
-    }
+    this.clearSupersededOverlay();
     this.persist();
   }
 
@@ -300,6 +331,7 @@ export class LayoutStore {
   closeLeft(): void {
     if (this.isPinned) {
       this.desktopLeftOpen = false;
+      this.clearSupersededOverlay();
       this.persist();
     } else if (this.overlayPanel === "left") {
       this.overlayPanel = null;
@@ -315,7 +347,7 @@ export class LayoutStore {
   }
 
   openRight(): void {
-    if (this.isPinned) {
+    if (this.canFloatDetails) {
       this.desktopRightOpen = true;
       this.persist();
     } else {
@@ -324,7 +356,7 @@ export class LayoutStore {
   }
 
   closeRight(): void {
-    if (this.isPinned) {
+    if (this.canFloatDetails) {
       this.desktopRightOpen = false;
       this.persist();
     } else if (this.overlayPanel === "right") {

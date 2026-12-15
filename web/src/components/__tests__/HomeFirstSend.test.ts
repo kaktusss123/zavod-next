@@ -149,9 +149,9 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await mountApp(stores, { openRight: true });
 
     expect(stores.session.activeSessionId).toBeNull();
-    expect(
-      host.querySelector('[data-testid="details-empty-state"]')?.textContent,
-    ).toContain("Здесь появятся план, файлы и исполнители новой сессии.");
+    // On wide desktop draft, nothing floats on the right and the right header toggle is hidden
+    expect(host.querySelector('[data-testid="floating-details"]')).toBeNull();
+    expect(host.querySelector('[data-testid="details-toggle-btn"]')).toBeNull();
     // Single online node hides redundant node picker
     expect(host.querySelector('[data-testid="draft-node"]')).toBeNull();
 

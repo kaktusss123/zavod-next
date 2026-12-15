@@ -412,7 +412,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     layout.setViewportWidth(1204);
     await flushAll();
     expect(getViewer()).not.toBeNull();
-    expect(document.querySelector('[data-testid="pinned-right-pane"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="floating-details"]')).not.toBeNull();
 
     document
       .querySelector<HTMLButtonElement>('button[aria-label="Close file viewer"]')!
@@ -922,7 +922,7 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       binary: false,
     };
 
-    const { stores: app } = await mountShell(
+    const { stores: app, layout } = await mountShell(
       {
         getLocalDiff: async () => ({ files: [diffFile], truncated: false }),
         readSessionFile: async () => fileContent,
@@ -932,11 +932,23 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     openSession(app, "node-A", "sess-A", [project]);
     await flushAll();
 
-    // Exactly 3 clean Russian text tabs: В работе, Агенты, Ресурсы (no 4th Changes tab).
+    // Wide desktop floats workspace cards directly on canvas (no 3-tab strip).
+    expect(document.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+    expect(document.querySelectorAll('#zavod-details [role="tab"]')).toHaveLength(0);
+
+    // Compact overlay drawer keeps exactly 3 Russian tabs: В работе, Агенты, Ресурсы (no Changes tab).
+    layout.setViewportWidth(1180);
+    await flushAll();
+    layout.openRight();
+    await flushAll();
     const tabs = Array.from(
       document.querySelectorAll<HTMLButtonElement>('#zavod-details [role="tab"]'),
     ).map((el) => el.textContent?.trim());
     expect(tabs).toEqual(["В работе", "Агенты", "Ресурсы"]);
+
+    // Return to wide floating mode and verify + picker, Changes overlay, and FileViewerModal path stripping.
+    layout.setViewportWidth(1365);
+    await flushAll();
 
     // Project picker popover opens via + toggle button.
     expect(document.body.querySelector('[data-testid="workspace-projects-menu"]')).toBeNull();
@@ -1165,8 +1177,9 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     }
   });
 
-  it("preserves subagent search state across inspector tab switches and keeps content populated while closing", async () => {
-    const { stores: app, layout } = await mountShell({}, 1204);
+  it("preserves subagent search state across compact inspector tab switches and opens SubagentDrawer on wide desktop", async () => {
+    // Compact overlay mode (1180px): RightInspector hosts 3 tabs and preserves subagent search state across tab switches.
+    const { stores: app, layout } = await mountShell({}, 1180);
     openSession(app, "node-A", "sess-A");
     const subStream = {
       id: "sess-A:sub-1",
@@ -1240,29 +1253,17 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
       document.querySelector('[data-testid="subagent-search-counter"]')?.textContent?.trim(),
     ).toBe("1 / 1");
 
-    // Begin closing pinned inspector with an in-flight width transition: content stays populated (no empty flash).
-    const pinnedRightPane = document.querySelector<HTMLElement>(
-      '[data-testid="pinned-right-pane"]',
-    )!;
-    expect(pinnedRightPane).not.toBeNull();
-    let finishCloseAnimation!: () => void;
-    const closeAnimationDone = new Promise<void>((resolve) => {
-      finishCloseAnimation = resolve;
-    });
-    pinnedRightPane.getAnimations = () => [
-      { finished: closeAnimationDone } as unknown as Animation,
-    ];
-
-    layout.closeRight();
+    // Widening to floating mode (1204px) closes the compact drawer and lets SubagentDrawer host the transcript.
+    layout.setViewportWidth(1204);
     await flushAll();
-    expect(pinnedRightPane.getAttribute("data-state")).toBe("closing");
-    expect(document.querySelector('[data-testid="subagent-search-input"]')).not.toBeNull();
-    expect(document.body.textContent).not.toContain("Нет запусков");
-
-    // Once the close animation completes, the pinned pane unmounts cleanly.
-    finishCloseAnimation();
+    expect(document.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!.click();
     await flushAll();
-    expect(pinnedRightPane.getAttribute("data-state")).toBe("closed");
-    expect(document.querySelector('[data-testid="subagent-search-input"]')).toBeNull();
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="floating-agents-popover"] [data-testid="agent-row"]')!
+      .click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="subagent-search-toggle"]')).not.toBeNull();
   });
 });

@@ -43,6 +43,7 @@
   }: Props = $props();
 
   const left = $derived(side === "left");
+  const pinned = $derived(left && layout.isPinned);
   const open = $derived(left ? layout.leftOpen : layout.rightOpen);
   const sheet = $derived(!left && layout.detailsAsSheet);
   const width = $derived(left ? layout.leftWidth : layout.rightWidth);
@@ -84,7 +85,7 @@
   async function focusOpenedPanel(): Promise<void> {
     const gen = ++openFocusGen;
     await tick();
-    if (gen !== openFocusGen || !open || layout.isPinned || suppressDismiss) return;
+    if (gen !== openFocusGen || !open || pinned || suppressDismiss) return;
     const container = drawerContentEl;
     if (!container || !container.isConnected) return;
     const firstFocusable = container.querySelector<HTMLElement>(
@@ -94,10 +95,10 @@
   }
 
   function resize(next: number) {
-    pendingModeAction = layout.isPinned;
+    pendingModeAction = pinned;
     if (left) layout.setLeftWidth(next);
     else layout.setRightWidth(next);
-    if (!layout.isPinned) stopResize();
+    if (!pinned) stopResize();
     else pendingModeAction = false;
   }
 
@@ -106,9 +107,9 @@
   }
 
   function handleResetAllWidths() {
-    pendingModeAction = !layout.isPinned;
+    pendingModeAction = !pinned;
     layout.resetWidths();
-    if (!layout.isPinned) {
+    if (!pinned) {
       pendingModeAction = false;
       void focusOpenedPanel();
     }
@@ -139,7 +140,7 @@
   // Capture focus ownership before Svelte unmounts a panel across breakpoint
   // changes, and keep pinned content mounted while its CSS width collapse runs.
   $effect.pre(() => {
-    const isPinnedNow = layout.isPinned;
+    const isPinnedNow = pinned;
     const isOpenNow = open;
     if (!initialized) {
       initialized = true;
@@ -180,7 +181,7 @@
     const gen = ++pinnedCloseGen;
     pinnedClosing = true;
     void tick().then(() => {
-      if (gen !== pinnedCloseGen || open || !layout.isPinned) return;
+      if (gen !== pinnedCloseGen || open || !pinned) return;
       const animations = pinnedPaneEl?.getAnimations?.() ?? [];
       if (animations.length === 0) {
         pinnedClosing = false;
@@ -193,10 +194,10 @@
   });
 
   $effect(() => {
-    if (!layout.isPinned || !open) stopResize();
+    if (!pinned || !open) stopResize();
     swipe = null;
     isSwiping = false;
-    if (layout.isPinned || open) offset = 0;
+    if (pinned || open) offset = 0;
   });
 
   onDestroy(stopResize);
@@ -235,7 +236,7 @@
   }
 </script>
 
-{#if layout.isPinned}
+{#if pinned}
   <div
     bind:this={pinnedPaneEl}
     data-testid={left ? "pinned-left-pane" : "pinned-right-pane"}
@@ -307,7 +308,7 @@
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (!layout.isPinned) onAfterClose?.();
+          if (!pinned) onAfterClose?.();
         }}
         onEscapeKeydown={(event) => {
           if (suppressDismiss) event.preventDefault();

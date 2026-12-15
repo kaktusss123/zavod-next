@@ -26,7 +26,7 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     vi.restoreAllMocks();
   });
 
-  it("transfers node and task badges into the center header only when their owning side panels are closed", async () => {
+  it("keeps task badge permanently in the center header and transfers node subtitle when left sidebar closes", async () => {
     const stores = createTestStores();
     activateSession(stores);
     stores.session.projects = [
@@ -48,11 +48,12 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     try {
       await flushAll();
 
-      // Both panels open: center header stays completely clean (no node badge, no task badge).
+      // Floating mode open: node badge stays hidden (left is open), task badge is always visible in center header.
       expect(layout.leftOpen).toBe(true);
       expect(layout.rightOpen).toBe(true);
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      const openTaskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
+      expect(openTaskBadge?.textContent?.trim()).toBe("FEAT-42");
 
       // Close left panel: muted node subtitle stacks directly under session title trigger so the title keeps full width.
       layout.closeLeft();
@@ -68,9 +69,9 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(desktopTitleTrigger.contains(desktopNodeBadges[0])).toBe(true);
       expect(desktopNodeBadges[0].textContent?.trim()).toBe("work-mac");
       expect(desktopNodeBadges[0].getAttribute("title")).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-42");
 
-      // Close right panel: task badge appears immediately to the left of details-toggle-btn.
+      // Enter Zen mode (hide floating details): task badge remains immediately to the left of details-toggle-btn.
       layout.closeRight();
       await flushAll();
       const taskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
@@ -123,15 +124,15 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
       expect(phoneTitleTrigger.classList.contains("is-stacked")).toBe(false);
 
-      // Return to desktop and reopen both panels: both badges disappear cleanly.
+      // Return to desktop and reopen both sides: node badge disappears while header task badge persists.
       layout.setViewportWidth(1440);
       layout.openLeft();
       layout.openRight();
       await flushAll();
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-42");
 
-      // On Home draft (no active session) with both panels closed: neither badge renders.
+      // On Home draft (no active session) with both sides closed: neither badge renders.
       layout.closeLeft();
       layout.closeRight();
       stores.session.close();
@@ -370,27 +371,27 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     });
     try {
       await flushAll();
-      expect(host.querySelector('[data-testid="inspector-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
-      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
 
-      // Closing right panel immediately drops inspector-task-badge even while SidePanel stays mounted for exit animation
+      // Toggling Zen mode keeps header-task-badge cleanly in place without duplication
       layout.closeRight();
       await flushAll();
       expect(host.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
 
-      // Reopen right panel, open subagent detail, focus back button, press Cmd+F -> opens subagent search, Esc restores prior focus
+      // Reopen floating details, open subagent drawer from Agents dock popover, focus back button,
+      // press Cmd+F -> opens subagent search, Esc closes search first and restores prior focus
       layout.openRight();
       await flushAll();
-      const agentsTab = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-        (el) => el.textContent?.includes("Агенты"),
-      )!;
-      agentsTab.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!.click();
       await flushAll();
-      stores.session.selectSubagent("stream-sub-1");
+      host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-popover"] [data-testid="agent-row"]')!.click();
       await flushAll();
 
-      const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="subagent-back-btn"]')!;
+      const drawer = document.body.querySelector<HTMLElement>('[data-testid="subagent-drawer"]')!;
+      expect(drawer).not.toBeNull();
+      const backBtn = drawer.querySelector<HTMLButtonElement>('[data-testid="subagent-back-btn"]')!;
       backBtn.focus();
       expect(document.activeElement).toBe(backBtn);
 
@@ -398,7 +399,7 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
         new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
       );
       await flushAll();
-      const subSearch = host.querySelector<HTMLInputElement>('[data-testid="subagent-search-input"]');
+      const subSearch = drawer.querySelector<HTMLInputElement>('[data-testid="subagent-search-input"]');
       expect(subSearch).not.toBeNull();
       expect(document.activeElement).toBe(subSearch);
       expect(host.querySelector('[data-testid="session-search-bar"]')).toBeNull();
@@ -407,7 +408,8 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
       await flushAll();
-      expect(host.querySelector('[data-testid="subagent-search-input"]')).toBeNull();
+      expect(drawer.querySelector('[data-testid="subagent-search-input"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
       expect(document.activeElement).toBe(backBtn);
     } finally {
       unmount(component);
