@@ -18,6 +18,7 @@ var (
 	errMalformed   = errors.New("unexpected Atlassian response")
 	errUnavailable = errors.New("object not found or outside allowed scope")
 	errRevoked     = errors.New("connection disabled or changed")
+	errCredentials = errors.New("server rejected the credentials")
 )
 
 func (c *connection) site() string {
@@ -86,7 +87,7 @@ func (s *Service) doRequest(ctx context.Context, c *connection, route string, pa
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return errors.New("server rejected the credentials")
+		return errCredentials
 	case http.StatusForbidden, http.StatusNotFound:
 		return errUnavailable
 	case http.StatusTooManyRequests:

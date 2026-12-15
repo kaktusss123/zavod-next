@@ -85,6 +85,21 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	if got := call("PUT", target+"/jira", login, 200); !strings.Contains(got, `"account":"tester"`) {
 		t.Fatal(got)
 	}
+	lookup := target + "/jira/issues"
+	q := domain.JiraLookup{Site: login.BaseURL, Query: "logs"}
+	if got := call("POST", lookup, q, 200); !strings.Contains(got, `"key":"TEAM-7"`) || strings.Contains(got, "description") {
+		t.Fatal(got)
+	}
+	q.Query = login.BaseURL + "/browse/TEAM-7?from=board"
+	if got := call("POST", lookup, q, 200); !strings.Contains(got, `"description":"Details"`) || !strings.Contains(got, login.BaseURL+"/browse/TEAM-7") {
+		t.Fatal(got)
+	}
+	call("POST", hub.baseURL+"/api/nodes/local/atlassian/jira/issues", q, 409)
+	call("POST", node.baseURL+"/api/nodes/local/atlassian/jira/issues", q, 200)
+	call("POST", lookup, map[string]any{"query": "TEAM-7", "site": login.BaseURL, "token": token}, 400)
+	call("POST", lookup, domain.JiraLookup{Site: login.BaseURL, Query: strings.Repeat("x", 17<<10)}, 413)
+	call("POST", lookup, domain.JiraLookup{Site: login.BaseURL, Query: provider.URL + "/browse/TEAM-7"}, 400)
+	call("POST", lookup, domain.JiraLookup{Site: login.BaseURL, Query: "OUTSIDE-7"}, 404)
 	login = domain.AtlassianLogin{Edition: "cloud", Email: "me@example.org", BaseURL: provider.URL + "/wiki", Scope: []string{"DOC"}, Token: token}
 	if got := call("PUT", target+"/confluence", login, 200); !strings.Contains(got, "Cloud reader") {
 		t.Fatal(got)
@@ -138,6 +153,7 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		}
 	}
 	call("DELETE", target+"/jira", nil, 200)
+	call("POST", lookup, q, 409)
 	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.JiraIssue, Arguments: issueArgs}); err == nil && !result.IsError {
 		t.Fatal("disconnected Jira remained accessible")
 	}

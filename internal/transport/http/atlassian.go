@@ -9,7 +9,48 @@ import (
 )
 
 type atlassianPeers interface {
+	LookupJiraIssues(context.Context, string, domain.JiraLookup) (domain.JiraLookupResult, error)
 	ManageAtlassian(context.Context, string, domain.AtlassianCommand) (domain.AtlassianStatus, error)
+}
+
+func (l inputBodyLimiter) LookupJiraIssues(w http.ResponseWriter, r *http.Request, nodeID api.NodeId) {
+	var q api.JiraLookup
+	if validateStrictJSONBody(w, r, &q, 16<<10, "invalid Jira lookup") {
+		l.ServerInterface.LookupJiraIssues(w, r, nodeID)
+	}
+}
+
+func (s *Server) LookupJiraIssues(ctx context.Context, req api.LookupJiraIssuesRequestObject) (api.LookupJiraIssuesResponseObject, error) {
+	if req.Body == nil {
+		return nil, domain.ErrBadRequest
+	}
+	local, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+	query := domain.JiraLookup{Site: req.Body.Site, Query: req.Body.Query}
+	var result domain.JiraLookupResult
+	if local {
+		svc, ok := s.engine.(domain.AtlassianProvider)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		result, err = svc.LookupJiraIssues(ctx, query)
+	} else {
+		peers, ok := s.peers.(atlassianPeers)
+		if !ok {
+			return nil, domain.ErrNodeOffline
+		}
+		result, err = peers.LookupJiraIssues(ctx, req.NodeId, query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := api.LookupJiraIssues200JSONResponse{Issues: make([]api.JiraIssue, 0, len(result.Issues)), Truncated: result.Truncated}
+	for _, i := range result.Issues {
+		out.Issues = append(out.Issues, api.JiraIssue{Key: i.Key, Title: i.Title, Url: i.URL, Status: i.Status, Description: i.Description})
+	}
+	return out, nil
 }
 
 func (s *Server) atlassian(ctx context.Context, nodeID string, cmd domain.AtlassianCommand) (api.AtlassianStatus, error) {

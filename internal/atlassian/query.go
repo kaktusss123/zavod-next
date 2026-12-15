@@ -35,6 +35,8 @@ type Query struct {
 	Key       string `json:"key,omitempty"`
 	PageID    string `json:"pageId,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
+
+	expectedSite string // Only the composer pins the site chosen when the picker opened.
 }
 
 type Item struct {
@@ -106,7 +108,7 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, errStorage
 	}
-	if c == nil {
+	if c == nil || (q.expectedSite != "" && q.expectedSite != c.BaseURL) {
 		return Result{}, errRevoked
 	}
 

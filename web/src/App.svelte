@@ -138,6 +138,7 @@
   let feedPreviewTriggerEl: HTMLElement | null = null;
   let settingsInitialSection = $state<SettingsSectionId>("delivery");
   let settingsInitialField = $state<string | null>(null);
+  let jiraLoginNodeId = $state<string | null>(null);
   let inspectorTab = $state<InspectorTab>("workspace");
 
   let paletteOpen = $state(false);
@@ -2555,6 +2556,12 @@
           onFirstSendCompleted={handleFirstSendCompleted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+          atlassian={app.api.atlassian}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
           onOpenWorkspace={() => openInspectorTab("workspace")}
           onRetryNodes={() => void app.shell.loadNodes()}
           onDismissRestartRequired={() => {
@@ -2858,6 +2865,7 @@
   isPhone={layout.isPhone}
   initialSectionId={settingsInitialSection}
   initialFieldId={settingsInitialField}
+  {jiraLoginNodeId}
   session={app.session.session}
   agySharedApi={app.api}
   onRestartAgy={canRestartAgy ? restartAgy : undefined}
@@ -2899,7 +2907,10 @@
     ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
-  onAfterClose={() => shellFocus.handleModalAfterClose()}
+  onAfterClose={() => {
+    jiraLoginNodeId = null;
+    shellFocus.handleModalAfterClose();
+  }}
 />
 
 <UpdatesModal

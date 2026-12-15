@@ -708,6 +708,40 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/atlassian/jira/issues:
+    post:
+      operationId: lookupJiraIssues
+      summary: Find Jira issues or read one issue for a message draft
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JiraLookup'
+      responses:
+        '200':
+          description: Matching issues, with a description only for an exact lookup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JiraLookupResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/atlassian/{product}:
     parameters:
       - $ref: '#/components/parameters/NodeId'
@@ -5159,6 +5193,49 @@ components:
     AtlassianEdition:
       type: string
       enum: [cloud, datacenter]
+
+    JiraLookup:
+      type: object
+      additionalProperties: false
+      required: [site, query]
+      properties:
+        site:
+          type: string
+          description: Expected baseUrl from the node's Jira status. Never used as a request destination.
+        query:
+          type: string
+          description: Issue key, browse URL on this site, or search text
+          minLength: 1
+          maxLength: 4096
+
+    JiraLookupResult:
+      type: object
+      required: [issues, truncated]
+      properties:
+        issues:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/JiraIssue'
+        truncated:
+          type: boolean
+          description: More search hits exist, or an exact issue description exceeds the draft preview limit
+
+    JiraIssue:
+      type: object
+      required: [key, url, title, status]
+      properties:
+        key:
+          type: string
+        url:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+        description:
+          type: string
+          description: Present for a direct lookup even when the issue has no description
 
     AtlassianLogin:
       type: object

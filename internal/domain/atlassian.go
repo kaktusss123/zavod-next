@@ -28,7 +28,26 @@ type AtlassianStatus struct {
 	Unavailable []string              `json:"unavailable,omitempty"`
 }
 
+type JiraLookup struct {
+	Site  string `json:"site"`
+	Query string `json:"query"`
+}
+
+type JiraIssue struct {
+	Key         string  `json:"key"`
+	Title       string  `json:"title"`
+	URL         string  `json:"url"`
+	Status      string  `json:"status"`
+	Description *string `json:"description,omitempty"`
+}
+
+type JiraLookupResult struct {
+	Issues    []JiraIssue `json:"issues"`
+	Truncated bool        `json:"truncated"`
+}
+
 type AtlassianSettings interface {
+	LookupJiraIssues(context.Context, JiraLookup) (JiraLookupResult, error)
 	Status() AtlassianStatus
 	Connect(context.Context, string, AtlassianLogin) error
 	Disconnect(string) error
@@ -41,5 +60,6 @@ type AtlassianCommand struct {
 }
 
 type AtlassianProvider interface {
+	LookupJiraIssues(context.Context, JiraLookup) (JiraLookupResult, error)
 	ManageAtlassian(context.Context, AtlassianCommand) (AtlassianStatus, error)
 }

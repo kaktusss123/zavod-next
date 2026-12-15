@@ -364,6 +364,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/atlassian/jira/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Find Jira issues or read one issue for a message draft */
+        post: operations["lookupJiraIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/atlassian/{product}": {
         parameters: {
             query?: never;
@@ -2553,6 +2570,25 @@ export interface components {
         AtlassianProduct: "jira" | "confluence";
         /** @enum {string} */
         AtlassianEdition: "cloud" | "datacenter";
+        JiraLookup: {
+            /** @description Expected baseUrl from the node's Jira status. Never used as a request destination. */
+            site: string;
+            /** @description Issue key, browse URL on this site, or search text */
+            query: string;
+        };
+        JiraLookupResult: {
+            issues: components["schemas"]["JiraIssue"][];
+            /** @description More search hits exist, or an exact issue description exceeds the draft preview limit */
+            truncated: boolean;
+        };
+        JiraIssue: {
+            key: string;
+            url: string;
+            title: string;
+            status: string;
+            /** @description Present for a direct lookup even when the issue has no description */
+            description?: string;
+        };
         AtlassianLogin: {
             edition: components["schemas"]["AtlassianEdition"];
             baseUrl: string;
@@ -3501,6 +3537,40 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    lookupJiraIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JiraLookup"];
+            };
+        };
+        responses: {
+            /** @description Matching issues, with a description only for an exact lookup */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JiraLookupResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

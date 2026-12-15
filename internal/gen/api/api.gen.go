@@ -2790,6 +2790,33 @@ type InputReceipt struct {
 	SessionId         string        `json:"sessionId"`
 }
 
+// JiraIssue defines model for JiraIssue.
+type JiraIssue struct {
+	// Description Present for a direct lookup even when the issue has no description
+	Description *string `json:"description,omitempty"`
+	Key         string  `json:"key"`
+	Status      string  `json:"status"`
+	Title       string  `json:"title"`
+	Url         string  `json:"url"`
+}
+
+// JiraLookup defines model for JiraLookup.
+type JiraLookup struct {
+	// Query Issue key, browse URL on this site, or search text
+	Query string `json:"query"`
+
+	// Site Expected baseUrl from the node's Jira status. Never used as a request destination.
+	Site string `json:"site"`
+}
+
+// JiraLookupResult defines model for JiraLookupResult.
+type JiraLookupResult struct {
+	Issues []JiraIssue `json:"issues"`
+
+	// Truncated More search hits exist, or an exact issue description exceeds the draft preview limit
+	Truncated bool `json:"truncated"`
+}
+
 // KnownProjectsResponse Known project paths currently recorded by the owning node without filesystem traversal.
 type KnownProjectsResponse struct {
 	Paths []string `json:"paths"`
@@ -4305,6 +4332,9 @@ type PutSessionUploadMultipartBody struct {
 
 // UpdateAgySharedPermissionsJSONRequestBody defines body for UpdateAgySharedPermissions for application/json ContentType.
 type UpdateAgySharedPermissionsJSONRequestBody = UpdateAgySharedPermissionsRequest
+
+// LookupJiraIssuesJSONRequestBody defines body for LookupJiraIssues for application/json ContentType.
+type LookupJiraIssuesJSONRequestBody = JiraLookup
 
 // ConnectAtlassianJSONRequestBody defines body for ConnectAtlassian for application/json ContentType.
 type ConnectAtlassianJSONRequestBody = AtlassianLogin
@@ -6053,6 +6083,9 @@ type ServerInterface interface {
 	// GetAtlassianStatus List Jira and Confluence connections on this node
 	// (GET /api/nodes/{nodeId}/atlassian)
 	GetAtlassianStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// LookupJiraIssues Find Jira issues or read one issue for a message draft
+	// (POST /api/nodes/{nodeId}/atlassian/jira/issues)
+	LookupJiraIssues(w http.ResponseWriter, r *http.Request, nodeId NodeId)
 	// DisconnectAtlassian Remove one connection and its stored token
 	// (DELETE /api/nodes/{nodeId}/atlassian/{product})
 	DisconnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct)
@@ -6241,6 +6274,12 @@ func (_ Unimplemented) UpdateAgySharedPermissions(w http.ResponseWriter, r *http
 // GetAtlassianStatus List Jira and Confluence connections on this node
 // (GET /api/nodes/{nodeId}/atlassian)
 func (_ Unimplemented) GetAtlassianStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// LookupJiraIssues Find Jira issues or read one issue for a message draft
+// (POST /api/nodes/{nodeId}/atlassian/jira/issues)
+func (_ Unimplemented) LookupJiraIssues(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6660,6 +6699,32 @@ func (siw *ServerInterfaceWrapper) GetAtlassianStatus(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAtlassianStatus(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LookupJiraIssues operation middleware
+func (siw *ServerInterfaceWrapper) LookupJiraIssues(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LookupJiraIssues(w, r, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9150,6 +9215,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/atlassian", wrapper.GetAtlassianStatus)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/atlassian/jira/issues", wrapper.LookupJiraIssues)
+	})
+	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/atlassian/{product}", wrapper.DisconnectAtlassian)
 	})
 	r.Group(func(r chi.Router) {
@@ -9585,6 +9653,129 @@ func (response GetAtlassianStatus502JSONResponse) VisitGetAtlassianStatusRespons
 type GetAtlassianStatus503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetAtlassianStatus503JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssuesRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *LookupJiraIssuesJSONRequestBody
+}
+
+type LookupJiraIssuesResponseObject interface {
+	VisitLookupJiraIssuesResponse(w http.ResponseWriter) error
+}
+
+type LookupJiraIssues200JSONResponse JiraLookupResult
+
+func (response LookupJiraIssues200JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response LookupJiraIssues400JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response LookupJiraIssues401JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response LookupJiraIssues404JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues409JSONResponse struct{ ConflictJSONResponse }
+
+func (response LookupJiraIssues409JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response LookupJiraIssues413JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response LookupJiraIssues502JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LookupJiraIssues503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response LookupJiraIssues503JSONResponse) VisitLookupJiraIssuesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -15096,6 +15287,9 @@ type StrictServerInterface interface {
 	// GetAtlassianStatus List Jira and Confluence connections on this node
 	// (GET /api/nodes/{nodeId}/atlassian)
 	GetAtlassianStatus(ctx context.Context, request GetAtlassianStatusRequestObject) (GetAtlassianStatusResponseObject, error)
+	// LookupJiraIssues Find Jira issues or read one issue for a message draft
+	// (POST /api/nodes/{nodeId}/atlassian/jira/issues)
+	LookupJiraIssues(ctx context.Context, request LookupJiraIssuesRequestObject) (LookupJiraIssuesResponseObject, error)
 	// DisconnectAtlassian Remove one connection and its stored token
 	// (DELETE /api/nodes/{nodeId}/atlassian/{product})
 	DisconnectAtlassian(ctx context.Context, request DisconnectAtlassianRequestObject) (DisconnectAtlassianResponseObject, error)
@@ -15404,6 +15598,39 @@ func (sh *strictHandler) GetAtlassianStatus(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetAtlassianStatusResponseObject); ok {
 		if err := validResponse.VisitGetAtlassianStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LookupJiraIssues operation middleware
+func (sh *strictHandler) LookupJiraIssues(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request LookupJiraIssuesRequestObject
+
+	request.NodeId = nodeId
+
+	var body LookupJiraIssuesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.LookupJiraIssues(ctx, request.(LookupJiraIssuesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LookupJiraIssues")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LookupJiraIssuesResponseObject); ok {
+		if err := validResponse.VisitLookupJiraIssuesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

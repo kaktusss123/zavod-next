@@ -1,0 +1,78 @@
+package atlassian
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func TestJiraLookup(t *testing.T) {
+	var calls atomic.Int32
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"accountId":"1"}`)
+		case "/rest/api/2/search/jql":
+			_, _ = fmt.Fprint(w, `{"issues":[`+fixtureIssue+`],"nextPageToken":"next"}`)
+		case "/rest/api/2/issue/APP-1":
+			_, _ = fmt.Fprint(w, fixtureIssue)
+		case "/rest/api/2/issue/APP-2":
+			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", strings.Repeat("a", maxChunk+1), 1))
+		case "/rest/api/2/issue/APP-3":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/rest/api/2/issue/APP-4":
+			_, _ = fmt.Fprint(w, strings.ReplaceAll(fixtureIssue, "APP", "OTHER"))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	login.Edition, login.Email = cloud, "reader@example.org"
+	mustConnect(t, s, jira, login)
+	lookup := func(text string) domain.JiraLookupResult {
+		t.Helper()
+		result, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: text})
+		if err != nil || len(result.Issues) != 1 {
+			t.Fatalf("lookup %q: %+v %v", text, result, err)
+		}
+		return result
+	}
+	search := lookup("Summary")
+	if !search.Truncated || search.Issues[0].Description != nil || search.Issues[0].Key != "APP-1" {
+		t.Fatalf("search: %+v", search)
+	}
+	for _, text := range []string{" app-1 ", login.BaseURL + "/browse/APP-1?ignored=1#note", login.BaseURL + "/boards/7?selectedIssue=APP-1"} {
+		result := lookup(text)
+		got := result.Issues[0]
+		if result.Truncated || got.URL != login.BaseURL+"/browse/APP-1" || got.Title != "Summary" || got.Description == nil || *got.Description != "Text" {
+			t.Fatalf("issue: %+v", got)
+		}
+	}
+	if result := lookup("APP-2"); !result.Truncated || len(*result.Issues[0].Description) != maxChunk {
+		t.Fatal("large description lost its truncation flag")
+	}
+	for query, want := range map[string]error{"APP-3": domain.ErrConflict, "APP-4": domain.ErrNotFound} {
+		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: query}); !errors.Is(err, want) {
+			t.Errorf("lookup %s: %v, want %v", query, err, want)
+		}
+	}
+	before := calls.Load()
+	for _, query := range []string{"", " ", "x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1"} {
+		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: query}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Errorf("unexpected error for %q: %v", query, err)
+		}
+	}
+	for _, site := range []string{"", "https://previous.example.org"} {
+		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: site, Query: "Summary"}); err == nil {
+			t.Error("missing or stale site accepted")
+		}
+	}
+	if calls.Load() != before {
+		t.Error("sent an invalid request to Jira")
+	}
+}

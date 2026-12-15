@@ -6,6 +6,13 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func (e *Engine) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (domain.JiraLookupResult, error) {
+	if e.cfg.Atlassian == nil {
+		return domain.JiraLookupResult{}, domain.ErrUnsupportedCapability
+	}
+	return e.cfg.Atlassian.LookupJiraIssues(ctx, req)
+}
+
 func (e *Engine) ManageAtlassian(ctx context.Context, cmd domain.AtlassianCommand) (domain.AtlassianStatus, error) {
 	svc := e.cfg.Atlassian
 	if svc == nil {

@@ -611,6 +611,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.SetHarnessLaunchConfig(ctx, cfg)
 
+	case methodLookupJiraIssues:
+		provider, ok := eng.(domain.AtlassianProvider)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.JiraLookup
+		if jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)) != nil {
+			return nil, domain.ErrBadRequest
+		}
+		return provider.LookupJiraIssues(ctx, req)
+
 	case methodAtlassian:
 		provider, ok := eng.(domain.AtlassianProvider)
 		if !ok {

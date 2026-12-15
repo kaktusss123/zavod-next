@@ -64,6 +64,7 @@
     isPhone?: boolean;
     initialSectionId?: SettingsSectionId;
     initialFieldId?: string | null;
+    jiraLoginNodeId?: string | null;
     session?: Session | null;
     activeNode?: NodeInfo;
     localNodeId?: string | null;
@@ -117,6 +118,7 @@
     isPhone = false,
     initialSectionId = "delivery",
     initialFieldId = null,
+    jiraLoginNodeId = null,
     session = null,
     activeNode,
     localNodeId = null,
@@ -237,7 +239,7 @@
         if (initialFieldId?.startsWith("node:")) {
           selectedNodeId = initialFieldId.slice("node:".length);
         } else {
-          selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
+          selectedNodeId = jiraLoginNodeId ?? activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
         }
       } else if (!selectedNodeId && nodes.length > 0) {
         selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
@@ -1363,7 +1365,7 @@
     if (!open || !dialogEl?.isConnected) return;
     if (highlightedFieldId) {
       const control = dialogEl.querySelector<HTMLElement>(
-        `[data-setting-field="${highlightedFieldId}"] select:not(:disabled), [data-setting-field="${highlightedFieldId}"] input:not(:disabled), [data-setting-field="${highlightedFieldId}"] button:not(:disabled)`,
+        `[data-setting-field="${highlightedFieldId}"][tabindex="-1"], [data-setting-field="${highlightedFieldId}"] select:not(:disabled), [data-setting-field="${highlightedFieldId}"] input:not(:disabled), [data-setting-field="${highlightedFieldId}"] button:not(:disabled)`,
       );
       if (control) {
         restoreFocusWithoutTooltip(control);
@@ -3108,6 +3110,7 @@
                           online={isSelectedNodeOnline}
                           remote={effectiveLocalNodeId !== null ? selectedNode.nodeId !== effectiveLocalNodeId : selectedNode.role === "node"}
                           highlighted={highlightedFieldId === "nodes.atlassian"}
+                          loginRequested={jiraLoginNodeId === selectedNode.nodeId && highlightedFieldId === "nodes.atlassian"}
                         />
                       {/key}
                     {/if}

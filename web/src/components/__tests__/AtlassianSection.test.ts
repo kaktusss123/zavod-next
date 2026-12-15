@@ -44,10 +44,10 @@ function click(name: string) {
 }
 
 let cleanup: (() => Promise<void>) | undefined;
-async function setup(api: AtlassianApi) {
+async function setup(api: Omit<AtlassianApi, "lookupJiraIssues">) {
   const component = mount(AtlassianSection, {
     target: document.body,
-    props: { api, nodeId: "work", remote: true, online: true, highlighted: false },
+    props: { api: { ...api, lookupJiraIssues: vi.fn() }, nodeId: "work", remote: true, online: true, highlighted: false },
   });
   cleanup = () => unmount(component);
   await settle();
@@ -188,7 +188,7 @@ describe("Atlassian connections", () => {
       target: document.body,
       props: {
         open: true, preferences: prefs, initialSectionId: "nodes", activeNode: home, nodes: [home, work],
-        atlassian: { status, connect, disconnect: vi.fn() }, onClose: vi.fn(),
+        atlassian: { status, connect, disconnect: vi.fn(), lookupJiraIssues: vi.fn() }, onClose: vi.fn(),
       },
     });
     cleanup = async () => { await unmount(component); prefs.destroy(); };
@@ -221,10 +221,12 @@ describe("Atlassian connections", () => {
     const api = createZavodApi(createApiClient({ baseUrl: "https://hub.test", fetch: mockFetch })).atlassian!;
     await api.status("work");
     await api.connect("work", "jira", { baseUrl: "https://jira.test", edition: "datacenter", scope: ["TEAM"], token: "test-token" });
+    await api.lookupJiraIssues("work", { site: "https://jira.test", query: "TEAM-42" });
     await api.disconnect("work", "jira");
     expect(calls).toEqual([
       "GET https://hub.test/api/nodes/work/atlassian",
       "PUT https://hub.test/api/nodes/work/atlassian/jira",
+      "POST https://hub.test/api/nodes/work/atlassian/jira/issues",
       "DELETE https://hub.test/api/nodes/work/atlassian/jira",
     ]);
     for (const term of ["Jira", "Confluence", "Atlassian"]) {

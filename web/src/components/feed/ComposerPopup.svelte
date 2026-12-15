@@ -5,7 +5,9 @@
     ComposerPopupItem,
     ProjectFileMatch,
   } from "../../lib/composerTriggers.js";
+  import type { AtlassianApi } from "../../lib/api.js";
   import Icon from "../ui/Icon.svelte";
+  import JiraIssuePicker from "./JiraIssuePicker.svelte";
 
   interface Props {
     open: boolean;
@@ -25,6 +27,9 @@
     ignoreOutsideEl?: HTMLElement | null;
     textareaEl?: HTMLElement | null;
     onSelect: (item: ComposerPopupItem) => void;
+    atlassian?: AtlassianApi;
+    jiraNodeId?: string | null;
+    onOpenJiraSettings?: () => void;
     onInsertReference?: (value: string) => void;
     onProjectFileQueryChange?: (query: string | null) => void;
     onHoverIndex: (index: number) => void;
@@ -49,6 +54,9 @@
     ignoreOutsideEl = null,
     textareaEl = null,
     onSelect,
+    atlassian,
+    jiraNodeId = null,
+    onOpenJiraSettings,
     onInsertReference,
     onProjectFileQueryChange,
     onHoverIndex,
@@ -56,10 +64,8 @@
   }: Props = $props();
 
   let subview = $state<null | "projects" | "jira" | "mr">(null);
-  let refDraft = $state("");
   let projectFileQuery = $state("");
   let subviewActiveIndex = $state(0);
-  let refInputEl = $state<HTMLInputElement | null>(null);
   let projectFileInputEl = $state<HTMLInputElement | null>(null);
 
   const subviewMultiProject = $derived.by(() => {
@@ -140,7 +146,6 @@
         onProjectFileQueryChange?.(null);
       }
       subview = null;
-      refDraft = "";
       projectFileQuery = "";
       subviewActiveIndex = 0;
     }
@@ -167,24 +172,14 @@
 
   export function openSubview(next: "projects" | "jira" | "mr"): void {
     subview = next;
-    refDraft = "";
     projectFileQuery = "";
     subviewActiveIndex = 0;
     if (next === "jira" || next === "mr") {
       onProjectFileQueryChange?.(null);
-      void tick().then(() => refInputEl?.focus());
     } else if (next === "projects") {
       onProjectFileQueryChange?.("");
       void tick().then(() => projectFileInputEl?.focus());
     }
-  }
-
-  function submitReference(): void {
-    const trimmed = refDraft.trim();
-    if (!trimmed) return;
-    onInsertReference?.(trimmed);
-    subview = null;
-    refDraft = "";
   }
 
   $effect(() => {
@@ -372,79 +367,19 @@
             </div>
           {/if}
         </div>
-      {:else if subview === "jira"}
-        {@const jiraKey = refDraft.trim() || "PROJ-123"}
-        <div class="flex flex-col gap-1.5 p-1">
-          <div class="flex items-center justify-between gap-2 border-b border-[#303030] pb-1.5">
-            <button
-              type="button"
-              onclick={() => (subview = null)}
-              class="inline-flex items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
-            >
-              <Icon name="chevron-left" size={14} class="shrink-0" />
-              <span>Задачи</span>
-            </button>
-            <input
-              bind:this={refInputEl}
-              type="text"
-              bind:value={refDraft}
-              placeholder="Ключ или ссылка (например, PROJ-123)"
-              onkeydown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  subview = null;
-                } else if (e.key === "Enter" && refDraft.trim()) {
-                  e.preventDefault();
-                  submitReference();
-                }
-              }}
-              class="h-[1.875rem] min-w-0 flex-1 rounded-[0.4375rem] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[0.78125rem] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#9ebce3] focus:outline-none"
-            />
-          </div>
-          <button
-            type="button"
-            onclick={() => {
-              onSelect({
-                id: `jira:${jiraKey}`,
-                kind: "jira-link",
-                icon: "circle-dot",
-                label: jiraKey,
-                detail: "Только ссылка",
-                value: jiraKey,
-              });
+      {:else if subview === "jira" && open}
+        {#key jiraNodeId}
+          <JiraIssuePicker
+            api={atlassian}
+            nodeId={jiraNodeId}
+            onSettings={onOpenJiraSettings}
+            onInsert={onInsertReference}
+            onBack={() => {
               subview = null;
+              void tick().then(() => anchorEl?.focus());
             }}
-            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-[0.84375rem] text-[#ededed]">{jiraKey}</span>
-              <span class="block truncate text-[0.75rem] text-[#aaaaaa]">Вставить ключ или ссылку на задачу</span>
-            </span>
-            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">Только ссылка</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => {
-              onSelect({
-                id: `jira-desc:${jiraKey}`,
-                kind: "jira-link",
-                icon: "circle-dot",
-                label: `${jiraKey} с описанием`,
-                detail: "Добавить снимок",
-                value: `${jiraKey} (добавь контекст и описание задачи)`,
-              });
-              subview = null;
-            }}
-            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-[0.84375rem] text-[#ededed]">{jiraKey} с описанием</span>
-              <span class="block truncate text-[0.75rem] text-[#aaaaaa]">Сохранить текст задачи с сообщением</span>
-            </span>
-            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">Добавить снимок</span>
-          </button>
-        </div>
+          />
+        {/key}
       {:else if subview === "mr"}
         <div class="flex flex-col gap-1.5 p-1">
           <div class="flex items-center justify-between gap-2 border-b border-[#303030] pb-1.5">

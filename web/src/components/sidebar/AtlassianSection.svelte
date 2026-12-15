@@ -11,8 +11,9 @@
     online: boolean;
     remote: boolean;
     highlighted: boolean;
+    loginRequested?: boolean;
   }
-  let { api, nodeId, online, remote, highlighted }: Props = $props();
+  let { api, nodeId, online, remote, highlighted, loginRequested = false }: Props = $props();
   const products = [
     { id: "jira", name: "Jira", summary: "Задачи и комментарии" },
     { id: "confluence", name: "Confluence", summary: "Поиск и чтение страниц" },
@@ -31,6 +32,7 @@
   let busy = $state(false);
   let error = $state("");
   let notice = $state("");
+  let checkJira = $state(false);
   let sequence = 0;
 
   function reset() {
@@ -56,6 +58,7 @@
     try {
       const result = await action();
       if (seq !== sequence) return;
+      if (editing === "jira" || removing === "jira") checkJira = false;
       reset();
       connections = result.connections;
       unavailable = result.unavailable ?? [];
@@ -83,6 +86,7 @@
     const available = online;
     untrack(() => {
       sequence++;
+      checkJira = loginRequested;
       reset();
       busy = false;
       connections = null;
@@ -110,8 +114,8 @@
   }
 </script>
 
-<h3>Jira и Confluence</h3>
-<div class="panel" class:highlighted data-setting-field="nodes.atlassian">
+<h3 id="atlassian-title">Jira и Confluence</h3>
+<div class="panel" class:highlighted data-setting-field="nodes.atlassian" role="group" aria-labelledby="atlassian-title" tabindex="-1">
   <p class="intro">Поиск и чтение через Zavod MCP во всех сессиях этого узла. Агент не получает токен.</p>
   {#if !online}
     <p class="intro">Узел недоступен. Настройки появятся после подключения.</p>
@@ -133,8 +137,10 @@
             <div class="info">
               <strong>{product.name}</strong>
               {#if current}
-                <span class="success">{current.edition === "cloud" ? "Cloud" : "Data Center"} · {current.account}</span>
+                {@const verify = product.id === "jira" && checkJira}
+                <span class:success={!verify}>{current.edition === "cloud" ? "Cloud" : "Data Center"} · {current.account}</span>
                 <p>{current.baseUrl}</p>
+                {#if verify}<p role="alert">Не удалось открыть задачу. Проверьте адрес Jira и обновите токен, если он истёк.</p>{/if}
                 <p>{current.scope[0] === "*" ? "Всё доступное учётной записи" : current.scope.join(", ")}</p>
               {:else if broken}
                 <p role="alert">Не удалось прочитать сохранённые данные. Подключите заново или удалите токен с узла.</p>
@@ -200,8 +206,8 @@
 
 <style>
   h3 { margin: 1.375rem 0 .56rem; font-size: .9375rem; font-weight: 560; color: #ecebe6; }
-  .panel { border: 1px solid #f0ece01c; border-radius: .75rem; background: #1a1b19; color: #b4b7b1; font-size: .8125rem; line-height: 1.45; }
-  .highlighted { border-color: #9ebce3; }
+  .panel { scroll-margin-block-start: 2.5rem; border: 1px solid #f0ece01c; border-radius: .75rem; background: #1a1b19; color: #b4b7b1; font-size: .8125rem; line-height: 1.45; }
+  .highlighted { border-color: var(--zavod-accent); }
   .intro, section { padding: .8rem 1rem; }
   section { display: grid; gap: .75rem; border-top: 1px solid #f0ece018; }
   .row, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; justify-content: space-between; }
@@ -217,6 +223,7 @@
   input:not([type="checkbox"]), select, button { min-height: 2.5rem; min-width: 0; border-radius: .4rem; padding: .4rem .65rem; border: 1px solid #454642; color: #ecebe6; background: #101110; }
   input:not([type="checkbox"]), select { width: 100%; }
   input[type="text"]:disabled { background: var(--zavod-bg-hover); border-color: var(--zavod-border-subtle); color: var(--zavod-text-muted); }
+  input:disabled::placeholder { color: var(--zavod-text-muted); }
   .check input { width: 1rem; height: 1rem; flex-shrink: 0; accent-color: var(--zavod-accent); }
   form { container-type: inline-size; }
   @container (min-width: 34rem) {

@@ -149,7 +149,8 @@ export interface AgySharedApi {
 }
 
 export interface AtlassianApi {
-  status(nodeId: string): Promise<Schemas["AtlassianStatus"]>;
+  status(nodeId: string, signal?: AbortSignal): Promise<Schemas["AtlassianStatus"]>;
+  lookupJiraIssues(nodeId: string, body: Schemas["JiraLookup"], signal?: AbortSignal): Promise<Schemas["JiraLookupResult"]>;
   connect(nodeId: string, product: Schemas["AtlassianProduct"], body: Schemas["AtlassianLogin"]): Promise<Schemas["AtlassianStatus"]>;
   disconnect(nodeId: string, product: Schemas["AtlassianProduct"]): Promise<Schemas["AtlassianStatus"]>;
 }
@@ -795,9 +796,14 @@ export function createZavodApi(
     },
 
     atlassian: {
-      status(nodeId) {
+      status(nodeId, signal) {
         return run(async () => unwrap(await client.GET("/api/nodes/{nodeId}/atlassian", {
-          params: { path: { nodeId } },
+          params: { path: { nodeId } }, signal,
+        })));
+      },
+      lookupJiraIssues(nodeId, body, signal) {
+        return run(async () => unwrap(await client.POST("/api/nodes/{nodeId}/atlassian/jira/issues", {
+          params: { path: { nodeId } }, body, signal,
         })));
       },
       connect(nodeId, product, body) {

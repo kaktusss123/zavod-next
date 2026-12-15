@@ -163,6 +163,10 @@ func (s *stubTransportServer) GetAtlassianStatus(context.Context, api.GetAtlassi
 	return api.GetAtlassianStatus200JSONResponse{Connections: []api.AtlassianConnection{}}, nil
 }
 
+func (s *stubTransportServer) LookupJiraIssues(context.Context, api.LookupJiraIssuesRequestObject) (api.LookupJiraIssuesResponseObject, error) {
+	return api.LookupJiraIssues200JSONResponse{Issues: []api.JiraIssue{}}, nil
+}
+
 func (s *stubTransportServer) ConnectAtlassian(context.Context, api.ConnectAtlassianRequestObject) (api.ConnectAtlassianResponseObject, error) {
 	return api.ConnectAtlassian200JSONResponse{Connections: []api.AtlassianConnection{}}, nil
 }
