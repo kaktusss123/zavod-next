@@ -160,3 +160,7 @@ make build
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Матрица REST и WS операций, слои Clean Architecture и Go-порты |
 | [docs/DESIGN.md](docs/DESIGN.md) | Правила интерфейса, доставки, списков, галерея экранов и сценарии приёмки |
 | [docs/specs/README.md](docs/specs/README.md) | Спецификации модулей (`00`..`06`) |
+
+## Лицензия
+
+[MIT](LICENSE)

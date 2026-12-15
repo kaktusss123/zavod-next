@@ -13,8 +13,8 @@ func TestParseGitRemoteURL(t *testing.T) {
 	}{
 		{"https://github.com/kaktusss123/zavod-next.git", "github.com", "kaktusss123/zavod-next", true},
 		{"git@github.com:kaktusss123/zavod-next.git", "github.com", "kaktusss123/zavod-next", true},
-		{"ssh://git@git.sbercloud.tech:22/dp/platform/trino-helm.git", "git.sbercloud.tech", "dp/platform/trino-helm", true},
-		{"git@git.sbercloud.tech:dp/sub1/sub2/repo.git", "git.sbercloud.tech", "dp/sub1/sub2/repo", true},
+		{"ssh://git@gitlab.example.com:22/org/platform/service.git", "gitlab.example.com", "org/platform/service", true},
+		{"git@gitlab.example.com:org/sub1/sub2/repo.git", "gitlab.example.com", "org/sub1/sub2/repo", true},
 		{"https://GitLab.com/org/repo/", "gitlab.com", "org/repo", true},
 		{"not-a-url", "", "", false},
 		{"https://github.com/only-owner", "", "", false},
@@ -30,12 +30,12 @@ func TestParseGitRemoteURL(t *testing.T) {
 }
 
 func TestExtractChangeRequestRefs(t *testing.T) {
-	knownGL := map[string]struct{}{"git.sbercloud.tech": {}}
+	knownGL := map[string]struct{}{"gitlab.example.com": {}}
 	text := `
 Created PR: https://github.com/kaktusss123/zavod-next/pull/26/files
 Duplicate: https://github.com/kaktusss123/zavod-next/pull/26#discussion_r1
-Corporate MR: https://git.sbercloud.tech/dp/platform/agent-kit/-/merge_requests/93/pipelines
-Legacy MR: https://git.sbercloud.tech/dp/team/service/merge_requests/42
+Corporate MR: https://gitlab.example.com/org/platform/demo-kit/-/merge_requests/93/pipelines
+Legacy MR: https://gitlab.example.com/org/team/service/merge_requests/42
 `
 	refs := ExtractChangeRequestRefs(text, nil, knownGL)
 	if len(refs) != 3 {
@@ -45,10 +45,10 @@ Legacy MR: https://git.sbercloud.tech/dp/team/service/merge_requests/42
 	if refs[0].Provider != ForgeProviderGitHub || refs[0].Host != "github.com" || refs[0].RepoPath != "kaktusss123/zavod-next" || refs[0].Number != 26 {
 		t.Errorf("unexpected ref[0]: %+v", refs[0])
 	}
-	if refs[1].Provider != ForgeProviderGitLab || refs[1].Host != "git.sbercloud.tech" || refs[1].RepoPath != "dp/platform/agent-kit" || refs[1].Number != 93 {
+	if refs[1].Provider != ForgeProviderGitLab || refs[1].Host != "gitlab.example.com" || refs[1].RepoPath != "org/platform/demo-kit" || refs[1].Number != 93 {
 		t.Errorf("unexpected ref[1]: %+v", refs[1])
 	}
-	if refs[2].Provider != ForgeProviderGitLab || refs[2].Host != "git.sbercloud.tech" || refs[2].RepoPath != "dp/team/service" || refs[2].Number != 42 {
+	if refs[2].Provider != ForgeProviderGitLab || refs[2].Host != "gitlab.example.com" || refs[2].RepoPath != "org/team/service" || refs[2].Number != 42 {
 		t.Errorf("unexpected ref[2]: %+v", refs[2])
 	}
 }
@@ -58,8 +58,8 @@ func TestNormalizeForgeHost(t *testing.T) {
 	if err != nil || got != "github.com" {
 		t.Fatalf("empty github host = (%q, %v)", got, err)
 	}
-	got, err = NormalizeForgeHost(ForgeProviderGitLab, "https://Git.Sbercloud.Tech/")
-	if err != nil || got != "git.sbercloud.tech" {
+	got, err = NormalizeForgeHost(ForgeProviderGitLab, "https://GitLab.Example.Com/")
+	if err != nil || got != "gitlab.example.com" {
 		t.Fatalf("url host = (%q, %v)", got, err)
 	}
 	if _, err := NormalizeForgeHost(ForgeProviderGitLab, "bad host/path"); err == nil {

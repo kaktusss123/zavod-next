@@ -77,17 +77,17 @@ func TestExtractCRQRefsFromEvents(t *testing.T) {
 		},
 		{
 			Kind:        domain.StreamEventKindMessage,
-			PayloadJSON: []byte(`{"messageId":"m-1","role":"user","text":"Review MR https://git.sbercloud.tech/dp/agent-kit/-/merge_requests/93"}`),
+			PayloadJSON: []byte(`{"messageId":"m-1","role":"user","text":"Review MR https://gitlab.example.com/org/demo-kit/-/merge_requests/93"}`),
 		},
 	}
-	refs := extractCRQRefsFromEvents(events, map[string]struct{}{"github.com": {}}, map[string]struct{}{"git.sbercloud.tech": {}})
+	refs := extractCRQRefsFromEvents(events, map[string]struct{}{"github.com": {}}, map[string]struct{}{"gitlab.example.com": {}})
 	if len(refs) != 2 {
 		t.Fatalf("got %d refs, want 2: %+v", len(refs), refs)
 	}
 	if refs[0].Provider != domain.ForgeProviderGitHub || refs[0].Number != 47 {
 		t.Errorf("unexpected ref[0]: %+v", refs[0])
 	}
-	if refs[1].Provider != domain.ForgeProviderGitLab || refs[1].Number != 93 || refs[1].Host != "git.sbercloud.tech" {
+	if refs[1].Provider != domain.ForgeProviderGitLab || refs[1].Number != 93 || refs[1].Host != "gitlab.example.com" {
 		t.Errorf("unexpected ref[1]: %+v", refs[1])
 	}
 }
@@ -95,7 +95,7 @@ func TestExtractCRQRefsFromEvents(t *testing.T) {
 func TestComputeWorkspaceForgeIssuesFlagsUnauthenticatedRepoHost(t *testing.T) {
 	fc := &stubForgeClient{
 		knownGH: map[string]struct{}{"github.com": {}},
-		knownGL: map[string]struct{}{"git.sbercloud.tech": {}},
+		knownGL: map[string]struct{}{"gitlab.example.com": {}},
 		status: domain.NodeForgeStatus{
 			CheckedAt: time.Now().UTC(),
 			Providers: []domain.ForgeProviderStatus{

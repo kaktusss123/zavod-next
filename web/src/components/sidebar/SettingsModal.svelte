@@ -800,7 +800,7 @@
   });
 
   const PERMISSION_RULE_HARNESSES = $derived.by(() => {
-    const out = ["codex", "agy", "pi", "claude"];
+    const out = ["codex", "agy", "pi"];
     const seen: Record<string, true> = Object.create(null);
     for (const h of out) seen[h] = true;
     for (const cap of accessNode?.capabilities ?? []) {

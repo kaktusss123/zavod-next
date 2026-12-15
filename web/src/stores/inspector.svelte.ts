@@ -192,19 +192,6 @@ export function buildHostRootIdentity(
   };
 }
 
-export function isSameFileRoot(a: FileRootIdentity, b: FileRootIdentity): boolean {
-  return (
-    a.nodeId === b.nodeId &&
-    a.nodeEpoch === b.nodeEpoch &&
-    a.sessionId === b.sessionId &&
-    a.rootKind === b.rootKind &&
-    a.projectName === b.projectName &&
-    a.bindingId === b.bindingId &&
-    a.canonicalPath === b.canonicalPath &&
-    a.addedAt === b.addedAt
-  );
-}
-
 /**
  * Checks whether a captured FileRootIdentity is still authorized by the active
  * session's node, epoch, and attached project bindings. Rejects detached
