@@ -234,14 +234,14 @@ func TestConnectionPersistenceAndErrors(t *testing.T) {
 			t.Fatalf("unsafe error: %d %v", status, err)
 		}
 	}
-	connections, err := s.Connections()
-	if err != nil || len(connections) != 1 || connections[0].Account != "reader" {
-		t.Fatalf("lost settings: %+v %v", connections, err)
+	connections := s.Status().Connections
+	if len(connections) != 1 || connections[0].Account != "reader" {
+		t.Fatalf("lost settings: %+v", connections)
 	}
-	if err = s.Disconnect(jira); err != nil {
+	if err := s.Disconnect(jira); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("credential not removed")
 	}
 }
@@ -375,8 +375,142 @@ func TestDisconnectWinsOverPendingLogin(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("revoked login was saved")
 	}
-	connections, err := s.Connections()
-	if err != nil || len(connections) != 0 {
-		t.Fatalf("unexpected connections: %v %v", connections, err)
+	connections := s.Status().Connections
+	if len(connections) != 0 {
+		t.Fatalf("unexpected connections: %v", connections)
+	}
+}
+
+func TestCredentialEchoIsRejectedBeforeChunkingAndCursorEncoding(t *testing.T) {
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself", "/wiki/rest/api/user/current":
+			_, _ = fmt.Fprint(w, `{"accountId":"reader"}`)
+		case "/rest/api/2/issue/APP-1":
+			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", strings.Repeat("x", maxChunk-1)+fixtureToken, 1))
+		case "/rest/api/2/search/jql":
+			_, _ = fmt.Fprintf(w, `{"issues":[],"nextPageToken":"%s"}`, fixtureToken)
+		case "/wiki/rest/api/content/search":
+			_, _ = fmt.Fprint(w, `{"results":[],"_links":{"next":"?cursor=fixture%2Dapi%2Dcredential"}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	login.Edition, login.Email = cloud, "user@example.org"
+	mustConnect(t, s, jira, login)
+	mustConnect(t, s, confluence, login)
+	for _, q := range []Query{{Operation: JiraIssue, Key: "APP-1"}, {Operation: JiraSearch, Text: "find"}, {Operation: ConfluenceSearch, Text: "find"}} {
+		got, err := s.Query(t.Context(), q)
+		if !errors.Is(err, errMalformed) || len(got.Items) != 0 || got.NextCursor != "" {
+			t.Errorf("%s allowed a reflected credential", q.Operation)
+		}
+	}
+}
+
+func TestCredentialEchoInEscapedMetadata(t *testing.T) {
+	const token = "fixture&credential"
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/issue/APP-1":
+			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Summary", token, 1))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	login.Token = token
+	mustConnect(t, s, jira, login)
+	if _, err := s.Query(t.Context(), Query{Operation: JiraIssue, Key: "APP-1"}); !errors.Is(err, errMalformed) {
+		t.Fatalf("escaped secret was returned in the title: %v", err)
+	}
+}
+
+func TestDeletedCommentInterruptsContinuation(t *testing.T) {
+	var deleted atomic.Bool
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/issue/APP-1", "/rest/api/2/issue/21":
+			_, _ = fmt.Fprint(w, fixtureIssue)
+		case "/rest/api/2/issue/21/comment":
+			if deleted.Load() {
+				_, _ = fmt.Fprint(w, `{"comments":[],"total":0}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"comments":[{"id":"6","body":%q}],"total":1}`, strings.Repeat("y", maxChunk+1))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	mustConnect(t, s, jira, login)
+	q := Query{Operation: JiraComments, Key: "APP-1"}
+	q.Cursor = mustQuery(t, s, q).NextCursor
+	if q.Cursor == "" {
+		t.Fatal("missing continuation")
+	}
+	deleted.Store(true)
+	if _, err := s.Query(t.Context(), q); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("silently truncated a deleted comment: %v", err)
+	}
+}
+
+func TestDisconnectStopsFollowUpRequests(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var followups atomic.Int32
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/issue/APP-1":
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprint(w, fixtureIssue)
+		default:
+			followups.Add(1)
+			_, _ = fmt.Fprint(w, `{"comments":[],"total":0}`)
+		}
+	})
+	mustConnect(t, s, jira, login)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := s.Query(ctx, Query{Operation: JiraComments, Key: "APP-1"}); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("missing request: %v", err)
+	}
+	if err := s.Disconnect(jira); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, errRevoked) || followups.Load() != 0 {
+		t.Fatalf("post-disconnect requests: %d, result: %v", followups.Load(), err)
+	}
+}
+
+func TestCorruptProductDoesNotDisableOtherConnections(t *testing.T) {
+	s, login := serviceFor(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, `{"name":"reader"}`) })
+	mustConnect(t, s, jira, login)
+	mustConnect(t, s, confluence, login)
+	if err := os.WriteFile(s.filename(jira), []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := New(s.dir, s.client.Transport)
+	status := restarted.Status()
+	if len(status.Unavailable) != 1 || status.Unavailable[0] != jira || len(status.Connections) != 1 || status.Connections[0].Product != confluence {
+		t.Fatalf("incorrect status after restart: %+v", status)
+	}
+	if err := restarted.Disconnect(jira); err != nil {
+		t.Fatal(err)
+	}
+	if len(restarted.Status().Unavailable) != 0 {
+		t.Fatal("could not discard broken connection")
 	}
 }

@@ -6,10 +6,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func (e *Engine) ManageAtlassian(ctx context.Context, cmd domain.AtlassianCommand) ([]domain.AtlassianConnection, error) {
+func (e *Engine) ManageAtlassian(ctx context.Context, cmd domain.AtlassianCommand) (domain.AtlassianStatus, error) {
 	svc := e.cfg.Atlassian
 	if svc == nil {
-		return nil, domain.ErrUnsupportedCapability
+		return domain.AtlassianStatus{}, domain.ErrUnsupportedCapability
 	}
 	var err error
 	switch {
@@ -18,10 +18,10 @@ func (e *Engine) ManageAtlassian(ctx context.Context, cmd domain.AtlassianComman
 	case cmd.Login == nil && cmd.Disconnect:
 		err = svc.Disconnect(cmd.Product)
 	case cmd.Product != "" || cmd.Login != nil:
-		return nil, domain.ErrBadRequest
+		return domain.AtlassianStatus{}, domain.ErrBadRequest
 	}
 	if err != nil {
-		return nil, err
+		return domain.AtlassianStatus{}, err
 	}
-	return svc.Connections()
+	return svc.Status(), nil
 }

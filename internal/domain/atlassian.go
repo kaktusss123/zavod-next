@@ -23,8 +23,13 @@ type AtlassianLogin struct {
 	Token   string   `json:"token"`
 }
 
+type AtlassianStatus struct {
+	Connections []AtlassianConnection `json:"connections"`
+	Unavailable []string              `json:"unavailable,omitempty"`
+}
+
 type AtlassianSettings interface {
-	Connections() ([]AtlassianConnection, error)
+	Status() AtlassianStatus
 	Connect(context.Context, string, AtlassianLogin) error
 	Disconnect(string) error
 }
@@ -36,5 +41,5 @@ type AtlassianCommand struct {
 }
 
 type AtlassianProvider interface {
-	ManageAtlassian(context.Context, AtlassianCommand) ([]AtlassianConnection, error)
+	ManageAtlassian(context.Context, AtlassianCommand) (AtlassianStatus, error)
 }

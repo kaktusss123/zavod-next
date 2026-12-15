@@ -2578,6 +2578,8 @@ export interface components {
             account: string;
         };
         AtlassianStatus: {
+            /** @description Products whose saved credentials could not be read on this node */
+            unavailable?: components["schemas"]["AtlassianProduct"][];
             connections: components["schemas"]["AtlassianConnection"][];
         };
         ForgeAuthLoginRequest: {
@@ -3531,6 +3533,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

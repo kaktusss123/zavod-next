@@ -1,6 +1,7 @@
 package atlassian
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -71,6 +72,7 @@ var (
 	idPattern    = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 	issuePattern = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)-[1-9][0-9]*$`)
 	errCursor    = errors.New("invalid cursor, restart the request")
+	errChanged   = errors.New("content changed, restart the request")
 )
 
 func (q Query) position() (cursor, error) {
@@ -126,12 +128,12 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	if err != nil || len(encoded) > 96<<10 {
 		return Result{}, errors.New("result exceeds the Atlassian response limit")
 	}
-	if c.containsCredential(string(encoded)) {
+	// Match JSON's escaping of credentials in metadata, including '&' and '<'.
+	quoted, _ := json.Marshal(c.Token)
+	if bytes.Contains(encoded, quoted[1:len(quoted)-1]) || c.containsCredential(string(encoded)) {
 		return Result{}, errMalformed
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c != s.active[product] {
+	if !s.current(c) {
 		return Result{}, errRevoked
 	}
 	return result, nil
@@ -139,12 +141,16 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 
 // Keep the native storage format intact. A continuation must refer to the same
 // text and revision, even if a comment shifts to a different list position.
-func chunk(item Item, pos cursor, budget int) (Item, string, error) {
+func (c *connection) chunk(item Item, pos cursor, budget int) (Item, string, error) {
+	// A credential may straddle two fragments. Check before cutting the text.
+	if c.containsCredential(item.Body) {
+		return Item{}, "", errMalformed
+	}
 	if pos.Offset > 0 || len(item.Body) > budget {
 		data, _ := json.Marshal(item)
 		hash := fmt.Sprintf("%x", sha256.Sum256(data))
 		if pos.Offset > 0 && (pos.Revision != hash || pos.Offset >= len(item.Body) || !utf8.RuneStart(item.Body[pos.Offset])) {
-			return Item{}, "", errors.New("content changed, restart the request")
+			return Item{}, "", errChanged
 		}
 		pos.Revision = hash
 		item.Body = item.Body[pos.Offset:]
@@ -161,8 +167,8 @@ func chunk(item Item, pos cursor, budget int) (Item, string, error) {
 	return item, "", nil
 }
 
-func document(item Item, pos cursor) (Result, error) {
-	part, next, err := chunk(item, pos, maxChunk)
+func (c *connection) document(item Item, pos cursor) (Result, error) {
+	part, next, err := c.chunk(item, pos, maxChunk)
 	if err != nil {
 		return Result{}, err
 	}
@@ -256,7 +262,7 @@ func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, p
 		result.Items = append(result.Items, item)
 	}
 	if c.Edition == cloud && page.NextPageToken != "" {
-		if len(page.NextPageToken) > 4096 || page.NextPageToken == pos.Next {
+		if len(page.NextPageToken) > 4096 || page.NextPageToken == pos.Next || c.containsCredential(page.NextPageToken) {
 			return Result{}, errMalformed
 		}
 		result.NextCursor = cursor{Next: page.NextPageToken}.encode()
@@ -289,7 +295,7 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 		return Result{}, err
 	}
 	if q.Operation == JiraIssue {
-		return document(item, pos)
+		return c.document(item, pos)
 	}
 	var page struct {
 		Comments []struct {
@@ -304,6 +310,9 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 	}
 	if page.Comments == nil || len(page.Comments) > pageSize {
 		return Result{}, errMalformed
+	}
+	if pos.Offset > 0 && len(page.Comments) == 0 {
+		return Result{}, errChanged
 	}
 	if c.Scope[0] != "*" {
 		current, err := s.getIssue(ctx, c, item.ID, false)
@@ -320,7 +329,7 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 		if !idPattern.MatchString(comment.ID) {
 			return Result{}, errMalformed
 		}
-		part, next, err := chunk(Item{ID: comment.ID, Author: comment.Author.DisplayName, Updated: comment.Updated, Body: comment.Body}, pos, budget)
+		part, next, err := c.chunk(Item{ID: comment.ID, Author: comment.Author.DisplayName, Updated: comment.Updated, Body: comment.Body}, pos, budget)
 		if err != nil {
 			return Result{}, err
 		}

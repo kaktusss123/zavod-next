@@ -38,9 +38,23 @@ func (c *connection) endpoint() string {
 	return base
 }
 
+func (s *Service) current(c *connection) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active[c.Product] == c
+}
+
+func (s *Service) request(ctx context.Context, c *connection, route string, params url.Values, payload, out any) error {
+	// A multi-request read can be revoked while waiting for its first reply.
+	if !s.current(c) {
+		return errRevoked
+	}
+	return s.doRequest(ctx, c, route, params, payload, out)
+}
+
 // Only code-owned routes reach this method. Neither redirect locations nor
 // pagination links may select where credentials are sent.
-func (s *Service) request(ctx context.Context, c *connection, route string, params url.Values, payload, out any) error {
+func (s *Service) doRequest(ctx context.Context, c *connection, route string, params url.Values, payload, out any) error {
 	method := http.MethodGet
 	var body io.Reader
 	if payload != nil {
@@ -107,7 +121,7 @@ func (s *Service) verify(ctx context.Context, c *connection) error {
 		AccountID, UserKey, Key, Name, Username, DisplayName, Type string
 		Active                                                     *bool
 	}
-	if err := s.request(ctx, c, route, nil, nil, &user); err != nil {
+	if err := s.doRequest(ctx, c, route, nil, nil, &user); err != nil {
 		return err
 	}
 	if user.Type == "anonymous" || (user.Active != nil && !*user.Active) {

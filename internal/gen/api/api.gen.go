@@ -2153,6 +2153,9 @@ type AtlassianProduct string
 // AtlassianStatus defines model for AtlassianStatus.
 type AtlassianStatus struct {
 	Connections []AtlassianConnection `json:"connections"`
+
+	// Unavailable Products whose saved credentials could not be read on this node
+	Unavailable []AtlassianProduct `json:"unavailable,omitempty"`
 }
 
 // AttachProjectCommand defines model for AttachProjectCommand.
@@ -9722,6 +9725,20 @@ func (response ConnectAtlassian401JSONResponse) VisitConnectAtlassianResponse(w 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassian413JSONResponse struct{ PayloadTooLargeJSONResponse }
+
+func (response ConnectAtlassian413JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

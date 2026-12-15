@@ -62,7 +62,7 @@ func (s *Service) searchPages(ctx context.Context, c *connection, cql string, po
 				return Result{}, errMalformed
 			}
 			token := next.Query().Get("cursor")
-			if token == "" || token == pos.Next || len(token) > 4096 {
+			if token == "" || token == pos.Next || len(token) > 4096 || c.containsCredential(token) {
 				return Result{}, errMalformed
 			}
 			res.NextCursor = cursor{Next: token}.encode()
@@ -102,5 +102,5 @@ func (s *Service) page(ctx context.Context, c *connection, id string, pos cursor
 		return Result{}, err
 	}
 	item.Body = *p.Body.Storage.Value
-	return document(item, pos)
+	return c.document(item, pos)
 }

@@ -56,13 +56,8 @@ func Listen(service *atlassian.Service, getSession func(context.Context, string)
 		}
 		switch r.URL.Path {
 		case "/products":
-			settings, err := service.Connections()
-			if err != nil {
-				http.Error(w, "settings unavailable", http.StatusServiceUnavailable)
-				return
-			}
 			products := make(map[string][]string)
-			for _, c := range settings {
+			for _, c := range service.Status().Connections {
 				products[c.Product] = c.Scope
 			}
 			_ = json.NewEncoder(w).Encode(products)

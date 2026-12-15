@@ -96,6 +96,7 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("PUT", target+"/jira", map[string]any{"token": token, "unknown": token}, 400)
+	call("PUT", target+"/jira", map[string]any{"token": strings.Repeat("x", 33<<10)}, http.StatusRequestEntityTooLarge)
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

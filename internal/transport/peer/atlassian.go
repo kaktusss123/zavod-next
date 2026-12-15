@@ -8,17 +8,17 @@ import (
 
 const methodAtlassian = "atlassian_settings"
 
-func (h *Hub) ManageAtlassian(ctx context.Context, nodeID string, cmd domain.AtlassianCommand) ([]domain.AtlassianConnection, error) {
+func (h *Hub) ManageAtlassian(ctx context.Context, nodeID string, cmd domain.AtlassianCommand) (domain.AtlassianStatus, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
-		return nil, domain.ErrNodeOffline
+		return domain.AtlassianStatus{}, domain.ErrNodeOffline
 	}
-	var connections []domain.AtlassianConnection
-	if err := h.callStrictRPCOnPeer(ctx, pc, methodAtlassian, cmd, nil, &connections); err != nil {
-		return nil, err
+	var status domain.AtlassianStatus
+	if err := h.callStrictRPCOnPeer(ctx, pc, methodAtlassian, cmd, nil, &status); err != nil {
+		return domain.AtlassianStatus{}, err
 	}
-	if connections == nil {
-		return nil, domain.ErrPeerUncertain
+	if status.Connections == nil {
+		return domain.AtlassianStatus{}, domain.ErrPeerUncertain
 	}
-	return connections, nil
+	return status, nil
 }

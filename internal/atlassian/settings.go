@@ -109,22 +109,23 @@ func (c *connection) allows(key string) bool {
 	return key != "" && (c.Scope[0] == "*" || slices.ContainsFunc(c.Scope, func(k string) bool { return strings.EqualFold(k, key) }))
 }
 
-func (s *Service) Connections() ([]domain.AtlassianConnection, error) {
+func (s *Service) Status() domain.AtlassianStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := []domain.AtlassianConnection{}
+	out := domain.AtlassianStatus{Connections: []domain.AtlassianConnection{}}
 	for _, p := range []string{jira, confluence} {
 		c, err := s.load(p)
 		if err != nil {
-			return nil, errStorage
+			out.Unavailable = append(out.Unavailable, p)
+			continue
 		}
 		if c != nil {
 			status := c.AtlassianConnection
 			status.Scope = slices.Clone(status.Scope)
-			out = append(out, status)
+			out.Connections = append(out.Connections, status)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (s *Service) Connect(ctx context.Context, product string, login domain.AtlassianLogin) error {

@@ -18,6 +18,7 @@
     { id: "confluence", name: "Confluence", summary: "Поиск и чтение страниц" },
   ] as const;
   let connections = $state<Connection[] | null>(null);
+  let unavailable = $state<Product[]>([]);
   let editing = $state<Product | null>(null);
   let removing = $state<Product | null>(null);
   let edition = $state<Schemas["AtlassianEdition"]>("cloud");
@@ -57,6 +58,7 @@
       if (seq !== sequence) return;
       reset();
       connections = result.connections;
+      unavailable = result.unavailable ?? [];
       notice = success;
     } catch (err) {
       if (seq !== sequence) return;
@@ -80,6 +82,7 @@
       reset();
       busy = false;
       connections = null;
+      unavailable = [];
       if (available) void request(() => api.status(id));
     });
     return () => { sequence++; };
@@ -120,6 +123,7 @@
     {#if connections}
       {#each products as product (product.id)}
         {@const current = connections.find(c => c.product === product.id)}
+        {@const broken = unavailable.includes(product.id)}
         <section aria-label={product.name}>
           <div class="row">
             <div class="info">
@@ -128,14 +132,16 @@
                 <span class="success">{current.edition === "cloud" ? "Cloud" : "Data Center"} · {current.account}</span>
                 <p>{current.baseUrl}</p>
                 <p>{current.scope[0] === "*" ? "Всё доступное учётной записи" : current.scope.join(", ")}</p>
+              {:else if broken}
+                <p role="alert">Не удалось прочитать сохранённые данные. Подключите заново или удалите токен с узла.</p>
               {:else}
                 <p>{product.summary}</p>
               {/if}
             </div>
             {#if !editing && !removing}
               <div class="actions">
-                <button type="button" disabled={busy} onclick={() => edit(product.id, current)}>{current ? "Изменить" : "Подключить"}</button>
-                {#if current}
+                <button type="button" disabled={busy} onclick={() => edit(product.id, current)}>{current ? "Изменить" : broken ? "Подключить заново" : "Подключить"}</button>
+                {#if current || broken}
                   <button type="button" disabled={busy} onclick={() => { reset(); removing = product.id; }}>Отключить</button>
                 {/if}
               </div>

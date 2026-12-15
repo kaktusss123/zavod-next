@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApiClient, type Schemas } from "../../gen/client.js";
+import { createApiClient, type NodeInfo, type Schemas } from "../../gen/client.js";
 import { createZavodApi, type AtlassianApi } from "../../lib/api.js";
 import { findSettingsMatches } from "../../lib/settingsCatalog.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
+import SettingsModal from "../sidebar/SettingsModal.svelte";
 import AtlassianSection from "../sidebar/AtlassianSection.svelte";
 
 const configured: Schemas["AtlassianStatus"] = {
@@ -118,6 +120,58 @@ describe("Atlassian connections", () => {
     expect(connect).toHaveBeenCalledWith("work", "confluence", {
       baseUrl: "https://team.example.org/docs", edition: "datacenter", scope: ["*"], token: "dc-fixture",
     });
+  });
+
+  it("can remove a broken connection without losing access to the other product", async () => {
+    const disconnect = vi.fn().mockResolvedValue(configured);
+    await setup({ status: async () => ({ ...configured, unavailable: ["confluence"] }), connect: vi.fn(), disconnect });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Не удалось прочитать");
+    expect(document.body.textContent).toContain("Test reader");
+    click("Подключить заново");
+    expect(field('input[type="password"]').value).toBe("");
+    click("Отмена");
+    const buttons = document.querySelectorAll<HTMLButtonElement>('section[aria-label="Confluence"] button');
+    Array.from(buttons).find(b => b.textContent.trim() === "Отключить")!.click();
+    await settle();
+    click("Удалить токен");
+    await settle();
+    expect(disconnect).toHaveBeenCalledWith("work", "confluence");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.body.textContent).toContain("Test reader");
+  });
+
+  it("ignores a late status from the previous node and drops a draft when switching back", async () => {
+    const prefs = new PreferencesStore({ storage: { getItem: () => null, setItem: () => {} } });
+    const home: NodeInfo = { nodeId: "home", name: "home", role: "local", state: "online", capabilities: [] };
+    const work: NodeInfo = { ...home, nodeId: "work", name: "work", role: "node" };
+    let reply!: (status: Schemas["AtlassianStatus"]) => void;
+    const pending = new Promise<Schemas["AtlassianStatus"]>(resolve => { reply = resolve; });
+    const status = vi.fn((id: string) => id === "home" ? pending : Promise.resolve({ connections: [] }));
+    const connect = vi.fn();
+    const component = mount(SettingsModal, {
+      target: document.body,
+      props: {
+        open: true, preferences: prefs, initialSectionId: "nodes", activeNode: home, nodes: [home, work],
+        atlassian: { status, connect, disconnect: vi.fn() }, onClose: vi.fn(),
+      },
+    });
+    cleanup = async () => { await unmount(component); prefs.destroy(); };
+    await settle();
+    expect(status).toHaveBeenCalledWith("home");
+    field('[data-testid="settings-node-tab-work"]').click();
+    await settle();
+    expect(status).toHaveBeenCalledWith("work");
+    click("Подключить");
+    fill('[data-setting-field="nodes.atlassian"] input[type="password"]', "work-draft");
+    reply(configured);
+    await settle();
+    expect(document.body.textContent).not.toContain("Test reader");
+    expect(field('[data-setting-field="nodes.atlassian"] input[type="password"]').value).toBe("work-draft");
+    field('[data-testid="settings-node-tab-home"]').click();
+    await settle();
+    expect(document.body.textContent).toContain("Test reader");
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] input[type="password"]')).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
   });
 
   it("routes all settings requests to the selected node and keeps secrets out of URLs", async () => {

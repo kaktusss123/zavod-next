@@ -9,7 +9,7 @@ import (
 )
 
 type atlassianPeers interface {
-	ManageAtlassian(context.Context, string, domain.AtlassianCommand) ([]domain.AtlassianConnection, error)
+	ManageAtlassian(context.Context, string, domain.AtlassianCommand) (domain.AtlassianStatus, error)
 }
 
 func (s *Server) atlassian(ctx context.Context, nodeID string, cmd domain.AtlassianCommand) (api.AtlassianStatus, error) {
@@ -18,25 +18,28 @@ func (s *Server) atlassian(ctx context.Context, nodeID string, cmd domain.Atlass
 	if err != nil {
 		return out, err
 	}
-	var connections []domain.AtlassianConnection
+	var status domain.AtlassianStatus
 	if local {
 		svc, ok := s.engine.(domain.AtlassianProvider)
 		if !ok {
 			return out, domain.ErrUnsupportedCapability
 		}
-		connections, err = svc.ManageAtlassian(ctx, cmd)
+		status, err = svc.ManageAtlassian(ctx, cmd)
 	} else {
 		peers, ok := s.peers.(atlassianPeers)
 		if !ok {
 			return out, domain.ErrNodeOffline
 		}
-		connections, err = peers.ManageAtlassian(ctx, nodeID, cmd)
+		status, err = peers.ManageAtlassian(ctx, nodeID, cmd)
 	}
 	if err != nil {
 		return out, err
 	}
-	out.Connections = make([]api.AtlassianConnection, 0, len(connections))
-	for _, c := range connections {
+	out.Connections = make([]api.AtlassianConnection, 0, len(status.Connections))
+	for _, product := range status.Unavailable {
+		out.Unavailable = append(out.Unavailable, api.AtlassianProduct(product))
+	}
+	for _, c := range status.Connections {
 		out.Connections = append(out.Connections, api.AtlassianConnection{
 			Product: api.AtlassianProduct(c.Product), Edition: api.AtlassianEdition(c.Edition),
 			BaseUrl: c.BaseURL, CloudId: c.CloudID, Email: c.Email, Account: c.Account, Scope: c.Scope,
