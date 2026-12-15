@@ -312,7 +312,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
   it("keeps a failed Jira query editable and opens settings only if the connection is lost", async () => {
     const atlassian = jiraApi();
     atlassian.lookupJiraIssues.mockRejectedValueOnce(new ApiError(404, "not_found", "not found"))
-      .mockRejectedValueOnce(new ApiError(409, "conflict", "conflict"));
+      .mockRejectedValue(new ApiError(409, "conflict", "conflict"));
     const stores = createTestStores({ atlassian });
     stores.firstSend.setNodeId("node-local");
     await mountApp(stores);
@@ -321,10 +321,18 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(field.value).toBe("TEAM-1");
     expect(document.querySelector('[data-testid="composer-suggestion-popup"] [role="alert"]')?.textContent).toContain("недоступна");
     expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    const warning = () => document.querySelector('[data-setting-field="nodes.atlassian"] [role="alert"]');
     await lookup("TEAM-7");
     await flushAll();
-    const warning = document.querySelector('[data-setting-field="nodes.atlassian"] [role="alert"]');
-    expect(warning?.textContent).toContain("обновите токен");
+    expect(warning()?.textContent).toContain("обновите токен");
+
+    // Reopening the same node must show the login hint again.
+    document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
+    await flushAll();
+    await openJira();
+    await lookup("TEAM-7");
+    await flushAll();
+    expect(warning()?.textContent).toContain("обновите токен");
     expect(stores.firstSend.draft.text).toBe("");
   });
 

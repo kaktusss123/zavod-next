@@ -32,7 +32,7 @@
   let busy = $state(false);
   let error = $state("");
   let notice = $state("");
-  let checkJira = $state(false);
+  let jiraUpdated = $state(false);
   let sequence = 0;
 
   function reset() {
@@ -58,7 +58,7 @@
     try {
       const result = await action();
       if (seq !== sequence) return;
-      if (editing === "jira" || removing === "jira") checkJira = false;
+      if (editing === "jira" || removing === "jira") jiraUpdated = true;
       reset();
       connections = result.connections;
       unavailable = result.unavailable ?? [];
@@ -86,7 +86,7 @@
     const available = online;
     untrack(() => {
       sequence++;
-      checkJira = loginRequested;
+      jiraUpdated = false;
       reset();
       busy = false;
       connections = null;
@@ -137,7 +137,7 @@
             <div class="info">
               <strong>{product.name}</strong>
               {#if current}
-                {@const verify = product.id === "jira" && checkJira}
+                {@const verify = product.id === "jira" && loginRequested && !jiraUpdated}
                 <span class:success={!verify}>{current.edition === "cloud" ? "Cloud" : "Data Center"} · {current.account}</span>
                 <p>{current.baseUrl}</p>
                 {#if verify}<p role="alert">Не удалось открыть задачу. Проверьте адрес Jira и обновите токен, если он истёк.</p>{/if}
