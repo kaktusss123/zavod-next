@@ -49,7 +49,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
 		s.onToolOutputDelta(ctx, params)
 	case "thread/tokenUsage/updated":
-		s.onTokenUsageUpdated(params)
+		s.onTokenUsageUpdated(ctx, params)
 	case "turn/plan/updated":
 		s.onPlanUpdated(ctx, params)
 	case "thread/compacted":
@@ -569,6 +569,7 @@ func (s *Session) onPlanUpdated(ctx context.Context, params json.RawMessage) {
 // includes earlier requests and cannot measure the effect of compaction.
 type threadContext struct {
 	used           *int64
+	limit          *int64
 	turnID, itemID string
 	phase          domain.CompactionPhase
 }
@@ -578,6 +579,22 @@ func (s *Session) emitCompaction(ctx context.Context, streamID, threadID, turnID
 	state := s.threadContext[threadID]
 	emit := state.applyCompaction(turnID, &p)
 	s.threadContext[threadID] = state
+	if p.Phase != domain.CompactionStarted && p.Phase != domain.CompactionCancelled && turnID != "" {
+		key := turnUsageKey{threadID: threadID, turnID: turnID}
+		if rec, ok := s.turnUsage[key]; ok && rec.usage != nil {
+			if p.TokensAfter != nil && *p.TokensAfter >= 0 && state.limit != nil && *state.limit > 0 {
+				after := *p.TokensAfter
+				limit := *state.limit
+				rec.usage.ContextUsed = &after
+				rec.usage.ContextLimit = &limit
+				s.turnUsage[key] = rec
+			} else if state.phase == domain.CompactionCompleted && state.used == nil {
+				rec.usage.ContextUsed = nil
+				rec.usage.ContextLimit = nil
+				s.turnUsage[key] = rec
+			}
+		}
+	}
 	s.eventMu.Unlock()
 	if emit {
 		p.Kind = domain.StreamEventKindCompaction
@@ -586,10 +603,11 @@ func (s *Session) emitCompaction(ctx context.Context, streamID, threadID, turnID
 }
 
 func (state *threadContext) applyCompaction(turnID string, p *domain.CompactionEventPayload) bool {
+	limit := state.limit
 	if p.Phase == domain.CompactionStarted {
 		p.TokensBefore = state.used
 		// Only a fresh sample can supply the post-compaction count.
-		*state = threadContext{turnID: turnID, itemID: p.CompactionID, phase: p.Phase}
+		*state = threadContext{limit: limit, turnID: turnID, itemID: p.CompactionID, phase: p.Phase}
 		return true
 	}
 
@@ -611,7 +629,7 @@ func (state *threadContext) applyCompaction(turnID string, p *domain.CompactionE
 			p.TokensAfter = state.used
 		}
 	}
-	*state = threadContext{turnID: turnID, itemID: p.CompactionID, phase: p.Phase, used: p.TokensAfter}
+	*state = threadContext{limit: limit, turnID: turnID, itemID: p.CompactionID, phase: p.Phase, used: p.TokensAfter}
 	return true
 }
 
@@ -642,22 +660,23 @@ func (s *Session) onThreadCompacted(ctx context.Context, params json.RawMessage)
 	})
 }
 
-func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
+func (s *Session) onTokenUsageUpdated(ctx context.Context, params json.RawMessage) {
 	var n threadTokenUsageNotification
 	if err := json.Unmarshal(params, &n); err != nil || n.TurnID == "" {
 		return
 	}
-	if _, ok := s.streamIDForThread(n.ThreadID); !ok {
+	streamID, ok := s.streamIDForThread(n.ThreadID)
+	if !ok {
 		return
 	}
 	key := turnUsageKey{threadID: n.ThreadID, turnID: n.TurnID}
 
 	s.eventMu.Lock()
-	defer s.eventMu.Unlock()
 
 	var (
 		usage       *domain.TokenUsage
 		latestTotal *tokenUsageBreakdown
+		emitCtx     *domain.ContextEventPayload
 	)
 	if n.TokenUsage.Total.hasCounts() {
 		total := cloneBreakdown(*n.TokenUsage.Total)
@@ -684,6 +703,7 @@ func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
 		usage = tokenUsageFromBreakdown(*n.TokenUsage.Last, domain.TokenUsageScopeRequest)
 	}
 	if usage == nil {
+		s.eventMu.Unlock()
 		return
 	}
 	if n.TokenUsage.Last != nil {
@@ -691,17 +711,33 @@ func (s *Session) onTokenUsageUpdated(params json.RawMessage) {
 			state := s.threadContext[n.ThreadID]
 			if state.phase != domain.CompactionStarted || state.turnID == n.TurnID {
 				state.used = &ctxUsed
-				s.threadContext[n.ThreadID] = state
 			}
 			if limit := n.TokenUsage.ModelContextWindow; limit != nil && *limit > 0 {
+				limitCopy := *limit
+				state.limit = &limitCopy
 				usage.ContextUsed = &ctxUsed
-				usage.ContextLimit = limit
+				usage.ContextLimit = &limitCopy
+				prev := s.turnUsage[key].usage
+				if prev == nil || prev.ContextUsed == nil || prev.ContextLimit == nil ||
+					*prev.ContextUsed != ctxUsed || *prev.ContextLimit != limitCopy {
+					emitCtx = &domain.ContextEventPayload{
+						Kind:         domain.StreamEventKindContext,
+						ContextUsed:  ctxUsed,
+						ContextLimit: limitCopy,
+					}
+				}
 			}
+			s.threadContext[n.ThreadID] = state
 		}
 	}
 	s.turnUsage[key] = turnUsageRecord{
 		usage:       usage,
 		latestTotal: latestTotal,
+	}
+	s.eventMu.Unlock()
+
+	if emitCtx != nil {
+		s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindContext, *emitCtx)
 	}
 }
 

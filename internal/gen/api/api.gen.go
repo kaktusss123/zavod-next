@@ -250,6 +250,21 @@ func (e ConnectPeerCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for ContextEventPayloadKind.
+const (
+	ContextEventPayloadKindContext ContextEventPayloadKind = "context"
+)
+
+// Valid indicates whether the value is a known member of the ContextEventPayloadKind enum.
+func (e ContextEventPayloadKind) Valid() bool {
+	switch e {
+	case ContextEventPayloadKindContext:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreatePeerInviteCommandOperation.
 const (
 	CreatePeerInviteCommandOperationCreatePeerInvite CreatePeerInviteCommandOperation = "create_peer_invite"
@@ -2252,6 +2267,16 @@ type ConnectPeerCommandBody struct {
 	// Token One-time invitation. It is never returned by receipt lookup.
 	Token string `json:"token"`
 }
+
+// ContextEventPayload Confirmed context window occupancy snapshot emitted during a turn when a harness reports updated context usage.
+type ContextEventPayload struct {
+	ContextLimit int64                   `json:"contextLimit"`
+	ContextUsed  int64                   `json:"contextUsed"`
+	Kind         ContextEventPayloadKind `json:"kind"`
+}
+
+// ContextEventPayloadKind defines model for ContextEventPayload.Kind.
+type ContextEventPayloadKind string
 
 // CreatePeerInviteCommand defines model for CreatePeerInviteCommand.
 type CreatePeerInviteCommand struct {
@@ -5378,6 +5403,40 @@ func (t *StreamEventPayload) MergeCompactionEventPayload(v CompactionEventPayloa
 	return err
 }
 
+// AsContextEventPayload returns the union data inside the StreamEventPayload as a ContextEventPayload
+func (t StreamEventPayload) AsContextEventPayload() (ContextEventPayload, error) {
+	var body ContextEventPayload
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromContextEventPayload overwrites any union data inside the StreamEventPayload as the provided ContextEventPayload
+func (t *StreamEventPayload) FromContextEventPayload(v ContextEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"context"}`))
+	t.union = b
+	return err
+}
+
+// MergeContextEventPayload performs a merge with any union data inside the StreamEventPayload, using the provided ContextEventPayload
+func (t *StreamEventPayload) MergeContextEventPayload(v ContextEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"context"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t StreamEventPayload) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"kind"`
@@ -5394,6 +5453,8 @@ func (t StreamEventPayload) ValueByDiscriminator() (any, error) {
 	switch discriminator {
 	case "compaction":
 		return t.AsCompactionEventPayload()
+	case "context":
+		return t.AsContextEventPayload()
 	case "dialog":
 		return t.AsDialogEventPayload()
 	case "message":

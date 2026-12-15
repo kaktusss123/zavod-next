@@ -398,6 +398,21 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		})
 		return out, err
 
+	case domain.StreamEventKindContext:
+		var p domain.ContextEventPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return out, err
+		}
+		if p.ContextUsed < 0 || p.ContextLimit <= 0 {
+			return out, fmt.Errorf("invalid context occupancy payload: used=%d limit=%d", p.ContextUsed, p.ContextLimit)
+		}
+		err := out.FromContextEventPayload(api.ContextEventPayload{
+			Kind:         api.ContextEventPayloadKindContext,
+			ContextUsed:  p.ContextUsed,
+			ContextLimit: p.ContextLimit,
+		})
+		return out, err
+
 	default:
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &out); err == nil {

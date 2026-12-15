@@ -20,6 +20,7 @@ const (
 	StreamEventKindSession    StreamEventKind = "session"
 	StreamEventKindPlan       StreamEventKind = "plan"
 	StreamEventKindCompaction StreamEventKind = "compaction"
+	StreamEventKindContext    StreamEventKind = "context"
 )
 
 // NewStreamEvent is an event ready to be persisted in stream_events.
@@ -395,6 +396,12 @@ type CompactionEventPayload struct {
 	TokensAfter          *int64          `json:"tokensAfter,omitempty"`
 	EstimatedTokensAfter *int64          `json:"estimatedTokensAfter,omitempty"`
 	Summary              string          `json:"summary,omitempty"`
+}
+
+type ContextEventPayload struct {
+	Kind         StreamEventKind `json:"kind"`
+	ContextUsed  int64           `json:"contextUsed"`
+	ContextLimit int64           `json:"contextLimit"`
 }
 
 type ResyncReason string

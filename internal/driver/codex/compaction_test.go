@@ -94,3 +94,48 @@ func TestCompactionUsesContextSnapshotsWithinItem(t *testing.T) {
 		t.Fatalf("expected a separate completion without a new count, got %+v", sink.events)
 	}
 }
+
+func TestCodexLiveContextEventsAndCompactionSync(t *testing.T) {
+	sink := &compactionCaptureSink{}
+	s := newSession(Config{}, domain.LaunchSpec{SessionID: "sess", Harness: HarnessName}, sink)
+	s.setNativeThread("th", "gpt-5")
+
+	// 1. Mid-turn tokenUsage updates emit deduplicated live context events.
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t1","tokenUsage":{"last":{"totalTokens":244867},"total":{"totalTokens":500000},"modelContextWindow":258400}}`))
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t1","tokenUsage":{"last":{"totalTokens":244867},"total":{"totalTokens":500000},"modelContextWindow":258400}}`))
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t1","tokenUsage":{"last":{"totalTokens":48477},"total":{"totalTokens":548477},"modelContextWindow":258400}}`))
+
+	var ctxEvents []domain.ContextEventPayload
+	for _, ev := range sink.events {
+		if ev.Kind == domain.StreamEventKindContext {
+			var p domain.ContextEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal context: %v", err)
+			}
+			ctxEvents = append(ctxEvents, p)
+		}
+	}
+	if len(ctxEvents) != 2 ||
+		ctxEvents[0].ContextUsed != 244867 || ctxEvents[0].ContextLimit != 258400 ||
+		ctxEvents[1].ContextUsed != 48477 || ctxEvents[1].ContextLimit != 258400 {
+		t.Fatalf("unexpected live context events: %+v", ctxEvents)
+	}
+
+	// 2. thread/compacted with tokensAfter updates pending turn usage so terminal turn never regresses.
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t2","tokenUsage":{"last":{"totalTokens":220000},"total":{"totalTokens":768477},"modelContextWindow":258400}}`))
+	s.handleNotification("thread/compacted", json.RawMessage(`{"threadId":"th","turnId":"t2","tokensBefore":220000,"tokensAfter":39000}`))
+	u2 := s.takeTurnUsage("th", "t2")
+	if u2 == nil || u2.ContextUsed == nil || *u2.ContextUsed != 39000 || u2.ContextLimit == nil || *u2.ContextLimit != 258400 {
+		t.Fatalf("expected post-compaction context on turn usage, got %+v", u2)
+	}
+
+	// 3. Compaction completed without a fresh post-compaction count drops stale pre-compaction context.
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"th","turnId":"t3","tokenUsage":{"last":{"totalTokens":230000},"total":{"totalTokens":998477},"modelContextWindow":258400}}`))
+	item := json.RawMessage(`{"threadId":"th","turnId":"t3","item":{"id":"ci-3","type":"contextCompaction"}}`)
+	s.handleNotification("item/started", item)
+	s.handleNotification("item/completed", item)
+	u3 := s.takeTurnUsage("th", "t3")
+	if u3 == nil || u3.ContextUsed != nil || u3.ContextLimit != nil {
+		t.Fatalf("expected stale pre-compaction context cleared, got %+v", u3)
+	}
+}

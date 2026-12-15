@@ -154,7 +154,7 @@
               data-context-band={ctx.band}
               class="zavod-big"
             >
-              {formatPercentRu(ctx.percentLabel)}
+              {ctx.isEstimated ? "≈" : ""}{formatPercentRu(ctx.percentLabel)}
             </b>
           </div>
           <div
@@ -175,7 +175,10 @@
             </span>
           </div>
           <div class="zavod-uk zavod-mu">
-            <span>{formatCompact(ctx.used)} из {formatCompact(ctx.limit)}</span>
+            <span>{ctx.isEstimated ? "≈" : ""}{formatCompact(ctx.used)} из {formatCompact(ctx.limit)}</span>
+            {#if ctx.isCompacting}
+              <span data-testid="usage-context-compacting">сжимается</span>
+            {/if}
           </div>
         </div>
       {/if}
@@ -355,6 +358,15 @@
 
   .zavod-seg b {
     background: var(--c);
+    transition:
+      width 280ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 200ms ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zavod-seg b {
+      transition: none;
+    }
   }
 
   .zavod-mix {
