@@ -304,3 +304,71 @@ func TestGetNodeQuotasErrorCooldownAndInvalidation(t *testing.T) {
 		t.Fatalf("calls after turn completion = %d, want 4", agyDrv.calls.Load())
 	}
 }
+
+func TestGetNodeQuotasIsolatesHangingDriverTimeoutAndCachesCooldown(t *testing.T) {
+	st := newMockStore("node-1", "ep-1")
+
+	hangingDrv := &stubQuotaDriver{
+		name: "agy",
+		fetchFn: func(ctx context.Context) (domain.HarnessQuota, error) {
+			<-ctx.Done()
+			return domain.HarnessQuota{}, ctx.Err()
+		},
+	}
+	healthyDrv := &stubQuotaDriver{
+		name: "codex",
+		fetchFn: func(context.Context) (domain.HarnessQuota, error) {
+			return domain.HarnessQuota{
+				Harness:   "codex",
+				Status:    domain.QuotaStatusOK,
+				PlanType:  "pro",
+				FetchedAt: time.Now().UTC(),
+				Pools: []domain.QuotaPool{{
+					ID: "codex", Name: "Codex", IsPrimary: true,
+					Windows: []domain.QuotaWindow{{Kind: domain.QuotaWindowKindWeekly, RemainingPercent: 85, UsedPercent: 15}},
+				}},
+			}, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store: st,
+		Drivers: map[string]domain.HarnessDriver{
+			"agy":   hangingDrv,
+			"codex": healthyDrv,
+		},
+		QuotaCacheTTL:      time.Hour,
+		QuotaErrorCooldown: 5 * time.Second,
+		QuotaProbeTimeout:  80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+	q1, err := eng.GetNodeQuotas(t.Context(), false)
+	if err != nil {
+		t.Fatalf("GetNodeQuotas returned error when one driver timed out: %v", err)
+	}
+	if len(q1.Harnesses) != 2 {
+		t.Fatalf("harnesses len = %d, want 2: %+v", len(q1.Harnesses), q1.Harnesses)
+	}
+	if q1.Harnesses[0].Harness != "agy" || q1.Harnesses[0].Status != domain.QuotaStatusError || q1.Harnesses[0].Error != "quota probe timed out" {
+		t.Fatalf("hanging driver result = %+v, want error with timeout message", q1.Harnesses[0])
+	}
+	if q1.Harnesses[1].Harness != "codex" || q1.Harnesses[1].Status != domain.QuotaStatusOK || len(q1.Harnesses[1].Pools) != 1 {
+		t.Fatalf("healthy driver result = %+v, want ok with pool", q1.Harnesses[1])
+	}
+
+	// Follow-up within QuotaErrorCooldown must hit cache without re-invoking the hanging driver.
+	q2, err := eng.GetNodeQuotas(t.Context(), false)
+	if err != nil {
+		t.Fatalf("cached GetNodeQuotas: %v", err)
+	}
+	if q2.Harnesses[0].Status != domain.QuotaStatusError || q2.Harnesses[1].Status != domain.QuotaStatusOK {
+		t.Fatalf("unexpected cached result: %+v", q2.Harnesses)
+	}
+	if hangingDrv.calls.Load() != 1 || healthyDrv.calls.Load() != 1 {
+		t.Fatalf("cooldown cache should not re-probe drivers: agy=%d codex=%d", hangingDrv.calls.Load(), healthyDrv.calls.Load())
+	}
+}

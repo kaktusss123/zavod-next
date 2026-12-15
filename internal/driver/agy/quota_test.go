@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -186,6 +187,37 @@ printf '{"command":{"status":"ok","data":{"groups":[{"name":"Solo Pool","buckets
 	}
 }
 
+func TestFetchQuotaResolvesBareBinaryFromLaunchSpecEnvPATH(t *testing.T) {
+	shadowDir := t.TempDir()
+	binDir := t.TempDir()
+	const binName = "zavod-custom-agy-quota-cli"
+
+	// Non-executable file earlier in PATH must be skipped in favor of the executable binary later in PATH.
+	if err := os.WriteFile(filepath.Join(shadowDir, binName), []byte("#!/bin/sh\nexit 99\n"), 0o600); err != nil {
+		t.Fatalf("write non-executable shadow file: %v", err)
+	}
+	script := "#!/bin/sh\nprintf '{\"command\":{\"status\":\"ok\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.75}]}]}}}'\n"
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte(script), 0o700); err != nil {
+		t.Fatalf("write executable binary: %v", err)
+	}
+
+	d := New(Config{BinaryPath: "/nonexistent/default-agy", QuotaTimeout: 5 * time.Second})
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+		Command: []string{binName},
+		Env: map[string]string{
+			"PATH": shadowDir + string(os.PathListSeparator) + binDir,
+		},
+	})
+
+	got, err := d.FetchQuota(t.Context())
+	if err != nil {
+		t.Fatalf("FetchQuota error: %v", err)
+	}
+	if got.Status != domain.QuotaStatusOK || len(got.Pools) != 1 || got.Pools[0].Windows[0].RemainingPercent != 75 {
+		t.Fatalf("got = %+v, want QuotaStatusOK with 75%% remaining", got)
+	}
+}
+
 func TestFetchQuotaFailureModes(t *testing.T) {
 	t.Run("missing_binary", func(t *testing.T) {
 		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing-agy")})
@@ -258,6 +290,28 @@ func TestFetchQuotaFailureModes(t *testing.T) {
 		}
 		if got.Status != domain.QuotaStatusError || !strings.Contains(got.Error, "timed out") {
 			t.Fatalf("got = %+v, want timeout error", got)
+		}
+	})
+
+	t.Run("truncates_multibyte_utf8_error_safely", func(t *testing.T) {
+		longMsg := "Ошибка: " + strings.Repeat("ж🚀", 120)
+		bin := writeFakeAgyQuotaCLI(t, `printf '{"command":{"status":"error","error":"`+longMsg+`"}}'`)
+		d := New(Config{BinaryPath: bin})
+		got, err := d.FetchQuota(t.Context())
+		if err != nil {
+			t.Fatalf("FetchQuota err = %v", err)
+		}
+		if got.Status != domain.QuotaStatusError || got.Error == "" {
+			t.Fatalf("got = %+v, want error", got)
+		}
+		if !utf8.ValidString(got.Error) {
+			t.Fatalf("truncated error is invalid UTF-8: %q", got.Error)
+		}
+		if !strings.HasSuffix(got.Error, "…") {
+			t.Fatalf("truncated error missing ellipsis: %q", got.Error)
+		}
+		if runes := utf8.RuneCountInString(got.Error); runes > maxQuotaErrLen+1 {
+			t.Fatalf("truncated error rune count = %d, want <= %d: %q", runes, maxQuotaErrLen+1, got.Error)
 		}
 	})
 }

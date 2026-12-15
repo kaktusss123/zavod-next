@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -64,10 +65,8 @@ func (e *Engine) GetNodeQuotas(ctx context.Context, force bool) (domain.NodeQuot
 
 	go func() {
 		defer e.wg.Done()
-		probeCtx, cancel := context.WithTimeout(e.baseCtx, e.cfg.QuotaProbeTimeout)
-		defer cancel()
 
-		res, err := e.probeAllQuotas(probeCtx)
+		res, err := e.probeAllQuotas(e.baseCtx)
 
 		e.quotaCache.mu.Lock()
 		if err == nil && e.quotaCache.generation == gen {
@@ -123,15 +122,22 @@ func (e *Engine) probeAllQuotas(ctx context.Context) (domain.NodeQuotas, error) 
 		wg.Add(1)
 		go func(idx int, harness string, qp domain.QuotaProvider) {
 			defer wg.Done()
-			q, err := qp.FetchQuota(ctx)
+			driverCtx, cancel := context.WithTimeout(ctx, e.cfg.QuotaProbeTimeout)
+			defer cancel()
+
+			q, err := qp.FetchQuota(driverCtx)
 			now := time.Now().UTC()
 			if err != nil {
+				errMsg := "quota probe failed"
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(driverCtx.Err(), context.DeadlineExceeded) {
+					errMsg = "quota probe timed out"
+				}
 				results[idx] = domain.HarnessQuota{
 					Harness:   harness,
 					Status:    domain.QuotaStatusError,
 					Pools:     []domain.QuotaPool{},
 					FetchedAt: now,
-					Error:     "quota probe failed",
+					Error:     errMsg,
 				}
 				return
 			}

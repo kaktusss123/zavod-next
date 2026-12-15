@@ -1,6 +1,7 @@
-import { flushSync, mount, tick, unmount } from "svelte";
+import { createRawSnippet, flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, NodeQuotasResponse } from "../../../gen/client.js";
+import { LayoutStore } from "../../../stores/layout.svelte.js";
 import { QuotasStore } from "../../../stores/quotas.svelte.js";
 import {
   QUOTA_COLOR_CRITICAL,
@@ -13,12 +14,14 @@ import {
   createMockApi,
   createTestStores,
 } from "../../__tests__/shellFixtures.js";
+import SidePanel from "../../ui/SidePanel.svelte";
 import QuotaRings from "../QuotaRings.svelte";
 import Sidebar from "../Sidebar.svelte";
 
 const mounted: Array<{ comp: Record<string, unknown>; host: HTMLElement }> = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   while (mounted.length > 0) {
     const item = mounted.pop()!;
     try {
@@ -30,6 +33,43 @@ afterEach(() => {
   }
   document.body.innerHTML = "";
 });
+
+async function waitForBitsLayer(ms = 25): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  flushSync();
+  await tick();
+}
+
+function createPointerEvent(
+  type: "pointerdown" | "pointerenter",
+  init: { clientX?: number; clientY?: number; button?: number; pointerType?: string } = {},
+): MouseEvent {
+  const ev = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: init.button ?? 0,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+  });
+  Object.defineProperty(ev, "pointerType", {
+    value: init.pointerType ?? "mouse",
+  });
+  return ev;
+}
+
+function makeRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
 
 function makeNode(overrides: Partial<NodeInfo> = {}): NodeInfo {
   return {
@@ -479,5 +519,258 @@ describe("QuotaRings component", () => {
     flushSync();
     expect(rightSlot.querySelector('[data-testid="quota-rings"]')?.getAttribute("data-context-node")).toBe("node-local");
     expect(rightSlot.querySelector('[data-testid="quota-ring-agy"]')).not.toBeNull();
+  });
+
+  it("closes open popover on outside pointerdown and restores focus to trigger ring cleanly", async () => {
+    const api = createMockApi({ getNodeQuotas: vi.fn(async () => makeRichNodeQuotas()) });
+    const quotas = new QuotasStore(api);
+    quotas.byNode["node-local"] = makeRichNodeQuotas();
+
+    const outside = document.createElement("div");
+    outside.dataset.testid = "outside-canvas";
+    document.body.appendChild(outside);
+
+    const { host } = mountQuotaRings({
+      quotas,
+      nodes: [makeNode()],
+      contextNodeId: "node-local",
+    });
+
+    const agyBtn = host.querySelector<HTMLButtonElement>('[data-testid="quota-ring-agy"]')!;
+    agyBtn.click();
+    flushSync();
+    await waitForBitsLayer();
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="quota-popover"]');
+    expect(popover).not.toBeNull();
+    expect(popover!.id).toBe(agyBtn.getAttribute("aria-controls"));
+    expect(document.activeElement).toBe(popover);
+
+    // Give popover a concrete rect distinct from the outside click coordinates.
+    vi.spyOn(popover!, "getBoundingClientRect").mockReturnValue(
+      makeRect(10, 10, 300, 260),
+    );
+
+    outside.dispatchEvent(
+      createPointerEvent("pointerdown", {
+        pointerType: "mouse",
+        button: 0,
+        clientX: 500,
+        clientY: 500,
+      }),
+    );
+    await waitForBitsLayer(30);
+
+    expect(document.body.querySelector('[data-testid="quota-popover"]')).toBeNull();
+    expect(agyBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(agyBtn);
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it("layers cleanly inside an open overlay SidePanel drawer for interior clicks, focus, and Escape", async () => {
+    const peerSnapshot: NodeQuotasResponse = {
+      fetchedAt: "2026-12-15T04:00:00Z",
+      harnesses: [
+        {
+          harness: "codex",
+          status: "ok",
+          planType: "plus",
+          fetchedAt: "2026-12-15T04:00:00Z",
+          pools: [
+            {
+              id: "codex",
+              name: "Codex",
+              isPrimary: true,
+              windows: [
+                { kind: "5h", remainingPercent: 88, usedPercent: 12, durationMinutes: 300 },
+                { kind: "weekly", remainingPercent: 64, usedPercent: 36, durationMinutes: 10080 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const getNodeQuotas = vi.fn(async (nodeId: string) =>
+      nodeId === "node-peer" ? peerSnapshot : makeRichNodeQuotas(),
+    );
+    const api = createMockApi({ getNodeQuotas });
+    const quotas = new QuotasStore(api);
+    quotas.byNode["node-local"] = makeRichNodeQuotas();
+
+    const nodes = [
+      makeNode({ nodeId: "node-local", name: "MacBook", state: "online", supportsQuotas: true }),
+      makeNode({ nodeId: "node-peer", name: "GPU Box", role: "node", state: "online", supportsQuotas: true }),
+    ];
+    const nodesById = Object.fromEntries(nodes.map((n) => [n.nodeId, n]));
+
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    layout.openLeft();
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const panelChildren = createRawSnippet(() => ({
+      render: () => `<div data-testid="drawer-inner"></div>`,
+      setup: (el) => {
+        const inner = mount(QuotaRings, {
+          target: el,
+          props: {
+            quotas,
+            nodes,
+            nodesById,
+            contextNodeId: "node-local",
+            isPhone: true,
+          },
+        });
+        return () => {
+          void unmount(inner);
+        };
+      },
+    }));
+
+    const comp = mount(SidePanel, {
+      target: host,
+      props: {
+        side: "left",
+        layout,
+        children: panelChildren,
+      },
+    });
+    mounted.push({ comp, host });
+    flushSync();
+    await waitForBitsLayer();
+
+    const drawer = document.body.querySelector<HTMLElement>('[data-testid="left-drawer"]');
+    expect(drawer).not.toBeNull();
+    expect(layout.leftOpen).toBe(true);
+
+    const agyBtn = drawer!.querySelector<HTMLButtonElement>('[data-testid="quota-ring-agy"]')!;
+    expect(agyBtn).not.toBeNull();
+    agyBtn.focus();
+    agyBtn.click();
+    flushSync();
+    await waitForBitsLayer();
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="quota-popover"]');
+    expect(popover).not.toBeNull();
+    expect(drawer!.contains(popover)).toBe(false);
+    expect(layout.leftOpen).toBe(true);
+    // Focus must remain inside the portaled popover (SidePanel FocusScope paused).
+    expect(popover!.contains(document.activeElement)).toBe(true);
+
+    // Position drawer on the left and portaled popover extending outside drawer bounds
+    // so a click inside the popover would hit outside the drawer if layering were broken.
+    vi.spyOn(drawer!, "getBoundingClientRect").mockReturnValue(
+      makeRect(0, 0, 260, 844),
+    );
+    vi.spyOn(popover!, "getBoundingClientRect").mockReturnValue(
+      makeRect(20, 300, 312, 360),
+    );
+
+    const peerTab = popover!.querySelector<HTMLButtonElement>('[data-testid="quota-node-tab-node-peer"]')!;
+    peerTab.dispatchEvent(
+      createPointerEvent("pointerdown", {
+        pointerType: "mouse",
+        button: 0,
+        clientX: 300,
+        clientY: 360,
+      }),
+    );
+    peerTab.focus();
+    peerTab.click();
+    await waitForBitsLayer(30);
+
+    // Both SidePanel and quota popover must stay open, node switched, and keyboard focus kept inside popover.
+    expect(layout.leftOpen).toBe(true);
+    expect(document.body.querySelector('[data-testid="left-drawer"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="quota-popover"]')).not.toBeNull();
+    expect(popover!.getAttribute("data-selected-node")).toBe("node-peer");
+    expect(popover!.textContent).toContain("88%");
+    expect(document.activeElement).toBe(peerTab);
+
+    // Escape must close ONLY the quota popover while leaving SidePanel open and restoring focus to the ring.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await waitForBitsLayer();
+
+    expect(document.body.querySelector('[data-testid="quota-popover"]')).toBeNull();
+    expect(layout.leftOpen).toBe(true);
+    expect(document.body.querySelector('[data-testid="left-drawer"]')).not.toBeNull();
+    expect(document.activeElement).toBe(agyBtn);
+  });
+
+  it("refreshes ring tooltip countdowns on hover and focus before the popover is ever opened", async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse("2026-12-15T10:00:00Z");
+    vi.setSystemTime(baseMs);
+
+    const api = createMockApi();
+    const quotas = new QuotasStore(api);
+    quotas.byNode["node-local"] = {
+      fetchedAt: "2026-12-15T10:00:00Z",
+      harnesses: [
+        {
+          harness: "agy",
+          status: "ok",
+          fetchedAt: "2026-12-15T10:00:00Z",
+          pools: [
+            {
+              id: "gemini",
+              name: "Gemini Models",
+              isPrimary: true,
+              windows: [
+                {
+                  kind: "5h",
+                  remainingPercent: 70,
+                  usedPercent: 30,
+                  durationMinutes: 300,
+                  resetAt: "2026-12-15T12:11:30Z",
+                },
+                {
+                  kind: "weekly",
+                  remainingPercent: 90,
+                  usedPercent: 10,
+                  durationMinutes: 10080,
+                  resetAt: "2026-12-17T06:00:00Z",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { host } = mountQuotaRings({
+      quotas,
+      nodes: [makeNode()],
+      contextNodeId: "node-local",
+    });
+
+    const agyBtn = host.querySelector<HTMLButtonElement>('[data-testid="quota-ring-agy"]')!;
+    const describedById = agyBtn.getAttribute("aria-describedby")!;
+    const descEl = document.getElementById(describedById)!;
+    expect(agyBtn.getAttribute("aria-label")).toContain("через 2ч 11м");
+    expect(descEl.textContent).toContain("через 2ч 11м");
+
+    // Advance clock by 10 minutes without opening popover; hover updates countdown immediately.
+    vi.setSystemTime(baseMs + 10 * 60_000);
+    agyBtn.dispatchEvent(createPointerEvent("pointerenter", { pointerType: "mouse" }));
+    flushSync();
+
+    expect(agyBtn.getAttribute("aria-label")).toContain("через 2ч 1м");
+    expect(descEl.textContent).toContain("через 2ч 1м");
+
+    // Advance clock by another 10 minutes; focus updates countdown and renders fresh tooltip text.
+    vi.setSystemTime(baseMs + 20 * 60_000);
+    agyBtn.focus();
+    flushSync();
+    await tick();
+
+    expect(agyBtn.getAttribute("aria-label")).toContain("через 1ч 51м");
+    expect(descEl.textContent).toContain("через 1ч 51м");
+    const tooltipEl = document.body.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(tooltipEl?.textContent).toContain("через 1ч 51м");
+    expect(document.body.querySelector('[data-testid="quota-popover"]')).toBeNull();
   });
 });

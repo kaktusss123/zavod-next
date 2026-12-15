@@ -1,6 +1,5 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
-  import { tick } from "svelte";
   import type {
     HarnessQuota,
     NodeInfo,
@@ -144,27 +143,33 @@
     void quotas.refresh(nodeId, true);
   }
 
-  function closePopover(restoreFocus: boolean): void {
-    if (!popoverOpen) return;
-    const preferred = lastTriggerEl;
-    popoverOpen = false;
-    if (restoreFocus) {
-      void tick().then(() => {
-        const target = preferred?.isConnected
-          ? preferred
-          : ringsGroupEl?.querySelector<HTMLButtonElement>("button") ?? null;
-        if (target?.isConnected) {
-          restoreFocusWithoutTooltip(target);
-        }
-      });
+  function focusPopoverContainer(): void {
+    const target = popoverEl ?? document.getElementById(popoverId);
+    if (target instanceof HTMLElement && target.isConnected) {
+      restoreFocusWithoutTooltip(target);
     }
+  }
+
+  function restoreTriggerFocus(): void {
+    const preferred = lastTriggerEl;
+    const target = preferred?.isConnected
+      ? preferred
+      : (ringsGroupEl?.querySelector<HTMLButtonElement>("button") ?? null);
+    if (target?.isConnected) {
+      restoreFocusWithoutTooltip(target);
+    }
+  }
+
+  function closePopover(): void {
+    if (!popoverOpen) return;
+    popoverOpen = false;
   }
 
   function handleRingClick(event: MouseEvent): void {
     const triggerEl = event.currentTarget as HTMLButtonElement | null;
     if (popoverOpen) {
       lastTriggerEl = triggerEl ?? lastTriggerEl;
-      closePopover(true);
+      closePopover();
       return;
     }
     lastTriggerEl = triggerEl;
@@ -173,11 +178,6 @@
     nowMs = Date.now();
     popoverOpen = true;
     triggerLiveRefresh(targetNodeId);
-    void tick().then(() => {
-      if (popoverOpen && popoverEl?.isConnected) {
-        restoreFocusWithoutTooltip(popoverEl);
-      }
-    });
   }
 
   function handleSelectNodeTab(nodeId: string): void {
@@ -228,6 +228,12 @@
           aria-label={tooltip.ariaLabel}
           aria-expanded={popoverOpen}
           aria-controls={popoverId}
+          onpointerenter={() => {
+            nowMs = Date.now();
+          }}
+          onfocus={() => {
+            nowMs = Date.now();
+          }}
           onclick={handleRingClick}
           class="zavod-quota-ring-btn {popoverOpen ? 'is-open' : ''} {isPhone
             ? 'is-phone'
@@ -331,25 +337,32 @@
   open={popoverOpen}
   onOpenChange={(next) => {
     if (!next) {
-      closePopover(false);
+      closePopover();
     }
   }}
 >
   <Popover.Portal>
     <Popover.Content
+      id={popoverId}
       customAnchor={ringsGroupEl}
       side="top"
       align="end"
       sideOffset={8}
       collisionPadding={10}
       avoidCollisions={true}
-      trapFocus={false}
+      trapFocus={true}
       preventScroll={false}
-      onOpenAutoFocus={(e) => e.preventDefault()}
-      onCloseAutoFocus={(e) => e.preventDefault()}
+      onOpenAutoFocus={(e) => {
+        e.preventDefault();
+        focusPopoverContainer();
+      }}
+      onCloseAutoFocus={(e) => {
+        e.preventDefault();
+        restoreTriggerFocus();
+      }}
       onEscapeKeydown={(e) => {
         e.preventDefault();
-        closePopover(true);
+        closePopover();
       }}
       onInteractOutside={(e) => {
         const target = e.target;
@@ -357,7 +370,7 @@
           e.preventDefault();
           return;
         }
-        closePopover(false);
+        closePopover();
       }}
       style="z-index: var(--zavod-z-popover-top);"
     >
@@ -369,8 +382,6 @@
           <div
             {...props}
             bind:this={popoverEl}
-            id={popoverId}
-            tabindex="-1"
             role="dialog"
             aria-label="Квоты подписок"
             data-testid="quota-popover"
@@ -406,7 +417,7 @@
                   type="button"
                   data-testid="quota-popover-close-btn"
                   aria-label="Закрыть квоты"
-                  onclick={() => closePopover(true)}
+                  onclick={() => closePopover()}
                   class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
                   <Icon name="x" size={14} />

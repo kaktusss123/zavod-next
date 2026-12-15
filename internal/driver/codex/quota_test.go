@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
@@ -175,6 +176,139 @@ func TestFetchQuotaReusesWarmSharedAppServer(t *testing.T) {
 	}
 }
 
+func TestFetchQuotaFallsBackWhenWarmSharedAppServerExitsMidQuery(t *testing.T) {
+	rateLimits := `{"rateLimits":{"limitId":"codex","primary":{"usedPercent":35,"windowDurationMins":10080,"resetsAt":1765900000},"planType":"pro"}}`
+	account := `{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"pro","accountId":"acc_fallback"}}`
+
+	t.Run("non_zero_exit", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "fallback-exit.log")
+		markerPath := filepath.Join(dir, "warm-crash-once.marker")
+		projectDir := filepath.Join(dir, "proj")
+		wsDir := filepath.Join(dir, "ws")
+		if err := os.MkdirAll(projectDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+
+		d := dynamicFakeDriver("quota_warm_exit_nonzero", map[string]string{
+			"ZAVOD_CODEX_LOG_FILE":    logPath,
+			"ZAVOD_CODEX_MARKER_FILE": markerPath,
+			"ZAVOD_CODEX_RATE_LIMITS": rateLimits,
+			"ZAVOD_CODEX_ACCOUNT":     account,
+		}, func(cfg *codex.Config) {
+			cfg.ShareAppServer = true
+		})
+
+		sess, err := d.Start(t.Context(), domain.LaunchSpec{
+			SessionID:       "s-warm-crash",
+			LaunchAttemptID: 1,
+			WorkspaceDir:    wsDir,
+			PermissionMode:  "on-request",
+			Projects:        []domain.ProjectRef{{Name: "proj", CanonicalPath: projectDir, Kind: domain.ProjectKindDir}},
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Start warm shared session: %v", err)
+		}
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = sess.Close(closeCtx)
+		}()
+
+		got, err := d.FetchQuota(t.Context())
+		if err != nil {
+			t.Fatalf("FetchQuota fallback error: %v", err)
+		}
+		if got.Status != domain.QuotaStatusOK || len(got.Pools) != 1 || got.Pools[0].Windows[0].RemainingPercent != 65 {
+			t.Fatalf("got = %+v, want QuotaStatusOK with 65%% remaining", got)
+		}
+		if count := countLogOccurrences(t, logPath, `"method":"initialize"`); count != 2 {
+			t.Fatalf("initialize count = %d, want 2 (warm + fresh fallback)", count)
+		}
+		if count := countLogOccurrences(t, logPath, `"method":"account/rateLimits/read"`); count != 2 {
+			t.Fatalf("rateLimits/read count = %d, want 2", count)
+		}
+	})
+
+	t.Run("last_session_close_sigterm_mid_query", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "fallback-sigterm.log")
+		markerPath := filepath.Join(dir, "warm-inflight.marker")
+		projectDir := filepath.Join(dir, "proj")
+		wsDir := filepath.Join(dir, "ws")
+		if err := os.MkdirAll(projectDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+
+		d := dynamicFakeDriver("quota_warm_sigterm", map[string]string{
+			"ZAVOD_CODEX_LOG_FILE":    logPath,
+			"ZAVOD_CODEX_MARKER_FILE": markerPath,
+			"ZAVOD_CODEX_RATE_LIMITS": rateLimits,
+			"ZAVOD_CODEX_ACCOUNT":     account,
+		}, func(cfg *codex.Config) {
+			cfg.ShareAppServer = true
+		})
+
+		sess, err := d.Start(t.Context(), domain.LaunchSpec{
+			SessionID:       "s-warm-sigterm",
+			LaunchAttemptID: 1,
+			WorkspaceDir:    wsDir,
+			PermissionMode:  "on-request",
+			Projects:        []domain.ProjectRef{{Name: "proj", CanonicalPath: projectDir, Kind: domain.ProjectKindDir}},
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Start warm shared session: %v", err)
+		}
+
+		type fetchRes struct {
+			q   domain.HarnessQuota
+			err error
+		}
+		resCh := make(chan fetchRes, 1)
+		go func() {
+			q, fetchErr := d.FetchQuota(t.Context())
+			resCh <- fetchRes{q: q, err: fetchErr}
+		}()
+
+		// Wait until the warm shared server has received account/rateLimits/read, then
+		// close the last active session so shared.go terminates the server with SIGTERM.
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if _, statErr := os.Stat(markerPath); statErr == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for warm server to receive quota query")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := sess.Close(closeCtx); err != nil {
+			t.Fatalf("sess.Close: %v", err)
+		}
+
+		res := <-resCh
+		if res.err != nil {
+			t.Fatalf("FetchQuota fallback error: %v", res.err)
+		}
+		if res.q.Status != domain.QuotaStatusOK || len(res.q.Pools) != 1 || res.q.Pools[0].Windows[0].RemainingPercent != 65 {
+			t.Fatalf("got = %+v, want QuotaStatusOK with 65%% remaining", res.q)
+		}
+		if count := countLogOccurrences(t, logPath, `"method":"initialize"`); count != 2 {
+			t.Fatalf("initialize count = %d, want 2 (warm + fresh fallback)", count)
+		}
+	})
+}
+
 func TestFetchQuotaFailureModes(t *testing.T) {
 	t.Run("missing_binary", func(t *testing.T) {
 		d := codex.New(codex.Config{
@@ -215,6 +349,30 @@ func TestFetchQuotaFailureModes(t *testing.T) {
 		}
 		if got.Status != domain.QuotaStatusError || got.Error == "" {
 			t.Fatalf("got = %+v, want error", got)
+		}
+	})
+
+	t.Run("truncates_multibyte_utf8_rpc_error_safely", func(t *testing.T) {
+		longMsg := "Ошибка: " + strings.Repeat("ж🚀", 120)
+		d := dynamicFakeDriver("quota", map[string]string{
+			"ZAVOD_CODEX_RATE_LIMITS": "rpc_error:" + longMsg,
+			"ZAVOD_CODEX_ACCOUNT":     `{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}`,
+		}, nil)
+		got, err := d.FetchQuota(t.Context())
+		if err != nil {
+			t.Fatalf("FetchQuota err = %v", err)
+		}
+		if got.Status != domain.QuotaStatusError || got.Error == "" {
+			t.Fatalf("got = %+v, want error", got)
+		}
+		if !utf8.ValidString(got.Error) {
+			t.Fatalf("truncated error is invalid UTF-8: %q", got.Error)
+		}
+		if !strings.HasSuffix(got.Error, "…") {
+			t.Fatalf("truncated error missing ellipsis: %q", got.Error)
+		}
+		if runes := utf8.RuneCountInString(got.Error); runes > 161 {
+			t.Fatalf("truncated error rune count = %d, want <= 161: %q", runes, got.Error)
 		}
 	})
 }

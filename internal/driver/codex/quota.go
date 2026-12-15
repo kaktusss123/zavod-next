@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
+	"os/exec"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -80,9 +84,10 @@ func (d *Driver) FetchQuota(ctx context.Context) (domain.HarnessQuota, error) {
 				FetchedAt: now,
 			}, nil
 		}
-		// If the shared server closed while we were querying it, fall back once to a
-		// fresh short-lived app-server instead of surfacing a transient close error.
-		if !errors.Is(err, transport.ErrTransportClosed) {
+		// If the shared server exited or closed while we were querying it (including
+		// SIGTERM or non-zero exit when the last active session closes), fall back
+		// once to a fresh short-lived app-server while probeCtx still has budget.
+		if probeCtx.Err() != nil || !shouldFallbackFromWarmTransport(warm, err) {
 			return domain.HarnessQuota{
 				Harness:   HarnessName,
 				Status:    domain.QuotaStatusError,
@@ -173,9 +178,12 @@ func (d *Driver) queryQuotaOnTransport(
 ) (domain.HarnessQuota, error) {
 	rlRes := tr.Call(ctx, "account/rateLimits/read", struct{}{}, nil)
 	if rlRes.Err != nil {
-		// Check account/read to distinguish signed-out state from generic RPC errors.
-		if _, _, acctErr := readCodexAccountMeta(ctx, tr); errors.Is(acctErr, transport.ErrAuthRequired) {
-			return domain.HarnessQuota{}, transport.ErrAuthRequired
+		// Check account/read only after a live RPC rejection to distinguish
+		// signed-out state from generic RPC errors.
+		if rlRes.RPCError != nil {
+			if _, _, acctErr := readCodexAccountMeta(ctx, tr); errors.Is(acctErr, transport.ErrAuthRequired) {
+				return domain.HarnessQuota{}, transport.ErrAuthRequired
+			}
 		}
 		return domain.HarnessQuota{}, fmt.Errorf("codex account/rateLimits/read: %w", rlRes.Err)
 	}
@@ -448,12 +456,50 @@ func sanitizeCodexQuotaError(err error) string {
 		}
 		lower := strings.ToLower(msg)
 		if msg != "" && !strings.Contains(msg, "@") && !strings.Contains(lower, "bearer ") && !strings.Contains(lower, "sk-") {
-			if len(msg) > maxCodexQuotaErrLen {
-				msg = strings.TrimSpace(msg[:maxCodexQuotaErrLen]) + "…"
-			}
-			return msg
+			return truncateUTF8Runes(msg, maxCodexQuotaErrLen)
 		}
 		return fmt.Sprintf("codex RPC error (%d)", rpcErr.Code)
 	}
 	return "failed to query codex quotas"
+}
+
+func shouldFallbackFromWarmTransport(warm *transport.JsonRpcStdioTransport, err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *transport.RPCError
+	if errors.As(err, &rpcErr) {
+		return false
+	}
+	if errors.Is(err, transport.ErrTransportClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return true
+	}
+	select {
+	case <-warm.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return strings.TrimSpace(s[:i]) + "…"
+		}
+		count++
+	}
+	return s
 }

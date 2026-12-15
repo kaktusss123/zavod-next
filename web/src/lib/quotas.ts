@@ -299,17 +299,6 @@ export function formatQuotaWindowLabel(window: QuotaWindow): string {
   }
 }
 
-export function formatQuotaWindowShortLabel(window: QuotaWindow): string {
-  switch (window.kind) {
-    case "5h":
-      return "5ч";
-    case "weekly":
-      return "нед";
-    default:
-      return formatQuotaWindowLabel(window);
-  }
-}
-
 /**
  * Formats a relative reset countdown in Russian (`через 2ч 11м`, `через 1д 20ч`).
  */

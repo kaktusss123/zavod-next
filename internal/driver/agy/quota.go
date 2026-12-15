@@ -102,16 +102,26 @@ func (d *Driver) FetchQuota(ctx context.Context) (domain.HarnessQuota, error) {
 	)
 	env := transport.ScrubEnv(os.Environ(), []string{"AGY_", "ANTIGRAVITY_", "GEMINI_"}, extraEnv)
 
-	if missing := isMissingBinary(binary, env); missing {
+	resolvedBinary, err := resolveBinary(binary, env)
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return domain.HarnessQuota{
+				Harness:   HarnessName,
+				Status:    domain.QuotaStatusUnavailable,
+				Pools:     []domain.QuotaPool{},
+				FetchedAt: now,
+			}, nil
+		}
 		return domain.HarnessQuota{
 			Harness:   HarnessName,
-			Status:    domain.QuotaStatusUnavailable,
+			Status:    domain.QuotaStatusError,
 			Pools:     []domain.QuotaPool{},
 			FetchedAt: now,
+			Error:     "failed to execute agy binary",
 		}, nil
 	}
 
-	cmd := exec.CommandContext(probeCtx, binary, launchArgs...)
+	cmd := exec.CommandContext(probeCtx, resolvedBinary, launchArgs...)
 	cmd.Env = env
 	cmd.Stdin = nil
 	cmd.WaitDelay = time.Second
@@ -521,10 +531,21 @@ func sanitizeQuotaMessage(raw string) string {
 	if strings.Contains(line, "@") || strings.Contains(lower, "bearer ") || strings.Contains(lower, "ya29.") || strings.Contains(lower, "sk-") {
 		return "agy usage failed"
 	}
-	if len(line) > maxQuotaErrLen {
-		line = strings.TrimSpace(line[:maxQuotaErrLen]) + "…"
+	return truncateUTF8Runes(line, maxQuotaErrLen)
+}
+
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
 	}
-	return line
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return strings.TrimSpace(s[:i]) + "…"
+		}
+		count++
+	}
+	return s
 }
 
 func safeQuotaLabel(raw string) string {
@@ -552,15 +573,22 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// isMissingBinary checks whether the target binary cannot be found in the scrubbed PATH
-// (or directly on disk when an explicit path is given).
-func isMissingBinary(binary string, env []string) bool {
-	if strings.TrimSpace(binary) == "" {
-		return true
+// resolveBinary locates the executable once against either an explicit path
+// (when binary contains a path separator) or PATH inside the scrubbed env.
+func resolveBinary(binary string, env []string) (string, error) {
+	binary = strings.TrimSpace(binary)
+	if binary == "" {
+		return "", exec.ErrNotFound
 	}
 	if strings.ContainsRune(binary, filepath.Separator) {
-		_, err := os.Stat(binary)
-		return errors.Is(err, os.ErrNotExist)
+		info, err := os.Stat(binary)
+		if err != nil {
+			return "", err
+		}
+		if info.IsDir() || info.Mode()&0o111 == 0 {
+			return "", os.ErrPermission
+		}
+		return binary, nil
 	}
 	var pathVal string
 	for _, entry := range env {
@@ -570,7 +598,7 @@ func isMissingBinary(binary string, env []string) bool {
 		}
 	}
 	if pathVal == "" {
-		return true
+		return "", exec.ErrNotFound
 	}
 	for _, dir := range filepath.SplitList(pathVal) {
 		if dir == "" {
@@ -578,9 +606,18 @@ func isMissingBinary(binary string, env []string) bool {
 		}
 		candidate := filepath.Join(dir, binary)
 		info, err := os.Stat(candidate)
-		if err == nil && !info.IsDir() {
-			return false
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			continue
 		}
+		if !filepath.IsAbs(candidate) {
+			if abs, absErr := filepath.Abs(candidate); absErr == nil {
+				return abs, nil
+			}
+			if !strings.ContainsRune(candidate, filepath.Separator) {
+				return "." + string(filepath.Separator) + candidate, nil
+			}
+		}
+		return candidate, nil
 	}
-	return true
+	return "", exec.ErrNotFound
 }
