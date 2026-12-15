@@ -483,50 +483,46 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 		if hubNodeID == "" {
 			continue
 		}
-		name := ""
-		role := domain.NodeRoleHub
-		var supportsFirstSendRecovery bool
-		var supportsGuardedDelivery bool
-		var supportsGuardedResume bool
-		var caps []domain.Capabilities
+		info := domain.NodeInfo{
+			NodeID:       hubNodeID,
+			Role:         domain.NodeRoleHub,
+			State:        domain.NodeStateOffline,
+			Capabilities: []domain.Capabilities{},
+		}
 		if s.client != nil {
 			if ri := s.client.RemoteNodeInfo(); ri != nil {
 				if strings.TrimSpace(ri.Name) != "" {
-					name = strings.TrimSpace(ri.Name)
+					info.Name = strings.TrimSpace(ri.Name)
 				}
 				if ri.Role != "" {
-					role = ri.Role
+					info.Role = ri.Role
 				}
-				supportsFirstSendRecovery = ri.SupportsFirstSendRecovery
-				supportsGuardedDelivery = ri.SupportsGuardedDelivery
-				supportsGuardedResume = ri.SupportsGuardedResume
+				info.NodeEpoch = ri.NodeEpoch
+				info.SupportsCommandIntake = ri.SupportsCommandIntake
+				info.SupportsFirstSendRecovery = ri.SupportsFirstSendRecovery
+				info.SupportsGuardedDelivery = ri.SupportsGuardedDelivery
+				info.SupportsGuardedResume = ri.SupportsGuardedResume
+				info.SupportsProjectDiscovery = ri.SupportsProjectDiscovery
+				info.SupportsServerSnooze = ri.SupportsServerSnooze
+				info.SupportsServerSearch = ri.SupportsServerSearch
+				info.SupportsNodeSettings = ri.SupportsNodeSettings
+				info.SupportsAgySharedPermissions = ri.SupportsAgySharedPermissions
+				info.SupportsUpdates = ri.SupportsUpdates
 				if len(ri.Capabilities) > 0 {
-					caps = append([]domain.Capabilities(nil), ri.Capabilities...)
+					info.Capabilities = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}
 			}
 		}
-		if name == "" {
-			name = s.cfg.Name
+		if info.Name == "" {
+			info.Name = s.cfg.Name
 		}
-		if name == "" {
-			name = s.cfg.HubURL
+		if info.Name == "" {
+			info.Name = s.cfg.HubURL
 		}
-		if name == "" {
-			name = hubNodeID
+		if info.Name == "" {
+			info.Name = hubNodeID
 		}
-		if caps == nil {
-			caps = []domain.Capabilities{}
-		}
-		out = append(out, domain.NodeInfo{
-			NodeID:                    hubNodeID,
-			Name:                      name,
-			Role:                      role,
-			State:                     domain.NodeStateOffline,
-			SupportsFirstSendRecovery: supportsFirstSendRecovery,
-			SupportsGuardedDelivery:   supportsGuardedDelivery,
-			SupportsGuardedResume:     supportsGuardedResume,
-			Capabilities:              caps,
-		})
+		out = append(out, info)
 	}
 	return out
 }
