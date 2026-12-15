@@ -91,9 +91,16 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       const header = host.querySelector<HTMLElement>('[data-testid="center-header"]')!;
       expect(header.querySelectorAll("[title]").length).toBe(0);
 
-      // On phone width, stack the node name as a subtitle under the title so the title keeps full width.
+      // On phone width, stack the node name as a subtitle under the title so the title keeps full width,
+      // and hide header-task-badge so narrow phones do not crush the title.
       layout.setViewportWidth(390);
       await flushAll();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      const phoneDetailsBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      expect(phoneDetailsBtn.classList.contains("is-phone")).toBe(true);
+      expect(phoneDetailsBtn.dataset.keyboardFocus).toBe("false");
       const phoneTitleTrigger = host.querySelector<HTMLButtonElement>(
         '[data-testid="session-title-menu-trigger"]',
       )!;
@@ -131,6 +138,28 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       await flushAll();
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-42");
+
+      // details-toggle-btn only marks keyboard focus after Tab, never on pointer/resize transitions.
+      const desktopDetailsBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="details-toggle-btn"]',
+      )!;
+      window.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      desktopDetailsBtn.focus();
+      await flushAll();
+      expect(desktopDetailsBtn.dataset.keyboardFocus).toBe("false");
+      desktopDetailsBtn.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      desktopDetailsBtn.focus();
+      await flushAll();
+      expect(desktopDetailsBtn.dataset.keyboardFocus).toBe("true");
+      layout.setViewportWidth(390);
+      await flushAll();
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]')?.dataset
+          .keyboardFocus,
+      ).toBe("false");
+      layout.setViewportWidth(1440);
+      await flushAll();
 
       // On Home draft (no active session) with both sides closed: neither badge renders.
       layout.closeLeft();

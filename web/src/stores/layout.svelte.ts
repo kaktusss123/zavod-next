@@ -200,6 +200,11 @@ export class LayoutStore {
     this.canFloatDetails ? this.desktopRightOpen : this.overlayPanel === "right",
   );
 
+  hasOpenOverlayDrawer = $derived(
+    (this.overlayPanel === "left" && !this.isPinned) ||
+      (this.overlayPanel === "right" && !this.canFloatDetails),
+  );
+
   centerWidth = $derived(this.stageWidth);
 
   reservedCenterWidth = $derived.by(() => {
@@ -240,11 +245,20 @@ export class LayoutStore {
       0,
       this.stageWidth - this.scrollbarWidth - this.gutter * 2 - this.columnWidth,
     );
+    const naturalLeft = this.gutter + freeSpace / 2;
     const naturalRightFromMain =
       this.scrollbarWidth + this.gutter + freeSpace / 2;
     const deficit = Math.max(0, FLOAT_RAIL_RESERVE - naturalRightFromMain);
     if (deficit <= 0) return 0;
-    return Math.max(0, Math.min(Math.floor(freeSpace / 2), Math.ceil(deficit)));
+    // Clamp so the resulting left edge stays >= FLOAT_MIN_LEFT_GUTTER even with odd scrollbar widths.
+    const maxShift = Math.max(
+      0,
+      Math.min(
+        Math.floor(freeSpace / 2),
+        Math.floor(naturalLeft - FLOAT_MIN_LEFT_GUTTER),
+      ),
+    );
+    return Math.min(maxShift, Math.ceil(deficit));
   });
 
   private clearSupersededOverlay(): void {

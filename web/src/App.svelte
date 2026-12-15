@@ -168,6 +168,7 @@
   } | null>(null);
 
   let fileViewerRef = $state<{ openInFileSearch(): Promise<void> } | null>(null);
+  let floatingDetailsRef = $state<{ closeTransientPopover(): void } | null>(null);
   let rightInspectorRef = $state<{ openSubagentSearch(): boolean } | null>(null);
   let subagentDrawerTabRef = $state<{
     openSearch(): boolean;
@@ -259,6 +260,33 @@
     shellFocus.syncPinnedTransition(layout.isPinned);
   });
 
+  // Recover focus cleanly when right details switches between floating and overlay surfaces.
+  let prevCanFloatDetails: boolean | null = null;
+  $effect.pre(() => {
+    const canFloat = layout.canFloatDetails;
+    const prev = prevCanFloatDetails;
+    prevCanFloatDetails = canFloat;
+    if (prev === null || prev === canFloat || typeof document === "undefined") {
+      return;
+    }
+    const active = document.activeElement;
+    const wasInRightSurface =
+      active instanceof Element &&
+      active.closest(
+        '[data-testid="floating-details"], [data-testid="right-drawer"], [data-testid="details-sheet"], [data-testid="subagent-drawer"]',
+      ) !== null;
+    if (!wasInRightSurface) return;
+    void tick().then(() => {
+      if (hasOpenModal() || changesOverlayOpen || effectiveSubagentDrawerOpen) {
+        return;
+      }
+      if (isUsableFocusTarget(document.activeElement)) return;
+      if (isFocusableElement(rightOpenBtn)) {
+        restoreFocusWithoutTooltip(rightOpenBtn);
+      }
+    });
+  });
+
   $effect.pre(() => {
     shellFocus.syncArchiveConfirmOpen();
   });
@@ -339,9 +367,16 @@
 
   function openLocalSearch(initialQuery?: string, includeTools?: boolean): void {
     if (!hasActiveSession) return;
+    floatingDetailsRef?.closeTransientPopover();
     if (!localSearchOpen) {
       const active = document.activeElement;
-      preSearchFocusEl = isUsableFocusTarget(active) ? active : null;
+      const inClosingPopover =
+        active instanceof Element &&
+        active.closest(
+          '[data-testid="floating-agents-popover"], [data-testid="floating-usage-popover"]',
+        ) !== null;
+      preSearchFocusEl =
+        !inClosingPopover && isUsableFocusTarget(active) ? active : null;
     }
     if (initialQuery !== undefined) {
       localSearchQuery = initialQuery;
@@ -378,7 +413,7 @@
     if (
       hasOpenModal() ||
       localSearchOpen ||
-      (layout.isOverlay && layout.overlayPanel !== null) ||
+      layout.hasOpenOverlayDrawer ||
       changesOverlayOpen ||
       effectiveSubagentDrawerOpen ||
       composerRef?.hasOpenOverlay()
@@ -455,13 +490,17 @@
       if (changesOverlayOpen) {
         return;
       }
+      if (effectiveSubagentDrawerOpen) {
+        event.preventDefault();
+        subagentDrawerTabRef?.openSearch();
+        return;
+      }
       if (
         hasActiveSession &&
-        ((effectiveSubagentDrawerOpen && subagentDrawerTabRef?.openSearch()) ||
-          (!layout.canFloatDetails &&
-            layout.rightOpen &&
-            inspectorTab === "subagent" &&
-            rightInspectorRef?.openSubagentSearch()))
+        !layout.canFloatDetails &&
+        layout.rightOpen &&
+        inspectorTab === "subagent" &&
+        rightInspectorRef?.openSubagentSearch()
       ) {
         event.preventDefault();
         return;
@@ -707,6 +746,7 @@
         app.inspector.closeFile();
 
         if (step.kind === "changes") {
+          closeSubagentDrawer({ clearReturnTarget: true });
           inspectorTab = "changes";
           if (step.changes && step.nodeId && step.sessionId) {
             app.inspector.changes.setProjectFilter(
@@ -997,12 +1037,18 @@
       return;
     }
     if (nextId !== null && nextId !== prevId && !subagentDrawerOpen) {
+      if (inspectorTab === "changes") {
+        inspectorTab = "workspace";
+      }
       subagentDrawerOpen = true;
     }
   });
 
-  function closeSubagentDrawer(): void {
+  function closeSubagentDrawer(options?: { clearReturnTarget?: boolean }): void {
     subagentDrawerOpen = false;
+    if (options?.clearReturnTarget) {
+      subagentDrawerReturnEl = null;
+    }
     app.session.selectSubagent(null);
   }
   const activeSessionSummary = $derived(
@@ -1464,7 +1510,7 @@
   }
 
   function shouldReturnFocusToComposer(): boolean {
-    if (hasOpenModal() || (layout.isOverlay && layout.overlayPanel !== null)) {
+    if (hasOpenModal() || layout.hasOpenOverlayDrawer) {
       return false;
     }
     const active = document.activeElement;
@@ -1489,7 +1535,7 @@
       app.session.openGeneration !== generation ||
       app.session.subscriptionError === "not_found" ||
       hasOpenModal() ||
-      (layout.isOverlay && layout.overlayPanel !== null) ||
+      layout.hasOpenOverlayDrawer ||
       isUsableFocusTarget(document.activeElement)
     ) {
       return;
@@ -1527,6 +1573,9 @@
   }
 
   function openInspectorTab(tab: InspectorTab): void {
+    if (tab === "changes") {
+      closeSubagentDrawer({ clearReturnTarget: true });
+    }
     inspectorTab = tab;
     if (!layout.canFloatDetails) {
       shellFocus.rememberOverlay(
@@ -1559,12 +1608,23 @@
     }
   }
 
-  function handleInspectSubagent(streamId: string): void {
+  function handleInspectSubagent(
+    streamId: string,
+    returnEl?: HTMLElement | null,
+  ): void {
+    if (inspectorTab === "changes") {
+      inspectorTab = "workspace";
+    }
     app.session.selectSubagent(streamId);
     if (layout.canFloatDetails) {
-      if (!subagentDrawerOpen && typeof document !== "undefined") {
-        const active = document.activeElement;
-        subagentDrawerReturnEl = isUsableFocusTarget(active) ? active : null;
+      if (!subagentDrawerOpen) {
+        const candidate =
+          returnEl && isFocusableElement(returnEl)
+            ? returnEl
+            : typeof document !== "undefined" && isUsableFocusTarget(document.activeElement)
+              ? document.activeElement
+              : null;
+        subagentDrawerReturnEl = candidate;
       }
       subagentDrawerOpen = true;
     } else {
@@ -2526,13 +2586,14 @@
     {#if showFloatingDetails}
       {#key app.session.openGeneration}
         <FloatingDetails
+          bind:this={floatingDetailsRef}
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
           nodeDisplayName={activeNode ? activeNode.name : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
-          suppressEscape={hasOpenModal() || changesOverlayOpen || effectiveSubagentDrawerOpen}
+          suppressEscape={hasOpenModal() || localSearchOpen || changesOverlayOpen || effectiveSubagentDrawerOpen}
           onInspectSubagent={handleInspectSubagent}
           onOpenChanges={() => openInspectorTab("changes")}
           onJumpToPlanEntry={(entryId, stepTitle) => {
@@ -2550,9 +2611,6 @@
       {layout}
       suppressDismiss={hasOpenModal() || (hasActiveSession && inspectorTab === "changes")}
       onAfterClose={() => shellFocus.handleOverlayAfterClose("right")}
-      onUnpinnedByResize={() => void shellFocus.focusToggle("right", false, true)}
-      onRestoredPinned={() =>
-        void shellFocus.focusToggle("right", layout.rightOpen, true)}
     >
       {#key app.session.openGeneration}
         <RightInspector
@@ -2626,6 +2684,7 @@
       onCloseAutoFocus={(event) => {
         if (
           changesDismissSuppressed ||
+          effectiveSubagentDrawerOpen ||
           (document.activeElement instanceof HTMLElement &&
             document.activeElement !== document.body &&
             !changesDrawerEl?.contains(document.activeElement))
@@ -2727,9 +2786,16 @@
           event.preventDefault();
           return;
         }
-        if (target?.isConnected) {
-          event.preventDefault();
-          restoreFocusWithoutTooltip(target);
+        event.preventDefault();
+        const agentsBtn = document.querySelector<HTMLElement>(
+          '[data-testid="floating-agents-btn"]',
+        );
+        const fallback =
+          (isFocusableElement(target) ? target : null) ??
+          (isFocusableElement(agentsBtn) ? agentsBtn : null) ??
+          (isFocusableElement(rightOpenBtn) ? rightOpenBtn : null);
+        if (fallback) {
+          restoreFocusWithoutTooltip(fallback);
         }
       }}
       style="z-index: var(--zavod-z-menu); --zavod-float-shift: 0px;"
@@ -2750,7 +2816,7 @@
               type="button"
               data-testid="subagent-drawer-close-btn"
               aria-label="Закрыть панель запусков"
-              onclick={closeSubagentDrawer}
+              onclick={() => closeSubagentDrawer()}
               class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] {layout.isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7'}"

@@ -39,7 +39,7 @@
     writeDisabledReason: string | null;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     suppressEscape?: boolean;
-    onInspectSubagent: (streamId: string) => void;
+    onInspectSubagent: (streamId: string, returnEl?: HTMLElement | null) => void;
     onOpenChanges: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
@@ -236,6 +236,10 @@
     }
   }
 
+  export function closeTransientPopover(): void {
+    closePopover(false);
+  }
+
   function togglePopover(
     kind: Exclude<FloatingPopoverKind, null>,
     triggerEl?: HTMLElement | null,
@@ -246,6 +250,11 @@
     }
     popoverTriggerEl = triggerEl ?? (kind === "agents" ? agentsBtnEl : usageBtnEl);
     openPopover = kind;
+    void tick().then(() => {
+      if (openPopover === kind && popoverEl?.isConnected) {
+        restoreFocusWithoutTooltip(popoverEl);
+      }
+    });
   }
 
   $effect(() => {
@@ -298,8 +307,9 @@
   }
 
   function handleSelectSubagentFromPopover(streamId: string): void {
+    const returnTarget = resolveRestoreTarget("agents");
     closePopover(false);
-    onInspectSubagent(streamId);
+    onInspectSubagent(streamId, returnTarget);
   }
 </script>
 
@@ -334,70 +344,6 @@
       {onOpenForgeSettings}
     />
   </div>
-
-  {#if openPopover === "agents"}
-    <div
-      bind:this={popoverEl}
-      id={agentsPopoverId}
-      data-testid="floating-agents-popover"
-      role="dialog"
-      aria-label="Все агенты"
-      class="zavod-floating-popover pointer-events-auto"
-    >
-      <div class="zavod-floating-popover-head">
-        <div class="flex items-center gap-2">
-          <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
-            Все агенты
-          </span>
-          <span class="text-[0.75rem] tabular-nums text-[#999992]">{subagentCount}</span>
-        </div>
-        <button
-          type="button"
-          data-testid="floating-popover-close-btn"
-          aria-label="Закрыть список агентов"
-          onclick={() => closePopover(true)}
-          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
-        >
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <SubagentTab
-          {session}
-          active={openPopover === "agents"}
-          listOnly={true}
-          onSelectRun={handleSelectSubagentFromPopover}
-        />
-      </div>
-    </div>
-  {:else if openPopover === "usage"}
-    <div
-      bind:this={popoverEl}
-      id={usagePopoverId}
-      data-testid="floating-usage-popover"
-      role="dialog"
-      aria-label="Ресурсы"
-      class="zavod-floating-popover pointer-events-auto"
-    >
-      <div class="zavod-floating-popover-head">
-        <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
-          Ресурсы
-        </span>
-        <button
-          type="button"
-          data-testid="floating-popover-close-btn"
-          aria-label="Закрыть ресурсы"
-          onclick={() => closePopover(true)}
-          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
-        >
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2">
-        <UsageTab {session} active={openPopover === "usage"} />
-      </div>
-    </div>
-  {/if}
 
   {#if showDock}
     <div
@@ -515,6 +461,72 @@
       {/if}
     </div>
   {/if}
+
+  {#if openPopover === "agents"}
+    <div
+      bind:this={popoverEl}
+      id={agentsPopoverId}
+      data-testid="floating-agents-popover"
+      role="dialog"
+      tabindex="-1"
+      aria-label="Все агенты"
+      class="zavod-floating-popover pointer-events-auto"
+    >
+      <div class="zavod-floating-popover-head">
+        <div class="flex items-center gap-2">
+          <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+            Все агенты
+          </span>
+          <span class="text-[0.75rem] tabular-nums text-[#999992]">{subagentCount}</span>
+        </div>
+        <button
+          type="button"
+          data-testid="floating-popover-close-btn"
+          aria-label="Закрыть список агентов"
+          onclick={() => closePopover(true)}
+          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
+        >
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <SubagentTab
+          {session}
+          active={openPopover === "agents"}
+          listOnly={true}
+          onSelectRun={handleSelectSubagentFromPopover}
+        />
+      </div>
+    </div>
+  {:else if openPopover === "usage"}
+    <div
+      bind:this={popoverEl}
+      id={usagePopoverId}
+      data-testid="floating-usage-popover"
+      role="dialog"
+      tabindex="-1"
+      aria-label="Ресурсы"
+      class="zavod-floating-popover pointer-events-auto"
+    >
+      <div class="zavod-floating-popover-head">
+        <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+          Ресурсы
+        </span>
+        <button
+          type="button"
+          data-testid="floating-popover-close-btn"
+          aria-label="Закрыть ресурсы"
+          onclick={() => closePopover(true)}
+          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
+        >
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2">
+        <UsageTab {session} active={openPopover === "usage"} />
+      </div>
+    </div>
+  {/if}
 </aside>
 
 <style>
@@ -630,6 +642,11 @@
     border: 1px solid rgba(240, 236, 224, 0.11);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
     transform-origin: bottom right;
+  }
+
+  .zavod-floating-popover:focus,
+  .zavod-floating-popover:focus-visible {
+    outline: none;
   }
 
   .zavod-floating-popover-head {

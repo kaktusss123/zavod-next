@@ -477,12 +477,19 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
 
       agentsBtn.click();
       await flushAll();
+      const dock = host.querySelector<HTMLElement>('[data-testid="floating-dock"]')!;
       const popover = host.querySelector<HTMLElement>('[data-testid="floating-agents-popover"]')!;
+      // Popover follows dock in DOM order and receives focus on open so Tab steps straight into it
+      expect(
+        Boolean(dock.compareDocumentPosition(popover) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(popover.contains(document.activeElement)).toBe(true);
       expect(popover.querySelector('[data-testid="agents-active-group"]')?.textContent).toContain("Test Runner");
       expect(popover.querySelector('[data-testid="agents-finished-group"]')?.textContent).toContain("PASS");
 
-      // Clicking finished agent row closes popover and opens SubagentDrawer directly on sub-1
+      // Clicking finished agent row (focused inside popover before unmount) closes popover and opens SubagentDrawer directly on sub-1
       const finishedRow = popover.querySelector<HTMLButtonElement>('[data-stream-id="sub-1"]')!;
+      finishedRow.focus();
       finishedRow.click();
       await flushAll();
       expect(host.querySelector('[data-testid="floating-agents-popover"]')).toBeNull();
@@ -510,10 +517,19 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       expect(document.body.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
       expect(drawer.querySelector('[data-testid="agents-list"]')).not.toBeNull();
 
-      // Second Escape closes SubagentDrawer
+      // Cmd+F while viewing "← Все запуски" inside modal SubagentDrawer must NOT leak to SessionSearchBar behind it
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="session-search-bar"]')).toBeNull();
+
+      // Second Escape closes SubagentDrawer and restores focus to floating-agents-btn without tooltip
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await flushAll();
       expect(document.body.querySelector('[data-testid="subagent-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(agentsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
     } finally {
       unmount(component);
     }
@@ -585,6 +601,340 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       )!;
       expect(phoneSettings.classList.contains("is-phone")).toBe(true);
       expect(phoneUpdates.classList.contains("is-phone")).toBe(true);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("restores focus cleanly when an active agent finishes while SubagentDrawer is open and keeps SubagentDrawer mutually exclusive with ChangesTab", async () => {
+    const stores = createTestStores({
+      inspectWorkspace: async () => ({
+        sessionDir: "/tmp/s",
+        sandboxRestartRequired: false,
+        projects: [
+          {
+            project: {
+              bindingId: "b-1",
+              name: "zavod-next",
+              canonicalPath: "/work/zavod-next",
+              kind: "repo",
+              addedAt: "2026-12-10T10:00:00Z",
+            },
+            branch: "main",
+            dirty: true,
+            stagedCount: 0,
+            unstagedCount: 1,
+            untrackedCount: 0,
+            headSha: "abcdef1234567",
+          },
+        ],
+      }),
+      getLocalDiff: async () => ({
+        files: [
+          {
+            projectName: "zavod-next",
+            path: "src/app.ts",
+            status: "modified",
+            staged: false,
+            additions: 2,
+            deletions: 1,
+            binary: false,
+            truncated: false,
+            patch: "@@ -1 +1 @@\n-a\n+b",
+          },
+        ],
+        truncated: false,
+      }),
+    });
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-10T10:00:01Z",
+        payload: { kind: "message", role: "user", text: "Check active agents and changes" },
+      },
+    ]);
+    stores.session.projects = [
+      {
+        bindingId: "b-1",
+        name: "zavod-next",
+        canonicalPath: "/work/zavod-next",
+        kind: "repo",
+        addedAt: "2026-12-10T10:00:00Z",
+      },
+    ];
+    stores.session.streams = [
+      makeRootStream(),
+      makeSubagent({ id: "sub-live", title: "Live Worker", status: "running", finishedAt: undefined }),
+    ];
+
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      // Open SubagentDrawer from the active-agent row in WorkspaceTab
+      const activeRow = host.querySelector<HTMLButtonElement>(
+        '#zavod-details [data-testid="work-running-agent-row"]',
+      )!;
+      expect(activeRow).not.toBeNull();
+      activeRow.focus();
+      activeRow.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
+
+      // Active agent finishes while SubagentDrawer is open -> row unmounts from WorkspaceTab
+      stores.session.streams = [
+        makeRootStream(),
+        makeSubagent({ id: "sub-live", title: "Live Worker", status: "completed" }),
+      ];
+      await flushAll();
+      expect(activeRow.isConnected).toBe(false);
+
+      // Closing SubagentDrawer falls back to floating-agents-btn without tooltip
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushAll();
+      const agentsBtn = host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!;
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(agentsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // Mutual exclusion: open ChangesTab, then open SubagentDrawer -> ChangesTab closes
+      host.querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).toBeNull();
+
+      stores.session.selectSubagent("sub-live");
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="changes-overlay"]')).toBeNull();
+
+      // Opening ChangesTab while SubagentDrawer is open closes SubagentDrawer and clears selection
+      host.querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).toBeNull();
+      expect(stores.session.selectedSubagentStreamId).toBeNull();
+      const changesStepState = window.history.state;
+      const changesStepHref = window.location.href;
+
+      // Close ChangesTab, advance history with Command Palette, reopen SubagentDrawer,
+      // then simulate browser Back (popstate -> onRestoreStep) to restore ChangesTab
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="changes-overlay"]')).toBeNull();
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+      await flushAll();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+      await flushAll();
+
+      stores.session.selectSubagent("sub-live");
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
+
+      window.history.replaceState(changesStepState, "", changesStepHref);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="changes-overlay"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="subagent-drawer"]')).toBeNull();
+      expect(stores.session.selectedSubagentStreamId).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("closes dock popovers on Cmd+F so Escape closes SessionSearchBar without hijacking focus back to dock", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-10T10:00:01Z",
+        payload: { kind: "message", role: "user", text: "Searchable message text" },
+      },
+    ]);
+    stores.session.streams = [
+      makeRootStream(),
+      makeSubagent({ id: "sub-1", title: "Worker", status: "completed" }),
+    ];
+
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const agentsBtn = host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!;
+      agentsBtn.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="floating-agents-popover"]')).not.toBeNull();
+
+      // Cmd+F closes the dock popover and opens SessionSearchBar
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="floating-agents-popover"]')).toBeNull();
+      const searchInput = host.querySelector<HTMLInputElement>('[data-testid="session-search-input"]')!;
+      expect(searchInput).not.toBeNull();
+      expect(document.activeElement).toBe(searchInput);
+
+      // Escape closes SessionSearchBar and returns focus to composer without hijacking back to dock
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(host.querySelector('[data-testid="session-search-bar"]')).toBeNull();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      expect(document.activeElement).toBe(textarea);
+      expect(document.activeElement).not.toBe(agentsBtn);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("recovers focus to details-toggle-btn across canFloatDetails transitions (1365<->1180, normal<->full) and guards right overlay drawer in full mode", async () => {
+    const stopSpy = vi.fn().mockResolvedValue({ ok: true });
+    const stores = createTestStores({
+      stopSession: stopSpy,
+    });
+    activateSession(stores, [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-10T10:00:01Z",
+        payload: { kind: "turn", status: "started" },
+      },
+    ]);
+    stores.session.session = {
+      ...stores.session.session!,
+      status: "running",
+    };
+    stores.session.streams = [
+      makeRootStream(),
+      makeSubagent({ id: "sub-1", title: "Worker", status: "completed" }),
+    ];
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const detailsBtn = host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]')!;
+
+      // 1365 -> 1180 while focused inside floating-details recovers to details-toggle-btn without tooltip
+      const agentsBtn = host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!;
+      agentsBtn.focus();
+      expect(document.activeElement).toBe(agentsBtn);
+      layout.setViewportWidth(1180);
+      await flushAll();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // 1180 -> 1365 while right-drawer is open & focused recovers to details-toggle-btn without tooltip
+      detailsBtn.click();
+      await flushAll();
+      const rightDrawer1180 = document.body.querySelector<HTMLElement>('[data-testid="right-drawer"]')!;
+      expect(rightDrawer1180).not.toBeNull();
+      expect(rightDrawer1180.contains(document.activeElement)).toBe(true);
+      layout.setViewportWidth(1365);
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // 1440 normal -> full while focused inside floating-details recovers to details-toggle-btn without tooltip
+      layout.setViewportWidth(1440);
+      await flushAll();
+      const agentsBtn1440 = host.querySelector<HTMLButtonElement>('[data-testid="floating-agents-btn"]')!;
+      agentsBtn1440.focus();
+      expect(document.activeElement).toBe(agentsBtn1440);
+      stores.preferences.setFeedColumnWidth("full");
+      await flushAll();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // In full mode on desktop (isPinned === true, isOverlay === false), opening right-drawer sets hasOpenOverlayDrawer,
+      // blocks Cmd+. stop shortcut, and stops disappearing permission dialogs from stealing focus to the composer
+      stores.session.dialogs = [
+        {
+          requestId: "perm-full-1",
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          kind: "confirm",
+          schemaJson: {
+            type: "object",
+            required: ["decision"],
+            properties: {
+              decision: {
+                anyOf: [
+                  { const: "accept", "x-zavod-option": { kind: "allow_once" } },
+                  { const: "decline", "x-zavod-option": { kind: "deny_once" } },
+                ],
+              },
+            },
+            "x-zavod-permission": {
+              command: "git status",
+              summary: "Allow git status?",
+            },
+          },
+          payloadJson: { availableDecisions: ["accept", "decline"] },
+          state: "pending",
+          createdAt: "2026-12-10T10:00:02Z",
+        },
+      ];
+      await flushAll();
+
+      detailsBtn.click();
+      await flushAll();
+      const rightDrawerFull = document.body.querySelector<HTMLElement>('[data-testid="right-drawer"]')!;
+      expect(rightDrawerFull).not.toBeNull();
+      expect(layout.isPinned).toBe(true);
+      expect(layout.isOverlay).toBe(false);
+      expect(layout.overlayPanel).toBe("right");
+      expect(layout.hasOpenOverlayDrawer).toBe(true);
+
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(stopSpy).not.toHaveBeenCalled();
+
+      // Permission disappears while right-drawer is open in full mode -> must NOT steal focus into composer
+      const composerTextarea = host.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message to agent"]',
+      )!;
+      stores.session.dialogs = [];
+      await flushAll();
+      expect(document.activeElement).not.toBe(composerTextarea);
+
+      // 1440 full -> normal while right-drawer is open & focused recovers to details-toggle-btn without tooltip
+      const rightClose = rightDrawerFull.querySelector<HTMLButtonElement>('[data-testid="details-close-btn"]')!;
+      rightClose.focus();
+      expect(document.activeElement).toBe(rightClose);
+      stores.preferences.setFeedColumnWidth("normal");
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="right-drawer"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
     } finally {
       unmount(component);
     }

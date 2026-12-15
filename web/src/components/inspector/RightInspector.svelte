@@ -1,11 +1,7 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
-  import {
-    extractPrimaryTaskRef,
-    receiveTaskBadge,
-    sendTaskBadge,
-  } from "../../lib/taskBadge.js";
+  import { extractPrimaryTaskRef } from "../../lib/taskBadge.js";
   import {
     formatCostUsd,
     projectSessionUsage,
@@ -148,8 +144,6 @@
       {#if !asSheet && rightOpen && hasActiveSession && primaryTaskRef}
         <span
           data-testid="inspector-task-badge"
-          in:receiveTaskBadge={{ key: "session-task-badge" }}
-          out:sendTaskBadge={{ key: "session-task-badge" }}
           class="inline-flex max-w-[9rem] items-center truncate rounded-[0.3125rem] border border-[rgba(240,236,224,0.12)] bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-[1rem] font-medium text-[#d8d7d1]"
         >
           {primaryTaskRef}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  FLOAT_MIN_LEFT_GUTTER,
   LAYOUT_STORAGE_KEY,
   LEFT_DEFAULT_WIDTH,
   LEFT_MAX_WIDTH,
@@ -9,6 +10,7 @@ import {
   RIGHT_MAX_WIDTH,
   RIGHT_MIN_WIDTH,
 } from "../layout.svelte.js";
+import { resolveMinimapMode } from "../../lib/minimap.js";
 
 function createMemoryStorage(): Pick<Storage, "getItem" | "setItem"> & {
   data: Map<string, string>;
@@ -194,17 +196,21 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     layout.setViewportWidth(1440);
     layout.setFeedColumnWidth("full");
     expect(layout.isPinned).toBe(true);
+    expect(layout.isOverlay).toBe(false);
     expect(layout.canFloatDetails).toBe(false);
     expect(layout.floatingShiftPx).toBe(0);
     expect(layout.rightOpen).toBe(false);
+    expect(layout.hasOpenOverlayDrawer).toBe(false);
     layout.openRight();
     expect(layout.overlayPanel).toBe("right");
     expect(layout.rightOpen).toBe(true);
+    expect(layout.hasOpenOverlayDrawer).toBe(true);
 
     // Switching back from "full" to "normal" clears transient right overlay and resumes floating mode
     layout.setFeedColumnWidth("normal");
     expect(layout.canFloatDetails).toBe(true);
     expect(layout.overlayPanel).toBeNull();
+    expect(layout.hasOpenOverlayDrawer).toBe(false);
 
     // 2048 wide, left 272, scrollbar 6 -> stage 1776, column capped at 832, zero shift
     layout.setViewportWidth(2048);
@@ -249,5 +255,29 @@ describe("LayoutStore geometry, breakpoints, and persistence", () => {
     expect(reloaded.leftWidth).toBe(LEFT_DEFAULT_WIDTH);
     expect(reloaded.rightWidth).toBe(RIGHT_DEFAULT_WIDTH);
     expect(reloaded.mode).toBe("pinned");
+  });
+
+  it("keeps the effective left gutter >= 28px for FeedMinimap at 1440px with odd scrollbar widths (15px, 17px)", () => {
+    for (const scrollbarWidth of [15, 17]) {
+      const layout = new LayoutStore({
+        viewportWidth: 1440,
+        scrollbarWidth,
+        storage: null,
+      });
+      layout.openRight();
+
+      expect(layout.canFloatDetails).toBe(true);
+      expect(layout.stageWidth).toBe(1168);
+      expect(layout.columnWidth).toBe(832);
+      const freeSpace =
+        layout.stageWidth -
+        layout.scrollbarWidth -
+        layout.gutter * 2 -
+        layout.columnWidth;
+      const effectiveLeftEdge =
+        layout.gutter + Math.max(0, freeSpace / 2 - layout.floatingShiftPx);
+      expect(effectiveLeftEdge).toBeGreaterThanOrEqual(FLOAT_MIN_LEFT_GUTTER);
+      expect(resolveMinimapMode(effectiveLeftEdge)).not.toBe("hidden");
+    }
   });
 });

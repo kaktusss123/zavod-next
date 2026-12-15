@@ -73,6 +73,7 @@
   let draftTitleInputEl = $state<HTMLInputElement | null>(null);
   let draftTitleTriggerEl = $state<HTMLButtonElement | null>(null);
   let leftToggleKeyboardFocus = $state(false);
+  let rightToggleKeyboardFocus = $state(false);
   let lastInputWasTab = false;
 
   $effect(() => {
@@ -97,11 +98,13 @@
     };
   });
 
-  // Never leave a focus ring on the menu toggle across viewport/layout transitions.
+  // Never leave a focus ring on header toggles across viewport/layout transitions.
   $effect(() => {
     void layout.isPhone;
     void layout.isOverlay;
+    void layout.canFloatDetails;
     leftToggleKeyboardFocus = false;
+    rightToggleKeyboardFocus = false;
   });
 
   $effect(() => {
@@ -177,7 +180,7 @@
       : null,
   );
   const showHeaderTaskBadge = $derived(
-    hasActiveSession && Boolean(primaryTaskRef),
+    hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
   );
 
   // Align the header column with the feed and composer track. Only add edge
@@ -252,7 +255,7 @@
             leftToggleKeyboardFocus = false;
           }}
           class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-            ? 'h-11 w-11'
+            ? 'is-phone h-11 w-11'
             : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
@@ -425,8 +428,17 @@
             aria-expanded={layout.rightOpen}
             aria-controls="zavod-details"
             data-testid="details-toggle-btn"
-            class="zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-              ? 'h-11 w-11'
+            data-keyboard-focus={rightToggleKeyboardFocus ? "true" : "false"}
+            onfocus={(e) => {
+              rightToggleKeyboardFocus =
+                lastInputWasTab &&
+                !e.currentTarget.hasAttribute("data-suppress-tooltip-focus");
+            }}
+            onblur={() => {
+              rightToggleKeyboardFocus = false;
+            }}
+            class="zavod-header-menu-btn zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
+              ? 'is-phone h-11 w-11'
               : 'h-7 w-7'}"
           >
             <Icon
@@ -494,6 +506,10 @@
   button.zavod-header-menu-btn[data-keyboard-focus="true"]:focus-visible {
     outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
+  }
+
+  button.zavod-header-menu-btn.is-phone[data-keyboard-focus="true"]:focus-visible {
+    outline-offset: -2px;
   }
 
   @media (prefers-reduced-motion: reduce) {
