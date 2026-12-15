@@ -364,6 +364,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/quotas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect subscription usage quotas across quota-supporting harnesses on a node */
+        get: operations["getNodeQuotas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/forge/config": {
         parameters: {
             query?: never;
@@ -990,6 +1007,8 @@ export interface components {
             supportsNodeSettings?: boolean;
             /** @description Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`. */
             supportsUpdates?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`. */
+            supportsQuotas?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -2569,6 +2588,43 @@ export interface components {
         ApplyNodeUpdateRequest: {
             allowDowngrade?: boolean;
         };
+        /** @enum {string} */
+        QuotaStatus: "ok" | "unavailable" | "unauthenticated" | "error";
+        /** @enum {string} */
+        QuotaWindowKind: "5h" | "weekly" | "other";
+        QuotaWindow: {
+            kind: components["schemas"]["QuotaWindowKind"];
+            /** Format: double */
+            remainingPercent: number;
+            /** Format: double */
+            usedPercent: number;
+            /** Format: int32 */
+            durationMinutes?: number;
+            /** Format: date-time */
+            resetAt?: string;
+            disabled?: boolean;
+        };
+        QuotaPool: {
+            id: string;
+            name: string;
+            isPrimary: boolean;
+            windows: components["schemas"]["QuotaWindow"][];
+        };
+        HarnessQuota: {
+            harness: string;
+            status: components["schemas"]["QuotaStatus"];
+            planType?: string;
+            accountId?: string;
+            pools: components["schemas"]["QuotaPool"][];
+            /** Format: date-time */
+            fetchedAt: string;
+            error?: string;
+        };
+        NodeQuotasResponse: {
+            /** Format: date-time */
+            fetchedAt: string;
+            harnesses: components["schemas"]["HarnessQuota"][];
+        };
     };
     responses: {
         /** @description Durable command receipt. A pending external outcome is reported as accepted. */
@@ -3371,6 +3427,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeForgeStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getNodeQuotas: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subscription quota snapshot for quota-supporting harnesses on the node */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeQuotasResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

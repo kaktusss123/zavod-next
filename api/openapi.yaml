@@ -715,6 +715,35 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/quotas:
+    get:
+      operationId: getNodeQuotas
+      summary: Inspect subscription usage quotas across quota-supporting harnesses on a node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Subscription quota snapshot for quota-supporting harnesses on the node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeQuotasResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/forge/config:
     put:
       operationId: updateForgeConfig
@@ -2167,6 +2196,9 @@ components:
         supportsUpdates:
           type: boolean
           description: Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`.
+        supportsQuotas:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`.
         capabilities:
           type: array
           items:
@@ -5206,3 +5238,86 @@ components:
       properties:
         allowDowngrade:
           type: boolean
+
+    QuotaStatus:
+      type: string
+      enum: [ok, unavailable, unauthenticated, error]
+
+    QuotaWindowKind:
+      type: string
+      enum: ['5h', weekly, other]
+
+    QuotaWindow:
+      type: object
+      required: [kind, remainingPercent, usedPercent]
+      properties:
+        kind:
+          $ref: '#/components/schemas/QuotaWindowKind'
+        remainingPercent:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+        usedPercent:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+        durationMinutes:
+          type: integer
+          format: int32
+          minimum: 0
+        resetAt:
+          type: string
+          format: date-time
+        disabled:
+          type: boolean
+
+    QuotaPool:
+      type: object
+      required: [id, name, isPrimary, windows]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        isPrimary:
+          type: boolean
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuotaWindow'
+
+    HarnessQuota:
+      type: object
+      required: [harness, status, pools, fetchedAt]
+      properties:
+        harness:
+          type: string
+        status:
+          $ref: '#/components/schemas/QuotaStatus'
+        planType:
+          type: string
+        accountId:
+          type: string
+        pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuotaPool'
+        fetchedAt:
+          type: string
+          format: date-time
+        error:
+          type: string
+
+    NodeQuotasResponse:
+      type: object
+      required: [fetchedAt, harnesses]
+      properties:
+        fetchedAt:
+          type: string
+          format: date-time
+        harnesses:
+          type: array
+          items:
+            $ref: '#/components/schemas/HarnessQuota'

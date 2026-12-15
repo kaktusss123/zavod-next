@@ -123,6 +123,21 @@ func runFakeCodexServer(scenario string) {
 				}
 				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(result)})
 
+			case "account/rateLimits/read":
+				result := os.Getenv("ZAVOD_CODEX_RATE_LIMITS")
+				if result == "rpc_error" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000, "message": "rate limit backend unavailable"}})
+					continue
+				}
+				if result == "auth_error" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32001, "message": "authentication required"}})
+					continue
+				}
+				if result == "" {
+					result = `{"rateLimits":null}`
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(result)})
+
 			case "model/list":
 				handleFakeModelList(scenario, req, releasePath, writeFrame)
 

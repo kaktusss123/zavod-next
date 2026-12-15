@@ -549,6 +549,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.SupportsUpdates {
 		pc.info.SupportsUpdates = true
 	}
+	if fresh.SupportsQuotas {
+		pc.info.SupportsQuotas = true
+	}
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now
 	return pc.info

@@ -163,6 +163,10 @@ func (s *stubTransportServer) GetForgeStatus(context.Context, api.GetForgeStatus
 	return api.GetForgeStatus200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
 }
 
+func (s *stubTransportServer) GetNodeQuotas(context.Context, api.GetNodeQuotasRequestObject) (api.GetNodeQuotasResponseObject, error) {
+	return api.GetNodeQuotas200JSONResponse{Harnesses: []api.HarnessQuota{}, FetchedAt: time.Now().UTC()}, nil
+}
+
 func (s *stubTransportServer) UpdateForgeConfig(context.Context, api.UpdateForgeConfigRequestObject) (api.UpdateForgeConfigResponseObject, error) {
 	return api.UpdateForgeConfig200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
 }

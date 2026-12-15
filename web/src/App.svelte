@@ -2136,6 +2136,8 @@
       snooze={app.snooze}
       preferences={app.preferences}
       updates={app.updates}
+      quotas={app.quotas}
+      draftNodeId={app.firstSend.draft.nodeId}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
       onOpenCommandPalette={() => openCommandPalette()}

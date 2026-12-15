@@ -24,6 +24,7 @@ type Config struct {
 	ModelListCacheTTL        time.Duration
 	ModelListFailureCooldown time.Duration
 	ModelListTimeout         time.Duration
+	QuotaTimeout             time.Duration
 	InterruptTimeout         time.Duration
 	CloseGrace               time.Duration
 	MaxFrameBytes            int
@@ -42,6 +43,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.ModelListTimeout <= 0 {
 		c.ModelListTimeout = 15 * time.Second
+	}
+	if c.QuotaTimeout <= 0 {
+		c.QuotaTimeout = 15 * time.Second
 	}
 	if c.ModelListCacheTTL <= 0 {
 		c.ModelListCacheTTL = 5 * time.Minute

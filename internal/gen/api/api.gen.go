@@ -1240,6 +1240,51 @@ func (e QueuedMessageState) Valid() bool {
 	}
 }
 
+// Defines values for QuotaStatus.
+const (
+	QuotaStatusError           QuotaStatus = "error"
+	QuotaStatusOk              QuotaStatus = "ok"
+	QuotaStatusUnauthenticated QuotaStatus = "unauthenticated"
+	QuotaStatusUnavailable     QuotaStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the QuotaStatus enum.
+func (e QuotaStatus) Valid() bool {
+	switch e {
+	case QuotaStatusError:
+		return true
+	case QuotaStatusOk:
+		return true
+	case QuotaStatusUnauthenticated:
+		return true
+	case QuotaStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for QuotaWindowKind.
+const (
+	QuotaWindowKindN5h    QuotaWindowKind = "5h"
+	QuotaWindowKindOther  QuotaWindowKind = "other"
+	QuotaWindowKindWeekly QuotaWindowKind = "weekly"
+)
+
+// Valid indicates whether the value is a known member of the QuotaWindowKind enum.
+func (e QuotaWindowKind) Valid() bool {
+	switch e {
+	case QuotaWindowKindN5h:
+		return true
+	case QuotaWindowKindOther:
+		return true
+	case QuotaWindowKindWeekly:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RespondDialogCommandOperation.
 const (
 	RespondDialogCommandOperationRespondDialog RespondDialogCommandOperation = "respond_dialog"
@@ -2641,6 +2686,17 @@ type HarnessPermissionRules struct {
 	Deny  []string `json:"deny"`
 }
 
+// HarnessQuota defines model for HarnessQuota.
+type HarnessQuota struct {
+	AccountId *string     `json:"accountId,omitempty"`
+	Error     *string     `json:"error,omitempty"`
+	FetchedAt time.Time   `json:"fetchedAt"`
+	Harness   string      `json:"harness"`
+	PlanType  *string     `json:"planType,omitempty"`
+	Pools     []QuotaPool `json:"pools"`
+	Status    QuotaStatus `json:"status"`
+}
+
 // InputMode defines model for InputMode.
 type InputMode string
 
@@ -2768,6 +2824,9 @@ type NodeInfo struct {
 	// SupportsProjectDiscovery Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
 	SupportsProjectDiscovery *bool `json:"supportsProjectDiscovery,omitempty"`
 
+	// SupportsQuotas Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`.
+	SupportsQuotas *bool `json:"supportsQuotas,omitempty"`
+
 	// SupportsServerSearch Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`.
 	SupportsServerSearch *bool `json:"supportsServerSearch,omitempty"`
 
@@ -2776,6 +2835,12 @@ type NodeInfo struct {
 
 	// SupportsUpdates Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`.
 	SupportsUpdates *bool `json:"supportsUpdates,omitempty"`
+}
+
+// NodeQuotasResponse defines model for NodeQuotasResponse.
+type NodeQuotasResponse struct {
+	FetchedAt time.Time      `json:"fetchedAt"`
+	Harnesses []HarnessQuota `json:"harnesses"`
 }
 
 // NodeRole defines model for NodeRole.
@@ -3104,6 +3169,30 @@ type QueuedMessage struct {
 
 // QueuedMessageState Automatic dispatch skips blocked items with unverified attachments and oversized items exceeding the request size limit. An oversized item can rejoin the queue after its text is edited to fit.
 type QueuedMessageState string
+
+// QuotaPool defines model for QuotaPool.
+type QuotaPool struct {
+	Id        string        `json:"id"`
+	IsPrimary bool          `json:"isPrimary"`
+	Name      string        `json:"name"`
+	Windows   []QuotaWindow `json:"windows"`
+}
+
+// QuotaStatus defines model for QuotaStatus.
+type QuotaStatus string
+
+// QuotaWindow defines model for QuotaWindow.
+type QuotaWindow struct {
+	Disabled         *bool           `json:"disabled,omitempty"`
+	DurationMinutes  *int32          `json:"durationMinutes,omitempty"`
+	Kind             QuotaWindowKind `json:"kind"`
+	RemainingPercent float64         `json:"remainingPercent"`
+	ResetAt          *time.Time      `json:"resetAt,omitempty"`
+	UsedPercent      float64         `json:"usedPercent"`
+}
+
+// QuotaWindowKind defines model for QuotaWindowKind.
+type QuotaWindowKind string
 
 // RefreshSessionChangeRequestsResponse defines model for RefreshSessionChangeRequestsResponse.
 type RefreshSessionChangeRequestsResponse struct {
@@ -4033,6 +4122,11 @@ type SearchProjectFilesParams struct {
 
 	// Limit Maximum number of matching files to return
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetNodeQuotasParams defines parameters for GetNodeQuotas.
+type GetNodeQuotasParams struct {
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
 
 // SearchNodeSessionsParams defines parameters for SearchNodeSessions.
@@ -5921,6 +6015,9 @@ type ServerInterface interface {
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams)
+	// GetNodeQuotas Inspect subscription usage quotas across quota-supporting harnesses on a node
+	// (GET /api/nodes/{nodeId}/quotas)
+	GetNodeQuotas(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetNodeQuotasParams)
 	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
 	// (GET /api/nodes/{nodeId}/search)
 	SearchNodeSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchNodeSessionsParams)
@@ -6145,6 +6242,12 @@ func (_ Unimplemented) CloneProject(w http.ResponseWriter, r *http.Request, node
 // SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 // (GET /api/nodes/{nodeId}/projects/files)
 func (_ Unimplemented) SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetNodeQuotas Inspect subscription usage quotas across quota-supporting harnesses on a node
+// (GET /api/nodes/{nodeId}/quotas)
+func (_ Unimplemented) GetNodeQuotas(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetNodeQuotasParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -7086,6 +7189,48 @@ func (siw *ServerInterfaceWrapper) SearchProjectFiles(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SearchProjectFiles(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetNodeQuotas operation middleware
+func (siw *ServerInterfaceWrapper) GetNodeQuotas(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetNodeQuotasParams
+
+	// ------------- Optional query parameter "force" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "force", r.URL.Query(), &params.Force, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "force"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "force", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetNodeQuotas(w, r, nodeId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8794,6 +8939,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/forge/status", wrapper.GetForgeStatus)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/quotas", wrapper.GetNodeQuotas)
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/api/nodes/{nodeId}/forge/config", wrapper.UpdateForgeConfig)
@@ -10761,6 +10909,101 @@ func (response SearchProjectFiles502JSONResponse) VisitSearchProjectFilesRespons
 type SearchProjectFiles503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response SearchProjectFiles503JSONResponse) VisitSearchProjectFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotasRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params GetNodeQuotasParams
+}
+
+type GetNodeQuotasResponseObject interface {
+	VisitGetNodeQuotasResponse(w http.ResponseWriter) error
+}
+
+type GetNodeQuotas200JSONResponse NodeQuotasResponse
+
+func (response GetNodeQuotas200JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotas400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetNodeQuotas400JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotas401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetNodeQuotas401JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotas404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetNodeQuotas404JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotas502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetNodeQuotas502JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetNodeQuotas503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetNodeQuotas503JSONResponse) VisitGetNodeQuotasResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -14426,6 +14669,9 @@ type StrictServerInterface interface {
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(ctx context.Context, request SearchProjectFilesRequestObject) (SearchProjectFilesResponseObject, error)
+	// GetNodeQuotas Inspect subscription usage quotas across quota-supporting harnesses on a node
+	// (GET /api/nodes/{nodeId}/quotas)
+	GetNodeQuotas(ctx context.Context, request GetNodeQuotasRequestObject) (GetNodeQuotasResponseObject, error)
 	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
 	// (GET /api/nodes/{nodeId}/search)
 	SearchNodeSessions(ctx context.Context, request SearchNodeSessionsRequestObject) (SearchNodeSessionsResponseObject, error)
@@ -15153,6 +15399,33 @@ func (sh *strictHandler) SearchProjectFiles(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SearchProjectFilesResponseObject); ok {
 		if err := validResponse.VisitSearchProjectFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetNodeQuotas operation middleware
+func (sh *strictHandler) GetNodeQuotas(w http.ResponseWriter, r *http.Request, nodeId NodeId, params GetNodeQuotasParams) {
+	var request GetNodeQuotasRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetNodeQuotas(ctx, request.(GetNodeQuotasRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetNodeQuotas")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetNodeQuotasResponseObject); ok {
+		if err := validResponse.VisitGetNodeQuotasResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

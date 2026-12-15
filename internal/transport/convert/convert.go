@@ -135,6 +135,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsNodeSettings:         boolPtr(n.SupportsNodeSettings),
 		SupportsAgySharedPermissions: boolPtr(n.SupportsAgySharedPermissions),
 		SupportsUpdates:              boolPtr(n.SupportsUpdates),
+		SupportsQuotas:               boolPtr(n.SupportsQuotas),
 		Capabilities:                 caps,
 	}
 }
