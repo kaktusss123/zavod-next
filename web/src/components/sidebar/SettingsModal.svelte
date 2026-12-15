@@ -54,6 +54,8 @@
   import { harnessNotice } from "../../lib/harnessAvailability.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import type { AtlassianApi } from "../../lib/api.js";
+  import AtlassianSection from "./AtlassianSection.svelte";
   import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
 
   interface Props {
@@ -79,6 +81,7 @@
       nodeId: string,
       body: Schemas["UpdateHarnessLaunchConfigRequest"],
     ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
+    atlassian?: AtlassianApi;
     onLoadForgeStatus?: (
       nodeId: string,
       force?: boolean,
@@ -126,6 +129,7 @@
     onRefreshNodes,
     onLoadHarnessLaunchConfig,
     onSaveHarnessLaunchConfig,
+    atlassian,
     onLoadForgeStatus,
     onSaveForgeConfig,
     onLoginForgeHost,
@@ -279,11 +283,15 @@
 
   const FORGE_SEARCH_RE = /(github|gitlab|\bgh\b|\bglab\b|crq|forge|интеграц)/i;
 
-  // When searching in the settings rail for Forge keywords (GitHub/GitLab/gh/glab/CRQ/CI),
-  // highlight and scroll directly to the Forge section on the active node.
+  function integrationField(query: string) {
+    if (/(jira|confluence|atlassian|mcp|cloud|data center|джира|конфлюенс)/i.test(query)) return "nodes.atlassian";
+    return FORGE_SEARCH_RE.test(query) ? "nodes.forgeIntegrations" : null;
+  }
+
   $effect(() => {
     const q = railNeedle;
-    if (!open || !q || !FORGE_SEARCH_RE.test(q)) return;
+    const field = integrationField(q);
+    if (!open || !field) return;
     untrack(() => {
       if (activeSection !== "nodes") {
         activeSection = "nodes";
@@ -291,7 +299,7 @@
       if (!selectedNodeId && nodes.length > 0) {
         selectedNodeId = activeNode?.nodeId ?? nodes[0]?.nodeId ?? null;
       }
-      highlightedFieldId = "nodes.forgeIntegrations";
+      highlightedFieldId = field;
     });
   });
 
@@ -1127,7 +1135,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы",
+        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы jira confluence atlassian mcp cloud data center джира конфлюенс",
       ]
         .join(" ")
         .toLowerCase();
@@ -1223,10 +1231,7 @@
     requestLeaveOrRun(() => {
       activeSection = "nodes";
       selectedNodeId = nodeId;
-      highlightedFieldId =
-        railNeedle && FORGE_SEARCH_RE.test(railNeedle)
-          ? "nodes.forgeIntegrations"
-          : null;
+      highlightedFieldId = integrationField(railNeedle);
       confirmingResetSection = null;
       pendingLeaveAction = null;
       mobileShowingNav = false;
@@ -3093,6 +3098,18 @@
                           </div>
                         {/if}
                       </div>
+                    {/if}
+
+                    {#if atlassian}
+                      {#key selectedNode.nodeId}
+                        <AtlassianSection
+                          api={atlassian}
+                          nodeId={selectedNode.nodeId}
+                          online={isSelectedNodeOnline}
+                          remote={effectiveLocalNodeId !== null ? selectedNode.nodeId !== effectiveLocalNodeId : selectedNode.role === "node"}
+                          highlighted={highlightedFieldId === "nodes.atlassian"}
+                        />
+                      {/key}
                     {/if}
 
                     {#if onLoadForgeStatus || onSaveForgeConfig || onLoginForgeHost || onLogoutForgeHost}

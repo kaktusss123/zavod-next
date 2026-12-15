@@ -611,6 +611,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.SetHarnessLaunchConfig(ctx, cfg)
 
+	case methodAtlassian:
+		provider, ok := eng.(domain.AtlassianProvider)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var cmd domain.AtlassianCommand
+		if jsonv2.Unmarshal(raw, &cmd, jsonv2.RejectUnknownMembers(true)) != nil {
+			return nil, domain.ErrBadRequest
+		}
+		return provider.ManageAtlassian(ctx, cmd)
+
 	case MethodGetForgeStatus:
 		svc, ok := eng.(domain.ForgeService)
 		if !ok {

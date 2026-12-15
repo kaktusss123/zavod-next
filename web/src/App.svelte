@@ -2879,6 +2879,7 @@
   onSaveHarnessLaunchConfig={app.api.updateHarnessLaunchConfig
     ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
     : undefined}
+  atlassian={app.api.atlassian}
   onLoadForgeStatus={app.api.getForgeStatus
     ? (nodeId, force) => app.api.getForgeStatus!(nodeId, force)
     : undefined}

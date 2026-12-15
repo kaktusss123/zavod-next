@@ -686,6 +686,79 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/atlassian:
+    get:
+      operationId: getAtlassianStatus
+      summary: List Jira and Confluence connections on this node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Configured products without credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AtlassianStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/atlassian/{product}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+      - name: product
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/AtlassianProduct'
+    put:
+      operationId: connectAtlassian
+      summary: Verify credentials and replace one node-local connection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AtlassianLogin'
+      responses:
+        '200':
+          description: Configured products without credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AtlassianStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    delete:
+      operationId: disconnectAtlassian
+      summary: Remove one connection and its stored token
+      responses:
+        '200':
+          description: Configured products without credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AtlassianStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/forge/status:
     get:
       operationId: getForgeStatus
@@ -5076,6 +5149,76 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ForgeProviderConfig'
+
+    AtlassianProduct:
+      type: string
+      enum: [jira, confluence]
+
+    AtlassianEdition:
+      type: string
+      enum: [cloud, datacenter]
+
+    AtlassianLogin:
+      type: object
+      additionalProperties: false
+      required: [edition, baseUrl, scope, token]
+      properties:
+        edition:
+          $ref: '#/components/schemas/AtlassianEdition'
+        baseUrl:
+          type: string
+        email:
+          type: string
+          description: Cloud account email
+        cloudId:
+          type: string
+          description: Cloud site ID for scoped API tokens
+        scope:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+          description: Project or space keys, or a single "*" to permit all visible to this account
+        token:
+          type: string
+          writeOnly: true
+          format: password
+
+    AtlassianConnection:
+      type: object
+      required: [product, edition, baseUrl, email, cloudId, scope, account]
+      properties:
+        edition:
+          $ref: '#/components/schemas/AtlassianEdition'
+        baseUrl:
+          type: string
+        email:
+          type: string
+          description: Cloud account email
+        cloudId:
+          type: string
+          description: Cloud site ID for scoped API tokens
+        scope:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+          description: Project or space keys, or a single "*" to permit all visible to this account
+        product:
+          $ref: '#/components/schemas/AtlassianProduct'
+        account:
+          type: string
+
+    AtlassianStatus:
+      type: object
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          items:
+            $ref: '#/components/schemas/AtlassianConnection'
 
     ForgeAuthLoginRequest:
       type: object

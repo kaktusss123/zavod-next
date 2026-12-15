@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApiClient, type Schemas } from "../../gen/client.js";
+import { createZavodApi, type AtlassianApi } from "../../lib/api.js";
+import { findSettingsMatches } from "../../lib/settingsCatalog.js";
+import AtlassianSection from "../sidebar/AtlassianSection.svelte";
+
+const configured: Schemas["AtlassianStatus"] = {
+  connections: [{
+    product: "jira", edition: "cloud", account: "Test reader",
+    baseUrl: "https://team.atlassian.net", email: "user@example.org",
+    cloudId: "site-id", scope: ["TEAM"],
+  }],
+};
+
+async function settle() {
+  flushSync();
+  await tick();
+  await Promise.resolve();
+  flushSync();
+}
+
+function field(selector: string) {
+  const input = document.querySelector<HTMLInputElement>(selector);
+  if (!input) throw new Error("Missing field: " + selector);
+  return input;
+}
+
+function fill(selector: string, value: string) {
+  const input = field(selector);
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+function click(name: string) {
+  const btn = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === name);
+  if (!btn) throw new Error("Missing button: " + name);
+  btn.click();
+  flushSync();
+}
+
+let cleanup: (() => Promise<void>) | undefined;
+async function setup(api: AtlassianApi) {
+  const component = mount(AtlassianSection, {
+    target: document.body,
+    props: { api, nodeId: "work", remote: true, online: true, highlighted: false },
+  });
+  cleanup = () => unmount(component);
+  await settle();
+}
+afterEach(async () => {
+  await cleanup?.();
+  cleanup = undefined;
+  document.body.replaceChildren();
+});
+
+describe("Atlassian connections", () => {
+  it("sends credentials only on explicit connect and clears them after a failed verification", async () => {
+    const connect = vi.fn().mockRejectedValueOnce(new Error("server rejected the credentials"))
+      .mockResolvedValueOnce(configured);
+    const disconnect = vi.fn().mockResolvedValue({ connections: [] });
+    await setup({ status: async () => ({ connections: [] }), connect, disconnect });
+    click("Подключить");
+    expect(document.body.textContent).toContain("Hub");
+    fill('input[type="url"]', "https://team.atlassian.net");
+    fill('input[type="email"]', "user@example.org");
+    fill('input[placeholder="Необязательно"]', "site-id");
+    fill('input[type="password"]', "fixture-value");
+    fill('input[placeholder="TEAM, DOCS"]', "TEAM");
+    expect(connect).not.toHaveBeenCalled();
+    click("Проверить и сохранить");
+    await settle();
+    expect(connect).toHaveBeenCalledWith("work", "jira", {
+      edition: "cloud", baseUrl: "https://team.atlassian.net", token: "fixture-value",
+      scope: ["TEAM"], email: "user@example.org", cloudId: "site-id",
+    });
+    expect(field('input[type="password"]').value).toBe("");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Не удалось войти");
+    fill('input[type="password"]', "fixture-next");
+    click("Проверить и сохранить");
+    await settle();
+    expect(document.body.textContent).toContain("Test reader");
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    click("Изменить");
+    expect(field('input[type="password"]').value).toBe("");
+    click("Отмена");
+    click("Отключить");
+    expect(disconnect).not.toHaveBeenCalled();
+    click("Удалить токен");
+    await settle();
+    expect(disconnect).toHaveBeenCalledWith("work", "jira");
+    expect(document.body.textContent).not.toContain("Test reader");
+  });
+
+  it("discards Cloud credentials when switching Confluence to Data Center and requires explicit scope", async () => {
+    const connect = vi.fn().mockResolvedValue(configured);
+    await setup({ status: async () => configured, connect, disconnect: vi.fn() });
+    click("Подключить");
+    fill('input[type="email"]', "person@example.org");
+    fill('input[type="password"]', "cloud-fixture");
+    const select = field("select");
+    select.value = "datacenter";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(document.querySelector('input[type="email"]')).toBeNull();
+    expect(field('input[type="password"]').value).toBe("");
+    fill('input[type="url"]', "https://team.example.org/docs");
+    fill('input[type="password"]', "dc-fixture");
+    fill('input[placeholder="TEAM, DOCS"]', "*");
+    click("Проверить и сохранить");
+    expect(connect).not.toHaveBeenCalled();
+    field('input[type="checkbox"]').click();
+    await settle();
+    click("Проверить и сохранить");
+    await settle();
+    expect(connect).toHaveBeenCalledWith("work", "confluence", {
+      baseUrl: "https://team.example.org/docs", edition: "datacenter", scope: ["*"], token: "dc-fixture",
+    });
+  });
+
+  it("routes all settings requests to the selected node and keeps secrets out of URLs", async () => {
+    const calls: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      calls.push(req.method + " " + req.url);
+      if (req.method === "PUT") expect((await req.json()).token).toBe("test-token");
+      return Response.json(configured);
+    });
+    const api = createZavodApi(createApiClient({ baseUrl: "https://hub.test", fetch: mockFetch })).atlassian!;
+    await api.status("work");
+    await api.connect("work", "jira", { baseUrl: "https://jira.test", edition: "datacenter", scope: ["TEAM"], token: "test-token" });
+    await api.disconnect("work", "jira");
+    expect(calls).toEqual([
+      "GET https://hub.test/api/nodes/work/atlassian",
+      "PUT https://hub.test/api/nodes/work/atlassian/jira",
+      "DELETE https://hub.test/api/nodes/work/atlassian/jira",
+    ]);
+    for (const term of ["Jira", "Confluence", "Atlassian"]) {
+      expect(findSettingsMatches(term, false).some(m => m.id === "nodes.atlassian")).toBe(true);
+    }
+  });
+});

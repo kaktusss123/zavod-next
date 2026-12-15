@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/kaktusss123/zavod-next/internal/atlassian"
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -30,16 +31,17 @@ type runningNode struct {
 	addr    string
 	baseURL string
 
-	store   *store.Store
-	engine  *engine.Engine
-	driver  *scriptedDriver
-	srv     *transport.Server
-	httpSrv *http.Server
-	ln      net.Listener
-	doneCh  chan struct{}
+	atlassian *atlassian.Service
+	store     *store.Store
+	engine    *engine.Engine
+	driver    *scriptedDriver
+	srv       *transport.Server
+	httpSrv   *http.Server
+	ln        net.Listener
+	doneCh    chan struct{}
 }
 
-func startRealServerNode(t *testing.T, dataDir, name string, role domain.NodeRole, listenAddr string) *runningNode {
+func startRealServerNode(t *testing.T, dataDir, name string, role domain.NodeRole, listenAddr string, atlasTransport ...http.RoundTripper) *runningNode {
 	t.Helper()
 	ctx := context.Background()
 
@@ -49,7 +51,13 @@ func startRealServerNode(t *testing.T, dataDir, name string, role domain.NodeRol
 	}
 
 	drv := newScriptedDriver("codex")
+	var rt http.RoundTripper
+	if len(atlasTransport) > 0 {
+		rt = atlasTransport[0]
+	}
+	atlas := atlassian.New(dataDir, rt)
 	eng, err := engine.New(engine.Config{
+		Atlassian:     atlas,
 		NodeName:      name,
 		NodeRole:      role,
 		Store:         st,
@@ -103,18 +111,19 @@ func startRealServerNode(t *testing.T, dataDir, name string, role domain.NodeRol
 	}()
 
 	return &runningNode{
-		dataDir: dataDir,
-		name:    name,
-		role:    role,
-		addr:    ln.Addr().String(),
-		baseURL: "http://" + ln.Addr().String(),
-		store:   st,
-		engine:  eng,
-		driver:  drv,
-		srv:     srv,
-		httpSrv: httpSrv,
-		ln:      ln,
-		doneCh:  doneCh,
+		atlassian: atlas,
+		dataDir:   dataDir,
+		name:      name,
+		role:      role,
+		addr:      ln.Addr().String(),
+		baseURL:   "http://" + ln.Addr().String(),
+		store:     st,
+		engine:    eng,
+		driver:    drv,
+		srv:       srv,
+		httpSrv:   httpSrv,
+		ln:        ln,
+		doneCh:    doneCh,
 	}
 }
 

@@ -23,11 +23,11 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 )
 
-func startPeerPayloadNodes(t *testing.T) (*runningNode, *runningNode, string, *faultyTCPProxy) {
+func startPeerPayloadNodes(t *testing.T, atlasTransport ...http.RoundTripper) (*runningNode, *runningNode, string, *faultyTCPProxy) {
 	t.Helper()
 	hub := startRealServerNode(t, t.TempDir(), "payload-hub", domain.NodeRoleHub, "127.0.0.1:0")
 	t.Cleanup(func() { hub.stop(t) })
-	node := startRealServerNode(t, t.TempDir(), "payload-node", domain.NodeRoleNode, "127.0.0.1:0")
+	node := startRealServerNode(t, t.TempDir(), "payload-node", domain.NodeRoleNode, "127.0.0.1:0", atlasTransport...)
 	t.Cleanup(func() { node.stop(t) })
 	meta, err := node.store.NodeMeta(t.Context())
 	if err != nil {

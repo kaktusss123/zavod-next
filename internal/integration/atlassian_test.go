@@ -1,0 +1,149 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kaktusss123/zavod-next/internal/atlassian"
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
+)
+
+func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
+	const token = "test-node-only-credential"
+	const issue = `{"id":"42","key":"TEAM-7","fields":{"project":{"key":"TEAM"},"summary":"Inspect logs","description":"Details","status":{"name":"Open"}}}`
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/wiki/") {
+			login, pw, ok := r.BasicAuth()
+			if !ok || login != "me@example.org" || pw != token {
+				t.Error("missing Cloud credentials")
+			}
+		} else if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("missing Data Center credentials")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		var data string
+		switch r.URL.Path {
+		case "/jira/rest/api/2/myself":
+			data = `{"name":"tester"}`
+		case "/wiki/rest/api/user/current":
+			data = `{"accountId":"123","displayName":"Cloud reader"}`
+		case "/jira/rest/api/2/search":
+			data = `{"total":1,"issues":[` + issue + `]}`
+		case "/jira/rest/api/2/issue/TEAM-7", "/jira/rest/api/2/issue/42":
+			data = issue
+		case "/jira/rest/api/2/issue/42/comment":
+			data = `{"total":1,"comments":[{"id":"88","author":{"displayName":"Reader"},"body":"Comment"}]}`
+		case "/wiki/rest/api/content/search":
+			data = `{"results":[{"type":"page","id":"70","title":"Guide","space":{"key":"DOC"}}]}`
+		case "/wiki/api/v2/pages/70":
+			data = `{"id":"70","spaceId":"45","title":"Guide","version":{"number":3},"body":{"storage":{"value":"<p>Read me</p>"}}}`
+		case "/wiki/api/v2/spaces/45":
+			data = `{"key":"DOC"}`
+		default:
+			t.Errorf("unexpected API request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, data)
+	}))
+	defer provider.Close()
+	hub, node, nodeID, _ := startPeerPayloadNodes(t, provider.Client().Transport)
+	id := createPeerPayloadSession(t, node, "atlas")
+	sess, err := node.store.GetSession(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, err := zavodmcp.Listen(node.atlassian, node.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	target := hub.baseURL + "/api/nodes/" + nodeID + "/atlassian"
+	call := func(method, path string, body any, status int) string {
+		t.Helper()
+		code, raw := httpJSON(t, method, path, "", body)
+		if code != status || strings.Contains(string(raw), token) {
+			t.Fatalf("settings status %d: %s", code, raw)
+		}
+		return string(raw)
+	}
+	if got := call("GET", target, nil, 200); !strings.Contains(got, `"connections":[]`) {
+		t.Fatal(got)
+	}
+	login := domain.AtlassianLogin{Edition: "datacenter", BaseURL: provider.URL + "/jira", Scope: []string{"TEAM"}, Token: token}
+	if got := call("PUT", target+"/jira", login, 200); !strings.Contains(got, `"account":"tester"`) {
+		t.Fatal(got)
+	}
+	login = domain.AtlassianLogin{Edition: "cloud", Email: "me@example.org", BaseURL: provider.URL + "/wiki", Scope: []string{"DOC"}, Token: token}
+	if got := call("PUT", target+"/confluence", login, 200); !strings.Contains(got, "Cloud reader") {
+		t.Fatal(got)
+	}
+	if got := call("GET", hub.baseURL+"/api/nodes/local/atlassian", nil, 200); !strings.Contains(got, `"connections":[]`) {
+		t.Fatal("settings appeared on hub")
+	}
+	if got := call("GET", node.baseURL+"/api/nodes/local/atlassian", nil, 200); !strings.Contains(got, "tester") {
+		t.Fatal(got)
+	}
+	call("PUT", target+"/jira", map[string]any{"token": token, "unknown": token}, 400)
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	proc := exec.CommandContext(ctx, bin, "mcp", "--session-dir", sess.WorkspaceDir)
+	proc.Env = append(os.Environ(), "ZAVOD_TEST_MCP_SOCKET="+bridge.Path)
+	proc.Stderr = os.Stderr
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: proc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	tools, err := client.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 7 {
+		t.Fatalf("tools: %+v %v", tools, err)
+	}
+	issueArgs := map[string]any{"key": "TEAM-7"}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{atlassian.JiraSearch, map[string]any{"text": "logs"}, "TEAM-7"},
+		{atlassian.JiraIssue, issueArgs, "Details"},
+		{atlassian.JiraComments, issueArgs, "Comment"},
+		{atlassian.ConfluenceSearch, map[string]any{"scope": "DOC"}, "Guide"},
+		{atlassian.ConfluencePage, map[string]any{"pageId": "70"}, "Read me"},
+	} {
+		result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil || result.IsError || len(result.Content) != 1 {
+			t.Fatalf("%s: %+v %v", tc.name, result, err)
+		}
+		raw := result.Content[0].(*mcp.TextContent).Text
+		var decoded atlassian.Result
+		if json.Unmarshal([]byte(raw), &decoded) != nil || len(decoded.Items) != 1 || !strings.Contains(raw, tc.want) || strings.Contains(raw, token) {
+			t.Fatalf("%s: %s", tc.name, raw)
+		}
+	}
+	call("DELETE", target+"/jira", nil, 200)
+	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.JiraIssue, Arguments: issueArgs}); err == nil && !result.IsError {
+		t.Fatal("disconnected Jira remained accessible")
+	}
+	if err := node.engine.DeleteSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.ConfluencePage, Arguments: map[string]any{"pageId": "70"}}); err == nil && !result.IsError {
+		t.Fatal("deleted session remained accessible")
+	}
+}

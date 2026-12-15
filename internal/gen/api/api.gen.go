@@ -43,6 +43,42 @@ func (e ArchiveBlockReason) Valid() bool {
 	}
 }
 
+// Defines values for AtlassianEdition.
+const (
+	AtlassianEditionCloud      AtlassianEdition = "cloud"
+	AtlassianEditionDatacenter AtlassianEdition = "datacenter"
+)
+
+// Valid indicates whether the value is a known member of the AtlassianEdition enum.
+func (e AtlassianEdition) Valid() bool {
+	switch e {
+	case AtlassianEditionCloud:
+		return true
+	case AtlassianEditionDatacenter:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AtlassianProduct.
+const (
+	AtlassianProductConfluence AtlassianProduct = "confluence"
+	AtlassianProductJira       AtlassianProduct = "jira"
+)
+
+// Valid indicates whether the value is a known member of the AtlassianProduct enum.
+func (e AtlassianProduct) Valid() bool {
+	switch e {
+	case AtlassianProductConfluence:
+		return true
+	case AtlassianProductJira:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AttachProjectCommandOperation.
 const (
 	AttachProjectCommandOperationAttachProject AttachProjectCommandOperation = "attach_project"
@@ -2073,6 +2109,50 @@ type ArchivePolicy struct {
 
 	// Revision Latest committed session sequence number (`seq`) reflected by this snapshot. Scoped to the specific node/session pair and its current `nodeEpoch`.
 	Revision int64 `json:"revision"`
+}
+
+// AtlassianConnection defines model for AtlassianConnection.
+type AtlassianConnection struct {
+	Account string `json:"account"`
+	BaseUrl string `json:"baseUrl"`
+
+	// CloudId Cloud site ID for scoped API tokens
+	CloudId string           `json:"cloudId"`
+	Edition AtlassianEdition `json:"edition"`
+
+	// Email Cloud account email
+	Email   string           `json:"email"`
+	Product AtlassianProduct `json:"product"`
+
+	// Scope Project or space keys, or a single "*" to permit all visible to this account
+	Scope []string `json:"scope"`
+}
+
+// AtlassianEdition defines model for AtlassianEdition.
+type AtlassianEdition string
+
+// AtlassianLogin defines model for AtlassianLogin.
+type AtlassianLogin struct {
+	BaseUrl string `json:"baseUrl"`
+
+	// CloudId Cloud site ID for scoped API tokens
+	CloudId *string          `json:"cloudId,omitempty"`
+	Edition AtlassianEdition `json:"edition"`
+
+	// Email Cloud account email
+	Email *string `json:"email,omitempty"`
+
+	// Scope Project or space keys, or a single "*" to permit all visible to this account
+	Scope []string `json:"scope"`
+	Token *string  `json:"token,omitempty"`
+}
+
+// AtlassianProduct defines model for AtlassianProduct.
+type AtlassianProduct string
+
+// AtlassianStatus defines model for AtlassianStatus.
+type AtlassianStatus struct {
+	Connections []AtlassianConnection `json:"connections"`
 }
 
 // AttachProjectCommand defines model for AttachProjectCommand.
@@ -4223,6 +4303,9 @@ type PutSessionUploadMultipartBody struct {
 // UpdateAgySharedPermissionsJSONRequestBody defines body for UpdateAgySharedPermissions for application/json ContentType.
 type UpdateAgySharedPermissionsJSONRequestBody = UpdateAgySharedPermissionsRequest
 
+// ConnectAtlassianJSONRequestBody defines body for ConnectAtlassian for application/json ContentType.
+type ConnectAtlassianJSONRequestBody = AtlassianLogin
+
 // AcceptCommandJSONRequestBody defines body for AcceptCommand for application/json ContentType.
 type AcceptCommandJSONRequestBody = CommandRequest
 
@@ -5964,6 +6047,15 @@ type ServerInterface interface {
 	// UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
 	// (PUT /api/nodes/{nodeId}/agy/shared-permissions)
 	UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// GetAtlassianStatus List Jira and Confluence connections on this node
+	// (GET /api/nodes/{nodeId}/atlassian)
+	GetAtlassianStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// DisconnectAtlassian Remove one connection and its stored token
+	// (DELETE /api/nodes/{nodeId}/atlassian/{product})
+	DisconnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct)
+	// ConnectAtlassian Verify credentials and replace one node-local connection
+	// (PUT /api/nodes/{nodeId}/atlassian/{product})
+	ConnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct)
 	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
 	// (GET /api/nodes/{nodeId}/commands)
 	ListHarnessCommands(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListHarnessCommandsParams)
@@ -6140,6 +6232,24 @@ func (_ Unimplemented) GetAgySharedPermissions(w http.ResponseWriter, r *http.Re
 // UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
 // (PUT /api/nodes/{nodeId}/agy/shared-permissions)
 func (_ Unimplemented) UpdateAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAtlassianStatus List Jira and Confluence connections on this node
+// (GET /api/nodes/{nodeId}/atlassian)
+func (_ Unimplemented) GetAtlassianStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DisconnectAtlassian Remove one connection and its stored token
+// (DELETE /api/nodes/{nodeId}/atlassian/{product})
+func (_ Unimplemented) DisconnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ConnectAtlassian Verify credentials and replace one node-local connection
+// (PUT /api/nodes/{nodeId}/atlassian/{product})
+func (_ Unimplemented) ConnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6521,6 +6631,102 @@ func (siw *ServerInterfaceWrapper) UpdateAgySharedPermissions(w http.ResponseWri
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateAgySharedPermissions(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAtlassianStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetAtlassianStatus(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAtlassianStatus(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DisconnectAtlassian operation middleware
+func (siw *ServerInterfaceWrapper) DisconnectAtlassian(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "product" -------------
+	var product AtlassianProduct
+
+	err = runtime.BindStyledParameterWithOptions("simple", "product", chi.URLParam(r, "product"), &product, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "product", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisconnectAtlassian(w, r, nodeId, product)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectAtlassian operation middleware
+func (siw *ServerInterfaceWrapper) ConnectAtlassian(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "product" -------------
+	var product AtlassianProduct
+
+	err = runtime.BindStyledParameterWithOptions("simple", "product", chi.URLParam(r, "product"), &product, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "product", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectAtlassian(w, r, nodeId, product)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8938,6 +9144,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/api/nodes/{nodeId}/harness-launch-config", wrapper.UpdateHarnessLaunchConfig)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/atlassian", wrapper.GetAtlassianStatus)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/atlassian/{product}", wrapper.DisconnectAtlassian)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/nodes/{nodeId}/atlassian/{product}", wrapper.ConnectAtlassian)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/forge/status", wrapper.GetForgeStatus)
 	})
 	r.Group(func(r chi.Router) {
@@ -9287,6 +9502,249 @@ func (response UpdateAgySharedPermissions502JSONResponse) VisitUpdateAgySharedPe
 type UpdateAgySharedPermissions503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response UpdateAgySharedPermissions503JSONResponse) VisitUpdateAgySharedPermissionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAtlassianStatusRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type GetAtlassianStatusResponseObject interface {
+	VisitGetAtlassianStatusResponse(w http.ResponseWriter) error
+}
+
+type GetAtlassianStatus200JSONResponse AtlassianStatus
+
+func (response GetAtlassianStatus200JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAtlassianStatus400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetAtlassianStatus400JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAtlassianStatus401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetAtlassianStatus401JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAtlassianStatus502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetAtlassianStatus502JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAtlassianStatus503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetAtlassianStatus503JSONResponse) VisitGetAtlassianStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectAtlassianRequestObject struct {
+	NodeId  NodeId           `json:"nodeId"`
+	Product AtlassianProduct `json:"product"`
+}
+
+type DisconnectAtlassianResponseObject interface {
+	VisitDisconnectAtlassianResponse(w http.ResponseWriter) error
+}
+
+type DisconnectAtlassian200JSONResponse AtlassianStatus
+
+func (response DisconnectAtlassian200JSONResponse) VisitDisconnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectAtlassian400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response DisconnectAtlassian400JSONResponse) VisitDisconnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectAtlassian401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response DisconnectAtlassian401JSONResponse) VisitDisconnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectAtlassian502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response DisconnectAtlassian502JSONResponse) VisitDisconnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectAtlassian503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response DisconnectAtlassian503JSONResponse) VisitDisconnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassianRequestObject struct {
+	NodeId  NodeId           `json:"nodeId"`
+	Product AtlassianProduct `json:"product"`
+	Body    *ConnectAtlassianJSONRequestBody
+}
+
+type ConnectAtlassianResponseObject interface {
+	VisitConnectAtlassianResponse(w http.ResponseWriter) error
+}
+
+type ConnectAtlassian200JSONResponse AtlassianStatus
+
+func (response ConnectAtlassian200JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassian400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ConnectAtlassian400JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassian401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ConnectAtlassian401JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassian502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ConnectAtlassian502JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectAtlassian503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ConnectAtlassian503JSONResponse) VisitConnectAtlassianResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -14618,6 +15076,15 @@ type StrictServerInterface interface {
 	// UpdateAgySharedPermissions Update the Shared permission rules in the owning node’s agy profile
 	// (PUT /api/nodes/{nodeId}/agy/shared-permissions)
 	UpdateAgySharedPermissions(ctx context.Context, request UpdateAgySharedPermissionsRequestObject) (UpdateAgySharedPermissionsResponseObject, error)
+	// GetAtlassianStatus List Jira and Confluence connections on this node
+	// (GET /api/nodes/{nodeId}/atlassian)
+	GetAtlassianStatus(ctx context.Context, request GetAtlassianStatusRequestObject) (GetAtlassianStatusResponseObject, error)
+	// DisconnectAtlassian Remove one connection and its stored token
+	// (DELETE /api/nodes/{nodeId}/atlassian/{product})
+	DisconnectAtlassian(ctx context.Context, request DisconnectAtlassianRequestObject) (DisconnectAtlassianResponseObject, error)
+	// ConnectAtlassian Verify credentials and replace one node-local connection
+	// (PUT /api/nodes/{nodeId}/atlassian/{product})
+	ConnectAtlassian(ctx context.Context, request ConnectAtlassianRequestObject) (ConnectAtlassianResponseObject, error)
 	// ListHarnessCommands List live slash commands, skills, and prompt templates for a harness on the owning node
 	// (GET /api/nodes/{nodeId}/commands)
 	ListHarnessCommands(ctx context.Context, request ListHarnessCommandsRequestObject) (ListHarnessCommandsResponseObject, error)
@@ -14894,6 +15361,93 @@ func (sh *strictHandler) UpdateAgySharedPermissions(w http.ResponseWriter, r *ht
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateAgySharedPermissionsResponseObject); ok {
 		if err := validResponse.VisitUpdateAgySharedPermissionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAtlassianStatus operation middleware
+func (sh *strictHandler) GetAtlassianStatus(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request GetAtlassianStatusRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAtlassianStatus(ctx, request.(GetAtlassianStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAtlassianStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAtlassianStatusResponseObject); ok {
+		if err := validResponse.VisitGetAtlassianStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DisconnectAtlassian operation middleware
+func (sh *strictHandler) DisconnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct) {
+	var request DisconnectAtlassianRequestObject
+
+	request.NodeId = nodeId
+	request.Product = product
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DisconnectAtlassian(ctx, request.(DisconnectAtlassianRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DisconnectAtlassian")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DisconnectAtlassianResponseObject); ok {
+		if err := validResponse.VisitDisconnectAtlassianResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ConnectAtlassian operation middleware
+func (sh *strictHandler) ConnectAtlassian(w http.ResponseWriter, r *http.Request, nodeId NodeId, product AtlassianProduct) {
+	var request ConnectAtlassianRequestObject
+
+	request.NodeId = nodeId
+	request.Product = product
+
+	var body ConnectAtlassianJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ConnectAtlassian(ctx, request.(ConnectAtlassianRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ConnectAtlassian")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ConnectAtlassianResponseObject); ok {
+		if err := validResponse.VisitConnectAtlassianResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

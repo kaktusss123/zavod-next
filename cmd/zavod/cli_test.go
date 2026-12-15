@@ -353,6 +353,18 @@ func TestCLIServeDataDirExclusiveLock(t *testing.T) {
 		t.Fatalf("timed out waiting for serve #1")
 	}
 
+	info, err := loadRuntimeInfo(dataDir)
+	if err != nil || info == nil || info.MCPSocket == "" {
+		t.Fatalf("missing MCP endpoint in runtime info: %+v %v", info, err)
+	}
+	dir, err := os.Stat(filepath.Dir(info.MCPSocket))
+	if err != nil || dir.Mode().Perm() != 0o700 {
+		t.Fatalf("MCP directory must be private: %v %v", dir, err)
+	}
+	if socket, err := os.Stat(info.MCPSocket); err != nil || socket.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("missing local MCP socket: %v %v", socket, err)
+	}
+
 	// Simulate an active delivery attempt + live child process held by serve #1.
 	child := exec.Command("sleep", "30")
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -466,6 +478,9 @@ func TestCLIServeDataDirExclusiveLock(t *testing.T) {
 		t.Fatalf("timed out waiting for serve #1 shutdown")
 	}
 
+	if _, err := os.Stat(filepath.Dir(info.MCPSocket)); !os.IsNotExist(err) {
+		t.Fatalf("expected private MCP directory to be removed, stat err=%v", err)
+	}
 	if _, err := os.Stat(filepath.Join(dataDir, runtimeInfoFile)); !os.IsNotExist(err) {
 		t.Fatalf("expected runtime.json to be removed after serve #1 exit, stat err=%v", err)
 	}

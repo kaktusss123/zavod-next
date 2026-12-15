@@ -1,0 +1,342 @@
+package atlassian
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	JiraSearch       = "jira_search"
+	JiraIssue        = "jira_get_issue"
+	JiraComments     = "jira_list_comments"
+	ConfluenceSearch = "confluence_search"
+	ConfluencePage   = "confluence_get_page"
+
+	pageSize = 10
+	maxChunk = 12000
+)
+
+type Query struct {
+	Operation string `json:"operation"`
+	Text      string `json:"text,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Key       string `json:"key,omitempty"`
+	PageID    string `json:"pageId,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
+}
+
+type Item struct {
+	ID       string `json:"id"`
+	Key      string `json:"key,omitempty"`
+	Title    string `json:"title,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Assignee string `json:"assignee,omitempty"`
+	Updated  string `json:"updated,omitempty"`
+	Author   string `json:"author,omitempty"`
+	Space    string `json:"space,omitempty"`
+	Version  int    `json:"version,omitempty"`
+	Body     string `json:"body,omitempty"`
+}
+
+type Result struct {
+	Items      []Item `json:"items"`
+	NextCursor string `json:"nextCursor,omitempty"`
+}
+
+type cursor struct {
+	Start    int    `json:"s,omitempty"`
+	Next     string `json:"n,omitempty"`
+	Offset   int    `json:"o,omitempty"`
+	Revision string `json:"r,omitempty"`
+}
+
+func (p cursor) encode() string {
+	raw, _ := json.Marshal(p)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+var (
+	idPattern    = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	issuePattern = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)-[1-9][0-9]*$`)
+	errCursor    = errors.New("invalid cursor, restart the request")
+)
+
+func (q Query) position() (cursor, error) {
+	var p cursor
+	if q.Cursor == "" {
+		return p, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
+	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &p) != nil || p.Start < 0 || p.Start > 1<<31 || p.Offset < 0 || p.Offset > 8<<20 || len(p.Next) > 4096 || (p.Offset > 0) != (p.Revision != "") {
+		return cursor{}, errCursor
+	}
+	return p, nil
+}
+
+func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
+	product := jira
+	switch q.Operation {
+	case JiraSearch, JiraIssue, JiraComments:
+	case ConfluenceSearch, ConfluencePage:
+		product = confluence
+	default:
+		return Result{}, errors.New("unknown Atlassian operation")
+	}
+	pos, err := q.position()
+	if err != nil {
+		return Result{}, err
+	}
+	s.mu.Lock()
+	c, err := s.load(product)
+	s.mu.Unlock()
+	if err != nil {
+		return Result{}, errStorage
+	}
+	if c == nil {
+		return Result{}, errRevoked
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	var result Result
+	switch q.Operation {
+	case JiraSearch, ConfluenceSearch:
+		result, err = s.search(ctx, c, q, pos)
+	case JiraIssue, JiraComments:
+		result, err = s.issue(ctx, c, q, pos)
+	case ConfluencePage:
+		result, err = s.page(ctx, c, q.PageID, pos)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || len(encoded) > 96<<10 {
+		return Result{}, errors.New("result exceeds the Atlassian response limit")
+	}
+	if c.containsCredential(string(encoded)) {
+		return Result{}, errMalformed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c != s.active[product] {
+		return Result{}, errRevoked
+	}
+	return result, nil
+}
+
+// Keep the native storage format intact. A continuation must refer to the same
+// text and revision, even if a comment shifts to a different list position.
+func chunk(item Item, pos cursor, budget int) (Item, string, error) {
+	if pos.Offset > 0 || len(item.Body) > budget {
+		data, _ := json.Marshal(item)
+		hash := fmt.Sprintf("%x", sha256.Sum256(data))
+		if pos.Offset > 0 && (pos.Revision != hash || pos.Offset >= len(item.Body) || !utf8.RuneStart(item.Body[pos.Offset])) {
+			return Item{}, "", errors.New("content changed, restart the request")
+		}
+		pos.Revision = hash
+		item.Body = item.Body[pos.Offset:]
+		if len(item.Body) > budget {
+			n := budget
+			for !utf8.RuneStart(item.Body[n]) {
+				n--
+			}
+			item.Body = item.Body[:n]
+			pos.Offset += n
+			return item, pos.encode(), nil
+		}
+	}
+	return item, "", nil
+}
+
+func document(item Item, pos cursor) (Result, error) {
+	part, next, err := chunk(item, pos, maxChunk)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Items: []Item{part}, NextCursor: next}, nil
+}
+
+func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
+	text := strings.TrimSpace(q.Text)
+	if len(text) > 512 || strings.IndexFunc(text, unicode.IsControl) >= 0 || pos.Offset != 0 {
+		return Result{}, errors.New("invalid search text or cursor")
+	}
+	keys := c.Scope
+	if q.Scope != "" {
+		if !scopeKey.MatchString(q.Scope) || !c.allows(q.Scope) {
+			return Result{}, errUnavailable
+		}
+		keys = []string{q.Scope}
+	}
+	var filters []string
+	if keys[0] != "*" {
+		field := "project"
+		if c.Product == confluence {
+			field = "space"
+		}
+		filters = append(filters, field+` in ("`+strings.Join(keys, `","`)+`")`)
+	}
+	if text != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text)
+		filters = append(filters, `text ~ "`+escaped+`"`)
+	}
+	if len(filters) == 0 {
+		return Result{}, errors.New("provide text or a project/space key")
+	}
+	if c.Product == jira {
+		return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
+	}
+	return s.searchPages(ctx, c, "type = page AND "+strings.Join(filters, " AND "), pos)
+}
+
+type jiraIssue struct {
+	ID, Key string
+	Fields  struct {
+		Summary, Description, Updated string
+		Project                       struct{ Key string }
+		Status                        struct{ Name string }
+		Assignee                      struct{ DisplayName string }
+	}
+}
+
+func (issue jiraIssue) item(c *connection) (Item, error) {
+	fields := issue.Fields
+	if !idPattern.MatchString(issue.ID) || !issuePattern.MatchString(issue.Key) || fields.Summary == "" {
+		return Item{}, errMalformed
+	}
+	if !c.allows(fields.Project.Key) {
+		return Item{}, errUnavailable
+	}
+	return Item{ID: issue.ID, Key: issue.Key, Title: fields.Summary, Status: fields.Status.Name, Assignee: fields.Assignee.DisplayName,
+		Updated: fields.Updated, Body: fields.Description, URL: c.site() + "/browse/" + issue.Key}, nil
+}
+
+func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, pos cursor) (Result, error) {
+	payload := map[string]any{"jql": jql + " ORDER BY updated DESC, key ASC", "maxResults": pageSize, "fields": []string{"project", "summary", "status", "assignee", "updated"}}
+	route := "/rest/api/2/search"
+	if c.Edition == cloud {
+		route += "/jql"
+		if pos.Next != "" {
+			payload["nextPageToken"] = pos.Next
+		}
+	} else {
+		payload["startAt"] = pos.Start
+	}
+	var page struct {
+		Issues        []jiraIssue
+		Total         int
+		NextPageToken string
+	}
+	if err := s.request(ctx, c, route, nil, payload, &page); err != nil {
+		return Result{}, err
+	}
+	if page.Issues == nil || len(page.Issues) > pageSize {
+		return Result{}, errMalformed
+	}
+	result := Result{Items: []Item{}}
+	for _, issue := range page.Issues {
+		item, err := issue.item(c)
+		if err != nil {
+			return Result{}, err
+		}
+		item.Body = ""
+		result.Items = append(result.Items, item)
+	}
+	if c.Edition == cloud && page.NextPageToken != "" {
+		if len(page.NextPageToken) > 4096 || page.NextPageToken == pos.Next {
+			return Result{}, errMalformed
+		}
+		result.NextCursor = cursor{Next: page.NextPageToken}.encode()
+	} else if c.Edition == datacenter && len(page.Issues) > 0 && pos.Start+len(page.Issues) < page.Total {
+		result.NextCursor = cursor{Start: pos.Start + len(page.Issues)}.encode()
+	}
+	return result, nil
+}
+
+func (s *Service) getIssue(ctx context.Context, c *connection, key string, description bool) (Item, error) {
+	fields := "project,summary,status,assignee,updated"
+	if description {
+		fields += ",description"
+	}
+	var issue jiraIssue
+	if err := s.request(ctx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {fields}}, nil, &issue); err != nil {
+		return Item{}, err
+	}
+	return issue.item(c)
+}
+
+func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
+	key := strings.ToUpper(strings.TrimSpace(q.Key))
+	match := issuePattern.FindStringSubmatch(key)
+	if len(key) > 128 || match == nil || !c.allows(match[1]) {
+		return Result{}, errUnavailable
+	}
+	item, err := s.getIssue(ctx, c, key, q.Operation == JiraIssue)
+	if err != nil {
+		return Result{}, err
+	}
+	if q.Operation == JiraIssue {
+		return document(item, pos)
+	}
+	var page struct {
+		Comments []struct {
+			ID, Body, Updated string
+			Author            struct{ DisplayName string }
+		}
+		Total int
+	}
+	params := url.Values{"startAt": {strconv.Itoa(pos.Start)}, "maxResults": {strconv.Itoa(pageSize)}, "orderBy": {"created"}}
+	if err = s.request(ctx, c, "/rest/api/2/issue/"+item.ID+"/comment", params, nil, &page); err != nil {
+		return Result{}, err
+	}
+	if page.Comments == nil || len(page.Comments) > pageSize {
+		return Result{}, errMalformed
+	}
+	if c.Scope[0] != "*" {
+		current, err := s.getIssue(ctx, c, item.ID, false)
+		if err != nil {
+			return Result{}, err
+		}
+		if current.ID != item.ID || current.Key != item.Key {
+			return Result{}, errUnavailable
+		}
+	}
+	res := Result{Items: []Item{}}
+	budget := maxChunk
+	for _, comment := range page.Comments {
+		if !idPattern.MatchString(comment.ID) {
+			return Result{}, errMalformed
+		}
+		part, next, err := chunk(Item{ID: comment.ID, Author: comment.Author.DisplayName, Updated: comment.Updated, Body: comment.Body}, pos, budget)
+		if err != nil {
+			return Result{}, err
+		}
+		res.Items = append(res.Items, part)
+		if next != "" {
+			res.NextCursor = next
+			return res, nil
+		}
+		pos = cursor{Start: pos.Start + 1}
+		budget -= len(part.Body)
+		if budget < 4 {
+			break
+		}
+	}
+	if len(res.Items) > 0 && pos.Start < page.Total {
+		res.NextCursor = pos.encode()
+	}
+	return res, nil
+}

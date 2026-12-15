@@ -63,6 +63,6 @@ func NewServer(sessionDir string) *mcp.Server {
 	return s
 }
 
-func Serve(ctx context.Context, sessionDir string) error {
-	return NewServer(sessionDir).Run(ctx, &mcp.StdioTransport{MaxLineLength: 8 << 20})
+func Serve(ctx context.Context, sessionDir, socket string) error {
+	return SessionServer(ctx, sessionDir, socket).Run(ctx, &mcp.StdioTransport{MaxLineLength: 8 << 20})
 }
