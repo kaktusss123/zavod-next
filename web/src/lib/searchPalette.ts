@@ -63,6 +63,7 @@ export interface PaletteActiveSessionContext {
   readonly rootTurns: readonly XRayTurn[];
   readonly projects: readonly ProjectRef[];
   readonly diffFiles: readonly DiffFile[];
+  readonly canLinkChangeRequest?: boolean;
 }
 
 export type PaletteSnoozeInfo =
@@ -130,7 +131,7 @@ export type PaletteItem =
   | {
       readonly id: string;
       readonly kind: "command";
-      readonly commandId: "check_updates";
+      readonly commandId: "check_updates" | "link_change_request";
       readonly icon: IconName;
       readonly label: string;
       readonly description: string;
@@ -607,35 +608,59 @@ export function buildSearchPaletteResults(
   }
 
   // Global commands appear after sessions/files and before settings so typing
-  // an explicit action query (e.g. "обновления", "проверить", "update") ranks it first.
-  const PALETTE_COMMANDS: readonly {
-    readonly commandId: "check_updates";
+  // an explicit action query (e.g. "обновления", "связать", "pr", "update") ranks it clearly.
+  const PALETTE_COMMANDS: {
+    readonly commandId: "check_updates" | "link_change_request";
     readonly icon: IconName;
     readonly label: string;
     readonly description: string;
     readonly keywords: readonly string[];
-  }[] = [
-    {
-      commandId: "check_updates",
-      icon: "refresh-cw",
-      label: "Проверить обновления",
-      description: "Проверить наличие новых версий Завода на всех узлах",
+  }[] = [];
+
+  if (input.activeSession?.canLinkChangeRequest) {
+    PALETTE_COMMANDS.push({
+      commandId: "link_change_request",
+      icon: "git-pull-request",
+      label: "Связать PR или MR с сессией",
+      description: "Добавить ссылку на GitHub PR или GitLab MR для открытой сессии",
       keywords: [
-        "обновления",
-        "обновление",
-        "обновить",
-        "проверить",
-        "версия",
-        "релиз",
-        "update",
-        "updates",
-        "check",
-        "upgrade",
-        "edge",
-        "stable",
+        "pr",
+        "mr",
+        "crq",
+        "pull",
+        "merge",
+        "request",
+        "github",
+        "gitlab",
+        "связать",
+        "ссылка",
+        "запрос",
+        "изменений",
+        "link",
       ],
-    },
-  ];
+    });
+  }
+
+  PALETTE_COMMANDS.push({
+    commandId: "check_updates",
+    icon: "refresh-cw",
+    label: "Проверить обновления",
+    description: "Проверить наличие новых версий Завода на всех узлах",
+    keywords: [
+      "обновления",
+      "обновление",
+      "обновить",
+      "проверить",
+      "версия",
+      "релиз",
+      "update",
+      "updates",
+      "check",
+      "upgrade",
+      "edge",
+      "stable",
+    ],
+  });
 
   for (const cmd of PALETTE_COMMANDS) {
     const haystack = [cmd.label, cmd.description, ...cmd.keywords]

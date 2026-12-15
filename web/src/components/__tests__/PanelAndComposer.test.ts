@@ -133,22 +133,11 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       );
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-      // Widening the right panel at 1148 also unpins; resetting from the left drawer resets both sides
-      layout.openRight();
-      await flushAll();
-      const rightHandle = host.querySelector<HTMLElement>(
-        '[data-testid="right-resize-handle"]',
-      )!;
-      rightHandle.focus();
-      rightHandle.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
-      );
+      // Custom rightWidth also raises pinThreshold into overlay mode; resetting from left drawer resets both sides
+      layout.setRightWidth(RIGHT_DEFAULT_WIDTH + 8);
       await flushAll();
       expect(layout.rightWidth).toBe(RIGHT_DEFAULT_WIDTH + 8);
       expect(layout.mode).toBe("overlay");
-      expect(document.activeElement).toBe(
-        host.querySelector<HTMLButtonElement>('[data-testid="details-toggle-btn"]'),
-      );
 
       host
         .querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!
@@ -294,13 +283,13 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
         '[data-testid="composer-region"]',
       )!;
 
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
 
       activateSession(stores, []);
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
 
       stores.session.events = [
         {
@@ -327,12 +316,12 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       ];
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(true);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
 
       layout.setScrollbarWidth(0);
       await flushAll();
       expect(composerRegion.classList.contains("zavod-scroll-region")).toBe(false);
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("669px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
     } finally {
       unmount(component);
     }

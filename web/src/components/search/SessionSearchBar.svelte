@@ -86,7 +86,7 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="find-bar-l shrink-0 border-b border-[#30322f] bg-[#131513] px-[0.625rem] text-[0.8125rem] leading-[1.125rem] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
+    class="find-bar-l zavod-column-track shrink-0 border-b border-[#30322f] bg-[#131513] text-[0.8125rem] leading-[1.125rem] text-[#dcdeda] transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
   >
     <div
       class="zavod-column-shell mx-auto flex flex-wrap items-center gap-[3px] {isPhone

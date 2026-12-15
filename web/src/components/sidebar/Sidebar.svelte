@@ -1088,57 +1088,73 @@
   {/if}
   </div>
 
-  <!-- Calm footer: Settings on left, compact icon-only Updates button on right (gray idle, blue when available/busy) -->
+  <!-- Utility footer: icon-only Settings & Updates grouped on left, open slot on right -->
   {#if onOpenSettings || showUpdatesButton}
     <div
       data-testid="sidebar-nodes-footer"
       data-phone={isPhone ? "true" : "false"}
       class="zavod-sidebar-footer shrink-0"
     >
-      {#if onOpenSettings}
-        <button
-          bind:this={settingsButtonEl}
-          type="button"
-          onclick={(e) => onOpenSettings(e.currentTarget)}
-          aria-label="Настройки"
-          data-testid="sidebar-settings-btn"
-          class="zavod-sidebar-settings-btn {isPhone ? 'min-h-[44px]' : ''}"
-        >
-          <Icon name="settings" size={14} class="shrink-0 text-text-muted" />
-          <span class="truncate">Настройки</span>
-        </button>
-      {/if}
+      <div class="flex items-center gap-1" data-testid="sidebar-footer-actions">
+        {#if onOpenSettings}
+          <Tooltip text="Настройки" placement="top">
+            <button
+              bind:this={settingsButtonEl}
+              type="button"
+              onclick={(e) => onOpenSettings(e.currentTarget)}
+              aria-label="Настройки"
+              data-testid="sidebar-settings-btn"
+              class="zavod-sidebar-footer-icon-btn zavod-sidebar-settings-btn {isPhone
+                ? 'is-phone'
+                : ''}"
+            >
+              <Icon name="settings" size={18} class="shrink-0" />
+            </button>
+          </Tooltip>
+        {/if}
 
-      {#if showUpdatesButton && onOpenUpdates}
-        <Tooltip text={updatesButtonLabel} placement="top">
-          <button
-            bind:this={updatesButtonEl}
-            type="button"
-            onclick={(e) => onOpenUpdates(e.currentTarget)}
-            aria-label={updatesButtonLabel}
-            data-testid="sidebar-updates-btn"
-            data-has-update={updatesHasAvailable ? "true" : "false"}
-            data-busy={updatesIsBusy ? "true" : "false"}
-            class="zavod-sidebar-updates-icon-btn {isPhone ? 'min-h-[44px] min-w-[44px]' : ''}"
-          >
-            {#if updatesIsBusy}
-              <Icon
-                name="loader-circle"
-                size={14}
-                class="shrink-0 animate-spin text-accent"
-              />
-            {:else}
-              <Icon
-                name="circle-arrow-up"
-                size={15}
-                class="shrink-0 {updatesHighlighted
-                  ? 'text-accent'
-                  : 'text-text-muted'}"
-              />
-            {/if}
-          </button>
-        </Tooltip>
-      {/if}
+        {#if showUpdatesButton && onOpenUpdates}
+          <Tooltip text={updatesButtonLabel} placement="top">
+            <button
+              bind:this={updatesButtonEl}
+              type="button"
+              onclick={(e) => onOpenUpdates(e.currentTarget)}
+              aria-label={updatesButtonLabel}
+              data-testid="sidebar-updates-btn"
+              data-has-update={updatesHasAvailable ? "true" : "false"}
+              data-busy={updatesIsBusy ? "true" : "false"}
+              class="zavod-sidebar-footer-icon-btn zavod-sidebar-updates-icon-btn relative {isPhone
+                ? 'is-phone'
+                : ''}"
+            >
+              {#if updatesIsBusy}
+                <Icon
+                  name="loader-circle"
+                  size={18}
+                  class="shrink-0 animate-spin text-accent"
+                />
+              {:else}
+                <Icon
+                  name="circle-arrow-up"
+                  size={18}
+                  class="shrink-0 {updatesHighlighted
+                    ? 'text-accent'
+                    : 'text-text-muted'}"
+                />
+              {/if}
+              {#if updatesHasAvailable && !updatesIsBusy}
+                <span
+                  data-testid="sidebar-updates-dot"
+                  aria-hidden="true"
+                  class="pointer-events-none absolute top-[6px] right-[6px] h-[6px] w-[6px] rounded-full bg-[#94c7f2]"
+                ></span>
+              {/if}
+            </button>
+          </Tooltip>
+        {/if}
+      </div>
+
+      <div class="flex min-w-0 items-center gap-1.5" data-testid="sidebar-footer-right"></div>
     </div>
   {/if}
 </aside>
@@ -1205,11 +1221,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.25rem;
-    height: 2.4375rem;
-    min-height: 2.4375rem;
+    gap: 0.5rem;
+    height: 3rem;
+    min-height: 3rem;
     border-top: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
-    padding: 0;
+    padding: 0 0.5rem;
     color: var(--chalk, #ecebe6);
     font-size: 0.75rem;
     line-height: 1.125rem;
@@ -1217,67 +1233,46 @@
 
   .zavod-sidebar-footer[data-phone="true"] {
     height: auto;
-    min-height: 2.8125rem;
+    min-height: 52px;
+    padding: 0.25rem 0.5rem;
   }
 
-  .zavod-sidebar-settings-btn {
+  .zavod-sidebar-footer-icon-btn {
     display: inline-flex;
-    width: auto;
-    height: 2.375rem;
+    width: 38px;
+    height: 38px;
     align-items: center;
-    gap: 0.5rem;
+    justify-content: center;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: 0.5rem;
     background: transparent;
-    padding: 0 0.75rem;
-    text-align: left;
-    font-family: inherit;
-    font-size: 0.75rem;
-    line-height: 1.125rem;
-    color: var(--chalk-2, #bdbeb8);
+    padding: 0;
+    color: var(--chalk-3, #999992);
     cursor: pointer;
     transition:
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
       color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
-  .zavod-sidebar-footer[data-phone="true"] .zavod-sidebar-settings-btn {
-    height: auto;
-    padding: 0.5rem 0.375rem;
+  .zavod-sidebar-footer-icon-btn.is-phone {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
-  .zavod-sidebar-settings-btn:hover {
+  .zavod-sidebar-footer-icon-btn:hover {
     background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
     color: var(--chalk, #ecebe6);
   }
 
-  .zavod-sidebar-updates-icon-btn {
-    display: inline-flex;
-    width: 2.125rem;
-    height: 2.125rem;
-    align-items: center;
-    justify-content: center;
-    border: 0;
-    border-radius: 0.375rem;
-    background: transparent;
-    padding: 0;
-    cursor: pointer;
-    transition:
-      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-
-  .zavod-sidebar-updates-icon-btn:hover {
-    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+  .zavod-sidebar-footer-icon-btn:focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: -2px;
   }
 
   .zavod-sidebar-updates-icon-btn[data-has-update="false"][data-busy="false"]:hover :global(svg) {
     color: var(--chalk, #ecebe6);
-  }
-
-  .zavod-sidebar-updates-icon-btn:focus-visible {
-    outline: 2px solid var(--zavod-focus-ring);
-    outline-offset: -2px;
   }
 
   button.zavod-sidebar-collapse-btn:focus-visible {
@@ -1286,8 +1281,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .zavod-sidebar-settings-btn,
-    .zavod-sidebar-updates-icon-btn {
+    .zavod-sidebar-footer-icon-btn {
       transition: none;
     }
   }
@@ -1306,8 +1300,8 @@
       padding-bottom: 0.25rem;
     }
     .zavod-sidebar-footer {
-      height: 2.25rem;
-      min-height: 2.25rem;
+      height: 2.5rem;
+      min-height: 2.5rem;
     }
   }
 </style>

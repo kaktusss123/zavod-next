@@ -84,6 +84,12 @@ export function subscribeTooltipWindowBlur(onBlur: () => void): () => void {
   };
 }
 
+export function dismissOpenTooltips(): void {
+  for (const listener of windowBlurListeners) {
+    listener();
+  }
+}
+
 export function isProgrammaticTooltipFocusSuppressed(
   target: EventTarget | null,
 ): boolean {

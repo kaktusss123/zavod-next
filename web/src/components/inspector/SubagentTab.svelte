@@ -35,9 +35,17 @@
     session: SessionStore;
     readingState?: ReadingStateStore;
     active?: boolean;
+    listOnly?: boolean;
+    onSelectRun?: (streamId: string) => void;
   }
 
-  let { session, readingState, active = true }: Props = $props();
+  let {
+    session,
+    readingState,
+    active = true,
+    listOnly = false,
+    onSelectRun,
+  }: Props = $props();
 
   let listScrollEl = $state<HTMLDivElement | null>(null);
   let savedListScrollTop = 0;
@@ -98,7 +106,7 @@
   const activeLabelCounts = $derived(countDuplicateLabels(activeRuns));
   const finishedLabelCounts = $derived(countDuplicateLabels(finishedRuns));
 
-  const requestedId = $derived(session.selectedSubagentStreamId);
+  const requestedId = $derived(listOnly ? null : session.selectedSubagentStreamId);
 
   let nowMs = $state(Date.now());
   let displayedAgentActionLabels = $state<Record<string, string>>({});
@@ -247,7 +255,11 @@
     return true;
   }
 
-  function closeSearch(restoreFocus = true): void {
+  export function isSearchOpen(): boolean {
+    return searchOpen;
+  }
+
+  export function closeSearch(restoreFocus = true): void {
     const target = preSearchFocusEl;
     preSearchFocusEl = null;
     searchOpen = false;
@@ -303,6 +315,10 @@
       savedListScrollTop = listScrollEl.scrollTop;
     }
     lastFocusedStreamId = streamId;
+    if (onSelectRun) {
+      onSelectRun(streamId);
+      return;
+    }
     session.selectSubagent(streamId);
   }
 
@@ -381,7 +397,10 @@
   }
 </script>
 
-<div class="zavod-agents-root flex h-full flex-col overflow-hidden" data-testid="agents-tab">
+<div
+  class="zavod-agents-root flex h-full flex-col overflow-hidden {listOnly ? 'is-list-only' : ''}"
+  data-testid="agents-tab"
+>
   {#if unavailableSummary}
     {@const unavailTone = outcomeTone(unavailableSummary.state, unavailableSummary.verdict)}
     <!-- Explicit requested target is missing/unavailable: show known outcome + explanation, never auto-fallback -->
@@ -612,7 +631,7 @@
       </div>
     {/if}
 
-    <div class="min-h-0 flex-1 overflow-hidden">
+    <div class="min-h-0 flex-1 overflow-hidden" style="--zavod-float-shift: 0px;">
       <StreamFeed
         nodeId={session.activeNodeId}
         sessionId={session.activeSessionId}
@@ -788,6 +807,15 @@
   .zavod-rl-upper {
     padding: 0 0.9375rem 1.25rem;
     overflow-anchor: none;
+  }
+
+  .zavod-agents-root.is-list-only .zavod-rl-upper {
+    padding: 0.5rem 0.625rem 0.625rem;
+  }
+
+  .zavod-agents-root.is-list-only .zavod-rl-sec {
+    background: rgba(240, 236, 224, 0.03);
+    border: 1px solid rgba(240, 236, 224, 0.06);
   }
 
   .zavod-rl-sec {

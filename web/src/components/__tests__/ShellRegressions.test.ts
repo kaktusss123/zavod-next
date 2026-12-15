@@ -292,8 +292,8 @@ describe("Responsive shell interaction and geometry", () => {
       await flushAll();
       const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
 
-      // Overlay / --hide-scrollbars (0px): constant 669px and no gutter reservation on first turn
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("669px");
+      // Overlay / --hide-scrollbars (0px): constant 757px and no gutter reservation on first turn
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("0px");
 
       activateSession(stores, [
@@ -311,33 +311,33 @@ describe("Responsive shell interaction and geometry", () => {
       const feedScroll = host.querySelector<HTMLElement>(
         '[data-testid="stream-feed"] .overflow-y-auto',
       )!;
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("669px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(feedScroll.classList.contains("[scrollbar-gutter:stable]")).toBe(false);
 
-      // Classic 6px scrollbar: reserves 6px -> 663px and enables gutter reservation
+      // Classic 6px scrollbar: keeps 757px column, enables gutter reservation, and updates shift balance
       layout.setScrollbarWidth(6);
       await flushAll();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("663px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("6px");
       expect(feedScroll.classList.contains("[scrollbar-gutter:stable]")).toBe(true);
 
-      // Dynamic change to 10px classic scrollbar -> 659px
+      // Dynamic change to 10px classic scrollbar updates reserve cleanly
       layout.setScrollbarWidth(10);
       await flushAll();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("659px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("10px");
 
       // Returning to an empty session preserves the measured 10px classic scrollbar width
       stores.session.events = [];
       await flushAll();
       expect(host.querySelector('[data-testid="stream-feed"]')).toBeNull();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("659px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("10px");
 
-      // Dynamic change back to 0px overlay -> 669px with zero reserve
+      // Dynamic change back to 0px overlay clears scrollbar reserve
       layout.setScrollbarWidth(0);
       await flushAll();
-      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("669px");
+      expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("757px");
       expect(shell.style.getPropertyValue("--zavod-scrollbar-reserve")).toBe("0px");
     } finally {
       unmount(component);

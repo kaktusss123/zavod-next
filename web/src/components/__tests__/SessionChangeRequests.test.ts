@@ -42,7 +42,17 @@ const button = (label: string) => document.querySelector<HTMLButtonElement>(`but
 const submit = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click();
 const sidebar = () => document.querySelector('[data-testid="session-crq-btn-node-local-sess-1"]');
 const openLink = async (url: string) => {
-  button("Связать PR или MR с сессией").click();
+  // Manual PR/MR button is no longer shown inside Projects card; open via Command Palette.
+  expect(document.querySelector('[data-testid="workspace-crq-link-btn"]')).toBeNull();
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+  );
+  await flushAll();
+  const cmd = document.querySelector<HTMLButtonElement>(
+    '[data-palette-command="link_change_request"] button[role="option"]',
+  )!;
+  expect(cmd).not.toBeNull();
+  cmd.click();
   await flushAll();
   const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="url"]')!;
   input.value = url;

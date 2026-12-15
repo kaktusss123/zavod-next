@@ -174,11 +174,11 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
     }
   });
 
-  it.each<[string, string, string]>([
+  it.each<[string, string, string | null]>([
     ["left", "sidebar-open-btn", "sidebar-collapse-btn"],
-    ["right", "details-toggle-btn", "details-close-btn"],
+    ["right", "details-toggle-btn", null],
   ])(
-    "transfers %s header toggle focus to pinned close button on 390 -> 1365 without tooltip",
+    "preserves or transfers %s header toggle focus on 390 -> 1365 without tooltip",
     async (side, openTestId, closeTestId) => {
       const { layout, component } = setupApp(1365);
       try {
@@ -194,13 +194,20 @@ describe("Modal focus retention and restoration across breakpoint transitions", 
         layout.setViewportWidth(1365);
         await flushAll();
 
-        expect(host.querySelector(`[data-testid="${openTestId}"]`)).toBeNull();
-        expect(document.activeElement).toBe(
-          host.querySelector<HTMLButtonElement>(`[data-testid="${closeTestId}"]`),
-        );
+        if (closeTestId) {
+          expect(host.querySelector(`[data-testid="${openTestId}"]`)).toBeNull();
+          expect(document.activeElement).toBe(
+            host.querySelector<HTMLButtonElement>(`[data-testid="${closeTestId}"]`),
+          );
+        } else {
+          // Floating Details keeps details-toggle-btn in header (Zen toggle) and preserves focus on it
+          expect(document.activeElement).toBe(
+            host.querySelector<HTMLButtonElement>(`[data-testid="${openTestId}"]`),
+          );
+        }
         expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
 
-        // When the same side is closed in pinned mode, widening keeps focus on its header toggle.
+        // When the same side is closed in desktop mode, widening keeps focus on its header toggle.
         if (side === "left") layout.closeLeft();
         else layout.closeRight();
         layout.setViewportWidth(390);

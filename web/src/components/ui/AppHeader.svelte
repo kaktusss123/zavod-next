@@ -7,11 +7,7 @@
   } from "../../gen/client.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
-  import {
-    extractPrimaryTaskRef,
-    receiveTaskBadge,
-    sendTaskBadge,
-  } from "../../lib/taskBadge.js";
+  import { extractPrimaryTaskRef } from "../../lib/taskBadge.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
@@ -77,6 +73,7 @@
   let draftTitleInputEl = $state<HTMLInputElement | null>(null);
   let draftTitleTriggerEl = $state<HTMLButtonElement | null>(null);
   let leftToggleKeyboardFocus = $state(false);
+  let rightToggleKeyboardFocus = $state(false);
   let lastInputWasTab = false;
 
   $effect(() => {
@@ -101,11 +98,13 @@
     };
   });
 
-  // Never leave a focus ring on the menu toggle across viewport/layout transitions.
+  // Never leave a focus ring on header toggles across viewport/layout transitions.
   $effect(() => {
     void layout.isPhone;
     void layout.isOverlay;
+    void layout.canFloatDetails;
     leftToggleKeyboardFocus = false;
+    rightToggleKeyboardFocus = false;
   });
 
   $effect(() => {
@@ -159,7 +158,16 @@
 
   let showLeftToggle = $derived(!layout.leftOpen || layout.isOverlay);
   let showRightToggle = $derived(
-    (!isSessionRoute || hasActiveSession) && (!layout.rightOpen || layout.isOverlay),
+    layout.canFloatDetails
+      ? hasActiveSession
+      : !isSessionRoute || hasActiveSession,
+  );
+  const rightToggleLabel = $derived(
+    layout.rightOpen
+      ? "Скрыть детали сессии"
+      : layout.canFloatDetails
+        ? "Показать детали сессии"
+        : "Открыть детали сессии",
   );
   const headerNodeBadgeLabel = $derived(
     hasActiveSession && !layout.leftOpen
@@ -172,11 +180,16 @@
       : null,
   );
   const showHeaderTaskBadge = $derived(
-    hasActiveSession && !layout.rightOpen && Boolean(primaryTaskRef),
+    hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
   );
 
   // Align the header column with the feed and composer track. Only add edge
-  // clearance when the centered column would actually overlap a visible edge toggle.
+  // clearance when the positioned column would actually overlap a visible edge control.
+  let activeFloatShift = $derived(
+    hasActiveSession && layout.canFloatDetails && layout.rightOpen
+      ? layout.floatingShiftPx
+      : 0,
+  );
   let autoMargin = $derived(
     Math.max(
       0,
@@ -187,22 +200,26 @@
         2,
     ),
   );
+  let effectiveLeftEdge = $derived(
+    layout.gutter + Math.max(0, autoMargin - activeFloatShift),
+  );
+  let effectiveRightEdge = $derived(
+    layout.gutter + layout.scrollbarWidth + autoMargin + activeFloatShift,
+  );
   let minLeftClearance = $derived(
     showLeftToggle ? (layout.isPhone ? 58 : 46) : 0,
   );
   let minRightClearance = $derived(
-    showRightToggle
-      ? (layout.isPhone ? 56 : 42) + (showHeaderTaskBadge ? 190 : 0)
-      : 0,
+    (showRightToggle ? (layout.isPhone ? 56 : 42) : 0) +
+      (showHeaderTaskBadge ? 190 : 0),
   );
   let headerPadLeft = $derived(
-    minLeftClearance > 0 && layout.gutter + autoMargin < minLeftClearance
+    minLeftClearance > 0 && effectiveLeftEdge < minLeftClearance
       ? `${minLeftClearance}px`
       : undefined,
   );
   let headerPadRight = $derived(
-    minRightClearance > 0 &&
-      layout.gutter + layout.scrollbarWidth + autoMargin < minRightClearance
+    minRightClearance > 0 && effectiveRightEdge < minRightClearance
       ? `${minRightClearance}px`
       : undefined,
   );
@@ -238,7 +255,7 @@
             leftToggleKeyboardFocus = false;
           }}
           class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-            ? 'h-11 w-11'
+            ? 'is-phone h-11 w-11'
             : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
@@ -393,8 +410,6 @@
       {#if showHeaderTaskBadge && primaryTaskRef}
         <span
           data-testid="header-task-badge"
-          in:receiveTaskBadge={{ key: "session-task-badge" }}
-          out:sendTaskBadge={{ key: "session-task-badge" }}
           class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be]"
         >
           {primaryTaskRef}
@@ -402,21 +417,28 @@
       {/if}
       {#if showRightToggle}
         <Tooltip
-          text={layout.rightOpen ? "Скрыть детали сессии" : "Открыть детали сессии"}
+          text={rightToggleLabel}
           placement="left"
         >
           <button
             bind:this={rightToggleEl}
             type="button"
             onclick={onToggleRight}
-            aria-label={layout.rightOpen
-              ? "Скрыть детали сессии"
-              : "Открыть детали сессии"}
+            aria-label={rightToggleLabel}
             aria-expanded={layout.rightOpen}
             aria-controls="zavod-details"
             data-testid="details-toggle-btn"
-            class="zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-              ? 'h-11 w-11'
+            data-keyboard-focus={rightToggleKeyboardFocus ? "true" : "false"}
+            onfocus={(e) => {
+              rightToggleKeyboardFocus =
+                lastInputWasTab &&
+                !e.currentTarget.hasAttribute("data-suppress-tooltip-focus");
+            }}
+            onblur={() => {
+              rightToggleKeyboardFocus = false;
+            }}
+            class="zavod-header-menu-btn zavod-header-icon-btn inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
+              ? 'is-phone h-11 w-11'
               : 'h-7 w-7'}"
           >
             <Icon
@@ -484,6 +506,10 @@
   button.zavod-header-menu-btn[data-keyboard-focus="true"]:focus-visible {
     outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
+  }
+
+  button.zavod-header-menu-btn.is-phone[data-keyboard-focus="true"]:focus-visible {
+    outline-offset: -2px;
   }
 
   @media (prefers-reduced-motion: reduce) {

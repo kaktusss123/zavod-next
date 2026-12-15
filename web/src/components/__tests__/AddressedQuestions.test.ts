@@ -1574,9 +1574,12 @@ describe("Addressed questions UI, series, keyboard/IME, recovery, secrets, and h
     });
     stores.session.dialogs = [qDigit];
 
+    const layout = new LayoutStore({ viewportWidth: 1340, storage: null });
+    // Enter Zen mode so floating Plan card is hidden and FeedPlanStrip owns plan visibility above composer
+    layout.closeRight();
     const component = mount(App, {
       target: host,
-      props: { stores, layout: new LayoutStore({ viewportWidth: 1340, storage: null }), autoStart: false },
+      props: { stores, layout, autoStart: false },
     });
 
     try {

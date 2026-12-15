@@ -2,7 +2,6 @@
   import { Tooltip as BitsTooltip } from "bits-ui";
   import { tick, type Snippet } from "svelte";
   import {
-    ensureTooltipWindowFocusGuard,
     isProgrammaticTooltipFocusSuppressed,
     isTooltipFocusSuppressed,
     isUsableFocusTarget,
@@ -76,17 +75,13 @@
   }
 
   $effect(() => {
-    ensureTooltipWindowFocusGuard();
-    return () => {
-      clearTouchFocusSuppression();
-    };
-  });
-
-  $effect(() => {
-    if (!open) return;
-    return subscribeTooltipWindowBlur(() => {
+    const unsubscribe = subscribeTooltipWindowBlur(() => {
       open = false;
     });
+    return () => {
+      unsubscribe();
+      clearTouchFocusSuppression();
+    };
   });
   let effectiveDisabled = $derived(disabled || !text.trim());
   let accessibleDescription = $derived(

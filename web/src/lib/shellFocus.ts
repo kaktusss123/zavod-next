@@ -3,6 +3,7 @@ import type { ArchiveActionOutcome, ArchiveStore } from "../stores/archive.svelt
 import type { InspectorStore } from "../stores/inspector.svelte.js";
 import type { LayoutStore } from "../stores/layout.svelte.js";
 import {
+  dismissOpenTooltips,
   findAdjacentSessionCardSelectButton,
   findSessionCardSelectButton,
   isDisabledControl,
@@ -100,13 +101,14 @@ export class ShellFocusController {
   }
 
   toggleRef(side: "left" | "right", openNow: boolean): HTMLButtonElement | null {
-    return side === "left"
-      ? openNow
+    if (side === "left") {
+      return openNow
         ? this.ctx.getLeftCollapseBtn()
-        : this.ctx.getLeftOpenBtn()
-      : openNow
-        ? this.ctx.getRightCloseBtn()
-        : this.ctx.getRightOpenBtn();
+        : this.ctx.getLeftOpenBtn();
+    }
+    return openNow
+      ? (this.ctx.getRightCloseBtn() ?? this.ctx.getRightOpenBtn())
+      : this.ctx.getRightOpenBtn();
   }
 
   async focusToggle(
@@ -130,6 +132,7 @@ export class ShellFocusController {
       active === this.ctx.getRightOpenBtn() &&
       this.ctx.layout.rightOpen
     ) {
+      dismissOpenTooltips();
       void this.focusToggle("right", true, true);
     }
   }
@@ -196,7 +199,7 @@ export class ShellFocusController {
     if (!triggerEl && !fileKey) return;
     void tick().then(() => {
       if (isUsableFocusTarget(document.activeElement)) return;
-      if (!this.ctx.layout.rightOpen) {
+      if (!this.ctx.layout.rightOpen && !this.ctx.layout.canFloatDetails) {
         restoreFocusWithoutTooltip(this.ctx.getRightOpenBtn());
         return;
       }
@@ -214,7 +217,9 @@ export class ShellFocusController {
           : "Previously opened file is no longer in the changes list.",
       );
       restoreFocusWithoutTooltip(
-        findChangesPanelFallback() ?? this.ctx.getRightCloseBtn(),
+        findChangesPanelFallback() ??
+          this.ctx.getRightCloseBtn() ??
+          this.ctx.getRightOpenBtn(),
       );
     });
   }

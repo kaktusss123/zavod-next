@@ -1,15 +1,17 @@
 <script lang="ts">
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import Check from "lucide-svelte/icons/check";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import ChevronRight from "lucide-svelte/icons/chevron-right";
   import Circle from "lucide-svelte/icons/circle";
   import CircleDot from "lucide-svelte/icons/circle-dot";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
-  import Link2 from "lucide-svelte/icons/link-2";
   import Minus from "lucide-svelte/icons/minus";
+  import Plus from "lucide-svelte/icons/plus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import Unlink2 from "lucide-svelte/icons/unlink-2";
   import X from "lucide-svelte/icons/x";
-  import { getContext, onDestroy, untrack } from "svelte";
+  import { getContext, onDestroy, tick, untrack } from "svelte";
   import type { Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
@@ -61,10 +63,13 @@
     projectCatalog?: KnownProjectsCatalog;
     nodeDisplayName?: string;
     isPhone?: boolean;
+    floating?: boolean;
+    totalSubagentCount?: number;
     writeDisabledReason: string | null;
     active?: boolean;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
     onInspectSubagent?: (streamId: string) => void;
+    onOpenAllAgents?: (triggerEl?: HTMLElement | null) => void;
     onOpenChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
     onPrefetchChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
@@ -77,15 +82,21 @@
     projectCatalog,
     nodeDisplayName = "",
     isPhone = false,
+    floating = false,
+    totalSubagentCount = 0,
     writeDisabledReason,
     active = true,
     sessionChangeRequests,
     onInspectSubagent,
+    onOpenAllAgents,
     onOpenChanges,
     onPrefetchChanges,
     onJumpToPlanEntry,
     onOpenForgeSettings,
   }: Props = $props();
+
+  const uid = $props.id();
+  const planListId = `${uid}-work-plan-list`;
 
   let canWrite = $derived(writeDisabledReason === null);
   const editor = getContext<ChangeRequestEditor | undefined>(changeRequestEditor);
@@ -267,11 +278,21 @@
     return `${minutes}m ${seconds}s`;
   }
 
+  let planCollapsed = $state(false);
+
   function focusPlanStep(index: number): void {
-    const el = scrollEl?.querySelector<HTMLElement>(
-      `[data-work-plan-step="${index}"]`,
-    );
-    el?.scrollIntoView?.({ block: "nearest" });
+    const scrollToStep = () => {
+      const el = scrollEl?.querySelector<HTMLElement>(
+        `[data-work-plan-step="${index}"]`,
+      );
+      el?.scrollIntoView?.({ block: "nearest" });
+    };
+    if (planCollapsed) {
+      planCollapsed = false;
+      void tick().then(scrollToStep);
+      return;
+    }
+    scrollToStep();
   }
 
   function jumpToToolCall(toolCallId?: string): void {
@@ -458,6 +479,7 @@
     untrack(() => {
       pickerOpen = false;
       pickerOpenedFromEmpty = false;
+      planCollapsed = false;
     });
   });
   let mutationDisabledReason = $derived<string | undefined>(
@@ -702,24 +724,6 @@
   }
 </script>
 
-{#snippet linkButton()}
-  {#if editor}
-    {@const label = "Связать PR или MR с сессией"}
-    <Tooltip text={label} detail={editor.disabledReason ?? undefined} placement="left">
-      <button
-        type="button"
-        data-testid="workspace-crq-link-btn"
-        aria-label={label}
-        disabled={!!editor.disabledReason}
-        onclick={(e) => editor.open({ trigger: e.currentTarget, urls: [] })}
-        class="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[0.3125rem] border border-border-default px-1.5 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        <Link2 size={14} /> PR/MR
-      </button>
-    </Tooltip>
-  {/if}
-{/snippet}
-
 {#snippet linkedRequest(crq: ChangeRequest)}
   <span class="group/crq inline-flex shrink-0 items-center gap-1">
     <ChangeRequestBadgeRow {crq} compact />
@@ -783,9 +787,15 @@
           data-testid="workspace-attach-toggle"
           aria-label="Привязать проект"
           aria-expanded={pickerOpen}
-          class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+          class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
+            ? 'zavod-float-empty-attach'
+            : ''}"
         >
-          <FolderPlus class="h-3.5 w-3.5" />
+          {#if floating}
+            <Plus class="h-3.5 w-3.5" />
+          {:else}
+            <FolderPlus class="h-3.5 w-3.5" />
+          {/if}
           <span>Привязать проект</span>
         </button>
       {:else}
@@ -808,104 +818,18 @@
   </ProjectPickerPopover>
 {/snippet}
 
-<div class="zavod-rail flex h-full flex-col overflow-hidden">
+<div
+  class="zavod-rail flex flex-col overflow-hidden {floating
+    ? 'is-floating min-h-0 flex-[0_1_auto]'
+    : 'h-full'}"
+>
   <div
     bind:this={scrollEl}
     data-testid="workspace-scroll-list"
     onscroll={handleScroll}
     class="zavod-rl-upper flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
   >
-    <!-- 1. Plan card (rendered only when structured plan entries exist) -->
-    {#if rootPlan && rootPlan.entries.length > 0}
-      <section
-        data-testid="work-plan-section"
-        data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
-        class="zavod-rl-sec"
-      >
-        <div class="zavod-rl-sec-head">
-          <div class="flex items-center gap-2">
-            <span class="zavod-rl-sec-title">План</span>
-            <span
-              data-testid="work-plan-counter"
-              class="zavod-sub-k tabular-nums"
-            >
-              {rootPlan.closedCount}/{rootPlan.totalCount}
-            </span>
-          </div>
-        </div>
-
-        <!-- Segmented plan progress bar -->
-        <div class="zavod-rl-segs" role="list" aria-label="Прогресс плана">
-          {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
-            <button
-              type="button"
-              data-work-plan-tick={entry.index}
-              data-plan-tick-status={entry.status}
-              aria-label="Шаг {entry.index + 1}: {entry.text}"
-              onclick={() => focusPlanStep(entry.index)}
-              class="zavod-rl-seg {entry.status === 'in_progress'
-                ? 'bg-[#4fd69c]'
-                : isBlockedPlanStatus(entry.status)
-                  ? 'bg-[#ef7a6e]'
-                  : entry.status === 'completed'
-                    ? 'bg-[#bdbeb8]'
-                    : entry.status === 'cancelled'
-                      ? 'zavod-work-plan-cancelled'
-                      : 'bg-[rgba(240,236,224,0.13)]'}"
-            ></button>
-          {/each}
-        </div>
-
-        {#if rootPlan.explanation}
-          <p class="zavod-sub-k mb-2">{rootPlan.explanation}</p>
-        {/if}
-
-        <ul class="space-y-1.5">
-          {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
-            {@const clickable = Boolean(onJumpToPlanEntry || entry.toolCallId)}
-            <li
-              data-work-plan-step={entry.index}
-              data-plan-entry-status={entry.status}
-              class="flex items-start gap-2 rounded-[0.25rem] py-0.5 {clickable
-                ? 'hover:bg-[#ffffff09]'
-                : ''}"
-            >
-              <span class="mt-[3px] shrink-0">
-                {#if entry.status === "completed"}
-                  <Check class="h-3.5 w-3.5 text-[#aaa9a2]" />
-                {:else if entry.status === "in_progress"}
-                  <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
-                {:else if isBlockedPlanStatus(entry.status)}
-                  <AlertTriangle class="h-3.5 w-3.5 text-[#ef7a6e]" />
-                {:else if entry.status === "cancelled"}
-                  <Minus class="h-3.5 w-3.5 text-[#73716a]" />
-                {:else}
-                  <Circle class="h-3.5 w-3.5 text-[#73716a]" />
-                {/if}
-              </span>
-              {#if clickable}
-                <button
-                  type="button"
-                  data-testid="work-plan-step-btn"
-                  onclick={() => handlePlanEntryClick(entry)}
-                  class="zavod-plain-k min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
-                >
-                  {entry.text}
-                </button>
-              {:else}
-                <span
-                  class="min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
-                >
-                  {entry.text}
-                </span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-
-    <!-- 2. Workspace card (omitted when no projects are attached unless its header picker is open) -->
+    <!-- 1. Projects card (anchored first so it never shifts vertically when plans or agents change) -->
     {#if showWorkspaceCard}
       <section
         data-testid="work-workspace-card"
@@ -929,7 +853,6 @@
             </Tooltip>
           {/if}
           {#if !(pickerOpen && pickerOpenedFromEmpty)}
-            {@render linkButton()}
             {@render workspaceProjectPicker(false)}
           {/if}
         </div>
@@ -1260,6 +1183,122 @@
       {/if}
     </section>
     {/if}
+    {#if showEmptyPicker}
+      <div class="mb-[0.625rem] flex items-center">
+        {@render workspaceProjectPicker(true)}
+      </div>
+    {/if}
+
+    <!-- 2. Plan card (rendered only when structured plan entries exist; collapsible header) -->
+    {#if rootPlan && rootPlan.entries.length > 0}
+      <section
+        data-testid="work-plan-section"
+        data-previous-turn={rootPlan.isFromPreviousTurn ? "true" : "false"}
+        data-collapsed={planCollapsed ? "true" : "false"}
+        class="zavod-rl-sec"
+      >
+        <button
+          type="button"
+          data-testid="work-plan-collapse-btn"
+          aria-expanded={!planCollapsed}
+          aria-controls={planListId}
+          onclick={() => (planCollapsed = !planCollapsed)}
+          class="zavod-rl-sec-head zavod-plan-head-btn zavod-plain-k w-full"
+        >
+          <span class="flex items-center gap-2">
+            <span class="zavod-rl-sec-title">План</span>
+            <span
+              data-testid="work-plan-counter"
+              class="zavod-sub-k tabular-nums"
+            >
+              {rootPlan.closedCount}/{rootPlan.totalCount}
+            </span>
+          </span>
+          <span class="inline-flex shrink-0 items-center text-[#999992]" aria-hidden="true">
+            {#if planCollapsed}
+              <ChevronRight class="h-3.5 w-3.5" />
+            {:else}
+              <ChevronDown class="h-3.5 w-3.5" />
+            {/if}
+          </span>
+        </button>
+
+        <!-- Segmented plan progress bar (always visible even when step list is collapsed) -->
+        <div
+          class="zavod-rl-segs {planCollapsed ? 'is-collapsed' : ''}"
+          role="list"
+          aria-label="Прогресс плана"
+        >
+          {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+            <button
+              type="button"
+              data-work-plan-tick={entry.index}
+              data-plan-tick-status={entry.status}
+              aria-label="Шаг {entry.index + 1}: {entry.text}"
+              onclick={() => focusPlanStep(entry.index)}
+              class="zavod-rl-seg {entry.status === 'in_progress'
+                ? 'bg-[#4fd69c]'
+                : isBlockedPlanStatus(entry.status)
+                  ? 'bg-[#ef7a6e]'
+                  : entry.status === 'completed'
+                    ? 'bg-[#bdbeb8]'
+                    : entry.status === 'cancelled'
+                      ? 'zavod-work-plan-cancelled'
+                      : 'bg-[rgba(240,236,224,0.13)]'}"
+            ></button>
+          {/each}
+        </div>
+
+        {#if !planCollapsed}
+          {#if rootPlan.explanation}
+            <p class="zavod-sub-k mb-2">{rootPlan.explanation}</p>
+          {/if}
+
+          <ul id={planListId} class="space-y-1.5">
+            {#each rootPlan.entries as entry (entry.stepId ?? entry.index)}
+              {@const clickable = Boolean(onJumpToPlanEntry || entry.toolCallId)}
+              <li
+                data-work-plan-step={entry.index}
+                data-plan-entry-status={entry.status}
+                class="flex items-start gap-2 rounded-[0.25rem] py-0.5 {clickable
+                  ? 'hover:bg-[#ffffff09]'
+                  : ''}"
+              >
+                <span class="mt-[3px] shrink-0">
+                  {#if entry.status === "completed"}
+                    <Check class="h-3.5 w-3.5 text-[#aaa9a2]" />
+                  {:else if entry.status === "in_progress"}
+                    <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
+                  {:else if isBlockedPlanStatus(entry.status)}
+                    <AlertTriangle class="h-3.5 w-3.5 text-[#ef7a6e]" />
+                  {:else if entry.status === "cancelled"}
+                    <Minus class="h-3.5 w-3.5 text-[#73716a]" />
+                  {:else}
+                    <Circle class="h-3.5 w-3.5 text-[#73716a]" />
+                  {/if}
+                </span>
+                {#if clickable}
+                  <button
+                    type="button"
+                    data-testid="work-plan-step-btn"
+                    onclick={() => handlePlanEntryClick(entry)}
+                    class="zavod-plain-k min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
+                  >
+                    {entry.text}
+                  </button>
+                {:else}
+                  <span
+                    class="min-w-0 flex-1 text-[0.8125rem] leading-[1.4] [overflow-wrap:anywhere] {planEntryTextClass(entry.status)}"
+                  >
+                    {entry.text}
+                  </span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {/if}
 
     <!-- 3. Running agents card (ONLY confirmed-active subagents; omitted when empty or stale) -->
     {#if runningAgentSummaries.length > 0}
@@ -1274,6 +1313,17 @@
               {runningAgentSummaries.length}
             </span>
           </div>
+          {#if totalSubagentCount > 0 && onOpenAllAgents}
+            <button
+              type="button"
+              data-testid="work-all-agents-btn"
+              onclick={(e) => onOpenAllAgents(e.currentTarget)}
+              class="zavod-plain-k inline-flex shrink-0 items-center gap-0.5 rounded-[0.3125rem] px-1.5 py-0.5 text-[0.75rem] leading-[1.125rem] tabular-nums text-[#aaa9a2] hover:text-[#ecebe6]"
+            >
+              <span>Все {totalSubagentCount}</span>
+              <ChevronRight class="h-3 w-3" aria-hidden="true" />
+            </button>
+          {/if}
         </div>
 
         <div>
@@ -1324,13 +1374,6 @@
         </div>
       </section>
     {/if}
-
-    {#if showEmptyPicker}
-      <div class="flex flex-wrap items-center gap-1 pt-1">
-        {@render workspaceProjectPicker(true)}
-        {@render linkButton()}
-      </div>
-    {/if}
   </div>
 </div>
 
@@ -1340,12 +1383,38 @@
     overflow-anchor: none;
   }
 
+  .zavod-rail.is-floating .zavod-rl-upper {
+    padding: 4px 8px 12px;
+  }
+
   .zavod-rl-sec {
     background: #1c1c1a;
     border: 0;
     border-radius: 0.6875rem;
     padding: 0.75rem 0.5625rem;
     margin: 0 0 0.625rem;
+  }
+
+  .zavod-rail.is-floating .zavod-rl-sec {
+    background: #171715;
+    border: 1px solid rgba(240, 236, 224, 0.08);
+    border-radius: 11px;
+    padding: 0.6875rem 0.75rem;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.26);
+  }
+
+  .zavod-float-empty-attach {
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 0.375rem 0.625rem;
+    color: #999992;
+    background: transparent;
+  }
+
+  .zavod-float-empty-attach:hover:not(:disabled) {
+    background: #171715;
+    border-color: rgba(240, 236, 224, 0.09);
+    color: #ecebe6;
   }
 
   .zavod-rl-sec:last-child {
@@ -1359,6 +1428,13 @@
     gap: 0.5rem;
     min-height: 1.5rem;
     margin: 0 0 0.5625rem;
+  }
+
+  .zavod-plan-head-btn {
+    border-radius: 0.375rem;
+    margin: -0.1875rem -0.25rem 0.375rem;
+    padding: 0.1875rem 0.25rem;
+    width: calc(100% + 0.5rem);
   }
 
   .zavod-rl-sec-title {
@@ -1400,6 +1476,10 @@
     align-items: center;
     gap: 3px;
     margin: 0 0 0.625rem;
+  }
+
+  .zavod-rl-segs.is-collapsed {
+    margin-bottom: 0;
   }
 
   .zavod-rl-seg {
