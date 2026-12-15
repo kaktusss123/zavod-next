@@ -620,13 +620,17 @@ func discoverParentJournalChildSpecsFrom(appDir, parentNativeID string, startOff
 // transcript.jsonl for delivery boundaries and completed context checkpoints.
 // All methods must be called under Session.eventMu.
 type parentJournalTracker struct {
-	nativeID       string
-	offset         int64
-	active         bool
-	checkpointDone bool
+	nativeID           string
+	offset             int64
+	active             bool
+	checkpointBaseline bool
+	checkpointDone     bool
 }
 
 func (t *parentJournalTracker) baseline(appDir, nativeID string) {
+	// A recovered journal can include unread checkpoints from an earlier turn.
+	// Only trust checkpoints if we observed this turn's starting offset.
+	t.checkpointBaseline = false
 	t.checkpointDone = false
 	if !validChildID(nativeID) || appDir == "" {
 		return
@@ -647,6 +651,7 @@ func (t *parentJournalTracker) baseline(appDir, nativeID string) {
 	}
 	t.active = true
 	t.offset = stat.Size()
+	t.checkpointBaseline = true
 }
 
 func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int, active bool) {
@@ -675,8 +680,6 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 		t.active = false
 		return 0, false
 	}
-	// Without a known starting offset, the first scan may include old checkpoints.
-	knownOffset := t.active
 	t.active = true
 	if stat.Size() < t.offset {
 		t.offset = stat.Size()
@@ -722,7 +725,7 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 						case "USER_INPUT", "USER_MESSAGE":
 							userInputs++
 						case "CHECKPOINT":
-							if knownOffset && header.Source == "SYSTEM" && header.Status == "DONE" {
+							if t.checkpointBaseline && header.Source == "SYSTEM" && header.Status == "DONE" {
 								t.checkpointDone = true
 							}
 						}

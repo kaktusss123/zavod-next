@@ -522,6 +522,19 @@ func TestAgyCompactionFromParentCheckpoint(t *testing.T) {
 	if got := run("both", checkpoint, explicit); len(got) != 1 || got[0].TokensAfter == nil || *got[0].TokensAfter != 1000 {
 		t.Fatalf("expected just the detailed ACP event, got %+v", got)
 	}
+
+	// The journal is unavailable at turn start, then returns with a previously
+	// unseen checkpoint from the prior turn. Its offset cannot be trusted.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	history += checkpoint + "\n"
+	if got := run("restored", "", usage); len(got) != 0 {
+		t.Fatalf("replayed a checkpoint after losing the baseline: %+v", got)
+	}
+	if got := run("recovered", checkpoint, usage); len(got) != 1 || got[0] != want {
+		t.Fatalf("missing checkpoint after journal recovery: %+v", got)
+	}
 }
 
 func TestAgyCompactionSessionUpdate(t *testing.T) {
