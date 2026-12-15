@@ -2,7 +2,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, type NodeInfo, type Schemas } from "../../gen/client.js";
-import { createZavodApi, type AtlassianApi } from "../../lib/api.js";
+import { ApiError, createZavodApi, type AtlassianApi } from "../../lib/api.js";
 import { findSettingsMatches } from "../../lib/settingsCatalog.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
@@ -120,6 +120,20 @@ describe("Atlassian connections", () => {
     expect(connect).toHaveBeenCalledWith("work", "confluence", {
       baseUrl: "https://team.example.org/docs", edition: "datacenter", scope: ["*"], token: "dc-fixture",
     });
+  });
+
+  it.each([
+    new ApiError(404, "not_found", "not found"),
+    new ApiError(400, "bad_request", 'unknown peer method "atlassian_settings"'),
+  ])("explains a missing settings API and recovers after upgrade (%s)", async (reason) => {
+    const status = vi.fn().mockRejectedValueOnce(reason).mockResolvedValueOnce(configured);
+    await setup({ status, connect: vi.fn(), disconnect: vi.fn() });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("версию Завода");
+    expect(document.querySelector("form")).toBeNull();
+    click("Обновить статус");
+    await settle();
+    expect(document.body.textContent).toContain("Test reader");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("can remove a broken connection without losing access to the other product", async () => {

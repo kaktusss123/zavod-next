@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
-  import type { AtlassianApi } from "../../lib/api.js";
+  import { ApiError, type AtlassianApi } from "../../lib/api.js";
 
   type Product = Schemas["AtlassianProduct"];
   type Connection = Schemas["AtlassianConnection"];
@@ -63,7 +63,11 @@
     } catch (err) {
       if (seq !== sequence) return;
       const msg = err instanceof Error ? err.message : "";
-      if (msg.includes("rejected the credentials")) error = "Не удалось войти. Проверьте токен и учётную запись.";
+      if (err instanceof ApiError && (err.isNotFound || msg.includes("unknown peer method"))) {
+        reset();
+        connections = null;
+        error = "API Jira и Confluence недоступен. Проверьте версию Завода на сервере и выбранном узле.";
+      } else if (msg.includes("rejected the credentials")) error = "Не удалось войти. Проверьте токен и учётную запись.";
       else if (msg.includes("rate limit")) error = "Atlassian ограничил частоту запросов. Повторите позже.";
       else if (msg.includes("HTTPS")) error = "Проверьте адрес HTTPS, сертификат сервера и доступность сети с узла.";
       else if (msg.includes("scope") || msg.includes("space key")) error = "Проверьте права токена, адрес и ключи проектов или пространств.";
