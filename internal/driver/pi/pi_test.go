@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -521,13 +522,13 @@ func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 	t.Setenv(fakeControlEnv, controlFile)
 
 	cfg, trace := fakeConfig(t, "control-catalog")
-	cfg.ModelListCacheTTL = 120 * time.Millisecond
-	cfg.ModelListFailureCooldown = 200 * time.Millisecond
+	cfg.ModelListCacheTTL = 5 * time.Second
+	cfg.ModelListFailureCooldown = 5 * time.Second
 	d := New(cfg)
 	defer d.Close()
 
-	changes := 0
-	d.SetCapabilitiesObserver(func() { changes++ })
+	var changes atomic.Int32
+	d.SetCapabilitiesObserver(func() { changes.Add(1) })
 
 	// 1. Populate cache.
 	caps1, err := d.Capabilities(t.Context())
@@ -552,8 +553,8 @@ func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 	if caps2.Availability != domain.HarnessReady || len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
 		t.Fatalf("1st transient failure must preserve lastGood, got %+v", caps2)
 	}
-	if changes != 1 {
-		t.Fatalf("1st transient failure must not fire onChange, got %d", changes)
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("1st transient failure must not fire onChange, got %d", got)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
 		t.Fatalf("probe count after 1st failure = %d, want 2", got)
@@ -582,8 +583,8 @@ func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 	if capsEmpty.Availability != domain.HarnessUnavailable || len(capsEmpty.Models) != 0 || capsEmpty.DefaultModelID != "" {
 		t.Fatalf("2nd consecutive transient failure must clear models honestly, got %+v", capsEmpty)
 	}
-	if changes != 2 {
-		t.Fatalf("2nd transient failure must emit onChange, got %d", changes)
+	if got := changes.Load(); got != 2 {
+		t.Fatalf("2nd transient failure must emit onChange, got %d", got)
 	}
 
 	// 4. Subsequent refresh succeeds, restores models, and emits onChange.
@@ -598,8 +599,8 @@ func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 		capsUpdated.DefaultModelID != "other/base" || capsUpdated.DefaultThinkingLevel != "medium" {
 		t.Fatalf("expected updated catalog after recovery, got %+v", capsUpdated)
 	}
-	if changes != 3 {
-		t.Fatalf("recovery must emit onChange, got %d", changes)
+	if got := changes.Load(); got != 3 {
+		t.Fatalf("recovery must emit onChange, got %d", got)
 	}
 
 	// 5. ApplyLaunchSpec invalidates cache so a failure does not preserve old models.

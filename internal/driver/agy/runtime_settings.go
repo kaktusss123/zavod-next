@@ -90,6 +90,9 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 		return
 	}
 	prevBase := s.autoApproveBase
+	if s.autoApprove && s.autoApproveMode == "" {
+		s.autoApproveMode = prevBase
+	}
 	switch update.Type {
 	case "config_option_update":
 		opts := parseConfigOptions(update.ConfigOptions)
@@ -117,10 +120,15 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	}
 	// A different native mode must not inherit the user's approval policy.
 	// An unrelated partial config snapshot need not mention mode at all.
+	activeBase := s.autoApproveMode
+	if activeBase == "" {
+		activeBase = prevBase
+	}
 	if s.autoApproveBase == "" ||
 		(s.observed != nil && s.observed.PermissionMode != "" &&
-			s.observed.PermissionMode != prevBase && s.observed.PermissionMode != s.autoApproveBase) {
+			s.observed.PermissionMode != activeBase && s.observed.PermissionMode != s.autoApproveBase) {
 		s.autoApprove = false
+		s.autoApproveMode = ""
 		s.modeRevision++
 	}
 	s.observedSeq++

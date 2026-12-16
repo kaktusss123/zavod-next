@@ -104,6 +104,27 @@ func TestConfigOptionUpdateRefreshesAutoApproveBase(t *testing.T) {
 		t.Fatal("active autoApprove must not be revoked when native mode stayed on previous base")
 	}
 
+	// A subsequent config_option_update repeating currentValue "default" must keep autoApprove active.
+	s.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-1",
+		"update": {
+			"sessionUpdate": "config_option_update",
+			"configOptions": [{
+				"id": "mode",
+				"category": "mode",
+				"currentValue": "default",
+				"options": [{"value": "default"}, {"value": "auto"}, {"value": "plan"}]
+			}]
+		}
+	}`))
+
+	s.mu.Lock()
+	gotAutoApproveSecond := s.autoApprove
+	s.mu.Unlock()
+	if !gotAutoApproveSecond {
+		t.Fatal("active autoApprove must not be revoked on repeated config_option_update with unchanged default mode")
+	}
+
 	// Switching currentValue to "plan" revokes active autoApprove.
 	s.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "native-1",

@@ -159,13 +159,17 @@ func TestPeerNodeCapabilitiesPushAndListCatalogsPersistence(t *testing.T) {
 		Models:          []domain.ModelInfo{{ID: "gpt-live", DisplayName: "GPT Live"}},
 		PermissionModes: []string{"read-only", "on-request"},
 	}
+	step1Ctx, stopStep1 := context.WithCancel(ctx)
+	defer stopStep1()
+	step1Done := make(chan struct{})
 	go func() {
+		defer close(step1Done)
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		codexDrv.updateAndNotify(pushed)
 		for {
 			select {
-			case <-ctx.Done():
+			case <-step1Ctx.Done():
 				return
 			case <-ticker.C:
 				codexDrv.updateAndNotify(pushed)
@@ -181,6 +185,8 @@ func TestPeerNodeCapabilitiesPushAndListCatalogsPersistence(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("timed out waiting for HubEventNodeCapabilities")
 	}
+	stopStep1()
+	<-step1Done
 
 	// Hub's cached ListPeerNodes and lastInfo must already reflect pushed capabilities.
 	listed, err := hubNode.hub.ListPeerNodes(ctx)
@@ -189,7 +195,6 @@ func TestPeerNodeCapabilitiesPushAndListCatalogsPersistence(t *testing.T) {
 	}
 
 	// 2. RefreshPeerCatalogs sends {"refresh": true} over MethodNodeInfo, invokes RefreshCapabilities on peer, and persists into pc.info and h.lastInfo.
-	// Stop the notify loop by cancelling a sub-context? Instead swap caps directly before calling RefreshPeerCatalogs.
 	codexDrv.mu.Lock()
 	codexDrv.caps = domain.Capabilities{
 		Harness:      "codex",

@@ -32,6 +32,9 @@ func (s *capabilitiesSub) Close() {
 	}
 	s.closed = true
 	delete(s.engine.capsSubs, s.id)
+	if len(s.engine.capsSubs) == 0 {
+		s.engine.lastBroadcastCaps = nil
+	}
 	close(s.ch)
 }
 
@@ -168,6 +171,9 @@ func (e *Engine) collectCapabilities(ctx context.Context, refresh bool) ([]domai
 func (e *Engine) onDriverCapabilitiesChanged() {
 	e.capsMu.Lock()
 	if e.capsClosed || len(e.capsSubs) == 0 {
+		if len(e.capsSubs) == 0 {
+			e.lastBroadcastCaps = nil
+		}
 		e.capsMu.Unlock()
 		return
 	}
@@ -210,6 +216,10 @@ func (e *Engine) publishCapabilitiesSnapshot(caps []domain.Capabilities) {
 	e.capsMu.Lock()
 	defer e.capsMu.Unlock()
 	if e.capsClosed {
+		return
+	}
+	if len(e.capsSubs) == 0 {
+		e.lastBroadcastCaps = nil
 		return
 	}
 	if e.lastBroadcastCaps != nil && capabilitiesSliceEqual(e.lastBroadcastCaps, caps) {

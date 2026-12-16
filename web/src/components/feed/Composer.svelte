@@ -1333,6 +1333,7 @@
                 canWrite: canWriteSession,
                 capabilities: modeView.params.activeCapability,
                 currentModelId: modeView.params.modelId,
+                currentServiceTier: modeView.params.serviceTier,
               },
             )}
           onDismissParamEdit={(field) =>

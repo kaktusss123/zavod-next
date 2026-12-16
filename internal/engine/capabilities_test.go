@@ -187,3 +187,82 @@ func TestEngineCapabilitiesSubscriptionRefreshAndShutdown(t *testing.T) {
 		t.Fatal("subscription channel remained open after Shutdown")
 	}
 }
+
+func TestEngineCapabilitiesBroadcastsRecoveryAfterSubscriberGap(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	readyCaps := domain.Capabilities{
+		Harness:         "codex",
+		Availability:    domain.HarnessReady,
+		Models:          []domain.ModelInfo{{ID: "gpt-6", DisplayName: "GPT-6"}},
+		PermissionModes: []string{"read-only", "on-request"},
+	}
+	unavailableCaps := domain.Capabilities{
+		Harness:      "codex",
+		Availability: domain.HarnessUnavailable,
+	}
+
+	drv := &liveMockDriver{
+		name: "codex",
+		caps: unavailableCaps,
+	}
+	st := newMockStore("node-cap-gap", "epoch-1")
+	eng, err := engine.New(engine.Config{
+		Store:    st,
+		NodeName: "cap-gap-node",
+		NodeRole: domain.NodeRoleLocal,
+		Drivers:  map[string]domain.HarnessDriver{"codex": drv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("engine.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// 1. Initial subscriber observes ready capabilities.
+	sub1, err := eng.SubscribeCapabilities(ctx)
+	if err != nil {
+		t.Fatalf("SubscribeCapabilities(1): %v", err)
+	}
+	drv.setCapsAndNotify(readyCaps)
+	select {
+	case caps := <-sub1.Events():
+		if len(caps) != 1 || caps[0].Availability != domain.HarnessReady {
+			t.Fatalf("sub1 initial caps = %+v, want ready", caps)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sub1 ready push")
+	}
+
+	// 2. All subscribers disconnect; driver degrades during the zero-subscriber window.
+	sub1.Close()
+	drv.setCapsAndNotify(unavailableCaps)
+
+	// 3. New client fetches unavailable snapshot via NodeInfo and subscribes.
+	info, err := eng.NodeInfo(ctx)
+	if err != nil {
+		t.Fatalf("NodeInfo: %v", err)
+	}
+	if len(info.Capabilities) != 1 || info.Capabilities[0].Availability != domain.HarnessUnavailable {
+		t.Fatalf("NodeInfo = %+v, want unavailable", info.Capabilities)
+	}
+	sub2, err := eng.SubscribeCapabilities(ctx)
+	if err != nil {
+		t.Fatalf("SubscribeCapabilities(2): %v", err)
+	}
+	defer sub2.Close()
+
+	// 4. Driver recovers to the exact same ready snapshot; sub2 MUST receive the recovery push.
+	drv.setCapsAndNotify(readyCaps)
+	select {
+	case caps := <-sub2.Events():
+		if len(caps) != 1 || caps[0].Availability != domain.HarnessReady || len(caps[0].Models) != 1 || caps[0].Models[0].ID != "gpt-6" {
+			t.Fatalf("sub2 recovery caps = %+v, want ready gpt-6", caps)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sub2 recovery push after subscriber gap")
+	}
+}

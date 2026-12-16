@@ -359,8 +359,10 @@ export class SessionParamController {
         sessionStore.activeSessionId === target.sessionId
           ? sessionStore.session
           : null;
+      const authoritativeValue = activeSession ? (activeSession[field] ?? null) : null;
       const alreadyConfirmed =
-        activeSession !== null && (activeSession[field] ?? null) === value;
+        activeSession !== null &&
+        (authoritativeValue === value || (value === "" && authoritativeValue === null));
       this.setField(key, field, {
         pending: null,
         issue: alreadyConfirmed

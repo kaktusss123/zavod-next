@@ -415,6 +415,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	modeConfigID := s.modeConfigID
 	// Revocation takes effect even when the next native setter fails.
 	s.autoApprove = false
+	s.autoApproveMode = ""
 	s.modeRevision++
 	revision := s.modeRevision
 	enable := mode == domain.PermissionModeZavodAutoApprove
@@ -427,6 +428,9 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	}
 	if s.observed != nil && s.observed.PermissionMode == mode {
 		s.autoApprove = enable
+		if enable {
+			s.autoApproveMode = mode
+		}
 		s.mu.Unlock()
 		return nil
 	}
@@ -442,6 +446,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 		return fmt.Errorf("%w: agy changed mode during auto-approval activation", domain.ErrConflict)
 	}
 	s.autoApprove = true
+	s.autoApproveMode = mode
 	return nil
 }
 
