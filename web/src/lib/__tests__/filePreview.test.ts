@@ -52,6 +52,22 @@ describe("filePreview", () => {
       }),
     ).toBe("code");
     expect(
+      resolveInitialViewMode("html", {
+        hasTargetLine: false,
+        hasInFileQuery: false,
+        hasRef: false,
+        preferCode: true,
+      }),
+    ).toBe("code");
+    expect(
+      resolveInitialViewMode("markdown", {
+        hasTargetLine: false,
+        hasInFileQuery: false,
+        hasRef: false,
+        preferCode: true,
+      }),
+    ).toBe("code");
+    expect(
       resolveInitialViewMode("image", {
         hasTargetLine: false,
         hasInFileQuery: false,

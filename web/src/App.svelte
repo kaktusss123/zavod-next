@@ -1907,6 +1907,7 @@
         root: request.root,
         ...(request.ref ? { ref: request.ref } : {}),
         targetLine: request.targetLine,
+        preferCode: request.preferCode ?? true,
       },
     );
   }
@@ -2943,6 +2944,7 @@
   root={app.inspector.viewer.root}
   stale={app.inspector.viewer.stale}
   lineResolution={app.inspector.viewer.lineResolution}
+  preferCode={app.inspector.viewer.preferCode}
   ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
   inFileQuery={app.inspector.viewer.inFileQuery}
   inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}

@@ -58,6 +58,7 @@
     root?: FileRootIdentity | null;
     stale?: boolean;
     lineResolution?: LineResolution | null;
+    preferCode?: boolean;
     ambiguousCandidates?: readonly FileLinkCandidate[] | null;
     inFileQuery?: string;
     inFileMatchIndex?: number;
@@ -92,6 +93,7 @@
     root = null,
     stale = false,
     lineResolution = null,
+    preferCode = false,
     ambiguousCandidates = null,
     inFileQuery = "",
     inFileMatchIndex = 0,
@@ -131,9 +133,13 @@
 
   let viewMode = $state<FileViewMode>("code");
   let initializedTargetKey: string | null = null;
+  let lastCodeTargetSignal: string | null = null;
   let previewReloadSeq = $state(0);
   let downloading = $state(false);
   let downloadError = $state<string | null>(null);
+  let downloadRequestSeq = 0;
+  let downloadAbortController: AbortController | null = null;
+  let lastDownloadScopeKey: string | null = null;
   let externalNoticeDismissed = $state(false);
   let imageError = $state(false);
 
@@ -291,6 +297,9 @@
         : "code",
   );
   let inCodeView = $derived(effectiveMode === "code");
+  let showsTruncatedNotice = $derived(
+    Boolean(file?.truncated) && (inCodeView || previewKind === "markdown"),
+  );
   let canSearchInFile = $derived(Boolean(file && !file.binary && inCodeView));
 
   let contentTargetPath = $derived(requestedPath || file?.path || "");
@@ -324,6 +333,11 @@
       Boolean(previewUrl) &&
       supportsOpenInNewTab(previewKind),
   );
+  let downloadScopeKey = $derived<string | null>(
+    open
+      ? `${nodeId ?? ""}\0${sessionId ?? ""}\0${requestedPath}\0${activeRef ?? ""}`
+      : null,
+  );
   let canDownload = $derived(
     !ambiguousCandidates &&
       file !== null &&
@@ -341,18 +355,41 @@
   );
   let isDesktopExpanded = $derived(!isPhone && expanded);
 
+  function cancelInFlightDownload(): void {
+    downloadRequestSeq += 1;
+    if (downloadAbortController) {
+      downloadAbortController.abort();
+      downloadAbortController = null;
+    }
+    downloading = false;
+  }
+
+  function formatLineResolutionSignal(res: LineResolution | null): string {
+    if (!res) return "";
+    if (res.status === "exact") return `exact:${res.line}`;
+    if (res.status === "shifted") return `shifted:${res.requestedLine}:${res.resolvedLine}`;
+    return `missing:${res.requestedLine}`;
+  }
+
+  $effect(() => {
+    return () => {
+      cancelInFlightDownload();
+    };
+  });
+
   $effect(() => {
     if (!open) {
+      cancelInFlightDownload();
       searchOpen = false;
       localQuery = "";
       localMatchIndex = 0;
       preSearchFocusEl = null;
       expanded = false;
       downloadError = null;
-      downloading = false;
       externalNoticeDismissed = false;
       imageError = false;
       initializedTargetKey = null;
+      lastCodeTargetSignal = null;
       resetImageTransform();
       return;
     }
@@ -368,23 +405,46 @@
   });
 
   $effect(() => {
-    if (!open || !file) return;
-    const key = `${nodeId ?? ""}\0${sessionId ?? ""}\0${requestedPath}\0${activeRef ?? ""}\0${file.binary ? "1" : "0"}`;
-    if (initializedTargetKey === key) return;
-    initializedTargetKey = key;
-    const nextMode = resolveInitialViewMode(previewKind, {
-      hasTargetLine: resolvedTargetLine !== null,
-      hasInFileQuery: localQuery.length > 0 || inFileQuery.length > 0,
-      hasRef: Boolean(activeRef),
-    });
-    viewMode = nextMode;
-    if (nextMode === "preview") {
-      searchOpen = false;
+    const scopeKey = downloadScopeKey;
+    if (lastDownloadScopeKey !== scopeKey) {
+      lastDownloadScopeKey = scopeKey;
+      cancelInFlightDownload();
+      downloadError = null;
     }
-    downloadError = null;
-    externalNoticeDismissed = false;
-    imageError = false;
-    resetImageTransform();
+  });
+
+  $effect(() => {
+    if (!open || !file) return;
+    const key = `${nodeId ?? ""}\0${sessionId ?? ""}\0${requestedPath}\0${activeRef ?? ""}\0${file.binary ? "1" : "0"}\0${preferCode ? "1" : "0"}`;
+    const codeSignal = `${formatLineResolutionSignal(lineResolution)}\0${inFileQuery}`;
+    if (initializedTargetKey !== key) {
+      initializedTargetKey = key;
+      lastCodeTargetSignal = codeSignal;
+      const nextMode = resolveInitialViewMode(previewKind, {
+        hasTargetLine: lineResolution !== null,
+        hasInFileQuery: localQuery.length > 0 || inFileQuery.length > 0,
+        hasRef: Boolean(activeRef),
+        preferCode,
+      });
+      viewMode = nextMode;
+      if (nextMode === "preview") {
+        searchOpen = false;
+      }
+      downloadError = null;
+      externalNoticeDismissed = false;
+      imageError = false;
+      resetImageTransform();
+      return;
+    }
+    if (lastCodeTargetSignal !== codeSignal) {
+      lastCodeTargetSignal = codeSignal;
+      if (
+        (lineResolution !== null || inFileQuery.length > 0) &&
+        supportsModeToggle(previewKind)
+      ) {
+        viewMode = "code";
+      }
+    }
   });
 
   function setViewMode(next: FileViewMode): void {
@@ -454,34 +514,60 @@
   async function handleDownload(): Promise<void> {
     if (downloading || !file) return;
     downloadError = null;
+    const targetFile = file;
+    const targetUrl = downloadUrl;
+    const targetScopeKey = downloadScopeKey;
     const filename = displayPath.name || "download";
 
-    if (!downloadUrl) {
-      if (!file.binary) {
-        triggerBlobDownload(file.content ?? "", filename);
+    if (!targetUrl) {
+      if (!targetFile.binary) {
+        triggerBlobDownload(targetFile.content ?? "", filename);
       }
       return;
     }
 
+    const seq = ++downloadRequestSeq;
+    const controller = new AbortController();
+    downloadAbortController = controller;
     downloading = true;
     try {
-      const res = await fetch(downloadUrl, {
+      const res = await fetch(targetUrl, {
         method: "HEAD",
         credentials: "same-origin",
+        signal: controller.signal,
       });
-      if (res.ok) {
-        triggerDirectDownload(downloadUrl, filename);
+      if (
+        seq !== downloadRequestSeq ||
+        controller.signal.aborted ||
+        !open ||
+        downloadScopeKey !== targetScopeKey
+      ) {
         return;
       }
-      if (res.status === 501 && !file.binary && !file.truncated) {
-        triggerBlobDownload(file.content ?? "", filename);
+      if (res.ok) {
+        triggerDirectDownload(targetUrl, filename);
+        return;
+      }
+      if (res.status === 501 && !targetFile.binary && !targetFile.truncated) {
+        triggerBlobDownload(targetFile.content ?? "", filename);
         return;
       }
       downloadError = describeDownloadFailure(res.status);
     } catch {
+      if (
+        seq !== downloadRequestSeq ||
+        controller.signal.aborted ||
+        !open ||
+        downloadScopeKey !== targetScopeKey
+      ) {
+        return;
+      }
       downloadError = "Не удалось связаться с узлом для скачивания файла.";
     } finally {
-      downloading = false;
+      if (seq === downloadRequestSeq) {
+        downloadAbortController = null;
+        downloading = false;
+      }
     }
   }
 
@@ -975,7 +1061,7 @@
                       : "session"}
                 </span>
               {/if}
-              {#if file?.truncated && inCodeView}
+              {#if showsTruncatedNotice}
                 <Badge tone="warning">truncated</Badge>
               {/if}
               {#if stale}
@@ -1058,7 +1144,7 @@
                       : "session"}
                 </span>
               {/if}
-              {#if file?.truncated && inCodeView}
+              {#if showsTruncatedNotice}
                 <Badge tone="warning">truncated</Badge>
               {/if}
               {#if stale}
@@ -1398,7 +1484,7 @@
         </div>
       {/if}
 
-      {#if file?.truncated && inCodeView && !loading && !error}
+      {#if showsTruncatedNotice && !loading && !error && file}
         <div
           role="status"
           data-testid="file-viewer-truncated-banner"

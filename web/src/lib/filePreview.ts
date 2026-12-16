@@ -59,10 +59,16 @@ export function resolveInitialViewMode(
     readonly hasTargetLine: boolean;
     readonly hasInFileQuery: boolean;
     readonly hasRef: boolean;
+    readonly preferCode?: boolean;
   },
 ): FileViewMode {
   if (supportsModeToggle(kind)) {
-    if (context.hasTargetLine || context.hasInFileQuery || context.hasRef) {
+    if (
+      context.hasTargetLine ||
+      context.hasInFileQuery ||
+      context.hasRef ||
+      context.preferCode
+    ) {
       return "code";
     }
     return "preview";

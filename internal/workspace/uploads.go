@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -138,8 +137,10 @@ func (i *Inspector) ResolveUpload(
 	return meta.AttachmentRef, data, nil
 }
 
-// OpenUploadContent verifies authoritative upload metadata and returns a streaming
-// reader over <sessionDir>/uploads/ that verifies exact size and SHA-256 on EOF.
+// OpenUploadContent verifies authoritative upload metadata, pre-checks exact size,
+// image MIME, and SHA-256 on the opened descriptor in constant memory before
+// rewinding to byte 0, and returns a streaming reader that re-verifies on EOF
+// against concurrent modifications.
 func (i *Inspector) OpenUploadContent(
 	ctx context.Context,
 	sessionDir, attachmentID string,
@@ -169,30 +170,63 @@ func (i *Inspector) OpenUploadContent(
 		return domain.AttachmentRef{}, nil, err
 	}
 
-	var reader io.Reader = f
-	if meta.IsImage() {
-		head := make([]byte, 512)
-		n, readErr := io.ReadFull(f, head)
-		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-			_ = f.Close()
-			return domain.AttachmentRef{}, nil, readErr
-		}
-		head = head[:n]
-		if resolveUploadMimeType("", head) != meta.MimeType {
-			_ = f.Close()
-			return domain.AttachmentRef{}, nil, fmt.Errorf("%w: upload %q image type mismatch", domain.ErrForbidden, attachmentID)
-		}
-		reader = io.MultiReader(bytes.NewReader(head), f)
+	if err := verifyUploadFileDescriptor(ctx, f, meta, attachmentID); err != nil {
+		_ = f.Close()
+		return domain.AttachmentRef{}, nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return domain.AttachmentRef{}, nil, fmt.Errorf("rewind upload %q: %w", attachmentID, err)
 	}
 
 	return meta.AttachmentRef, &verifiedUploadStream{
-		reader:       reader,
+		reader:       f,
 		closer:       f,
 		expectedSize: meta.SizeBytes,
 		expectedHash: meta.SHA256,
 		attachmentID: attachmentID,
 		hasher:       sha256.New(),
 	}, nil
+}
+
+func verifyUploadFileDescriptor(ctx context.Context, f *os.File, meta uploadMetaRecord, attachmentID string) error {
+	h := sha256.New()
+	buf := make([]byte, uploadCopyBufBytes)
+	var total int64
+	sniff := make([]byte, 0, 512)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > meta.SizeBytes {
+				return fmt.Errorf("%w: upload %q size mismatch", domain.ErrForbidden, attachmentID)
+			}
+			if len(sniff) < 512 {
+				take := min(512-len(sniff), n)
+				sniff = append(sniff, buf[:take]...)
+			}
+			_, _ = h.Write(buf[:n])
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return readErr
+		}
+	}
+	if total != meta.SizeBytes {
+		return fmt.Errorf("%w: upload %q size mismatch", domain.ErrForbidden, attachmentID)
+	}
+	if meta.SHA256 != "" && hex.EncodeToString(h.Sum(nil)) != meta.SHA256 {
+		return fmt.Errorf("%w: upload %q digest mismatch", domain.ErrForbidden, attachmentID)
+	}
+	if meta.IsImage() && resolveUploadMimeType("", sniff) != meta.MimeType {
+		return fmt.Errorf("%w: upload %q image type mismatch", domain.ErrForbidden, attachmentID)
+	}
+	return nil
 }
 
 type verifiedUploadStream struct {
@@ -220,10 +254,10 @@ func (v *verifiedUploadStream) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) && !v.verified {
 		v.verified = true
 		if v.readBytes != v.expectedSize {
-			return n, fmt.Errorf("%w: upload %q size mismatch", domain.ErrForbidden, v.attachmentID)
+			return 0, fmt.Errorf("%w: upload %q size mismatch", domain.ErrForbidden, v.attachmentID)
 		}
 		if v.expectedHash != "" && hex.EncodeToString(v.hasher.Sum(nil)) != v.expectedHash {
-			return n, fmt.Errorf("%w: upload %q digest mismatch", domain.ErrForbidden, v.attachmentID)
+			return 0, fmt.Errorf("%w: upload %q digest mismatch", domain.ErrForbidden, v.attachmentID)
 		}
 	}
 	return n, err
@@ -302,13 +336,9 @@ func (i *Inspector) storeUpload(
 	}()
 
 	h := sha256.New()
-	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, io.MultiWriter(tmpFile, h), content, i.maxUploadBytes)
+	sizeBytes, resolvedMime, err := copyBoundedWithContext(ctx, io.MultiWriter(tmpFile, h), content, mimeType, i.maxUploadBytes)
 	if err != nil {
 		return domain.AttachmentRef{}, err
-	}
-	resolvedMime := resolveUploadMimeType(mimeType, sniffHead)
-	if strings.HasPrefix(resolvedMime, "image/") && sizeBytes > domain.MaxInlineImageBytes {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 	}
 	if err := tmpFile.Sync(); err != nil {
 		return domain.AttachmentRef{}, fmt.Errorf("sync upload file: %w", err)
@@ -366,13 +396,9 @@ func (i *Inspector) verifyExistingPutUpload(
 	content io.Reader,
 ) (domain.AttachmentRef, error) {
 	h := sha256.New()
-	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, h, content, i.maxUploadBytes)
+	sizeBytes, resolvedMime, err := copyBoundedWithContext(ctx, h, content, clientMime, i.maxUploadBytes)
 	if err != nil {
 		return domain.AttachmentRef{}, err
-	}
-	resolvedMime := resolveUploadMimeType(clientMime, sniffHead)
-	if strings.HasPrefix(resolvedMime, "image/") && sizeBytes > domain.MaxInlineImageBytes {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 	}
 	return i.verifyExistingPutUploadByDigest(ctx, registryRoot, canonicalSessionDir, attachmentID, safeName, resolvedMime, sizeBytes, hex.EncodeToString(h.Sum(nil)))
 }
@@ -520,13 +546,9 @@ func (i *Inspector) StageIntakeUploadStream(
 	}()
 
 	hasher := sha256.New()
-	sizeBytes, sniffHead, err := copyBoundedWithContext(ctx, io.MultiWriter(tmpFile, hasher), source, i.maxUploadBytes)
+	sizeBytes, mimeType, err := copyBoundedWithContext(ctx, io.MultiWriter(tmpFile, hasher), source, req.MIMEType, i.maxUploadBytes)
 	if err != nil {
 		return nil, err
-	}
-	mimeType := resolveUploadMimeType(req.MIMEType, sniffHead)
-	if strings.HasPrefix(mimeType, "image/") && sizeBytes > domain.MaxInlineImageBytes {
-		return nil, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
 	}
 	if err := tmpFile.Sync(); err != nil {
 		return nil, fmt.Errorf("sync intake upload file: %w", err)
@@ -1286,37 +1308,64 @@ func sanitizeUploadFilename(raw string) string {
 	return safe
 }
 
-func copyBoundedWithContext(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, []byte, error) {
+func copyBoundedWithContext(ctx context.Context, dst io.Writer, src io.Reader, clientMime string, limit int64) (int64, string, error) {
 	buf := make([]byte, uploadCopyBufBytes)
 	var total int64
 	sniff := make([]byte, 0, 512)
+	resolvedMime := ""
+	mimeResolved := false
+	effectiveLimit := limit
+	imageLimited := false
+
+	applySniffedLimit := func() {
+		if mimeResolved {
+			return
+		}
+		mimeResolved = true
+		resolvedMime = resolveUploadMimeType(clientMime, sniff)
+		if strings.HasPrefix(resolvedMime, "image/") && (effectiveLimit <= 0 || domain.MaxInlineImageBytes < effectiveLimit) {
+			effectiveLimit = domain.MaxInlineImageBytes
+			imageLimited = true
+		}
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
-			return total, sniff, err
+			return total, resolvedMime, err
 		}
 		n, readErr := src.Read(buf)
 		if n > 0 {
-			if limit > 0 && total+int64(n) > limit {
-				return total, sniff, fmt.Errorf("%w: upload exceeds limit of %d bytes", domain.ErrPayloadTooLarge, limit)
-			}
 			if len(sniff) < 512 {
 				take := min(512-len(sniff), n)
 				sniff = append(sniff, buf[:take]...)
+				if len(sniff) == 512 {
+					applySniffedLimit()
+				}
+			}
+			if effectiveLimit > 0 && total+int64(n) > effectiveLimit {
+				if imageLimited {
+					return total, resolvedMime, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+				}
+				return total, resolvedMime, fmt.Errorf("%w: upload exceeds limit of %d bytes", domain.ErrPayloadTooLarge, limit)
 			}
 			written, writeErr := dst.Write(buf[:n])
 			total += int64(written)
 			if writeErr != nil {
-				return total, sniff, fmt.Errorf("write upload: %w", writeErr)
+				return total, resolvedMime, fmt.Errorf("write upload: %w", writeErr)
 			}
 			if written != n {
-				return total, sniff, io.ErrShortWrite
+				return total, resolvedMime, io.ErrShortWrite
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				return total, sniff, nil
+				applySniffedLimit()
+				if imageLimited && total > domain.MaxInlineImageBytes {
+					return total, resolvedMime, fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+				}
+				return total, resolvedMime, nil
 			}
-			return total, sniff, fmt.Errorf("read upload: %w", readErr)
+			return total, resolvedMime, fmt.Errorf("read upload: %w", readErr)
 		}
 	}
 }

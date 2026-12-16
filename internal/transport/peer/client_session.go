@@ -1160,6 +1160,10 @@ func (s *localResponder) stopAllSubs() {
 		entry.cancel()
 		delete(s.sessionSubs, id)
 	}
-	s.stopAllStreamsLocked()
+	streams := s.takeAllStreamsLocked()
 	s.subMu.Unlock()
+
+	for _, rs := range streams {
+		rs.abortAll(domain.ErrNodeOffline)
+	}
 }

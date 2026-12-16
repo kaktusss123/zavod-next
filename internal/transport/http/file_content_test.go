@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -262,6 +264,107 @@ func TestHandleGetSessionFileContent(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("GET %s = %d, want %d (%s)", tc.u, rec.Code, tc.want, rec.Body.String())
 			}
+		}
+	})
+}
+
+type failingStreamEngine struct {
+	domain.EngineService
+	openFn func(ctx context.Context, sessionID, reqPath, ref string) (domain.FileStream, error)
+}
+
+func (f *failingStreamEngine) OpenFileContent(ctx context.Context, sessionID, reqPath, ref string) (domain.FileStream, error) {
+	return f.openFn(ctx, sessionID, reqPath, ref)
+}
+
+type chunkThenErrorReader struct {
+	sent bool
+}
+
+func (r *chunkThenErrorReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, []byte("partial-chunk"))
+		return n, nil
+	}
+	return 0, errors.New("simulated mid-stream read failure")
+}
+
+func (r *chunkThenErrorReader) Close() error { return nil }
+
+func TestHandleGetSessionFileContent501AndMidStreamAbort(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
+	dataDir := t.TempDir()
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"), store.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ins := workspace.New(dataDir, workspace.WithClock(func() time.Time { return now }))
+	baseEng, err := engine.New(engine.Config{Store: st, Workspace: ins})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := baseEng.Start(context.Background()); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = baseEng.Shutdown(context.Background()) }()
+
+	t.Run("maps ErrUnsupportedCapability to HTTP 501 for HEAD and GET", func(t *testing.T) {
+		stubEng := &failingStreamEngine{
+			EngineService: baseEng,
+			openFn: func(context.Context, string, string, string) (domain.FileStream, error) {
+				return domain.FileStream{}, domain.ErrUnsupportedCapability
+			},
+		}
+		srv, err := NewServer(ServerConfig{Engine: stubEng})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		router := chi.NewRouter()
+		MountOpenAPI(router, srv)
+
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(method, "/api/nodes/local/sessions/s1/file/content?path=report.html&mode=download", nil))
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s status = %d (%s), want 501 Not Implemented", method, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("aborts chunked HTTP response on mid-stream read error instead of clean EOF", func(t *testing.T) {
+		stubEng := &failingStreamEngine{
+			EngineService: baseEng,
+			openFn: func(context.Context, string, string, string) (domain.FileStream, error) {
+				return domain.FileStream{
+					Name:      "stream.bin",
+					Path:      "/tmp/stream.bin",
+					MimeType:  "application/octet-stream",
+					SizeBytes: -1, // chunked transfer encoding
+					Reader:    &chunkThenErrorReader{},
+				}, nil
+			},
+		}
+		srv, err := NewServer(ServerConfig{Engine: stubEng})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		router := chi.NewRouter()
+		MountOpenAPI(router, srv)
+		ts := httptest.NewServer(router)
+		defer ts.Close()
+
+		resp, err := ts.Client().Get(ts.URL + "/api/nodes/local/sessions/s1/file/content?path=stream.bin&mode=download")
+		if err != nil {
+			t.Fatalf("GET failed before headers: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if _, err := io.ReadAll(resp.Body); err == nil {
+			t.Fatal("expected read error from aborted chunked stream, got clean EOF")
 		}
 	})
 }

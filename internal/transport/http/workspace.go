@@ -510,7 +510,7 @@ func (s *Server) HandleGetSessionFileContent(w http.ResponseWriter, r *http.Requ
 	if isLocal {
 		svc, ok := s.engine.(domain.FileContentService)
 		if !ok {
-			convert.WriteError(w, domain.ErrUnsupportedCapability)
+			writeFileContentError(w, domain.ErrUnsupportedCapability)
 			return
 		}
 		stream, err = svc.OpenFileContent(ctx, sessionID, reqPath, ref)
@@ -522,13 +522,13 @@ func (s *Server) HandleGetSessionFileContent(w http.ResponseWriter, r *http.Requ
 		}
 		streamPeers, ok := peers.(peerFileStreamRouter)
 		if !ok {
-			convert.WriteError(w, domain.ErrUnsupportedCapability)
+			writeFileContentError(w, domain.ErrUnsupportedCapability)
 			return
 		}
 		stream, err = streamPeers.OpenFileContent(ctx, nodeID, sessionID, reqPath, ref)
 	}
 	if err != nil {
-		convert.WriteError(w, err)
+		writeFileContentError(w, err)
 		return
 	}
 	defer func() { _ = stream.Reader.Close() }()
@@ -579,18 +579,34 @@ func resolveFileContentHeaders(filename, detectedMime string, preview bool) (con
 	return "application/octet-stream", "attachment", "sandbox"
 }
 
+func writeFileContentError(w http.ResponseWriter, err error) {
+	if errors.Is(err, domain.ErrUnsupportedCapability) {
+		convert.WriteErrorResponse(w, http.StatusNotImplemented, api.ErrorResponse{
+			Code:    api.ErrorCodeBadRequest,
+			Message: err.Error(),
+		})
+		return
+	}
+	convert.WriteError(w, err)
+}
+
 func streamToResponseWriter(w http.ResponseWriter, src io.Reader) {
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 64<<10)
 	for {
 		n, readErr := src.Read(buf)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			// Abort the response so HTTP/1.1 chunked or HTTP/2 clients observe an
+			// incomplete stream instead of a clean HTTP 200 completion.
+			panic(http.ErrAbortHandler)
+		}
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				return
 			}
 			_ = rc.Flush()
 		}
-		if readErr != nil {
+		if errors.Is(readErr, io.EOF) {
 			return
 		}
 	}

@@ -415,8 +415,105 @@ func (s *peerCallerStream) deliverClose(payload json.RawMessage, err error, disc
 type responderStream struct {
 	id     string
 	cancel context.CancelFunc
-	inbox  *streamInbox
-	outbox *streamOutbox
+
+	mu       sync.Mutex
+	inbox    *streamInbox
+	outbox   *streamOutbox
+	closed   bool
+	closeErr error
+}
+
+func (rs *responderStream) isClosed() bool {
+	rs.mu.Lock()
+	closed := rs.closed
+	rs.mu.Unlock()
+	return closed
+}
+
+func (rs *responderStream) attachOutbox(outbox *streamOutbox) bool {
+	rs.mu.Lock()
+	if rs.closed {
+		closeErr := rs.closeErr
+		rs.mu.Unlock()
+		outbox.abort(closeErr)
+		return false
+	}
+	rs.outbox = outbox
+	rs.mu.Unlock()
+	return true
+}
+
+func (rs *responderStream) attachInbox(inbox *streamInbox) bool {
+	rs.mu.Lock()
+	if rs.closed {
+		rs.mu.Unlock()
+		return false
+	}
+	rs.inbox = inbox
+	rs.mu.Unlock()
+	return true
+}
+
+func (rs *responderStream) deliverCredit(grant int) {
+	rs.mu.Lock()
+	outbox := rs.outbox
+	rs.mu.Unlock()
+	if outbox != nil {
+		outbox.grantCredits(grant)
+	}
+}
+
+func (rs *responderStream) deliverData(chunk []byte) {
+	rs.mu.Lock()
+	inbox := rs.inbox
+	rs.mu.Unlock()
+	if inbox != nil {
+		inbox.deliverData(chunk)
+	}
+}
+
+func (rs *responderStream) deliverClose(err error) bool {
+	rs.mu.Lock()
+	if rs.closed {
+		rs.mu.Unlock()
+		return false
+	}
+	rs.closed = true
+	rs.closeErr = err
+	inbox := rs.inbox
+	outbox := rs.outbox
+	rs.mu.Unlock()
+
+	if inbox != nil {
+		inbox.deliverClose(err)
+		return false
+	}
+	if outbox != nil {
+		outbox.abort(err)
+		rs.cancel()
+		return true
+	}
+	// Pre-attach early cancel before serve* attached inbox/outbox: cancel context
+	// immediately so OpenFileContent/OpenUploadContent/git subprocesses abort.
+	rs.cancel()
+	return true
+}
+
+func (rs *responderStream) abortAll(err error) {
+	rs.mu.Lock()
+	rs.closed = true
+	rs.closeErr = err
+	inbox := rs.inbox
+	outbox := rs.outbox
+	rs.mu.Unlock()
+
+	rs.cancel()
+	if inbox != nil {
+		inbox.abort(err)
+	}
+	if outbox != nil {
+		outbox.abort(err)
+	}
 }
 
 type boundedCountingReader struct {
@@ -843,13 +940,18 @@ func (s *localResponder) registerResponderStream(rs *responderStream) bool {
 	if s.stopped {
 		return false
 	}
+	if _, exists := s.streams[rs.id]; exists {
+		return false
+	}
 	s.streams[rs.id] = rs
 	return true
 }
 
-func (s *localResponder) removeResponderStream(id string) {
+func (s *localResponder) removeResponderStream(rs *responderStream) {
 	s.subMu.Lock()
-	delete(s.streams, id)
+	if cur, ok := s.streams[rs.id]; ok && cur == rs {
+		delete(s.streams, rs.id)
+	}
 	s.subMu.Unlock()
 }
 
@@ -861,13 +963,21 @@ func (s *localResponder) getResponderStream(id string) *responderStream {
 }
 
 func (s *localResponder) handleStreamOpen(ctx context.Context, env Envelope, wg *sync.WaitGroup) {
-	if s.isStopped() || env.ID == "" {
+	if env.ID == "" {
+		return
+	}
+	streamCtx, cancel := context.WithCancel(ctx)
+	rs := &responderStream{id: env.ID, cancel: cancel}
+	if !s.registerResponderStream(rs) {
+		cancel()
 		return
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.serveStreamOpen(ctx, env)
+		defer s.removeResponderStream(rs)
+		defer cancel()
+		s.serveStreamOpen(streamCtx, rs, env)
 	}()
 }
 
@@ -876,11 +986,9 @@ func (s *localResponder) handleStreamCredit(env Envelope) bool {
 	if rs == nil {
 		return false
 	}
-	if rs.outbox != nil {
-		var credit streamCreditPayload
-		if json.Unmarshal(env.Payload, &credit) == nil {
-			rs.outbox.grantCredits(credit.Grant)
-		}
+	var credit streamCreditPayload
+	if json.Unmarshal(env.Payload, &credit) == nil {
+		rs.deliverCredit(credit.Grant)
 	}
 	return true
 }
@@ -891,13 +999,8 @@ func (s *localResponder) handleStreamClose(env Envelope) bool {
 		return false
 	}
 	err := decodeRPCError(env.Error)
-	if rs.inbox != nil {
-		rs.inbox.deliverClose(err)
-	}
-	if rs.outbox != nil {
-		rs.outbox.abort(err)
-		rs.cancel()
-		s.removeResponderStream(env.ID)
+	if rs.deliverClose(err) {
+		s.removeResponderStream(rs)
 	}
 	return true
 }
@@ -907,23 +1010,20 @@ func (s *localResponder) handleBinaryStream(header binaryHeader, data []byte) bo
 	if rs == nil {
 		return false
 	}
-	if rs.inbox != nil {
-		rs.inbox.deliverData(data)
-	}
+	rs.deliverData(data)
 	return true
 }
 
-func (s *localResponder) stopAllStreamsLocked() {
+func (s *localResponder) takeAllStreamsLocked() []*responderStream {
+	if len(s.streams) == 0 {
+		return nil
+	}
+	streams := make([]*responderStream, 0, len(s.streams))
 	for id, rs := range s.streams {
-		rs.cancel()
-		if rs.inbox != nil {
-			rs.inbox.abort(domain.ErrNodeOffline)
-		}
-		if rs.outbox != nil {
-			rs.outbox.abort(domain.ErrNodeOffline)
-		}
+		streams = append(streams, rs)
 		delete(s.streams, id)
 	}
+	return streams
 }
 
 func (s *localResponder) writeStreamDataFrame(ctx context.Context, streamID string, chunk []byte) error {
@@ -954,36 +1054,42 @@ func (s *localResponder) sendResponderStreamClose(ctx context.Context, streamID 
 	_ = s.writeEnvelope(ctx, env)
 }
 
-func (s *localResponder) serveStreamOpen(ctx context.Context, env Envelope) {
+func (s *localResponder) serveStreamOpen(streamCtx context.Context, rs *responderStream, env Envelope) {
 	switch env.Method {
 	case MethodReadFileContent:
-		s.serveDownloadFileStream(ctx, env)
+		s.serveDownloadFileStream(streamCtx, rs, env)
 	case MethodReadUploadContent:
-		s.serveDownloadUploadStream(ctx, env)
+		s.serveDownloadUploadStream(streamCtx, rs, env)
 	case MethodSaveUpload, MethodPutUpload, methodAcceptCommandUpload:
-		s.serveUploadStream(ctx, env)
+		s.serveUploadStream(streamCtx, rs, env)
 	default:
-		s.sendResponderStreamClose(ctx, env.ID, nil, domain.ErrUnsupportedCapability)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, domain.ErrUnsupportedCapability)
+		}
 	}
 }
 
-func (s *localResponder) serveDownloadFileStream(ctx context.Context, env Envelope) {
+func (s *localResponder) serveDownloadFileStream(streamCtx context.Context, rs *responderStream, env Envelope) {
 	svc, ok := s.engine.(domain.FileContentService)
 	if !ok {
-		s.sendResponderStreamClose(ctx, env.ID, nil, domain.ErrUnsupportedCapability)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, domain.ErrUnsupportedCapability)
+		}
 		return
 	}
 	var req readFileReq
 	if err := json.Unmarshal(env.Payload, &req); err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, domain.ErrBadRequest)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, domain.ErrBadRequest)
+		}
 		return
 	}
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	fs, err := svc.OpenFileContent(streamCtx, req.SessionID, req.ReqPath, req.Ref)
 	if err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, err)
+		if !rs.isClosed() && streamCtx.Err() == nil && !s.isStopped() {
+			s.sendResponderStreamClose(s.ctx, env.ID, nil, err)
+		}
 		return
 	}
 	defer func() { _ = fs.Reader.Close() }()
@@ -995,20 +1101,22 @@ func (s *localResponder) serveDownloadFileStream(ctx context.Context, env Envelo
 		SizeBytes: fs.SizeBytes,
 	})
 	if err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, err)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, err)
+		}
 		return
 	}
-	s.pumpDownloadStream(streamCtx, cancel, env.ID, metaRaw, fs.Reader)
+	s.pumpDownloadStream(streamCtx, rs, metaRaw, fs.Reader)
 }
 
-func (s *localResponder) serveDownloadUploadStream(ctx context.Context, env Envelope) {
+func (s *localResponder) serveDownloadUploadStream(streamCtx context.Context, rs *responderStream, env Envelope) {
 	var req getUploadReq
 	if err := json.Unmarshal(env.Payload, &req); err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, domain.ErrBadRequest)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, domain.ErrBadRequest)
+		}
 		return
 	}
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	var (
 		att    domain.AttachmentRef
@@ -1027,32 +1135,34 @@ func (s *localResponder) serveDownloadUploadStream(ctx context.Context, env Enve
 		err = domain.ErrUnsupportedCapability
 	}
 	if err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, err)
+		if !rs.isClosed() && streamCtx.Err() == nil && !s.isStopped() {
+			s.sendResponderStreamClose(s.ctx, env.ID, nil, err)
+		}
 		return
 	}
 	defer func() { _ = reader.Close() }()
 
 	metaRaw, err := marshalPayload(uploadStreamMeta{Attachment: att})
 	if err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, err)
+		if !rs.isClosed() {
+			s.sendResponderStreamClose(streamCtx, env.ID, nil, err)
+		}
 		return
 	}
-	s.pumpDownloadStream(streamCtx, cancel, env.ID, metaRaw, reader)
+	s.pumpDownloadStream(streamCtx, rs, metaRaw, reader)
 }
 
 func (s *localResponder) pumpDownloadStream(
 	streamCtx context.Context,
-	cancel context.CancelFunc,
-	streamID string,
+	rs *responderStream,
 	metaRaw json.RawMessage,
 	reader io.Reader,
 ) {
+	streamID := rs.id
 	outbox := newStreamOutbox(streamID, fileStreamWindowChunks)
-	rs := &responderStream{id: streamID, cancel: cancel, outbox: outbox}
-	if !s.registerResponderStream(rs) {
+	if !rs.attachOutbox(outbox) {
 		return
 	}
-	defer s.removeResponderStream(streamID)
 
 	readyRaw, err := marshalPayload(streamReadyPayload{Metadata: metaRaw})
 	if err != nil {
@@ -1071,7 +1181,7 @@ func (s *localResponder) pumpDownloadStream(
 		return s.writeStreamDataFrame(wCtx, streamID, chunk)
 	})
 	if pumpErr != nil {
-		if streamCtx.Err() == nil && !s.isStopped() {
+		if !rs.isClosed() && streamCtx.Err() == nil && !s.isStopped() {
 			s.sendResponderStreamClose(s.ctx, streamID, nil, pumpErr)
 		}
 		return
@@ -1079,10 +1189,7 @@ func (s *localResponder) pumpDownloadStream(
 	s.sendResponderStreamClose(streamCtx, streamID, nil, nil)
 }
 
-func (s *localResponder) serveUploadStream(ctx context.Context, env Envelope) {
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+func (s *localResponder) serveUploadStream(streamCtx context.Context, rs *responderStream, env Envelope) {
 	inbox := newStreamInbox(
 		env.ID,
 		fileStreamWindowChunks,
@@ -1103,20 +1210,18 @@ func (s *localResponder) serveUploadStream(ctx context.Context, env Envelope) {
 			}()
 		},
 		nil,
-		func() { s.removeResponderStream(env.ID) },
+		nil,
 	)
-	rs := &responderStream{id: env.ID, cancel: cancel, inbox: inbox}
-	if !s.registerResponderStream(rs) {
+	if !rs.attachInbox(inbox) {
 		return
 	}
 	defer func() {
 		_ = inbox.Close()
-		s.removeResponderStream(env.ID)
 	}()
 
 	readyRaw, err := marshalPayload(streamReadyPayload{Grant: fileStreamWindowChunks})
 	if err != nil {
-		s.sendResponderStreamClose(ctx, env.ID, nil, err)
+		s.sendResponderStreamClose(streamCtx, env.ID, nil, err)
 		return
 	}
 	if err := s.writeEnvelope(streamCtx, Envelope{

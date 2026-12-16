@@ -441,6 +441,9 @@ func (h *Hub) readBoundedUpload(content io.Reader) ([]byte, error) {
 	limited := io.LimitReader(content, limit+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			return nil, domain.ErrPayloadTooLarge
+		}
 		return nil, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
 	}
 	if int64(len(data)) > limit {

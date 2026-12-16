@@ -193,15 +193,248 @@ func TestBidirectionalFileStreamsUnlimitedChunksBackpressureAndCancel(t *testing
 		t.Fatalf("early close: %v", err)
 	}
 
-	// 6. Mid-upload error (oversized image > 3 MB) aborts sender cleanly with ErrPayloadTooLarge.
-	bigPNG := make([]byte, domain.MaxInlineImageBytes+1024)
+	// 6. Mid-upload error (oversized image > 3 MB) aborts sender mid-stream well before EOF.
+	bigPNG := make([]byte, 10<<20)
 	copy(bigPNG, "\x89PNG\r\n\x1a\n")
-	if _, err := nodeA.hub.SaveUpload(ctx, "stream-b", sessB.Session.ID, "huge.png", "image/png", bytes.NewReader(bigPNG)); !errors.Is(err, domain.ErrPayloadTooLarge) {
+	countingSrc := &countingReader{r: bytes.NewReader(bigPNG)}
+	if _, err := nodeA.hub.SaveUpload(ctx, "stream-b", sessB.Session.ID, "huge.png", "image/png", countingSrc); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("oversized image stream err = %v, want ErrPayloadTooLarge", err)
+	}
+	if countingSrc.n >= 6<<20 {
+		t.Fatalf("oversized image streamed %d bytes before abort; want mid-stream abort < 6 MiB", countingSrc.n)
 	}
 
 	// Tunnel stays online and responsive after cancel and upload rejection.
 	if _, err := nodeA.hub.FetchShellSnapshot(ctx, "stream-b"); err != nil {
 		t.Fatalf("FetchShellSnapshot after cancel/reject: %v", err)
 	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func TestFileStreamDisconnectDuringUploadDoesNotDeadlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	nodeA := newBidirTestNode(t, "disc-a", "Disc A", domain.NodeRoleHub)
+	nodeB := newBidirTestNode(t, "disc-b", "Disc B", domain.NodeRoleNode)
+
+	_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Disc B", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite: %v", err)
+	}
+	_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "disc-b", "Disc B")
+	if err != nil {
+		t.Fatalf("JoinPeer: %v", err)
+	}
+
+	client, err := NewClient(ClientConfig{
+		HubURL:     nodeA.server.URL,
+		Credential: cred,
+		Engine:     nodeB.engine,
+		Hub:        nodeB.hub,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	clientDone := make(chan struct{})
+	var clientErr error
+	go func() {
+		clientErr = client.Run(clientCtx)
+		close(clientDone)
+	}()
+	defer func() {
+		stopClient()
+		select {
+		case <-clientDone:
+		case <-time.After(5 * time.Second):
+			t.Errorf("client.Run deadlocked on cleanup")
+		}
+	}()
+
+	if err := client.WaitConnected(ctx); err != nil {
+		t.Fatalf("WaitConnected: %v", err)
+	}
+	waitForPeerState(t, nodeA.hub, "disc-b", true)
+
+	sessB, err := nodeA.hub.CreateSession(ctx, "disc-b", domain.CreateSessionCmd{
+		CommandID: "disc-create-b",
+		Title:     "Disc B Session",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	firstChunkWritten := make(chan struct{})
+	go func() {
+		_, _ = pw.Write(bytes.Repeat([]byte("z"), 128<<10))
+		close(firstChunkWritten)
+		// Block until pipe is closed so the responder stays parked inside serveUploadStream.
+		<-ctx.Done()
+		_ = pw.Close()
+	}()
+
+	uploadErrCh := make(chan error, 1)
+	go func() {
+		_, upErr := nodeA.hub.SaveUpload(ctx, "disc-b", sessB.Session.ID, "stalled.bin", "application/octet-stream", pr)
+		uploadErrCh <- upErr
+	}()
+
+	select {
+	case <-firstChunkWritten:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for first upload chunk")
+	}
+
+	// Wait briefly until responder has registered the active upload stream, then sever the tunnel.
+	time.Sleep(50 * time.Millisecond)
+	stopClient()
+
+	select {
+	case <-clientDone:
+		if clientErr != nil && !errors.Is(clientErr, context.Canceled) {
+			t.Fatalf("client.Run unexpected error: %v", clientErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: client.Run did not exit when tunnel disconnected mid-upload")
+	}
+
+	_ = pw.Close()
+	select {
+	case upErr := <-uploadErrCh:
+		if upErr == nil {
+			t.Fatal("expected upload error after mid-stream disconnect")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: SaveUpload did not return after mid-stream disconnect")
+	}
+}
+
+type blockingFileContentEngine struct {
+	domain.EngineService
+	entered  chan struct{}
+	canceled chan struct{}
+}
+
+func (b *blockingFileContentEngine) OpenFileContent(ctx context.Context, _, _, _ string) (domain.FileStream, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case b.canceled <- struct{}{}:
+	default:
+	}
+	return domain.FileStream{}, ctx.Err()
+}
+
+func TestFileStreamEarlyCancelBeforeReadyCleansUpResponder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	nodeA := newBidirTestNode(t, "cancel-a", "Cancel A", domain.NodeRoleHub)
+	nodeB := newBidirTestNode(t, "cancel-b", "Cancel B", domain.NodeRoleNode)
+
+	blockingEng := &blockingFileContentEngine{
+		EngineService: nodeB.engine,
+		entered:       make(chan struct{}, 1),
+		canceled:      make(chan struct{}, 1),
+	}
+
+	_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Cancel B", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite: %v", err)
+	}
+	_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "cancel-b", "Cancel B")
+	if err != nil {
+		t.Fatalf("JoinPeer: %v", err)
+	}
+
+	client, err := NewClient(ClientConfig{
+		HubURL:     nodeA.server.URL,
+		Credential: cred,
+		Engine:     blockingEng,
+		Hub:        nodeB.hub,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	doneCh := make(chan error, 1)
+	go func() { doneCh <- client.Run(clientCtx) }()
+	t.Cleanup(func() {
+		stopClient()
+		if err := <-doneCh; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("client.Run exited with unexpected error: %v", err)
+		}
+	})
+
+	if err := client.WaitConnected(ctx); err != nil {
+		t.Fatalf("WaitConnected: %v", err)
+	}
+	waitForPeerState(t, nodeA.hub, "cancel-b", true)
+
+	openCtx, cancelOpen := context.WithCancel(ctx)
+	openErrCh := make(chan error, 1)
+	go func() {
+		_, openErr := nodeA.hub.OpenFileContent(openCtx, "cancel-b", "sess-1", "/tmp/slow.bin", "")
+		openErrCh <- openErr
+	}()
+
+	select {
+	case <-blockingEng.entered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for responder OpenFileContent")
+	}
+
+	// Cancel before FrameStreamReady is ever sent.
+	cancelOpen()
+
+	select {
+	case openErr := <-openErrCh:
+		if !errors.Is(openErr, context.Canceled) {
+			t.Fatalf("OpenFileContent err = %v, want context.Canceled", openErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OpenFileContent did not return on early cancel")
+	}
+
+	select {
+	case <-blockingEng.canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("responder OpenFileContent context was not canceled on early FrameStreamClose")
+	}
+}
+
+func TestReadBoundedUploadPreservesPayloadTooLarge(t *testing.T) {
+	h := NewHub(HubConfig{MaxUploadBytes: 1024})
+	_, err := h.readBoundedUpload(errReader{err: domain.ErrPayloadTooLarge})
+	if !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("err = %v, want ErrPayloadTooLarge", err)
+	}
+	if errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("err = %v, must not wrap ErrBadRequest", err)
+	}
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
 }

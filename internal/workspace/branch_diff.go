@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -910,6 +911,10 @@ func (i *Inspector) OpenAuthorizedFileAtRef(
 	var stderrBuf limitedWriter
 	stderrBuf.limit = maxGitStderrBytes
 	cmd.Stderr = &stderrBuf
+	if err := vp.verifyUnchanged(); err != nil {
+		cancelCmd()
+		return domain.FileStream{}, err
+	}
 	if err := cmd.Start(); err != nil {
 		cancelCmd()
 		return domain.FileStream{}, err
@@ -942,25 +947,46 @@ func (i *Inspector) OpenAuthorizedFileAtRef(
 
 	closeVP = false
 	name := path.Base(relSlash)
+	tracked := &eofTrackingReader{r: stdout}
 	return domain.FileStream{
 		Name:      name,
 		Path:      displayPath,
 		MimeType:  detectStreamMimeType(name, head),
 		SizeBytes: sizeBytes,
 		Reader: &multiCloserReader{
-			reader: io.MultiReader(bytes.NewReader(head), stdout),
+			reader: io.MultiReader(bytes.NewReader(head), tracked),
 			closeFn: func() error {
-				cancelCmd()
+				eof := tracked.eof.Load()
+				if !eof {
+					cancelCmd()
+				}
 				_ = stdout.Close()
 				waitErr := cmd.Wait()
+				cancelCmd()
 				vp.close()
-				if cmdCtx.Err() != nil {
+				if !eof {
 					return nil
 				}
-				return waitErr
+				if waitErr != nil {
+					return wrapGitError("git cat-file", gitRunResult{stderr: stderrBuf.buf.String()}, waitErr)
+				}
+				return nil
 			},
 		},
 	}, nil
+}
+
+type eofTrackingReader struct {
+	r   io.Reader
+	eof atomic.Bool
+}
+
+func (e *eofTrackingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		e.eof.Store(true)
+	}
+	return n, err
 }
 
 func resolveAuthorizedProjectPath(projects []domain.ProjectRef, reqPath string) (domain.ProjectRef, string, string, error) {

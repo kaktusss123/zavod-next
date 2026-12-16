@@ -3,6 +3,7 @@ import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileContent } from "../../../gen/client.js";
 import FileViewerModal from "../FileViewerModal.svelte";
+import { createFileViewerPreviewState } from "./fileViewerPreviewState.svelte.js";
 
 async function flushAll(): Promise<void> {
   await tick();
@@ -318,6 +319,178 @@ describe("FileViewerModal preview, fullscreen, and download", () => {
       await flushAll();
       expect(document.querySelector('[data-testid="file-viewer-download-error"]')).toBeNull();
       expect(clickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount(mounted);
+    }
+  });
+
+  it("aborts in-flight download preflight when switching files so stale HEAD responses never download the wrong file or leak errors", async () => {
+    const firstHead: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    let firstSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((_input, init) => {
+      firstSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        firstHead.resolve = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    const fileA: FileContent = {
+      path: "/mnt/data/report-a.html",
+      content: "<h1>A</h1>",
+      sizeBytes: 10,
+      binary: false,
+      truncated: false,
+    };
+    const fileB: FileContent = {
+      path: "/mnt/data/report-b.html",
+      content: "<h1>B</h1>",
+      sizeBytes: 10,
+      binary: false,
+      truncated: false,
+    };
+
+    const state = createFileViewerPreviewState({
+      open: true,
+      file: fileA,
+      requestedPath: fileA.path,
+      preferCode: false,
+      lineResolution: null,
+    });
+
+    const mounted = mount(FileViewerModal, {
+      target: host,
+      props: {
+        get open() {
+          return state.open;
+        },
+        loading: false,
+        error: null,
+        get file() {
+          return state.file;
+        },
+        nodeId: "fleet",
+        sessionId: "sess-1",
+        get requestedPath() {
+          return state.requestedPath;
+        },
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const dlBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="file-viewer-download-btn"]',
+      )!;
+      dlBtn.click();
+      await flushAll();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(firstSignal?.aborted).toBe(false);
+
+      // Switch to File B while File A's HEAD preflight is still pending.
+      state.file = fileB;
+      state.requestedPath = fileB.path;
+      await flushAll();
+      expect(firstSignal?.aborted).toBe(true);
+
+      // Resolve File A's stale HEAD response with 200 OK — must be completely ignored.
+      firstHead.resolve?.(new Response(null, { status: 200 }));
+      await flushAll();
+      expect(clickSpy).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-testid="file-viewer-download-error"]')).toBeNull();
+    } finally {
+      await unmount(mounted);
+    }
+  });
+
+  it("defaults to code when preferCode is set, switches open preview to code on missing target line, and shows truncation notice on Markdown preview", async () => {
+    const htmlFile: FileContent = {
+      path: "/repo/report.html",
+      content: "<h1>Report</h1>",
+      sizeBytes: 15,
+      binary: false,
+      truncated: false,
+    };
+    const state = createFileViewerPreviewState({
+      open: true,
+      file: htmlFile,
+      requestedPath: htmlFile.path,
+      preferCode: true,
+      lineResolution: null,
+    });
+
+    const mounted = mount(FileViewerModal, {
+      target: host,
+      props: {
+        open: true,
+        loading: false,
+        error: null,
+        get file() {
+          return state.file;
+        },
+        nodeId: "n1",
+        sessionId: "s1",
+        get requestedPath() {
+          return state.requestedPath;
+        },
+        get preferCode() {
+          return state.preferCode;
+        },
+        get lineResolution() {
+          return state.lineResolution;
+        },
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      // Opened from Changes diff (preferCode: true) -> defaults to code mode.
+      expect(
+        document
+          .querySelector('[data-testid="file-viewer-mode-code"]')
+          ?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(document.querySelector('[data-testid="file-viewer-html-frame"]')).toBeNull();
+
+      // Switch to normal open (preferCode: false) -> defaults to preview.
+      state.preferCode = false;
+      await flushAll();
+      expect(document.querySelector('[data-testid="file-viewer-html-frame"]')).not.toBeNull();
+
+      // Re-target already-open preview file to a missing target line -> switches to code and shows warning.
+      state.lineResolution = {
+        status: "missing",
+        requestedLine: 500,
+        warning: "Строка 500 выходит за пределы файла",
+      };
+      await flushAll();
+      expect(document.querySelector('[data-testid="file-viewer-html-frame"]')).toBeNull();
+      expect(
+        document
+          .querySelector('[data-testid="file-viewer-mode-code"]')
+          ?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(document.body.textContent).toContain("Строка 500 выходит за пределы файла");
+
+      // Truncated Markdown preview (> 2 MiB) shows truncated badge and download banner while staying in preview.
+      state.lineResolution = null;
+      state.file = {
+        path: "/repo/large.md",
+        content: "# Huge Doc\n\nTruncated content",
+        sizeBytes: 3 * 1024 * 1024,
+        binary: false,
+        truncated: true,
+      };
+      state.requestedPath = "/repo/large.md";
+      await flushAll();
+      expect(document.querySelector('[data-testid="file-viewer-markdown-preview"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="file-viewer-truncated-banner"]')).not.toBeNull();
     } finally {
       await unmount(mounted);
     }
