@@ -355,9 +355,10 @@
         if (node) {
           const elRect = el.getBoundingClientRect();
           const nodeRect = node.getBoundingClientRect();
+          const margin = Number.parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
           return Math.max(
             0,
-            Math.min(maxScroll, el.scrollTop + (nodeRect.top - elRect.top) - 12),
+            Math.min(maxScroll, el.scrollTop + (nodeRect.top - elRect.top) - margin - 12),
           );
         }
       }

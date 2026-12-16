@@ -305,6 +305,19 @@ describe("toolPresentation", () => {
     expect(formatRussianFileCount(21)).toBe("21 файл");
   });
 
+  it("labels active schedules by duration and leaves unrelated or invalid calls alone", () => {
+    const tool = makeTool({
+      category: "other", name: "schedule", status: "running",
+      rawArguments: JSON.stringify({ DurationSeconds: 20, Prompt: "Check CI" }),
+    });
+    expect(formatActiveActionCaption(tool)).toEqual({ verb: "Жду", detail: "20 сек" });
+    for (const rawArguments of [undefined, "{", "null", "{}", '{"DurationSeconds":-1}', '{"DurationSeconds":"20"}']) {
+      expect(formatToolStation({ ...tool, rawArguments }).verb).toBe("TOOL");
+    }
+    expect(formatToolStation({ ...tool, name: "reschedule" }).verb).toBe("TOOL");
+    expect(formatToolStation({ ...tool, category: "bash" }).verb).toBe("BASH");
+  });
+
   it("treats Codex wait and collab control calls as coordination actions rather than spawned subagents", () => {
     const waitAll = makeTool({
       category: "subagent",

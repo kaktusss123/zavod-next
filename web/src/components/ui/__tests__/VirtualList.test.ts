@@ -719,6 +719,13 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       expect(el.scrollTop).toBe(200);
       expect(onDone).toHaveBeenCalledTimes(1);
       expect(rafSpy).not.toHaveBeenCalled();
+
+      // A target inside a row may need space for sticky controls above it.
+      const target = host.querySelector<HTMLElement>('[data-turn-id="turn-2"]')!;
+      target.style.scrollMarginTop = "64px";
+      vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 160, 800, 36));
+      component.smoothScrollToIndex(1, { targetSelector: '[data-turn-id="turn-2"]' });
+      expect(el.scrollTop).toBe(200 + 160 - 64 - 12);
     } finally {
       unmount(component);
       rafSpy.mockRestore();
