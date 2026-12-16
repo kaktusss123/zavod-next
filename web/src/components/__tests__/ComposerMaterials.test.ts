@@ -324,6 +324,10 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     await mountApp(stores);
 
     const taskBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!;
+    const projectsBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-projects"]')!;
+    expect(
+      taskBtn.compareDocumentPosition(projectsBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(taskBtn.textContent).toContain("Задача");
     taskBtn.click();
     await flushAll();

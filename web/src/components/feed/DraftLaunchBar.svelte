@@ -584,6 +584,42 @@
       <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
     {/if}
 
+    <div
+      class="inline-flex items-center {draftTask
+        ? 'zavod-task-chip rounded-[0.4375rem] border border-border-default bg-bg-surface pr-1'
+        : ''}"
+      data-testid="draft-task-control"
+    >
+      <SessionTaskPopover
+        bind:open={taskMenuOpen}
+        task={draftTask}
+        nodeId={selectedNode?.state === "online" ? effectiveNodeId : null}
+        {atlassian}
+        disabled={taskDisabled}
+        disabledReason={taskDisabledReason}
+        {isPhone}
+        triggerSnippet={taskTrigger}
+        onSaveTask={(next) => {
+          firstSend.setTask(next);
+        }}
+        {onOpenJiraSettings}
+      />
+      {#if draftTask && !taskDisabled}
+        <button
+          type="button"
+          data-testid="draft-task-remove"
+          aria-label={`Отвязать задачу ${draftTask.key}`}
+          onclick={() => firstSend.setTask(null)}
+          class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-6 w-6 before:absolute before:-inset-2'
+            : 'h-5 w-5'}"
+        >
+          <Icon name="x" size={11} />
+        </button>
+      {/if}
+    </div>
+    <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
+
     {#if selectedEffectivePaths.length > 0}
       <div
         data-testid="draft-selected-project-chips"
@@ -654,42 +690,6 @@
       </div>
     {/if}
 
-    <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
-    <div
-      class="inline-flex items-center {draftTask
-        ? 'rounded-[0.4375rem] border border-border-default bg-bg-surface pr-1'
-        : ''}"
-      data-testid="draft-task-control"
-    >
-      <SessionTaskPopover
-        bind:open={taskMenuOpen}
-        task={draftTask}
-        nodeId={selectedNode?.state === "online" ? effectiveNodeId : null}
-        {atlassian}
-        disabled={taskDisabled}
-        disabledReason={taskDisabledReason}
-        {isPhone}
-        triggerSnippet={taskTrigger}
-        onSaveTask={(next) => {
-          firstSend.setTask(next);
-        }}
-        {onOpenJiraSettings}
-      />
-      {#if draftTask && !taskDisabled}
-        <button
-          type="button"
-          data-testid="draft-task-remove"
-          aria-label={`Отвязать задачу ${draftTask.key}`}
-          onclick={() => firstSend.setTask(null)}
-          class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
-            ? 'h-6 w-6 before:absolute before:-inset-2'
-            : 'h-5 w-5'}"
-        >
-          <Icon name="x" size={11} />
-        </button>
-      {/if}
-    </div>
-
     {#if canCreateSessionWorktree && effectiveNodeId}
       <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
       <DraftGitOptions
@@ -713,3 +713,14 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .zavod-task-chip:has(:global(button[data-testid="draft-task"]:focus-visible)) {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 2px;
+  }
+
+  .zavod-task-chip :global(button[data-testid="draft-task"]:focus-visible) {
+    outline: none;
+  }
+</style>
