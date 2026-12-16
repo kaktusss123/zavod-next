@@ -254,4 +254,120 @@ func TestShellSummaryArchivePolicyAndProjects(t *testing.T) {
 	if zeroSum.Archive == nil || zeroSum.Archive.Revision != 0 {
 		t.Fatalf("zero-event session archive policy = %+v, want revision 0", zeroSum.Archive)
 	}
+	if zeroSum.StatusChangedAt == nil || !zeroSum.StatusChangedAt.Equal(zeroSum.UpdatedAt) {
+		t.Fatalf("zero-event session statusChangedAt = %v, want fallback to updatedAt %v", zeroSum.StatusChangedAt, zeroSum.UpdatedAt)
+	}
+}
+
+func TestShellSummaryStatusChangedAt(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	st := openTestStore(t, WithNodeID("age-node"), WithClock(func() time.Time { return now }))
+
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "s-age",
+		Harness:   "codex",
+		Title:     "Initial",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := now
+
+	sum, err := st.GetShellSession(ctx, "age-node", "s-age")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.StatusChangedAt == nil || !sum.StatusChangedAt.Equal(createdAt) {
+		t.Fatalf("initial StatusChangedAt = %v, want %v", sum.StatusChangedAt, createdAt)
+	}
+
+	// Transition idle -> running updates StatusChangedAt.
+	now = now.Add(5 * time.Minute)
+	runningAt := now
+	if _, _, err := st.UpdateSessionRuntime(ctx, "s-age", domain.SessionStatusRunning, nil); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = st.GetShellSession(ctx, "age-node", "s-age")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.StatusChangedAt == nil || !sum.StatusChangedAt.Equal(runningAt) {
+		t.Fatalf("running StatusChangedAt = %v, want %v", sum.StatusChangedAt, runningAt)
+	}
+
+	// Transition running -> idle updates StatusChangedAt to completion time.
+	now = now.Add(10 * time.Minute)
+	completedAt := now
+	if _, _, err := st.UpdateSessionRuntime(ctx, "s-age", domain.SessionStatusIdle, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-status updates (rename, snooze, same-status nativeSessionID write) advance UpdatedAt
+	// without overwriting StatusChangedAt.
+	now = now.Add(2 * time.Hour)
+	renamed := "Renamed after completion"
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-age",
+		Title:     &renamed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Minute)
+	nativeID := "native-1"
+	if _, _, err := st.UpdateSessionRuntime(ctx, "s-age", domain.SessionStatusIdle, &nativeID); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = st.GetShellSession(ctx, "age-node", "s-age")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.UpdatedAt.Equal(now) {
+		t.Fatalf("UpdatedAt = %v, want %v", sum.UpdatedAt, now)
+	}
+	if sum.StatusChangedAt == nil || !sum.StatusChangedAt.Equal(completedAt) {
+		t.Fatalf("StatusChangedAt after metadata/same-status updates = %v, want preserved %v", sum.StatusChangedAt, completedAt)
+	}
+
+	// RevokeLaunchCommand on running transitions to stopping and advances StatusChangedAt;
+	// repeating it while already stopping preserves the stopping timestamp.
+	now = now.Add(15 * time.Minute)
+	if _, _, err := st.UpdateSessionRuntime(ctx, "s-age", domain.SessionStatusRunning, nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(3 * time.Minute)
+	stoppingAt := now
+	if _, err := st.RevokeLaunchCommand(ctx, "s-age", nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(4 * time.Minute)
+	if _, err := st.RevokeLaunchCommand(ctx, "s-age", nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = st.GetShellSession(ctx, "age-node", "s-age")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Status != domain.SessionStatusStopping {
+		t.Fatalf("status = %q, want stopping", sum.Status)
+	}
+	if sum.StatusChangedAt == nil || !sum.StatusChangedAt.Equal(stoppingAt) {
+		t.Fatalf("StatusChangedAt after repeated stop = %v, want %v", sum.StatusChangedAt, stoppingAt)
+	}
+
+	// Startup recovery marks active sessions interrupted and advances StatusChangedAt.
+	now = now.Add(20 * time.Minute)
+	interruptedAt := now
+	if _, err := st.MarkInflightUncertain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := st.ListShellSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Items) != 1 || snap.Items[0].Status != domain.SessionStatusInterrupted {
+		t.Fatalf("snapshot items after recovery = %+v", snap.Items)
+	}
+	if snap.Items[0].StatusChangedAt == nil || !snap.Items[0].StatusChangedAt.Equal(interruptedAt) {
+		t.Fatalf("recovered StatusChangedAt = %v, want %v", snap.Items[0].StatusChangedAt, interruptedAt)
+	}
 }

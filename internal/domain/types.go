@@ -317,6 +317,7 @@ type SessionSummary struct {
 	Task                 *SessionTask          `json:"Task,omitempty"`
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+	StatusChangedAt      *time.Time `json:"StatusChangedAt,omitempty"`
 }
 
 type LaunchReservation struct {

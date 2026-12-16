@@ -22,10 +22,13 @@
     classifySessionTone,
     computeActivityBars,
     describeSessionState,
+    formatCompactAge,
+    formatCompletedAgeLabel,
     formatProjectSummary,
     formatSyncAge,
     formatTooltipProjects,
     getNodeSummaryFreshness,
+    getSessionStatusChangedAt,
     sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
@@ -257,6 +260,20 @@
   const activityBars = $derived(
     computeActivityBars(item, openSessionStreams, stale || snoozeEntry !== null),
   );
+  const statusChangedAt = $derived(getSessionStatusChangedAt(item));
+  const showStatusAge = $derived(
+    tone === "result" &&
+      !isArchived &&
+      snoozeEntry === null &&
+      !stale &&
+      activityBars.kind === "none",
+  );
+  const statusAge = $derived(
+    showStatusAge ? formatCompactAge(statusChangedAt, nowMs) : null,
+  );
+  const statusAgeLabel = $derived(
+    showStatusAge ? formatCompletedAgeLabel(statusChangedAt, nowMs) : null,
+  );
   const changeRequests = $derived<readonly ChangeRequest[]>(
     item.changeRequests ?? [],
   );
@@ -403,6 +420,14 @@
       <span class="zavod-card-tooltip-agents zavod-card-offline">
         {activityBars.label}
       </span>
+    {:else if statusAgeLabel}
+      <time
+        datetime={statusChangedAt}
+        data-testid={pinned ? undefined : "session-card-tooltip-status-age"}
+        class="zavod-card-tooltip-age"
+      >
+        {statusAgeLabel}
+      </time>
     {/if}
   </div>
   {#if snoozeWokenLabel}
@@ -636,6 +661,15 @@
                 >
                   <span class="zavod-card-pip zavod-card-pip-error"></span>
                 </span>
+              {:else if statusAge}
+                <time
+                  datetime={statusChangedAt}
+                  data-testid="card-status-age"
+                  aria-hidden="true"
+                  class="zavod-card-status-age"
+                >
+                  {statusAge}
+                </time>
               {/if}
             </div>
 
@@ -653,7 +687,9 @@
                 {item.title || item.id}
               </span>
               <span class="sr-only">
-                {snoozeWokenLabel ? `${stateLabel}. ${snoozeWokenLabel}` : stateLabel}
+                {[stateLabel, statusAgeLabel, snoozeWokenLabel]
+                  .filter(Boolean)
+                  .join(". ")}
               </span>
             </div>
 
@@ -1304,6 +1340,18 @@
     background: #ff766e;
   }
 
+  .zavod-card-status-age {
+    flex: none;
+    font-size: 0.6875rem;
+    font-weight: 400;
+    line-height: 1rem;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: color-mix(in srgb, var(--zavod-text-muted) 86%, transparent);
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
   .zavod-card-forge-slot {
     position: absolute;
     right: 0.5625rem;
@@ -1479,6 +1527,14 @@
     color: #a9dcb9;
   }
 
+  .zavod-card-tooltip-age {
+    margin-left: auto;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--zavod-text-muted);
+  }
+
   .zavod-card-tooltip-bars {
     display: inline-flex;
     align-items: center;
@@ -1531,6 +1587,7 @@
   @media (prefers-reduced-motion: reduce) {
     .zavod-session-card,
     .zavod-card-pips,
+    .zavod-card-status-age,
     .zavod-card-action,
     .zavod-card-action-btn {
       transition: none;
@@ -1568,12 +1625,17 @@
     padding-right: 0;
   }
 
-  /* Swap desktop activity pips cleanly for transient top-right quick actions */
+  /* Swap desktop activity pips and status age cleanly for transient top-right quick actions */
   @media (hover: hover) {
     .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
-    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips {
+    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
+    .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
+    .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age {
       max-width: 0;
       opacity: 0;
       overflow: hidden;

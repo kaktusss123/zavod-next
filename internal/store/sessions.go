@@ -111,6 +111,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			SandboxRestartRequired: 0,
 			CreatedAt:              nowStr,
 			UpdatedAt:              nowStr,
+			StatusChangedAt:        nowStr,
 		}); err != nil {
 			return mapSQLiteErr(err, "insert session")
 		}

@@ -13,10 +13,13 @@ import {
   computeActivityBars,
   computeSidebarSignals,
   describeSessionState,
+  formatCompactAge,
+  formatCompletedAgeLabel,
   formatProjectSummary,
   formatSyncAge,
   formatTooltipProjects,
   getNodeSummaryFreshness,
+  getSessionStatusChangedAt,
   sanitizeSessionPreview,
   sessionAddressKey,
   stripMarkdownLinks,
@@ -737,5 +740,68 @@ describe("sessionList domain rules", () => {
     );
     expect(afterReturn.result).toBe(2);
     expect(afterReturn.active).toBe(3);
+  });
+
+  it("formats compact and accessible status ages across time buckets and handles clock skew / invalid inputs", () => {
+    const now = Date.parse("2026-12-17T12:00:00Z");
+    const iso = (deltaMs: number) => new Date(now - deltaMs).toISOString();
+
+    expect(formatCompactAge(undefined, now)).toBeNull();
+    expect(formatCompactAge("not-a-date", now)).toBeNull();
+    expect(formatCompactAge(iso(0), Number.NaN)).toBeNull();
+    expect(formatCompletedAgeLabel(undefined, now)).toBeNull();
+
+    // Future timestamp (clock skew) clamps to <1m rather than negative values.
+    expect(formatCompactAge(iso(-120_000), now)).toBe("<1m");
+    expect(formatCompactAge(iso(0), now)).toBe("<1m");
+    expect(formatCompactAge(iso(59_000), now)).toBe("<1m");
+    expect(formatCompletedAgeLabel(iso(30_000), now)).toBe(
+      "Завершена меньше минуты назад",
+    );
+
+    expect(formatCompactAge(iso(60_000), now)).toBe("1m");
+    expect(formatCompactAge(iso(3 * 60_000), now)).toBe("3m");
+    expect(formatCompactAge(iso(59 * 60_000), now)).toBe("59m");
+    expect(formatCompletedAgeLabel(iso(3 * 60_000), now)).toBe(
+      "Завершена 3 мин назад",
+    );
+
+    expect(formatCompactAge(iso(60 * 60_000), now)).toBe("1h");
+    expect(formatCompactAge(iso(9 * 60 * 60_000), now)).toBe("9h");
+    expect(formatCompactAge(iso(23 * 60 * 60_000), now)).toBe("23h");
+    expect(formatCompletedAgeLabel(iso(9 * 60 * 60_000), now)).toBe(
+      "Завершена 9 ч назад",
+    );
+
+    const day = 24 * 60 * 60_000;
+    expect(formatCompactAge(iso(day), now)).toBe("1d");
+    expect(formatCompactAge(iso(29 * day), now)).toBe("29d");
+    expect(formatCompletedAgeLabel(iso(day), now)).toBe("Завершена 1 дн назад");
+
+    expect(formatCompactAge(iso(30 * day), now)).toBe("1mo");
+    expect(formatCompactAge(iso(364 * day), now)).toBe("11mo");
+    expect(formatCompletedAgeLabel(iso(60 * day), now)).toBe(
+      "Завершена 2 мес назад",
+    );
+
+    expect(formatCompactAge(iso(365 * day), now)).toBe("1y");
+    expect(formatCompactAge(iso(800 * day), now)).toBe("2y");
+    expect(formatCompletedAgeLabel(iso(365 * day), now)).toBe(
+      "Завершена 1 г назад",
+    );
+  });
+
+  it("resolves statusChangedAt when present and falls back to updatedAt for older nodes", () => {
+    const modern = makeSummary({
+      updatedAt: "2026-12-17T12:00:00Z",
+      statusChangedAt: "2026-12-17T03:00:00Z",
+    });
+    expect(getSessionStatusChangedAt(modern)).toBe("2026-12-17T03:00:00Z");
+
+    const legacy = makeSummary({
+      updatedAt: "2026-12-17T11:00:00Z",
+      statusChangedAt: undefined,
+    });
+    expect(getSessionStatusChangedAt(legacy)).toBe("2026-12-17T11:00:00Z");
   });
 });

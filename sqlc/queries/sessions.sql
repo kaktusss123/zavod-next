@@ -3,12 +3,12 @@ INSERT INTO sessions (
     id, title, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
     queue_paused, active_launch_id, sandbox_restart_required,
-    archived_at, deleted_at, created_at, updated_at
+    archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?
 );
 
 -- name: GetSessionByID :one
@@ -65,10 +65,14 @@ WHERE id = ? AND deleted_at IS NULL;
 -- name: UpdateSessionRuntime :execrows
 UPDATE sessions
 SET
-    status = ?,
-    native_session_id = ?,
-    updated_at = ?
-WHERE id = ? AND deleted_at IS NULL;
+    status = sqlc.arg(status),
+    status_changed_at = CASE
+        WHEN status != sqlc.arg(status) OR status_changed_at = '' THEN sqlc.arg(updated_at)
+        ELSE status_changed_at
+    END,
+    native_session_id = sqlc.arg(native_session_id),
+    updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
 -- name: TouchSessionUpdatedAt :exec
 UPDATE sessions
@@ -149,6 +153,15 @@ SET
         THEN 'stopping'
         ELSE status
     END,
+    status_changed_at = CASE
+        WHEN status != 'stopping'
+          AND (
+              status IN ('running', 'stopping', 'waiting_input')
+              OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
+          )
+        THEN sqlc.arg(updated_at)
+        ELSE status_changed_at
+    END,
     updated_at = sqlc.arg(updated_at)
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
@@ -208,7 +221,7 @@ ORDER BY started_at ASC, session_id ASC;
 
 -- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
-SET status = 'interrupted', updated_at = ?
+SET status = 'interrupted', status_changed_at = sqlc.arg(updated_at), updated_at = sqlc.arg(updated_at)
 WHERE status IN ('running', 'stopping', 'waiting_input', '') AND deleted_at IS NULL
 RETURNING id;
 

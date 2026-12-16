@@ -219,6 +219,7 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 
 	// 1. Enriched summary with explicit zero projectCount, archive policy, and result preview.
 	zeroProjects := 0
+	statusChangedAt := now.Add(-15 * time.Minute)
 	enriched := domain.SessionSummary{
 		ID:                  "s-1",
 		NodeID:              "n-1",
@@ -239,8 +240,9 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 			Status: domain.SessionResultStatusCompleted,
 			Text:   "Done",
 		},
-		CreatedAt: now,
-		UpdatedAt: now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		StatusChangedAt: &statusChangedAt,
 	}
 
 	apiSummary := convert.SessionSummaryToAPI(enriched)
@@ -266,6 +268,9 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 		apiSummary.Result.Status != api.SessionResultStatusCompleted || apiSummary.Result.Text != "Done" {
 		t.Fatalf("unexpected api result preview: %+v", apiSummary.Result)
 	}
+	if apiSummary.StatusChangedAt == nil || !apiSummary.StatusChangedAt.Equal(statusChangedAt) {
+		t.Fatalf("unexpected api statusChangedAt: %v, want %v", apiSummary.StatusChangedAt, statusChangedAt)
+	}
 
 	// 2. Legacy / fallback summary omits optional enriched fields completely.
 	legacyJSON := `{"ID":"s-old","NodeID":"n-old","Title":"Legacy","Harness":"codex","Status":"idle"}`
@@ -273,7 +278,7 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 	if err := json.Unmarshal([]byte(legacyJSON), &legacyDomain); err != nil {
 		t.Fatalf("unmarshal legacy peer summary: %v", err)
 	}
-	if legacyDomain.Archive != nil || legacyDomain.ProjectCount != nil || legacyDomain.FirstProjectName != nil || legacyDomain.Result != nil {
+	if legacyDomain.Archive != nil || legacyDomain.ProjectCount != nil || legacyDomain.FirstProjectName != nil || legacyDomain.Result != nil || legacyDomain.StatusChangedAt != nil {
 		t.Fatalf("legacy peer summary should keep optional fields nil: %+v", legacyDomain)
 	}
 	legacyAPI := convert.SessionSummaryToAPI(legacyDomain)
@@ -285,7 +290,7 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 	if err := json.Unmarshal(legacyRaw, &legacyObj); err != nil {
 		t.Fatalf("unmarshal legacy api summary map: %v", err)
 	}
-	for _, key := range []string{"archive", "projectCount", "firstProjectName", "result"} {
+	for _, key := range []string{"archive", "projectCount", "firstProjectName", "result", "statusChangedAt"} {
 		if _, exists := legacyObj[key]; exists {
 			t.Fatalf("expected %q omitted for legacy/fallback summary, got %s", key, legacyRaw)
 		}
@@ -303,7 +308,8 @@ func TestSessionSummaryToAPIAndLegacyCompatibility(t *testing.T) {
 	if peerRoundTrip.ProjectCount == nil || *peerRoundTrip.ProjectCount != 0 ||
 		peerRoundTrip.Archive == nil || peerRoundTrip.Archive.Revision != 42 ||
 		peerRoundTrip.Archive.BlockedBy != domain.ArchiveBlockReasonDialog ||
-		peerRoundTrip.Result == nil || peerRoundTrip.Result.TurnID != "turn-9" {
+		peerRoundTrip.Result == nil || peerRoundTrip.Result.TurnID != "turn-9" ||
+		peerRoundTrip.StatusChangedAt == nil || !peerRoundTrip.StatusChangedAt.Equal(statusChangedAt) {
 		t.Fatalf("peer round-trip lost enriched fields: %+v", peerRoundTrip)
 	}
 }

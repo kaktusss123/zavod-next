@@ -273,6 +273,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		Task:                 SessionTaskToAPI(s.Task),
 		CreatedAt:            s.CreatedAt,
 		UpdatedAt:            s.UpdatedAt,
+		StatusChangedAt:      s.StatusChangedAt,
 	}
 }
 

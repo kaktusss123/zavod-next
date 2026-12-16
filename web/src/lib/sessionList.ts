@@ -244,6 +244,107 @@ export function formatSyncAge(
   return `${days} дн назад`;
 }
 
+type ElapsedAgeBucket =
+  | { readonly unit: "lt_minute" }
+  | { readonly unit: "minute"; readonly value: number }
+  | { readonly unit: "hour"; readonly value: number }
+  | { readonly unit: "day"; readonly value: number }
+  | { readonly unit: "month"; readonly value: number }
+  | { readonly unit: "year"; readonly value: number };
+
+function decomposeElapsedAge(
+  isoTimestamp: string | undefined,
+  nowMs: number,
+): ElapsedAgeBucket | null {
+  if (!isoTimestamp || !Number.isFinite(nowMs)) {
+    return null;
+  }
+  const tsMs = Date.parse(isoTimestamp);
+  if (!Number.isFinite(tsMs)) {
+    return null;
+  }
+  const diffMs = Math.max(0, nowMs - tsMs);
+  if (diffMs < 60_000) {
+    return { unit: "lt_minute" };
+  }
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) {
+    return { unit: "minute", value: minutes };
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return { unit: "hour", value: hours };
+  }
+  const days = Math.floor(hours / 24);
+  if (days < 30) {
+    return { unit: "day", value: days };
+  }
+  if (days < 365) {
+    return { unit: "month", value: Math.min(11, Math.floor(days / 30)) };
+  }
+  return { unit: "year", value: Math.floor(days / 365) };
+}
+
+/**
+ * Resolves the timestamp of the latest status change for a session summary,
+ * falling back to `updatedAt` for older nodes that omit `statusChangedAt`.
+ */
+export function getSessionStatusChangedAt(
+  item: SessionSummary,
+): string | undefined {
+  return item.statusChangedAt || item.updatedAt;
+}
+
+/**
+ * Formats an elapsed timestamp into a compact card age token (`<1m`, `3m`, `9h`, `1d`, `2mo`, `1y`).
+ */
+export function formatCompactAge(
+  isoTimestamp: string | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  const bucket = decomposeElapsedAge(isoTimestamp, nowMs);
+  if (!bucket) return null;
+  switch (bucket.unit) {
+    case "lt_minute":
+      return "<1m";
+    case "minute":
+      return `${bucket.value}m`;
+    case "hour":
+      return `${bucket.value}h`;
+    case "day":
+      return `${bucket.value}d`;
+    case "month":
+      return `${bucket.value}mo`;
+    case "year":
+      return `${bucket.value}y`;
+  }
+}
+
+/**
+ * Formats a human-readable Russian completion age label for hover tooltips and screen readers.
+ */
+export function formatCompletedAgeLabel(
+  isoTimestamp: string | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  const bucket = decomposeElapsedAge(isoTimestamp, nowMs);
+  if (!bucket) return null;
+  switch (bucket.unit) {
+    case "lt_minute":
+      return "Завершена меньше минуты назад";
+    case "minute":
+      return `Завершена ${bucket.value} мин назад`;
+    case "hour":
+      return `Завершена ${bucket.value} ч назад`;
+    case "day":
+      return `Завершена ${bucket.value} дн назад`;
+    case "month":
+      return `Завершена ${bucket.value} мес назад`;
+    case "year":
+      return `Завершена ${bucket.value} г назад`;
+  }
+}
+
 /**
  * Computes right-side activity bars strictly from proven live subagent activity.
  * - Main agent execution is already shown by the status-tinted executor icon,

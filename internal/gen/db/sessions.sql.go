@@ -323,7 +323,7 @@ func (q *Queries) GetSessionSnooze(ctx context.Context, sessionID string) (GetSe
 }
 
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -341,6 +341,7 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.SnoozeIndefinite,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.StatusChangedAt,
 		&i.HasUncertain,
 		&i.PendingDialogsCount,
 		&i.QueuedCount,
@@ -412,12 +413,12 @@ INSERT INTO sessions (
     id, title, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
     queue_paused, active_launch_id, sandbox_restart_required,
-    archived_at, deleted_at, created_at, updated_at
+    archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?
 )
 `
 
@@ -439,6 +440,7 @@ type InsertSessionParams struct {
 	DeletedAt              sql.NullString
 	CreatedAt              string
 	UpdatedAt              string
+	StatusChangedAt        string
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -460,6 +462,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.DeletedAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.StatusChangedAt,
 	)
 	return err
 }
@@ -641,7 +644,7 @@ func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) (
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -665,6 +668,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.SnoozeIndefinite,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.StatusChangedAt,
 			&i.HasUncertain,
 			&i.PendingDialogsCount,
 			&i.QueuedCount,
@@ -695,7 +699,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 
 const markActiveSessionsInterrupted = `-- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
-SET status = 'interrupted', updated_at = ?
+SET status = 'interrupted', status_changed_at = ?1, updated_at = ?1
 WHERE status IN ('running', 'stopping', 'waiting_input', '') AND deleted_at IS NULL
 RETURNING id
 `
@@ -781,6 +785,15 @@ SET
           OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
         THEN 'stopping'
         ELSE status
+    END,
+    status_changed_at = CASE
+        WHEN status != 'stopping'
+          AND (
+              status IN ('running', 'stopping', 'waiting_input')
+              OR EXISTS (SELECT 1 FROM runtime_leases rl WHERE rl.session_id = sessions.id)
+          )
+        THEN ?2
+        ELSE status_changed_at
     END,
     updated_at = ?2
 WHERE id = ?3 AND deleted_at IS NULL
@@ -897,24 +910,28 @@ func (q *Queries) UpdateSessionMeta(ctx context.Context, arg UpdateSessionMetaPa
 const updateSessionRuntime = `-- name: UpdateSessionRuntime :execrows
 UPDATE sessions
 SET
-    status = ?,
-    native_session_id = ?,
-    updated_at = ?
-WHERE id = ? AND deleted_at IS NULL
+    status = ?1,
+    status_changed_at = CASE
+        WHEN status != ?1 OR status_changed_at = '' THEN ?2
+        ELSE status_changed_at
+    END,
+    native_session_id = ?3,
+    updated_at = ?2
+WHERE id = ?4 AND deleted_at IS NULL
 `
 
 type UpdateSessionRuntimeParams struct {
 	Status          string
-	NativeSessionID string
 	UpdatedAt       string
+	NativeSessionID string
 	ID              string
 }
 
 func (q *Queries) UpdateSessionRuntime(ctx context.Context, arg UpdateSessionRuntimeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateSessionRuntime,
 		arg.Status,
-		arg.NativeSessionID,
 		arg.UpdatedAt,
+		arg.NativeSessionID,
 		arg.ID,
 	)
 	if err != nil {
