@@ -23,7 +23,7 @@ type AtlassianLogin struct {
 	Email   string   `json:"email"`
 	CloudID string   `json:"cloudId"`
 	Scope   []string `json:"scope"`
-	Token   string   `json:"token"`
+	Token   string   `json:"token,omitempty"`
 }
 
 type AtlassianStatus struct {

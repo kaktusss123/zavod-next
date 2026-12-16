@@ -111,3 +111,18 @@ func TestJiraLookup(t *testing.T) {
 		t.Error("sent an invalid request to Jira")
 	}
 }
+
+func TestJiraLookupMapsUpstreamBadRequest(t *testing.T) {
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/myself") {
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"errorMessages":["Error in the JQL Query"]}`)
+	})
+	mustConnect(t, s, jira, login)
+	if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: "bad:jql["}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("expected ErrBadRequest for upstream 400, got %v", err)
+	}
+}

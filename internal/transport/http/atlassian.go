@@ -103,10 +103,13 @@ func (l inputBodyLimiter) ConnectAtlassian(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) ConnectAtlassian(ctx context.Context, req api.ConnectAtlassianRequestObject) (api.ConnectAtlassianResponseObject, error) {
 	b := req.Body
-	if b == nil || b.Token == nil {
+	if b == nil {
 		return nil, domain.ErrBadRequest
 	}
-	login := domain.AtlassianLogin{BaseURL: b.BaseUrl, Edition: string(b.Edition), Scope: b.Scope, Token: *b.Token}
+	login := domain.AtlassianLogin{BaseURL: b.BaseUrl, Edition: string(b.Edition), Scope: b.Scope}
+	if b.Token != nil {
+		login.Token = *b.Token
+	}
 	if b.Email != nil {
 		login.Email = *b.Email
 	}

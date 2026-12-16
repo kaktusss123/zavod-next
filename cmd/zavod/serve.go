@@ -366,15 +366,14 @@ func serve(
 	}()
 
 	var socket string
-	var atlassianSettings domain.AtlassianSettings
 	atlassianService := atlassian.New(opts.dataDir, nil)
+	var atlassianSettings domain.AtlassianSettings = atlassianService
 	bridge, err := zavodmcp.Listen(atlassianService, st.GetSession)
 	if err != nil {
-		logger.Warn("Atlassian tools unavailable", "err", err)
+		logger.Warn("Atlassian MCP tools unavailable", "err", err)
 	} else {
 		defer bridge.Close()
 		socket = bridge.Path
-		atlassianSettings = atlassianService
 	}
 
 	eng, err := engine.New(engine.Config{

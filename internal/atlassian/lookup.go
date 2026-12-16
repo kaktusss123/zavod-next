@@ -34,6 +34,8 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 
 	result, err := s.Query(ctx, q)
 	switch {
+	case errors.Is(err, errBadQuery):
+		return out, domain.ErrBadRequest
 	case errors.Is(err, errCredentials), errors.Is(err, errRevoked), errors.Is(err, errStorage):
 		// A Jira login failure must not invalidate the browser's Zavod session.
 		return out, domain.ErrConflict

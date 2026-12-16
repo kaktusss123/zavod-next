@@ -129,13 +129,34 @@ func (s *Service) Status() domain.AtlassianStatus {
 }
 
 func (s *Service) Connect(ctx context.Context, product string, login domain.AtlassianLogin) error {
+	if product != jira && product != confluence {
+		return domain.ErrBadRequest
+	}
+	s.mu.Lock()
+	existing, loadErr := s.load(product)
+	generation := s.generation[product]
+	s.mu.Unlock()
+	if strings.TrimSpace(login.Token) == "" {
+		if loadErr != nil || existing == nil {
+			return fmt.Errorf("%w: invalid token", domain.ErrBadRequest)
+		}
+		// Reuse the stored credential only when destination and account identity
+		// match exactly, preventing scope edits from redirecting tokens elsewhere.
+		probe := login
+		probe.Token = existing.Token
+		cand, err := normalize(product, probe)
+		if err != nil {
+			return err
+		}
+		if cand.Edition != existing.Edition || cand.BaseURL != existing.BaseURL || cand.Email != existing.Email || cand.CloudID != existing.CloudID {
+			return fmt.Errorf("%w: re-enter the token when changing connection target", domain.ErrBadRequest)
+		}
+		login.Token = existing.Token
+	}
 	c, err := normalize(product, login)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	generation := s.generation[product]
-	s.mu.Unlock()
 	if err = s.verify(ctx, c); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 	}

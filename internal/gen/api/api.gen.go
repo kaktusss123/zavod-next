@@ -2144,7 +2144,9 @@ type AtlassianLogin struct {
 
 	// Scope Project or space keys, or a single "*" to permit all visible to this account
 	Scope []string `json:"scope"`
-	Token *string  `json:"token,omitempty"`
+
+	// Token Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+	Token *string `json:"token,omitempty"`
 }
 
 // AtlassianProduct defines model for AtlassianProduct.

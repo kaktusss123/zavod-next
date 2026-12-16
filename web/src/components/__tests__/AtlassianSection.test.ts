@@ -68,9 +68,10 @@ describe("Atlassian connections", () => {
     expect(document.body.textContent).toContain("Hub");
     fill('input[type="url"]', "https://team.atlassian.net");
     fill('input[type="email"]', "user@example.org");
+    click("Ограниченный токен (Cloud ID)");
     fill('input[placeholder="Необязательно"]', "site-id");
     fill('input[type="password"]', "fixture-value");
-    fill('input[placeholder="TEAM, DOCS"]', "TEAM");
+    fill('input[aria-label="Ключи проектов Jira"]', "TEAM");
     expect(connect).not.toHaveBeenCalled();
     click("Проверить и сохранить");
     await settle();
@@ -87,6 +88,7 @@ describe("Atlassian connections", () => {
     expect(document.querySelector('input[type="password"]')).toBeNull();
     click("Изменить");
     expect(field('input[type="password"]').value).toBe("");
+    expect(field('input[placeholder="Необязательно"]').value).toBe("site-id");
     click("Отмена");
     click("Отключить");
     expect(disconnect).not.toHaveBeenCalled();
@@ -96,22 +98,51 @@ describe("Atlassian connections", () => {
     expect(document.body.textContent).not.toContain("Test reader");
   });
 
+  it("updates scope on an existing connection without re-entering the token and requires a token when target changes", async () => {
+    const updated: Schemas["AtlassianStatus"] = {
+      connections: [{ ...configured.connections[0]!, scope: ["TEAM", "DOCS"] }],
+    };
+    const connect = vi.fn().mockResolvedValue(updated);
+    await setup({ status: async () => configured, connect, disconnect: vi.fn() });
+    click("Изменить");
+    fill('input[aria-label="Ключи проектов Jira"]', "TEAM, DOCS");
+    click("Сохранить");
+    await settle();
+    expect(connect).toHaveBeenCalledWith("work", "jira", {
+      edition: "cloud", baseUrl: "https://team.atlassian.net",
+      scope: ["TEAM", "DOCS"], email: "user@example.org", cloudId: "site-id",
+    });
+    expect(document.body.textContent).toContain("DOCS");
+
+    // Changing the site URL forces token re-entry before submit is enabled.
+    click("Изменить");
+    fill('input[type="url"]', "https://other.atlassian.net");
+    const submit = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submit.textContent?.trim()).toBe("Проверить и сохранить");
+    expect(submit.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Введите токен");
+  });
+
   it.each(["jira", "confluence"])("keeps the %s scope in place and restores the draft when toggled", async product => {
     const status = async () => product === "jira" ? { connections: [] } : configured;
     await setup({ status, connect: vi.fn(), disconnect: vi.fn() });
     click("Подключить");
-    const keys = field('input[placeholder="TEAM, DOCS"]');
-    const all = field('input[type="checkbox"]');
+    const keysSelector = product === "jira"
+      ? 'input[aria-label="Ключи проектов Jira"]'
+      : 'input[aria-label="Ключи пространств Confluence"]';
+    const keys = field(keysSelector);
+    const allBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent.trim() === "Все доступные")!;
+    const selectedBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent.trim() === "Выбранные ключи")!;
     expect(keys.checkValidity()).toBe(false);
-    fill('input[placeholder="TEAM, DOCS"]', "TEAM, DOCS");
-    all.focus();
-    all.click();
+    fill(keysSelector, "TEAM, DOCS");
+    allBtn.focus();
+    allBtn.click();
     await settle();
     expect(keys.isConnected).toBe(true);
     expect(keys.disabled).toBe(true);
     expect(keys.required).toBe(false);
-    expect(document.activeElement).toBe(all);
-    all.click();
+    expect(document.activeElement).toBe(allBtn);
+    selectedBtn.click();
     await settle();
     expect(keys.disabled).toBe(false);
     expect(keys.required).toBe(true);
@@ -124,18 +155,16 @@ describe("Atlassian connections", () => {
     click("Подключить");
     fill('input[type="email"]', "person@example.org");
     fill('input[type="password"]', "cloud-fixture");
-    const select = field("select");
-    select.value = "datacenter";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    click("Data Center");
     await settle();
     expect(document.querySelector('input[type="email"]')).toBeNull();
     expect(field('input[type="password"]').value).toBe("");
     fill('input[type="url"]', "https://team.example.org/docs");
     fill('input[type="password"]', "dc-fixture");
-    fill('input[placeholder="TEAM, DOCS"]', "*");
+    fill('input[aria-label="Ключи пространств Confluence"]', "*");
     click("Проверить и сохранить");
     expect(connect).not.toHaveBeenCalled();
-    field('input[type="checkbox"]').click();
+    click("Все доступные");
     await settle();
     click("Проверить и сохранить");
     await settle();

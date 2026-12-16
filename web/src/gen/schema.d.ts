@@ -2600,8 +2600,11 @@ export interface components {
             cloudId?: string;
             /** @description Project or space keys, or a single "*" to permit all visible to this account */
             scope: string[];
-            /** Format: password */
-            token: string;
+            /**
+             * Format: password
+             * @description Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+             */
+            token?: string;
         };
         AtlassianConnection: {
             edition: components["schemas"]["AtlassianEdition"];

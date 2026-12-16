@@ -19,6 +19,7 @@ var (
 	errUnavailable = errors.New("object not found or outside allowed scope")
 	errRevoked     = errors.New("connection disabled or changed")
 	errCredentials = errors.New("server rejected the credentials")
+	errBadQuery    = errors.New("server rejected the query")
 )
 
 func (c *connection) site() string {
@@ -86,6 +87,8 @@ func (s *Service) doRequest(ctx context.Context, c *connection, route string, pa
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
+	case http.StatusBadRequest:
+		return errBadQuery
 	case http.StatusUnauthorized:
 		return errCredentials
 	case http.StatusForbidden, http.StatusNotFound:
