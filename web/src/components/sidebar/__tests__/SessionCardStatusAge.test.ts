@@ -114,14 +114,20 @@ describe("SessionCard completed status age", () => {
     try {
       await flushAll();
 
-      const modernAge = host.querySelector<HTMLTimeElement>(
-        '[data-testid="session-card-node-local-sess-modern"] [data-testid="card-status-age"]',
+      const modernCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-modern"]',
+      );
+      const modernAge = modernCard?.querySelector<HTMLTimeElement>(
+        '[data-testid="card-status-age"]',
       );
       expect(modernAge).not.toBeNull();
       expect(modernAge?.tagName).toBe("TIME");
       expect(modernAge?.textContent?.trim()).toBe("9h");
       expect(modernAge?.getAttribute("datetime")).toBe("2026-12-17T03:00:00Z");
-      expect(modernAge?.getAttribute("aria-label")).toBe("Завершена 9 ч назад");
+      expect(modernAge?.getAttribute("aria-hidden")).toBe("true");
+      expect(modernCard?.querySelector(".sr-only")?.textContent?.trim()).toContain(
+        "Завершена 9 ч назад",
+      );
 
       const legacyAge = host.querySelector<HTMLTimeElement>(
         '[data-testid="session-card-node-local-sess-legacy"] [data-testid="card-status-age"]',

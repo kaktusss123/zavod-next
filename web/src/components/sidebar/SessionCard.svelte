@@ -665,7 +665,7 @@
                 <time
                   datetime={statusChangedAt}
                   data-testid="card-status-age"
-                  aria-label={statusAgeLabel ?? undefined}
+                  aria-hidden="true"
                   class="zavod-card-status-age"
                 >
                   {statusAge}
@@ -687,7 +687,9 @@
                 {item.title || item.id}
               </span>
               <span class="sr-only">
-                {snoozeWokenLabel ? `${stateLabel}. ${snoozeWokenLabel}` : stateLabel}
+                {[stateLabel, statusAgeLabel, snoozeWokenLabel]
+                  .filter(Boolean)
+                  .join(". ")}
               </span>
             </div>
 
