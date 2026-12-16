@@ -162,17 +162,24 @@
   );
   const targetDisplay = $derived.by(() => {
     if (!spec.target || spec.command) return null;
-    // Keep long MCP identifiers fully visible in the wrapping heading.
-    if (spec.actionKind === "mcp" && spec.target === spec.title) return null;
+    // Keep long MCP/other targets fully visible in the wrapping heading when
+    // no separate summary is present.
+    if ((spec.actionKind === "mcp" || spec.actionKind === "other") && spec.target === spec.title) {
+      return null;
+    }
     if (
       spec.actionKind === "read" ||
       spec.actionKind === "edit" ||
       spec.actionKind === "write" ||
       spec.actionKind === "delete"
     ) {
-      return { full: spec.target, parts: parseCleanPath(spec.target).parts };
+      return { full: spec.target, wrap: false, parts: parseCleanPath(spec.target).parts };
     }
-    return { full: spec.target, parts: [{ text: spec.target, tone: "bright" as const }] };
+    return {
+      full: spec.target,
+      wrap: spec.actionKind === "other",
+      parts: [{ text: spec.target, tone: "bright" as const }],
+    };
   });
   const showDisplayTitle = $derived.by(() => {
     if (!targetDisplay) return true;
@@ -352,10 +359,18 @@
       <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
         <div
           data-testid="permission-target"
-          class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+          class="flex min-w-0 items-baseline rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug {targetDisplay.wrap
+            ? 'whitespace-pre-wrap break-words [overflow-wrap:anywhere]'
+            : 'truncate'}"
         >
           {#each targetDisplay.parts as part, idx (idx)}
-            <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
+            <span
+              class={part.tone === "dim"
+                ? "shrink truncate text-[#8b8b85]"
+                : targetDisplay.wrap
+                  ? "min-w-0 font-medium text-[#f2f1ec]"
+                  : "min-w-0 truncate font-medium text-[#f2f1ec]"}
+            >
               {part.text}
             </span>
           {/each}

@@ -1178,6 +1178,79 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       await flushAll();
       expect(respondDialog).toHaveBeenCalledTimes(1);
       expect(respondDialog.mock.calls[0][4]).toEqual({ decision: "approved" });
+
+      // ScriptPath with Description wraps full path without truncation; without Description renders in heading.
+      const scriptPath = "/Users/dev/workspace/automation/workflows/deploy_release_pipeline.py";
+      await openSnapshot(stores, {
+        session: { id: "sess-wf-path-1" },
+        dialogs: [
+          makeVerifiedPermission({
+            requestId: "wf-path-with-desc",
+            sessionId: "sess-wf-path-1",
+            schemaJson: {
+              type: "object",
+              required: ["decision"],
+              properties: { decision: { anyOf: [
+                { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+              ] } },
+              "x-zavod-permission": {
+                actionKind: "other",
+                target: scriptPath,
+                summary: "Run release workflow",
+              },
+            },
+            payloadJson: {
+              title: "Run run_workflow",
+              toolCall: {
+                name: "run_workflow",
+                kind: "other",
+                rawInput: { ScriptPath: scriptPath, Description: "Run release workflow" },
+              },
+              availableDecisions: ["approved"],
+            },
+          }),
+        ],
+      });
+      const pathCard = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      const pathTarget = pathCard.querySelector<HTMLElement>('[data-testid="permission-target"]')!;
+      expect(pathTarget.textContent?.trim()).toBe(scriptPath);
+      expect(pathTarget.className).not.toContain("truncate");
+      expect(pathTarget.querySelector("span")?.className ?? "").not.toContain("truncate");
+      expect(pathCard.querySelector('[data-testid="permission-workflow-script"]')).toBeNull();
+
+      await openSnapshot(stores, {
+        session: { id: "sess-wf-path-2" },
+        dialogs: [
+          makeVerifiedPermission({
+            requestId: "wf-path-only",
+            sessionId: "sess-wf-path-2",
+            schemaJson: {
+              type: "object",
+              required: ["decision"],
+              properties: { decision: { anyOf: [
+                { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+              ] } },
+              "x-zavod-permission": {
+                actionKind: "other",
+                target: scriptPath,
+                summary: scriptPath,
+              },
+            },
+            payloadJson: {
+              title: "Run run_workflow",
+              toolCall: {
+                name: "run_workflow",
+                kind: "other",
+                rawInput: { ScriptPath: scriptPath },
+              },
+              availableDecisions: ["approved"],
+            },
+          }),
+        ],
+      });
+      const pathOnlyCard = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(pathOnlyCard.querySelector("h2")?.textContent?.trim()).toBe(scriptPath);
+      expect(pathOnlyCard.querySelector('[data-testid="permission-target"]')).toBeNull();
     } finally {
       unmount(component);
     }
