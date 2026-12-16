@@ -131,22 +131,51 @@ describe("Atlassian connections", () => {
       ? 'input[aria-label="Ключи проектов Jira"]'
       : 'input[aria-label="Ключи пространств Confluence"]';
     const keys = field(keysSelector);
-    const allBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent.trim() === "Все доступные")!;
-    const selectedBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent.trim() === "Выбранные ключи")!;
+    const allRadio = field('input[type="radio"][value="all"]');
+    const selectedRadio = field('input[type="radio"][value="selected"]');
     expect(keys.checkValidity()).toBe(false);
     fill(keysSelector, "TEAM, DOCS");
-    allBtn.focus();
-    allBtn.click();
+    allRadio.focus();
+    allRadio.click();
     await settle();
     expect(keys.isConnected).toBe(true);
     expect(keys.disabled).toBe(true);
     expect(keys.required).toBe(false);
-    expect(document.activeElement).toBe(allBtn);
-    selectedBtn.click();
+    expect(document.activeElement).toBe(allRadio);
+    selectedRadio.click();
     await settle();
     expect(keys.disabled).toBe(false);
     expect(keys.required).toBe(true);
     expect(keys.value).toBe("TEAM, DOCS");
+  });
+
+  it("preserves reauth state and open edit draft across read-only status refresh and tolerates duplicate scope keys", async () => {
+    const dupScope: Schemas["AtlassianStatus"] = {
+      connections: [{ ...configured.connections[0]!, scope: ["TEAM", "TEAM"] }],
+    };
+    const status = vi.fn().mockResolvedValue(dupScope);
+    const component = mount(AtlassianSection, {
+      target: document.body,
+      props: {
+        api: { status, connect: vi.fn(), disconnect: vi.fn(), lookupJiraIssues: vi.fn() },
+        nodeId: "work", remote: true, online: true, highlighted: true, loginRequested: true,
+      },
+    });
+    cleanup = () => unmount(component);
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("обновите токен");
+    click("Обновить токен");
+    fill('input[aria-label="Ключи проектов Jira"]', "TEAM, NEW");
+    field('[data-testid="atlassian-refresh-btn"]').click();
+    await settle();
+    // Refresh must neither wipe the active form draft nor clear reauth token requirement.
+    expect(field('input[aria-label="Ключи проектов Jira"]').value).toBe("TEAM, NEW");
+    expect(field('input[type="password"]').required).toBe(true);
+    // Token label must remain separate from the external help link.
+    const tokenInput = field('input[type="password"]');
+    const tokenLabel = document.querySelector(`label[for="${tokenInput.id}"]`);
+    expect(tokenLabel?.textContent?.trim()).toBe("API-токен");
+    expect(tokenLabel?.querySelector("a")).toBeNull();
   });
 
   it("discards Cloud credentials when switching Confluence to Data Center and requires explicit scope", async () => {
@@ -155,7 +184,7 @@ describe("Atlassian connections", () => {
     click("Подключить");
     fill('input[type="email"]', "person@example.org");
     fill('input[type="password"]', "cloud-fixture");
-    click("Data Center");
+    field('input[type="radio"][value="datacenter"]').click();
     await settle();
     expect(document.querySelector('input[type="email"]')).toBeNull();
     expect(field('input[type="password"]').value).toBe("");
@@ -164,7 +193,7 @@ describe("Atlassian connections", () => {
     fill('input[aria-label="Ключи пространств Confluence"]', "*");
     click("Проверить и сохранить");
     expect(connect).not.toHaveBeenCalled();
-    click("Все доступные");
+    field('input[type="radio"][value="all"]').click();
     await settle();
     click("Проверить и сохранить");
     await settle();

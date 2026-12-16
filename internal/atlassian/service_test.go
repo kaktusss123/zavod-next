@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,10 @@ func serviceFor(t *testing.T, handler http.HandlerFunc) (*Service, domain.Atlass
 		Edition: datacenter, BaseURL: server.URL, Token: fixtureToken, Scope: []string{"APP"},
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func mustConnect(t *testing.T, s *Service, product string, login domain.AtlassianLogin) {
 	t.Helper()
@@ -516,17 +521,19 @@ func TestCorruptProductDoesNotDisableOtherConnections(t *testing.T) {
 }
 
 func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T) {
+	var calls atomic.Int32
 	var seenAuth string
 	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		seenAuth = r.Header.Get("Authorization")
-		_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		_, _ = fmt.Fprint(w, `{"name":"reader","accountId":"acc-1"}`)
 	})
 	mustConnect(t, s, jira, login)
 
-	// Scope-only edit on the exact same connection target reuses the stored token.
+	// Scope-only edit on the exact same connection target reuses the stored token and deduplicates keys.
 	update := login
 	update.Token = ""
-	update.Scope = []string{"APP", "DOCS"}
+	update.Scope = []string{"APP", "DOCS", "app"}
 	if err := s.Connect(t.Context(), jira, update); err != nil {
 		t.Fatalf("scope-only update failed: %v", err)
 	}
@@ -534,11 +541,12 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 		t.Fatalf("expected stored token to be verified, got %q", seenAuth)
 	}
 	got := s.Status().Connections[0]
-	if len(got.Scope) != 2 || got.Scope[1] != "DOCS" {
+	if len(got.Scope) != 2 || got.Scope[0] != "APP" || got.Scope[1] != "DOCS" {
 		t.Fatalf("unexpected scope after update: %+v", got.Scope)
 	}
 
-	// Changing target URL, edition, or email without a fresh token must be rejected.
+	// Changing target URL or edition without a fresh token must fail with zero outbound requests.
+	before := calls.Load()
 	for _, mutated := range []domain.AtlassianLogin{
 		{Edition: datacenter, BaseURL: login.BaseURL + "/other", Scope: []string{"APP"}},
 		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", Scope: []string{"APP"}},
@@ -546,5 +554,33 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 		if err := s.Connect(t.Context(), jira, mutated); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("expected ErrBadRequest for target change without token (%+v), got %v", mutated, err)
 		}
+	}
+	if calls.Load() != before {
+		t.Fatalf("rejected target changes sent %d upstream requests", calls.Load()-before)
+	}
+
+	// Verify Cloud email and CloudID target changes without a token also fail with zero upstream calls.
+	var cloudCalls atomic.Int32
+	cloudSvc := New(t.TempDir(), roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cloudCalls.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"accountId":"acc-1"}`))}, nil
+	}))
+	cloudLogin := domain.AtlassianLogin{
+		Edition: cloud, BaseURL: "https://team.atlassian.net",
+		Email: "a@example.org", CloudID: "site-a", Scope: []string{"APP"}, Token: fixtureToken,
+	}
+	mustConnect(t, cloudSvc, jira, cloudLogin)
+	cloudBefore := cloudCalls.Load()
+	for _, mutated := range []domain.AtlassianLogin{
+		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "other@example.org", CloudID: "site-a", Scope: []string{"APP"}},
+		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", CloudID: "site-b", Scope: []string{"APP"}},
+		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", CloudID: "", Scope: []string{"APP"}},
+	} {
+		if err := cloudSvc.Connect(t.Context(), jira, mutated); !errors.Is(err, domain.ErrBadRequest) {
+			t.Errorf("expected ErrBadRequest for Cloud target change without token (%+v), got %v", mutated, err)
+		}
+	}
+	if cloudCalls.Load() != cloudBefore {
+		t.Fatalf("rejected Cloud target changes sent %d upstream requests", cloudCalls.Load()-cloudBefore)
 	}
 }

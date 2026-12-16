@@ -92,13 +92,19 @@ func normalize(product string, login domain.AtlassianLogin) (*connection, error)
 	if len(login.Scope) == 0 || len(login.Scope) > 50 {
 		return nil, fmt.Errorf("%w: specify up to 50 keys or *", domain.ErrBadRequest)
 	}
-	keys := slices.Clone(login.Scope)
-	for i, key := range keys {
+	keys := make([]string, 0, len(login.Scope))
+	seen := make(map[string]struct{}, len(login.Scope))
+	for _, key := range login.Scope {
 		key = strings.TrimSpace(key)
-		if !scopeKey.MatchString(key) && (len(keys) != 1 || key != "*") {
+		if !scopeKey.MatchString(key) && (len(login.Scope) != 1 || key != "*") {
 			return nil, fmt.Errorf("%w: invalid project or space key", domain.ErrBadRequest)
 		}
-		keys[i] = key
+		lower := strings.ToLower(key)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		keys = append(keys, key)
 	}
 	return &connection{AtlassianConnection: domain.AtlassianConnection{
 		Product: product, Edition: login.Edition, BaseURL: u.String(), Email: email, CloudID: id, Scope: keys,
@@ -136,26 +142,29 @@ func (s *Service) Connect(ctx context.Context, product string, login domain.Atla
 	existing, loadErr := s.load(product)
 	generation := s.generation[product]
 	s.mu.Unlock()
+	var (
+		c   *connection
+		err error
+	)
 	if strings.TrimSpace(login.Token) == "" {
 		if loadErr != nil || existing == nil {
 			return fmt.Errorf("%w: invalid token", domain.ErrBadRequest)
 		}
 		// Reuse the stored credential only when destination and account identity
 		// match exactly, preventing scope edits from redirecting tokens elsewhere.
-		probe := login
-		probe.Token = existing.Token
-		cand, err := normalize(product, probe)
+		login.Token = existing.Token
+		c, err = normalize(product, login)
 		if err != nil {
 			return err
 		}
-		if cand.Edition != existing.Edition || cand.BaseURL != existing.BaseURL || cand.Email != existing.Email || cand.CloudID != existing.CloudID {
+		if c.Edition != existing.Edition || c.BaseURL != existing.BaseURL || c.Email != existing.Email || c.CloudID != existing.CloudID {
 			return fmt.Errorf("%w: re-enter the token when changing connection target", domain.ErrBadRequest)
 		}
-		login.Token = existing.Token
-	}
-	c, err := normalize(product, login)
-	if err != nil {
-		return err
+	} else {
+		c, err = normalize(product, login)
+		if err != nil {
+			return err
+		}
 	}
 	if err = s.verify(ctx, c); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrBadRequest, err)

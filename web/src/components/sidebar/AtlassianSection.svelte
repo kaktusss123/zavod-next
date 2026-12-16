@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import { ApiError, type AtlassianApi } from "../../lib/api.js";
   import AtlassianMark from "../ui/AtlassianMark.svelte";
@@ -25,6 +25,7 @@
     { id: "confluence", name: "Confluence", summary: "Поиск и чтение страниц пространств", scopeNoun: "пространствам Confluence", scopePlural: "пространства", scopeExample: "ENG, DOCS" },
   ] as const;
 
+  let panelEl = $state<HTMLDivElement | null>(null);
   let connections = $state<Connection[] | null>(null);
   let unavailable = $state<Product[]>([]);
   let editing = $state<Product | null>(null);
@@ -38,7 +39,8 @@
   let keys = $state("");
   let all = $state(false);
   let busy = $state(false);
-  let error = $state("");
+  let loadError = $state("");
+  let formError = $state("");
   let notice = $state("");
   let jiraUpdated = $state(false);
   let sequence = 0;
@@ -122,10 +124,46 @@
     return "";
   }
 
+  function mapError(err: unknown): { message: string; unsupported: boolean } {
+    const msg = err instanceof Error ? err.message : "";
+    if (err instanceof ApiError && (err.isNotFound || msg.includes("unknown peer method"))) {
+      return {
+        message: "API Jira и Confluence недоступен. Проверьте версию Завода на сервере и выбранном узле.",
+        unsupported: true,
+      };
+    }
+    if (msg.includes("rejected the credentials")) {
+      return { message: "Не удалось войти. Проверьте токен и учётную запись.", unsupported: false };
+    }
+    if (msg.includes("rate limit")) {
+      return { message: "Atlassian ограничил частоту запросов. Повторите позже.", unsupported: false };
+    }
+    if (msg.includes("HTTPS")) {
+      return { message: "Проверьте адрес HTTPS, сертификат сервера и доступность сети с узла.", unsupported: false };
+    }
+    if (msg.includes("scope") || msg.includes("space key")) {
+      return { message: "Проверьте права токена, адрес и ключи проектов или пространств.", unsupported: false };
+    }
+    if (msg.includes("Cloud")) {
+      return { message: "Проверьте адрес сайта, почту и Cloud ID.", unsupported: false };
+    }
+    if (msg.includes("re-enter the token")) {
+      return { message: "При смене адреса, редакции или учётной записи введите токен заново.", unsupported: false };
+    }
+    return { message: "Не удалось получить ответ. Проверьте подключение и обновите статус на узле.", unsupported: false };
+  }
+
   function reset() {
     editing = removing = null;
-    error = notice = token = "";
+    loadError = formError = notice = token = "";
     showCloudId = false;
+  }
+
+  function closeDrawer(product: Product) {
+    reset();
+    void tick().then(() => {
+      panelEl?.querySelector<HTMLButtonElement>(`[data-product-action="${product}"]`)?.focus();
+    });
   }
 
   function edit(product: Product, current?: Connection) {
@@ -138,6 +176,17 @@
     showCloudId = Boolean(current?.cloudId);
     all = current?.scope[0] === "*";
     keys = all ? "" : (current?.scope.join(", ") ?? "");
+    void tick().then(() => {
+      panelEl?.querySelector<HTMLInputElement>(`#atl-url-${product}`)?.focus();
+    });
+  }
+
+  function startRemove(product: Product) {
+    reset();
+    removing = product;
+    void tick().then(() => {
+      panelEl?.querySelector<HTMLButtonElement>(`[data-cancel-remove="${product}"]`)?.focus();
+    });
   }
 
   function switchEdition(next: Edition, current?: Connection) {
@@ -149,45 +198,42 @@
     email = "";
     cloudId = "";
     showCloudId = false;
-    error = "";
+    formError = "";
     if ((current && prevUrl === current.baseUrl) || (next === "datacenter" && /\.atlassian\.net\/?$/i.test(prevUrl))) {
       baseUrl = "";
     }
   }
 
-  async function request(action: () => Promise<Schemas["AtlassianStatus"]>, success = "") {
+  async function request(
+    action: () => Promise<Schemas["AtlassianStatus"]>,
+    opts: { success?: string; mutated?: Product; keepForm?: boolean } = {},
+  ) {
     const seq = ++sequence;
     busy = true;
-    error = notice = "";
+    if (opts.keepForm) {
+      loadError = "";
+    } else {
+      loadError = formError = notice = "";
+    }
     try {
       const result = await action();
       if (seq !== sequence) return;
-      if (editing === "jira" || removing === "jira") jiraUpdated = true;
-      reset();
+      if (opts.mutated === "jira") jiraUpdated = true;
+      if (!opts.keepForm) reset();
       connections = result.connections;
       unavailable = result.unavailable ?? [];
-      notice = success;
+      if (opts.success) notice = opts.success;
     } catch (err) {
       if (seq !== sequence) return;
-      const msg = err instanceof Error ? err.message : "";
-      if (err instanceof ApiError && (err.isNotFound || msg.includes("unknown peer method"))) {
+      const mapped = mapError(err);
+      if (mapped.unsupported) {
         reset();
         connections = null;
-        error = "API Jira и Confluence недоступен. Проверьте версию Завода на сервере и выбранном узле.";
-      } else if (msg.includes("rejected the credentials")) {
-        error = "Не удалось войти. Проверьте токен и учётную запись.";
-      } else if (msg.includes("rate limit")) {
-        error = "Atlassian ограничил частоту запросов. Повторите позже.";
-      } else if (msg.includes("HTTPS")) {
-        error = "Проверьте адрес HTTPS, сертификат сервера и доступность сети с узла.";
-      } else if (msg.includes("scope") || msg.includes("space key")) {
-        error = "Проверьте права токена, адрес и ключи проектов или пространств.";
-      } else if (msg.includes("Cloud")) {
-        error = "Проверьте адрес сайта, почту и Cloud ID.";
-      } else if (msg.includes("re-enter the token")) {
-        error = "При смене адреса, редакции или учётной записи введите токен заново.";
+        loadError = mapped.message;
+      } else if (opts.keepForm || (!editing && !removing)) {
+        loadError = mapped.message;
       } else {
-        error = "Не удалось получить ответ. Проверьте подключение и обновите статус на узле.";
+        formError = mapped.message;
       }
     } finally {
       if (seq === sequence) busy = false;
@@ -216,13 +262,13 @@
     if (!online || busy) return;
     const scope = all ? ["*"] : parsedKeys;
     if (!all && (!scope.length || scope.length > 50 || scope.some((k) => !/^[A-Za-z0-9_~.-]{1,128}$/.test(k)))) {
-      error = "Укажите от 1 до 50 ключей через запятую (латиница, цифры, _ . - ~).";
+      formError = "Укажите от 1 до 50 ключей через запятую (латиница, цифры, _ . - ~).";
       return;
     }
     const trimmedToken = token.trim();
     const requireToken = needsToken(product, current);
     if (requireToken && !trimmedToken) {
-      error = "Введите токен для проверки подключения.";
+      formError = "Введите токен для проверки подключения.";
       return;
     }
     const body: Schemas["AtlassianLogin"] = {
@@ -236,12 +282,13 @@
     const successText = current && !trimmedToken
       ? "Область доступа обновлена и проверена."
       : "Подключение проверено. Чтобы увидеть новые инструменты в открытой сессии, перезапустите её среду.";
-    void request(() => api.connect(nodeId, product, body), successText);
+    void request(() => api.connect(nodeId, product, body), { success: successText, mutated: product });
   }
 </script>
 
 <h3 id="atlassian-title" class="atlHeading">Jira и Confluence</h3>
 <div
+  bind:this={panelEl}
   class="atlBox"
   class:highlighted
   data-setting-field="nodes.atlassian"
@@ -260,7 +307,7 @@
         class="atlBtn atlBtnSm"
         data-testid="atlassian-refresh-btn"
         disabled={busy}
-        onclick={() => void request(() => api.status(nodeId))}
+        onclick={() => void request(() => api.status(nodeId), { keepForm: true })}
       >
         <Icon name="refresh-cw" size={12} class={busy && !editing && !removing ? "motion-safe:animate-spin" : ""} />
         <span>Обновить</span>
@@ -290,11 +337,16 @@
       </div>
     {/if}
 
-    {#if error && !editing}
+    {#if loadError}
       <div class="atlBanner atlBannerDanger" role="alert">
         <Icon name="circle-alert" size={14} class="atlBannerIcon" />
-        <p class="atlBannerText">{error}</p>
-        <button type="button" class="atlBtn atlBtnSm" disabled={busy} onclick={() => void request(() => api.status(nodeId))}>
+        <p class="atlBannerText">{loadError}</p>
+        <button
+          type="button"
+          class="atlBtn atlBtnSm"
+          disabled={busy}
+          onclick={() => void request(() => api.status(nodeId), { keepForm: Boolean(editing || removing) })}
+        >
           Обновить статус
         </button>
       </div>
@@ -356,7 +408,7 @@
                     {#if current.scope[0] === "*"}
                       <span class="atlScopeAll">Все доступные {product.scopePlural}</span>
                     {:else}
-                      {#each current.scope.slice(0, 8) as key (key)}
+                      {#each current.scope.slice(0, 8) as key, idx (`${key}:${idx}`)}
                         <span class="atlKeyChip">{key}</span>
                       {/each}
                       {#if current.scope.length > 8}
@@ -372,12 +424,18 @@
 
             <div class="atlRowActions">
               {#if isEditing}
-                <button type="button" class="atlBtn atlBtnGhost" disabled={busy} onclick={reset}>
+                <button
+                  type="button"
+                  class="atlBtn atlBtnGhost"
+                  disabled={busy}
+                  onclick={() => closeDrawer(product.id)}
+                >
                   Свернуть
                 </button>
               {:else if !isRemoving}
                 <button
                   type="button"
+                  data-product-action={product.id}
                   class={needsReauth || broken || promptConnect ? "atlBtn atlBtnPrimary" : "atlBtn"}
                   disabled={busy}
                   onclick={() => edit(product.id, current)}
@@ -389,10 +447,7 @@
                     type="button"
                     class="atlBtn atlBtnGhost atlBtnGhostDanger"
                     disabled={busy}
-                    onclick={() => {
-                      reset();
-                      removing = product.id;
-                    }}
+                    onclick={() => startRemove(product.id)}
                   >
                     Отключить
                   </button>
@@ -419,15 +474,31 @@
                 <Icon name="triangle-alert" size={15} class="atlDangerIcon" />
                 <p>Удалить токен {product.name} с узла и закрыть доступ для всех его сессий?</p>
               </div>
+              {#if formError}
+                <div class="atlFormAlert atlFormAlertDanger atlDangerError" role="alert">
+                  <Icon name="circle-alert" size={14} class="atlBannerIcon" />
+                  <p>{formError}</p>
+                </div>
+              {/if}
               <div class="atlDrawerActions">
-                <button type="button" class="atlBtn atlBtnGhost" disabled={busy} onclick={reset}>
+                <button
+                  type="button"
+                  data-cancel-remove={product.id}
+                  class="atlBtn atlBtnGhost"
+                  disabled={busy}
+                  onclick={() => closeDrawer(product.id)}
+                >
                   Отмена
                 </button>
                 <button
                   type="button"
                   class="atlBtn atlBtnDanger"
                   disabled={busy}
-                  onclick={() => void request(() => api.disconnect(nodeId, product.id), "Токен удалён с узла.")}
+                  onclick={() =>
+                    void request(() => api.disconnect(nodeId, product.id), {
+                      success: "Токен удалён с узла.",
+                      mutated: product.id,
+                    })}
                 >
                   {#if busy}
                     <Icon name="loader-circle" size={13} class="motion-safe:animate-spin" />
@@ -441,6 +512,18 @@
             {@const reason = submitDisabledReason(product.id, current)}
             {@const tokenHelp = tokenHelpUrl(product.id, edition, baseUrl)}
             {@const willVerifyNewToken = requireToken || Boolean(token.trim())}
+            {@const tokenId = `atl-token-${product.id}`}
+            {@const cloudIdInputId = `atl-cloudid-${product.id}`}
+            {@const cloudIdHintId = `atl-cloudid-hint-${product.id}`}
+            {@const footerCopy = reason
+              ? remote && willVerifyNewToken
+                ? `${reason} Токен пройдёт через Hub.`
+                : reason
+              : remote && willVerifyNewToken
+                ? "При сохранении токен пройдёт через Hub на выбранный узел."
+                : !willVerifyNewToken
+                  ? "Сохранённый токен на узле останется прежним."
+                  : ""}
             <form class="atlDrawer" onsubmit={(event) => save(event, product.id, current)} autocomplete="off">
               <fieldset class="atlFieldset" disabled={busy}>
                 {#if needsReauth}
@@ -454,32 +537,35 @@
                   <div class="atlField">
                     <span class="atlLabel" id={`atl-edition-${product.id}`}>Редакция</span>
                     <div class="atlSeg" role="radiogroup" aria-labelledby={`atl-edition-${product.id}`}>
-                      <button
-                        type="button"
-                        role="radio"
-                        class="atlSegBtn"
-                        class:atlSegActive={edition === "cloud"}
-                        aria-checked={edition === "cloud"}
-                        onclick={() => switchEdition("cloud", current)}
-                      >
-                        Cloud
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        class="atlSegBtn"
-                        class:atlSegActive={edition === "datacenter"}
-                        aria-checked={edition === "datacenter"}
-                        onclick={() => switchEdition("datacenter", current)}
-                      >
-                        Data Center
-                      </button>
+                      <label class="atlSegBtn" class:atlSegActive={edition === "cloud"}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-edition-${nodeId}-${product.id}`}
+                          value="cloud"
+                          checked={edition === "cloud"}
+                          onchange={() => switchEdition("cloud", current)}
+                        />
+                        <span>Cloud</span>
+                      </label>
+                      <label class="atlSegBtn" class:atlSegActive={edition === "datacenter"}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-edition-${nodeId}-${product.id}`}
+                          value="datacenter"
+                          checked={edition === "datacenter"}
+                          onchange={() => switchEdition("datacenter", current)}
+                        />
+                        <span>Data Center</span>
+                      </label>
                     </div>
                   </div>
 
-                  <label class="atlField">
-                    <span class="atlLabel">Адрес сайта {product.name}</span>
+                  <div class="atlField">
+                    <label class="atlLabel" for={`atl-url-${product.id}`}>Адрес сайта {product.name}</label>
                     <input
+                      id={`atl-url-${product.id}`}
                       class="atlInput atlMono"
                       type="url"
                       required
@@ -487,24 +573,27 @@
                       bind:value={baseUrl}
                       placeholder={edition === "cloud" ? "https://team.atlassian.net" : "https://tools.example.org/" + product.id}
                     />
-                  </label>
+                  </div>
 
                   {#if edition === "cloud"}
-                    <label class="atlField">
-                      <span class="atlLabel">Почта Atlassian</span>
+                    <div class="atlField">
+                      <label class="atlLabel" for={`atl-email-${product.id}`}>Почта Atlassian</label>
                       <input
+                        id={`atl-email-${product.id}`}
                         class="atlInput"
                         type="email"
                         required
                         bind:value={email}
                         placeholder="name@example.org"
                       />
-                    </label>
+                    </div>
                   {/if}
 
-                  <label class="atlField" class:atlSpanFull={edition === "datacenter"}>
-                    <span class="atlLabelRow">
-                      <span class="atlLabel">{edition === "cloud" ? "API-токен" : "Персональный токен доступа"}</span>
+                  <div class="atlField" class:atlSpanFull={edition === "datacenter"}>
+                    <div class="atlLabelRow">
+                      <label class="atlLabel" for={tokenId}>
+                        {edition === "cloud" ? "API-токен" : "Персональный токен доступа"}
+                      </label>
                       <a
                         class="atlHelpLink"
                         href={tokenHelp.href}
@@ -514,8 +603,9 @@
                         <span>{tokenHelp.label}</span>
                         <Icon name="external-link" size={11} />
                       </a>
-                    </span>
+                    </div>
                     <input
+                      id={tokenId}
                       class="atlInput atlMono"
                       type="password"
                       autocomplete="new-password"
@@ -530,7 +620,7 @@
                             ? "ATATT3x…"
                             : "Персональный токен доступа"}
                     />
-                  </label>
+                  </div>
                 </div>
 
                 {#if edition === "cloud"}
@@ -548,18 +638,20 @@
                       {/if}
                     </button>
                     {#if showCloudId}
-                      <label class="atlField atlDisclosureBody">
-                        <span class="atlLabel">Cloud ID сайта</span>
+                      <div class="atlField atlDisclosureBody">
+                        <label class="atlLabel" for={cloudIdInputId}>Cloud ID сайта</label>
                         <input
+                          id={cloudIdInputId}
+                          aria-describedby={cloudIdHintId}
                           class="atlInput atlMono"
                           type="text"
                           bind:value={cloudId}
                           placeholder="Необязательно"
                         />
-                        <span class="atlFieldHint">
+                        <span id={cloudIdHintId} class="atlFieldHint">
                           Нужен только для API-токенов Cloud с ограниченными областями доступа (запросы идут через шлюз Atlassian).
                         </span>
-                      </label>
+                      </div>
                     {/if}
                   </div>
                 {/if}
@@ -568,32 +660,34 @@
                   <div class="atlScopeHead">
                     <span class="atlLabel" id={`atl-scope-${product.id}`}>Доступ к {product.scopeNoun}</span>
                     <div class="atlSeg atlSegCompact" role="radiogroup" aria-labelledby={`atl-scope-${product.id}`}>
-                      <button
-                        type="button"
-                        role="radio"
-                        class="atlSegBtn"
-                        class:atlSegActive={!all}
-                        aria-checked={!all}
-                        onclick={() => {
-                          all = false;
-                          error = "";
-                        }}
-                      >
-                        Выбранные ключи
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        class="atlSegBtn"
-                        class:atlSegActive={all}
-                        aria-checked={all}
-                        onclick={() => {
-                          all = true;
-                          error = "";
-                        }}
-                      >
-                        Все доступные
-                      </button>
+                      <label class="atlSegBtn" class:atlSegActive={!all}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-scope-${nodeId}-${product.id}`}
+                          value="selected"
+                          checked={!all}
+                          onchange={() => {
+                            all = false;
+                            formError = "";
+                          }}
+                        />
+                        <span>Выбранные ключи</span>
+                      </label>
+                      <label class="atlSegBtn" class:atlSegActive={all}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-scope-${nodeId}-${product.id}`}
+                          value="all"
+                          checked={all}
+                          onchange={() => {
+                            all = true;
+                            formError = "";
+                          }}
+                        />
+                        <span>Все доступные</span>
+                      </label>
                     </div>
                   </div>
 
@@ -609,43 +703,41 @@
                     />
                     <div class="atlScopeFoot">
                       {#if all}
-                        <span class="atlFieldHint">Агент увидит все {product.scopePlural}, доступные этой учётной записи.</span>
+                        <span class="atlFieldHint atlSingleLine">Агент увидит все {product.scopePlural}, доступные этой учётной записи.</span>
                       {:else if parsedKeys.length > 0}
                         <div class="atlChipPreview" aria-label="Выбранные ключи">
-                          {#each parsedKeys.slice(0, 8) as key (key)}
+                          {#each parsedKeys.slice(0, 6) as key, idx (`${key}:${idx}`)}
                             <span class="atlKeyChip">{key}</span>
                           {/each}
-                          {#if parsedKeys.length > 8}
-                            <span class="atlScopeMore">+{parsedKeys.length - 8}</span>
+                          {#if parsedKeys.length > 6}
+                            <span class="atlScopeMore">+{parsedKeys.length - 6}</span>
                           {/if}
                         </div>
                       {:else}
-                        <span class="atlFieldHint">Ключи через запятую или пробел, до 50.</span>
+                        <span class="atlFieldHint atlSingleLine">Ключи через запятую или пробел, до 50.</span>
                       {/if}
                     </div>
                   </div>
                 </div>
 
-                {#if error}
+                {#if formError}
                   <div class="atlFormAlert atlFormAlertDanger" role="alert">
                     <Icon name="circle-alert" size={14} class="atlBannerIcon" />
-                    <p>{error}</p>
+                    <p>{formError}</p>
                   </div>
                 {/if}
 
                 <div class="atlFormFooter">
                   <div class="atlFormMeta">
-                    {#if remote && willVerifyNewToken}
-                      <span class="atlMetaHint">При сохранении токен пройдёт через Hub на выбранный узел.</span>
-                    {:else if !willVerifyNewToken}
-                      <span class="atlMetaHint">Сохранённый токен на узле останется прежним.</span>
-                    {/if}
-                    {#if reason}
-                      <span class="atlMetaReason">{reason}</span>
-                    {/if}
+                    <span class={reason ? "atlMetaReason" : "atlMetaHint"}>{footerCopy || "\u00A0"}</span>
                   </div>
                   <div class="atlDrawerActions">
-                    <button type="button" class="atlBtn atlBtnGhost" disabled={busy} onclick={reset}>
+                    <button
+                      type="button"
+                      class="atlBtn atlBtnGhost"
+                      disabled={busy}
+                      onclick={() => closeDrawer(product.id)}
+                    >
                       Отмена
                     </button>
                     <button type="submit" class="atlBtn atlBtnPrimary" disabled={busy || Boolean(reason)}>
@@ -678,7 +770,7 @@
     scroll-margin-block-start: 2.5rem;
     border: 1px solid var(--zavod-border-subtle);
     border-radius: 0.75rem;
-    background: #10100f;
+    background: var(--zavod-bg-panel);
     color: var(--zavod-text-secondary);
     font-size: 0.8125rem;
     line-height: 1.45;
@@ -738,13 +830,13 @@
   }
 
   .atlBannerSuccess {
-    background: rgba(79, 214, 156, 0.07);
-    color: #9edcb9;
+    background: var(--zavod-status-online-soft);
+    color: var(--zavod-status-online);
   }
 
   .atlBannerDanger {
-    background: rgba(239, 107, 96, 0.08);
-    color: #f3a19a;
+    background: var(--zavod-status-danger-soft);
+    color: var(--zavod-status-danger);
   }
 
   .atlBannerText {
@@ -764,13 +856,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.5rem;
-    height: 1.5rem;
+    width: 1.625rem;
+    height: 1.625rem;
     border: 0;
     border-radius: 0.375rem;
     background: transparent;
     color: inherit;
-    opacity: 0.75;
+    opacity: 0.8;
     cursor: pointer;
   }
 
@@ -809,25 +901,25 @@
     margin-top: 0.0625rem;
     border-radius: 0.5rem;
     border: 1px solid var(--zavod-border-subtle);
-    background: #151514;
+    background: var(--zavod-bg-surface);
     color: var(--zavod-text-muted);
   }
 
   .atlMarkConnected {
     color: var(--zavod-accent);
-    background: rgba(148, 199, 242, 0.08);
-    border-color: rgba(148, 199, 242, 0.18);
+    background: var(--zavod-accent-soft);
+    border-color: rgba(148, 199, 242, 0.22);
   }
 
   .atlMarkWarn {
     color: var(--zavod-status-warning);
-    background: rgba(227, 163, 59, 0.1);
+    background: var(--zavod-status-warning-soft);
     border-color: rgba(227, 163, 59, 0.24);
   }
 
   .atlMarkDanger {
     color: var(--zavod-status-danger);
-    background: rgba(239, 107, 96, 0.1);
+    background: var(--zavod-status-danger-soft);
     border-color: rgba(239, 107, 96, 0.24);
   }
 
@@ -862,21 +954,10 @@
     line-height: 1.2;
   }
 
-  .atlStatusOk {
-    color: #8adbb0;
-  }
-
-  .atlStatusWarn {
-    color: #efc06e;
-  }
-
-  .atlStatusDanger {
-    color: #f39a93;
-  }
-
-  .atlStatusIdle {
-    color: var(--zavod-text-faint);
-  }
+  .atlStatusOk { color: var(--zavod-status-online); }
+  .atlStatusWarn { color: var(--zavod-status-warning); }
+  .atlStatusDanger { color: var(--zavod-status-danger); }
+  .atlStatusIdle { color: var(--zavod-text-faint); }
 
   .atlLamp {
     width: 0.375rem;
@@ -885,17 +966,9 @@
     flex: none;
   }
 
-  .atlLampOk {
-    background: var(--zavod-status-online);
-  }
-
-  .atlLampWarn {
-    background: var(--zavod-status-warning);
-  }
-
-  .atlLampDanger {
-    background: var(--zavod-status-danger);
-  }
+  .atlLampOk { background: var(--zavod-status-online); }
+  .atlLampWarn { background: var(--zavod-status-warning); }
+  .atlLampDanger { background: var(--zavod-status-danger); }
 
   .atlEditionPill {
     display: inline-flex;
@@ -903,7 +976,7 @@
     padding: 0.0625rem 0.4375rem;
     border-radius: 0.3125rem;
     border: 1px solid var(--zavod-border-subtle);
-    background: #161614;
+    background: var(--zavod-bg-surface);
     color: var(--zavod-text-muted);
     font-family: var(--font-mono);
     font-size: 0.6875rem;
@@ -925,22 +998,24 @@
     overflow-wrap: anywhere;
   }
 
-  .atlDot {
-    color: var(--zavod-text-faint);
-  }
+  .atlDot { color: var(--zavod-text-faint); }
+  .atlAccount { color: var(--zavod-text-muted); overflow-wrap: anywhere; }
 
-  .atlAccount {
-    color: var(--zavod-text-muted);
-    overflow-wrap: anywhere;
-  }
-
-  .atlScopeLine,
-  .atlChipPreview {
+  .atlScopeLine {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
     margin-top: 0.125rem;
+  }
+
+  .atlChipPreview {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.25rem;
+    overflow: hidden;
+    min-width: 0;
   }
 
   .atlScopeAll {
@@ -951,10 +1026,11 @@
   .atlKeyChip {
     display: inline-flex;
     align-items: center;
+    flex: none;
     padding: 0.0625rem 0.375rem;
     border-radius: 0.25rem;
     border: 1px solid var(--zavod-border-subtle);
-    background: #171715;
+    background: var(--zavod-bg-surface);
     color: var(--zavod-text-secondary);
     font-family: var(--font-mono);
     font-size: 0.6875rem;
@@ -962,6 +1038,7 @@
   }
 
   .atlScopeMore {
+    flex: none;
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     color: var(--zavod-text-muted);
@@ -983,16 +1060,18 @@
     flex: none;
   }
 
-  .atlInlineAlert {
+  .atlInlineAlert,
+  .atlFormAlert {
     display: flex;
     align-items: flex-start;
     gap: 0.5rem;
-    margin: 0 1rem 0.875rem;
     padding: 0.5625rem 0.75rem;
     border-radius: 0.5rem;
     font-size: 0.75rem;
     line-height: 1.4;
   }
+
+  .atlInlineAlert { margin: 0 1rem 0.875rem; }
 
   .atlInlineAlert p,
   .atlFormAlert p,
@@ -1005,15 +1084,15 @@
   .atlInlineAlertWarn,
   .atlFormAlertWarn {
     border: 1px solid rgba(227, 163, 59, 0.24);
-    background: rgba(227, 163, 59, 0.08);
-    color: #efc06e;
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning);
   }
 
   .atlInlineAlertDanger,
   .atlFormAlertDanger {
     border: 1px solid rgba(239, 107, 96, 0.26);
-    background: rgba(239, 107, 96, 0.08);
-    color: #f3a19a;
+    background: var(--zavod-status-danger-soft);
+    color: var(--zavod-status-danger);
   }
 
   .atlDangerDrawer {
@@ -1026,6 +1105,8 @@
     border-top: 1px solid rgba(239, 107, 96, 0.18);
     background: rgba(239, 107, 96, 0.05);
   }
+
+  .atlDangerError { flex: 1 0 100%; }
 
   .atlDangerCopy {
     display: flex;
@@ -1043,11 +1124,10 @@
     color: var(--zavod-status-danger);
   }
 
-  /* Recessed borderless configuration drawer (matches .exM / .launchIntroM in SettingsModal) */
   .atlDrawer {
     container-type: inline-size;
     border-top: 1px solid var(--zavod-border-subtle);
-    background: #0c0c0b;
+    background: var(--zavod-bg-canvas);
     padding: 0.875rem 1rem 1rem;
   }
 
@@ -1061,16 +1141,6 @@
     gap: 0.875rem;
   }
 
-  .atlFormAlert {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.5rem;
-    padding: 0.5625rem 0.75rem;
-    border-radius: 0.5rem;
-    font-size: 0.75rem;
-    line-height: 1.4;
-  }
-
   .atlGrid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -1078,13 +1148,8 @@
   }
 
   @container (min-width: 31rem) {
-    .atlGrid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .atlSpanFull {
-      grid-column: 1 / -1;
-    }
+    .atlGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .atlSpanFull { grid-column: 1 / -1; }
   }
 
   .atlField {
@@ -1129,7 +1194,7 @@
     padding: 0 0.6875rem;
     border-radius: 0.5rem;
     border: 1px solid var(--zavod-border-default);
-    background: #151514;
+    background: var(--zavod-bg-field);
     color: var(--zavod-text-primary);
     font: inherit;
     font-size: 0.8125rem;
@@ -1137,41 +1202,25 @@
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
-  .atlInput::placeholder {
-    color: var(--zavod-text-faint);
-  }
-
-  .atlInput:hover:not(:disabled) {
-    border-color: rgba(240, 236, 224, 0.22);
-  }
-
-  .atlInput:focus {
-    outline: none;
-    border-color: rgba(240, 236, 224, 0.38);
-  }
-
-  .atlInput:focus-visible {
-    outline: 2px solid var(--zavod-focus-ring);
-    outline-offset: 1px;
-  }
+  .atlInput::placeholder { color: var(--zavod-text-faint); }
+  .atlInput:hover:not(:disabled) { border-color: var(--zavod-border-strong); }
+  .atlInput:focus { outline: none; border-color: var(--zavod-border-strong); }
+  .atlInput:focus-visible { outline: 2px solid var(--zavod-focus-ring); outline-offset: 1px; }
 
   .atlInput:disabled {
-    background: rgba(240, 236, 224, 0.025);
+    background: var(--zavod-bg-hover);
     border-color: var(--zavod-border-subtle);
     color: var(--zavod-text-faint);
     cursor: not-allowed;
   }
 
-  .atlInput:disabled::placeholder {
-    color: var(--zavod-text-muted);
-  }
+  .atlInput:disabled::placeholder { color: var(--zavod-text-muted); }
 
   .atlMono {
     font-family: var(--font-mono);
     font-size: 0.78125rem;
   }
 
-  /* Segmented control (matches ZAVOD dark inset surfaces) */
   .atlSeg {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1180,7 +1229,7 @@
     height: 2.125rem;
     border-radius: 0.5rem;
     border: 1px solid var(--zavod-border-default);
-    background: #151514;
+    background: var(--zavod-bg-field);
   }
 
   .atlSegCompact {
@@ -1204,19 +1253,23 @@
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    user-select: none;
     transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
       color 140ms cubic-bezier(0.23, 1, 0.32, 1),
       border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
-  .atlSegBtn:hover:not(.atlSegActive):not(:disabled) {
+  .atlSegBtn:hover:not(.atlSegActive) { color: var(--zavod-text-primary); }
+
+  .atlSegActive {
+    background: var(--zavod-bg-elevated);
+    border-color: var(--zavod-border-default);
     color: var(--zavod-text-primary);
   }
 
-  .atlSegActive {
-    background: #242421;
-    border-color: rgba(240, 236, 224, 0.14);
-    color: var(--zavod-text-primary);
+  .atlSegBtn:has(:focus-visible) {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: -2px;
   }
 
   .atlDisclosure {
@@ -1241,9 +1294,7 @@
     cursor: pointer;
   }
 
-  .atlDisclosureBtn:hover {
-    color: var(--zavod-text-primary);
-  }
+  .atlDisclosureBtn:hover { color: var(--zavod-text-primary); }
 
   .atlDisclosureTag {
     padding: 0 0.375rem;
@@ -1276,9 +1327,16 @@
   }
 
   .atlScopeFoot {
-    min-height: 1.375rem;
+    height: 1.5rem;
     display: flex;
     align-items: center;
+    overflow: hidden;
+  }
+
+  .atlSingleLine {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .atlFieldHint {
@@ -1300,23 +1358,22 @@
   .atlFormMeta {
     flex: 1 1 12rem;
     min-width: 0;
+    min-height: 1.25rem;
   }
 
-  .atlMetaHint {
-    display: block;
-    font-size: 0.71875rem;
-    line-height: 1.4;
-    color: var(--zavod-text-muted);
-  }
-
+  .atlMetaHint,
   .atlMetaReason {
     display: block;
     font-size: 0.71875rem;
     line-height: 1.4;
-    color: var(--zavod-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  /* Compact buttons matching SettingsModal .goM / .noM */
+  .atlMetaHint { color: var(--zavod-text-muted); }
+  .atlMetaReason { color: var(--zavod-text-secondary); }
+
   .atlBtn {
     display: inline-flex;
     align-items: center;
@@ -1347,12 +1404,10 @@
 
   .atlBtn:hover:enabled {
     background: var(--zavod-bg-active);
-    border-color: rgba(240, 236, 224, 0.22);
+    border-color: var(--zavod-border-strong);
   }
 
-  .atlBtn:active:enabled {
-    transform: scale(0.98);
-  }
+  .atlBtn:active:enabled { transform: scale(0.98); }
 
   .atlBtnGhost {
     border-color: transparent;
@@ -1366,8 +1421,8 @@
   }
 
   .atlBtnGhostDanger:hover:enabled {
-    color: #f39a93;
-    background: rgba(239, 107, 96, 0.1);
+    color: var(--zavod-status-danger);
+    background: var(--zavod-status-danger-soft);
   }
 
   .atlBtnPrimary {
@@ -1384,7 +1439,7 @@
   .atlBtnDanger {
     border-color: rgba(239, 107, 96, 0.35);
     background: var(--zavod-status-danger-soft);
-    color: #f7a7a0;
+    color: var(--zavod-status-danger);
   }
 
   .atlBtnDanger:hover:enabled {
@@ -1398,44 +1453,18 @@
   }
 
   @media (max-width: 40rem), (pointer: coarse) {
-    .atlHeading {
-      padding: 0 0.25rem;
-    }
-
-    .atlInput {
-      height: 2.75rem;
-      font-size: 1rem;
-    }
-
-    .atlSeg {
-      height: 2.75rem;
-    }
-
-    .atlSegCompact {
-      width: 100%;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .atlBtn {
-      min-height: 2.5rem;
-      padding: 0 0.875rem;
-    }
-
-    .atlBtnSm {
-      min-height: 2.25rem;
-    }
+    .atlHeading { padding: 0 0.25rem; }
+    .atlInput { height: 2.75rem; font-size: 1rem; }
+    .atlSeg { height: 2.75rem; }
+    .atlSegCompact { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .atlBtn { min-height: 2.5rem; padding: 0 0.875rem; }
+    .atlBtnSm { min-height: 2.5rem; }
+    .atlBannerClose { width: 2.5rem; height: 2.5rem; }
+    .atlDisclosureBtn { min-height: 2.5rem; padding: 0.375rem 0.5rem; margin-left: -0.5rem; }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .atlBox,
-    .atlInput,
-    .atlSegBtn,
-    .atlBtn {
-      transition: none;
-    }
-
-    .atlBtn:active:enabled {
-      transform: none;
-    }
+    .atlBox, .atlInput, .atlSegBtn, .atlBtn { transition: none; }
+    .atlBtn:active:enabled { transform: none; }
   }
 </style>

@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import { ApiError, type AtlassianApi } from "../../lib/api.js";
+  import { safeExternalHttpUrl } from "../../lib/crq.js";
   import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
 
@@ -150,8 +151,10 @@
 
   function navigate(event: KeyboardEvent) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      focusChoice(event.key === "ArrowDown" ? 1 : -1);
+      if (choices.querySelector("button:enabled")) {
+        event.preventDefault();
+        focusChoice(event.key === "ArrowDown" ? 1 : -1);
+      }
     } else if (preview && (event.key === "ArrowRight" || event.key === "ArrowLeft") && choices.contains(document.activeElement)) {
       event.preventDefault();
       focusChoice(event.key === "ArrowRight" ? 1 : -1);
@@ -196,7 +199,8 @@
   }
 </script>
 
-<div class="jpRoot">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="jpRoot" onkeydown={navigate}>
   <div class="jpHeader">
     <button
       type="button"
@@ -220,7 +224,6 @@
         placeholder="Ключ TEAM-123, ссылка или текст…"
         value={query}
         oninput={(e) => change(e.currentTarget.value)}
-        onkeydown={navigate}
         disabled={!site}
         maxlength="4096"
         autocomplete="off"
@@ -271,6 +274,7 @@
       {@const issue = preview}
       {@const hasDesc = Boolean(issue.description?.trim())}
       {@const tone = statusTone(issue.status)}
+      {@const externalHref = safeExternalHttpUrl(issue.url)}
       <div class="jpPreview" role="status">
         <div class="jpPreviewHead">
           <div class="jpPreviewMeta">
@@ -280,16 +284,18 @@
               <span class="jpStatus jpStatus-{tone}">{issue.status}</span>
             {/if}
           </div>
-          <a
-            class="jpExternal"
-            href={issue.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Открыть ${issue.key} в Jira`}
-          >
-            <span>Открыть</span>
-            <Icon name="external-link" size={11} />
-          </a>
+          {#if externalHref}
+            <a
+              class="jpExternal"
+              href={externalHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Открыть ${issue.key} в Jira`}
+            >
+              <span>Открыть</span>
+              <Icon name="external-link" size={11} />
+            </a>
+          {/if}
         </div>
 
         <div class="jpPreviewTitle">{issue.title}</div>
@@ -308,7 +314,6 @@
             type="button"
             class="jpBtn jpBtnPrimary"
             onclick={() => onInsert?.(issue.url)}
-            onkeydown={navigate}
           >
             Вставить ссылку
           </button>
@@ -317,7 +322,6 @@
               type="button"
               class="jpBtn"
               onclick={() => onInsert?.(snapshot(issue))}
-              onkeydown={navigate}
             >
               {truncated ? "С началом описания" : "С описанием"}
             </button>
@@ -337,7 +341,7 @@
       <div class="jpList">
         {#each result.issues as issue (issue.key)}
           {@const tone = statusTone(issue.status)}
-          <button type="button" class="jpRow" onclick={() => void load(issue.key)} onkeydown={navigate}>
+          <button type="button" class="jpRow" onclick={() => void load(issue.key)}>
             <span class="jpRowMain">
               <span class="jpRowMeta">
                 <AtlassianMark product="jira" size={12} class="jpMark" />
@@ -377,7 +381,7 @@
               <span class="jpIdleHint">Доступны все проекты учётной записи</span>
             {:else}
               <span class="jpIdleHint">Проекты:</span>
-              {#each connection.scope.slice(0, 6) as key (key)}
+              {#each connection.scope.slice(0, 6) as key, idx (`${key}:${idx}`)}
                 <span class="jpScopeChip">{key}</span>
               {/each}
               {#if connection.scope.length > 6}
@@ -944,6 +948,18 @@
 
     .jpRow {
       min-height: 2.75rem;
+    }
+
+    .jpClear {
+      width: 2.25rem;
+      height: 2.25rem;
+      right: 0.125rem;
+    }
+
+    .jpSettingsBtn,
+    .jpExternal {
+      min-height: 2.5rem;
+      padding: 0 0.5rem;
     }
   }
 
