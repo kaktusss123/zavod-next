@@ -122,9 +122,30 @@ func (u *usageWire) accumulate(usage **domain.TokenUsage) {
 	(*usage).UsageScope = domain.TokenUsageScopeTurn
 }
 
-func (t *activeTurn) recordUsage(message assistantMessage) {
+func (u *usageWire) contextTokens() (int64, bool) {
+	if u == nil {
+		return 0, false
+	}
+	if u.TotalTokens != nil && *u.TotalTokens > 0 {
+		return *u.TotalTokens, true
+	}
+	var sum int64
+	hasAny := false
+	for _, v := range []*int64{u.Input, u.Output, u.CacheRead, u.CacheWrite} {
+		if v != nil && *v >= 0 {
+			sum += *v
+			hasAny = true
+		}
+	}
+	if hasAny && sum > 0 {
+		return sum, true
+	}
+	return 0, false
+}
+
+func (t *activeTurn) recordUsage(message assistantMessage, contextLimit int64) *domain.ContextEventPayload {
 	if message.Usage == nil {
-		return
+		return nil
 	}
 	respID := strings.TrimSpace(string(message.ResponseID))
 	if respID != "" {
@@ -132,14 +153,39 @@ func (t *activeTurn) recordUsage(message assistantMessage) {
 			t.seenUsageResponseIDs = make(map[string]struct{})
 		}
 		if _, dup := t.seenUsageResponseIDs[respID]; dup {
-			return
+			return nil
 		}
 		t.seenUsageResponseIDs[respID] = struct{}{}
 	} else if t.messageUsageRecorded {
-		return
+		return nil
 	}
 	t.messageUsageRecorded = true
 	message.Usage.accumulate(&t.usage)
+	if contextLimit <= 0 || message.StopReason == "aborted" || message.StopReason == "error" {
+		return nil
+	}
+	ctxUsed, ok := message.Usage.contextTokens()
+	if !ok {
+		return nil
+	}
+	if t.usage == nil {
+		t.usage = &domain.TokenUsage{}
+	}
+	used := ctxUsed
+	limit := contextLimit
+	t.usage.ContextUsed = &used
+	t.usage.ContextLimit = &limit
+	if t.hasEmittedCtx && t.lastContextUsed == used && t.lastContextLimit == limit {
+		return nil
+	}
+	t.hasEmittedCtx = true
+	t.lastContextUsed = used
+	t.lastContextLimit = limit
+	return &domain.ContextEventPayload{
+		Kind:         domain.StreamEventKindContext,
+		ContextUsed:  used,
+		ContextLimit: limit,
+	}
 }
 
 type turnResult struct {
@@ -209,10 +255,12 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			return nil
 		}
 		payload := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction}
+		var emitCtx *domain.ContextEventPayload
 		s.mu.Lock()
+		turn := s.turn
 		turnID := ""
-		if s.turn != nil {
-			turnID = s.turn.id
+		if turn != nil {
+			turnID = turn.id
 		}
 		if strings.HasSuffix(kind, "_start") {
 			payload.Phase = domain.CompactionStarted
@@ -232,7 +280,6 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 				s.compactionTurnID = nil
 			}
 		}
-		s.mu.Unlock()
 		if payload.Phase == domain.CompactionCompleted {
 			payload.TokensBefore = ce.Result.TokensBefore
 			payload.TokensAfter = ce.Result.TokensAfter
@@ -240,8 +287,36 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			if !domain.HasSecretMarkerJSON(raw) {
 				payload.Summary = strings.TrimSpace(ce.Result.Summary)
 			}
+			if payload.TokensAfter != nil && *payload.TokensAfter >= 0 && s.contextLimit > 0 {
+				after := *payload.TokensAfter
+				limit := s.contextLimit
+				if turn != nil && !turn.settling {
+					if turn.usage != nil {
+						turn.usage.ContextUsed = &after
+						turn.usage.ContextLimit = &limit
+					}
+					turn.hasEmittedCtx = true
+					turn.lastContextUsed = after
+					turn.lastContextLimit = limit
+				}
+				emitCtx = &domain.ContextEventPayload{
+					Kind:         domain.StreamEventKindContext,
+					ContextUsed:  after,
+					ContextLimit: limit,
+				}
+			} else if turn != nil && !turn.settling {
+				if turn.usage != nil {
+					turn.usage.ContextUsed = nil
+					turn.usage.ContextLimit = nil
+				}
+				turn.hasEmittedCtx = false
+			}
 		}
+		s.mu.Unlock()
 		s.emit(turnID, domain.StreamEventKindCompaction, payload)
+		if emitCtx != nil {
+			s.emit(turnID, domain.StreamEventKindContext, *emitCtx)
+		}
 		return nil
 	case "agent_start", "message_start", "message_update", "message_end",
 		"tool_execution_start", "tool_execution_update", "tool_execution_end", "agent_end", "agent_settled":
@@ -404,7 +479,9 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 		}
 	}
 	turn.message = messageState{}
-	turn.recordUsage(message)
+	if ctxEv := turn.recordUsage(message, s.contextLimit); ctxEv != nil {
+		s.emit(turn.id, domain.StreamEventKindContext, *ctxEv)
+	}
 	turn.recordObserved(message)
 	turn.attempt = turnResult{stopReason: message.StopReason, message: message.ErrorMessage}
 }

@@ -420,6 +420,138 @@ describe("Usage metrics and context occupancy thresholds", () => {
     expect(proj.context?.band).toBe("warning");
     expect(proj.context?.percentLabel).toBe("70.1%");
   });
+
+  it("updates context occupancy live mid-turn from context and compaction events", () => {
+    const root = makeStream({ id: "sess-1:root", role: "root" });
+    const baseEvents: StreamEvent[] = [
+      ev(1, {
+        kind: "turn",
+        status: "completed",
+        usage: {
+          inputTokens: 100_000,
+          outputTokens: 5_000,
+          contextUsed: 244_867,
+          contextLimit: 258_400,
+          usageScope: "turn",
+        },
+      }, { streamId: root.id, turnId: "t1" }),
+      ev(2, { kind: "turn", status: "started" }, { streamId: root.id, turnId: "t2" }),
+    ];
+
+    // Before any measurement in t2, context is stale from t1.
+    const beforeLive = projectSessionUsage(baseEvents, [root], root.id, { sessionId: "sess-1" });
+    expect(beforeLive.context?.band).toBe("danger");
+    expect(beforeLive.context?.isStale).toBe(true);
+
+    // Compaction starts mid-turn: marks isCompacting while keeping last known percent.
+    const duringCompact = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started", tokensBefore: 244_867 }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(duringCompact.context?.isCompacting).toBe(true);
+    expect(duringCompact.context?.used).toBe(244_867);
+
+    // Compaction completes with confirmed tokensAfter: immediately drops occupancy even before turn completes.
+    const afterCompact = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started", tokensBefore: 244_867 }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "compaction", phase: "completed", tokensBefore: 244_867, tokensAfter: 48_477 }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(afterCompact.context?.isCompacting).toBeUndefined();
+    expect(afterCompact.context?.isStale).toBe(false);
+    expect(afterCompact.context?.isEstimated).toBeUndefined();
+    expect(afterCompact.context?.used).toBe(48_477);
+    expect(afterCompact.context?.limit).toBe(258_400);
+    expect(afterCompact.context?.band).toBe("normal");
+    expect(afterCompact.context?.percentLabel).toBe("18.8%");
+
+    // Live mid-turn context event updates occupancy again and keeps turn token totals untouched.
+    const afterLive = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started", tokensBefore: 244_867 }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "compaction", phase: "completed", tokensBefore: 244_867, tokensAfter: 48_477 }, { streamId: root.id, turnId: "t2" }),
+        ev(5, { kind: "context", contextUsed: 77_520, contextLimit: 258_400 }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(afterLive.context?.used).toBe(77_520);
+    expect(afterLive.context?.percentLabel).toBe("30%");
+    expect(afterLive.context?.isStale).toBe(false);
+    expect(afterLive.root?.inputTokens).toBe(100_000);
+
+    // Estimate-only compaction (Pi) marks isEstimated until the next confirmed context event.
+    const estimated = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "completed", tokensBefore: 244_867, estimatedTokensAfter: 51_680 }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(estimated.context?.used).toBe(51_680);
+    expect(estimated.context?.isEstimated).toBe(true);
+    expect(estimated.context?.isStale).toBe(false);
+
+    // Bare compaction completion without counts marks pre-compaction context stale,
+    // unless a fresh context measurement already arrived after compaction started.
+    const bareStale = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "context", contextUsed: 245_000, contextLimit: 258_400 }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "compaction", phase: "started" }, { streamId: root.id, turnId: "t2" }),
+        ev(5, { kind: "compaction", phase: "completed" }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(bareStale.context?.isStale).toBe(true);
+
+    const freshBeforeBareComplete = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started" }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "context", contextUsed: 48_477, contextLimit: 258_400 }, { streamId: root.id, turnId: "t2" }),
+        ev(5, { kind: "compaction", phase: "completed" }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(freshBeforeBareComplete.context?.used).toBe(48_477);
+    expect(freshBeforeBareComplete.context?.isStale).toBe(false);
+    expect(freshBeforeBareComplete.context?.isCompacting).toBeUndefined();
+
+    // Late duplicate completed details for the same compactionId without tokensAfter
+    // (e.g. Codex thread/compacted carrying only summary after item/completed) must not mark fresh context stale.
+    const lateDuplicateDetails = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started", compactionId: "ci-1" }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "compaction", phase: "completed", compactionId: "ci-1", tokensAfter: 48_477 }, { streamId: root.id, turnId: "t2" }),
+        ev(5, { kind: "compaction", phase: "completed", compactionId: "ci-1", summary: "Compacted summary" }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(lateDuplicateDetails.context?.used).toBe(48_477);
+    expect(lateDuplicateDetails.context?.isStale).toBe(false);
+  });
 });
 
 describe("Confirmed clocks, serverTime offset, and 5s active tool series", () => {

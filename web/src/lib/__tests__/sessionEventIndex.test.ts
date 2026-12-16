@@ -680,4 +680,34 @@ describe("SessionEventIndex", () => {
     expect(idx.getSessionEvents().map((e) => e.seq)).toEqual([1]);
     expect(idx.getStreamRelevantEvents("sess-1:root", true).map((e) => e.seq)).toEqual([1]);
   });
+
+  it("indexes mid-turn context and compaction events into usage events and bumps usageVersion", () => {
+    const idx = new SessionEventIndex();
+    idx.reset(
+      [makeEvent(1, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" })],
+      "sess-1",
+    );
+    const v0 = idx.getUsageVersion();
+    idx.append([
+      makeEvent(
+        2,
+        "sess-1:root",
+        { kind: "context", contextUsed: 120_000, contextLimit: 200_000 },
+        { turnId: "t-1" },
+      ),
+    ]);
+    const v1 = idx.getUsageVersion();
+    expect(v1).toBeGreaterThan(v0);
+
+    idx.append([
+      makeEvent(
+        3,
+        "sess-1:root",
+        { kind: "compaction", phase: "completed", tokensBefore: 120_000, tokensAfter: 30_000 },
+        { turnId: "t-1" },
+      ),
+    ]);
+    expect(idx.getUsageVersion()).toBeGreaterThan(v1);
+    expect(idx.getUsageTurnEvents().map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
 });

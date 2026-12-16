@@ -35,6 +35,9 @@ type activeTurn struct {
 	usage                *domain.TokenUsage
 	seenUsageResponseIDs map[string]struct{}
 	messageUsageRecorded bool
+	hasEmittedCtx        bool
+	lastContextUsed      int64
+	lastContextLimit     int64
 	observed             *domain.ExecutionSettings
 	observedAmbiguous    bool
 	result               turnResult
@@ -54,6 +57,7 @@ type Session struct {
 	ready        chan struct{}
 	rpc          *rpcClient
 	nativeID     string
+	contextLimit int64
 	needsRestart atomic.Bool
 
 	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.

@@ -1506,10 +1506,11 @@ export function projectStreamTurns(
       }
 
       case "plan":
+      case "context":
       case "stream":
       case "queue":
       case "session":
-        // Plan events are projected via projectStreamPlan; state events are folded by SessionStore.
+        // Plan/context events are projected via dedicated projections; state events are folded by SessionStore.
         break;
     }
   }

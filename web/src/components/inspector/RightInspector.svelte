@@ -257,7 +257,7 @@
                 data-context-band={usageSummary.context.band}
                 class="shrink-0 text-[0.75rem] leading-[1.125rem] font-normal tabular-nums text-[#ecebe6]"
               >
-                {usageSummary.context.percentLabel.replace(".", ",")}
+                {usageSummary.context.isEstimated ? "≈" : ""}{usageSummary.context.percentLabel.replace(".", ",")}
               </span>
               <div class="h-[0.25rem] min-w-0 flex-1 overflow-hidden rounded-[0.25rem] bg-[#080807]">
                 <div

@@ -436,6 +436,108 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
     }
   });
 
+  it("updates Context ring live during an active turn on compaction and context events", async () => {
+    const stores = createTestStores();
+    const initial: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-10T10:00:01Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          usage: {
+            contextUsed: 244_867,
+            contextLimit: 258_400,
+            inputTokens: 120_000,
+            outputTokens: 10_000,
+            usageScope: "turn",
+          },
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-2",
+        createdAt: "2026-12-10T10:00:02Z",
+        payload: { kind: "turn", status: "started" },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-2",
+        createdAt: "2026-12-10T10:00:03Z",
+        payload: { kind: "compaction", phase: "started", tokensBefore: 244_867 },
+      },
+    ];
+    activateSession(stores, initial);
+
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const usageBtn = host.querySelector<HTMLButtonElement>('[data-testid="floating-usage-btn"]')!;
+      expect(usageBtn.dataset.contextBand).toBe("danger");
+      expect(usageBtn.dataset.contextCompacting).toBe("true");
+      expect(usageBtn.textContent?.trim()).toBe("95%");
+
+      // Compaction completes mid-turn with estimatedTokensAfter (Pi path) -> drops immediately with ≈
+      stores.session.events = [
+        ...stores.session.events,
+        {
+          seq: 4,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-2",
+          createdAt: "2026-12-10T10:00:04Z",
+          payload: {
+            kind: "compaction",
+            phase: "completed",
+            tokensBefore: 244_867,
+            estimatedTokensAfter: 48_477,
+          },
+        },
+      ];
+      await flushAll();
+      expect(usageBtn.dataset.contextCompacting).toBeUndefined();
+      expect(usageBtn.dataset.contextEstimated).toBe("true");
+      expect(usageBtn.dataset.contextBand).toBe("normal");
+      expect(usageBtn.dataset.contextStale).toBe("false");
+      expect(usageBtn.textContent?.trim()).toBe("≈19%");
+
+      // Live context event arrives mid-turn -> replaces estimate with exact measurement
+      stores.session.events = [
+        ...stores.session.events,
+        {
+          seq: 5,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-2",
+          createdAt: "2026-12-10T10:00:05Z",
+          payload: {
+            kind: "context",
+            contextUsed: 64_600,
+            contextLimit: 258_400,
+          },
+        },
+      ];
+      await flushAll();
+      expect(usageBtn.dataset.contextEstimated).toBeUndefined();
+      expect(usageBtn.dataset.contextBand).toBe("normal");
+      expect(usageBtn.textContent?.trim()).toBe("25%");
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("opens SubagentDrawer from Agents popover, preserves '← Все запуски', and closes scoped search before drawer on Escape", async () => {
     const stores = createTestStores();
     activateSession(stores, [

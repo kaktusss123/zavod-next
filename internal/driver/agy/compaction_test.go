@@ -572,3 +572,52 @@ func TestAgyCompactionSessionUpdate(t *testing.T) {
 		t.Fatalf("unexpected payload: %+v", p)
 	}
 }
+
+func TestAgyLiveContextAndCompactionSync(t *testing.T) {
+	sink := &agyCompactionSink{}
+	turn := &activeTurn{
+		id:    "turn-agy-live",
+		tools: make(map[string]toolSnapshot),
+	}
+	sess := &Session{
+		spec:     domain.LaunchSpec{SessionID: "sess-agy", Harness: HarnessName},
+		sink:     sink,
+		nativeID: "native-1",
+		turn:     turn,
+	}
+
+	// 1. Live usage_update emits deduplicated context events mid-turn.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":240000,"size":1048576}}`))
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":240000,"size":1048576}}`))
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+
+	var ctxEvents []domain.ContextEventPayload
+	for _, ev := range sink.snapshot() {
+		if ev.Kind == domain.StreamEventKindContext {
+			var p domain.ContextEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal context: %v", err)
+			}
+			ctxEvents = append(ctxEvents, p)
+		}
+	}
+	if len(ctxEvents) != 2 ||
+		ctxEvents[0].ContextUsed != 240000 || ctxEvents[0].ContextLimit != 1048576 ||
+		ctxEvents[1].ContextUsed != 250000 || ctxEvents[1].ContextLimit != 1048576 {
+		t.Fatalf("unexpected live context events: %+v", ctxEvents)
+	}
+
+	// 2. context_compacted with tokensAfter updates turn.contextUsed so finalUsage doesn't regress.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"context_compacted","tokensBefore":250000,"tokensAfter":42000}}`))
+	final := turn.finalUsage()
+	if final == nil || final.ContextUsed == nil || *final.ContextUsed != 42000 || final.ContextLimit == nil || *final.ContextLimit != 1048576 {
+		t.Fatalf("expected post-compaction context in finalUsage, got %+v", final)
+	}
+
+	// 3. context_compacted without tokensAfter clears stale pre-compaction contextUsed.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"context_compacted"}}`))
+	final = turn.finalUsage()
+	if final != nil && (final.ContextUsed != nil || final.ContextLimit != nil) {
+		t.Fatalf("expected stale pre-compaction context cleared, got %+v", final)
+	}
+}
