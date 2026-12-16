@@ -164,7 +164,9 @@
   }
 
   const ringPercentText = $derived(
-    usageContext ? `${Math.round(usageContext.rawPercent)}%` : "—",
+    usageContext
+      ? `${usageContext.isEstimated ? "≈" : ""}${Math.round(usageContext.rawPercent)}%`
+      : "—",
   );
 
   const ringDashOffset = $derived(
@@ -175,7 +177,7 @@
 
   const usageTooltipText = $derived(
     usageContext
-      ? `Контекст ${usageContext.percentLabel.replace(".", ",")} · ${formatCompactTokens(usageContext.used)} из ${formatCompactTokens(usageContext.limit)}`
+      ? `Контекст ${usageContext.isEstimated ? "≈" : ""}${usageContext.percentLabel.replace(".", ",")} · ${usageContext.isEstimated ? "≈" : ""}${formatCompactTokens(usageContext.used)} из ${formatCompactTokens(usageContext.limit)}`
       : "Ресурсы сессии",
   );
 
@@ -183,6 +185,8 @@
     const parts: string[] = [];
     if (usageCostLabel) parts.push(usageCostLabel);
     if (!usageContext) parts.push("Лимит контекста неизвестен");
+    if (usageContext?.isCompacting) parts.push("сжимается контекст");
+    if (usageContext?.isEstimated) parts.push("оценка после сжатия");
     if (usageStale) parts.push("данные могут быть устаревшими");
     return parts.length > 0 ? parts.join(" · ") : undefined;
   });
@@ -399,13 +403,15 @@
             data-context-known={usageContext ? "true" : "false"}
             data-context-band={usageContext?.band ?? undefined}
             data-context-stale={usageStale ? "true" : "false"}
+            data-context-compacting={usageContext?.isCompacting ? "true" : undefined}
+            data-context-estimated={usageContext?.isEstimated ? "true" : undefined}
             aria-label={usageAriaLabel}
             aria-expanded={openPopover === "usage"}
             aria-controls={usagePopoverId}
             onclick={() => togglePopover("usage", usageBtnEl)}
             class="zavod-dock-ring {openPopover === 'usage' ? 'is-open' : ''} {usageStale
               ? 'is-stale'
-              : ''}"
+              : ''} {usageContext?.isCompacting ? 'is-compacting' : ''}"
           >
             <svg
               viewBox="0 0 44 44"
@@ -427,6 +433,7 @@
                   <circle
                     data-testid="floating-usage-arc"
                     data-context-band={usageContext.band}
+                    class="zavod-dock-ring-arc"
                     cx="22"
                     cy="22"
                     r={RING_RADIUS}
@@ -634,6 +641,12 @@
     opacity: 0.65;
   }
 
+  .zavod-dock-ring-arc {
+    transition:
+      stroke-dashoffset 280ms cubic-bezier(0.23, 1, 0.32, 1),
+      stroke 200ms ease;
+  }
+
   .zavod-floating-popover {
     position: absolute;
     right: 12px;
@@ -670,6 +683,19 @@
     .zavod-floating-popover {
       animation: zavod-floating-pop-in 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
     }
+    .zavod-dock-ring.is-compacting .zavod-dock-ring-arc {
+      animation: zavod-ring-compacting 1.4s ease-in-out infinite;
+    }
+  }
+
+  @keyframes zavod-ring-compacting {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.38;
+    }
   }
 
   @keyframes zavod-floating-pop-in {
@@ -685,7 +711,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .zavod-dock-pill,
-    .zavod-dock-ring {
+    .zavod-dock-ring,
+    .zavod-dock-ring-arc {
       transition: none;
     }
     .zavod-dock-pill:active,

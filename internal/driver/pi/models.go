@@ -23,6 +23,7 @@ type modelWire struct {
 	ID               string                     `json:"id"`
 	Name             string                     `json:"name"`
 	Reasoning        bool                       `json:"reasoning"`
+	ContextWindow    *int64                     `json:"contextWindow"`
 	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
 }
 

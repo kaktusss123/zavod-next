@@ -4346,6 +4346,7 @@ components:
         - $ref: '#/components/schemas/SessionEventPayload'
         - $ref: '#/components/schemas/PlanEventPayload'
         - $ref: '#/components/schemas/CompactionEventPayload'
+        - $ref: '#/components/schemas/ContextEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -4359,6 +4360,7 @@ components:
           session: '#/components/schemas/SessionEventPayload'
           plan: '#/components/schemas/PlanEventPayload'
           compaction: '#/components/schemas/CompactionEventPayload'
+          context: '#/components/schemas/ContextEventPayload'
 
     MessagePhase:
       type: string
@@ -4678,6 +4680,23 @@ components:
           description: Harness estimate used only when tokensAfter is unavailable.
         summary:
           type: string
+
+    ContextEventPayload:
+      type: object
+      description: Confirmed context window occupancy snapshot emitted during a turn when a harness reports updated context usage.
+      required: [kind, contextUsed, contextLimit]
+      properties:
+        kind:
+          type: string
+          enum: [context]
+        contextUsed:
+          type: integer
+          format: int64
+          minimum: 0
+        contextLimit:
+          type: integer
+          format: int64
+          minimum: 1
 
     # -------------------------------------------------------------------------
     # WebSocket protocol frames (ARCHITECTURE.md §4)

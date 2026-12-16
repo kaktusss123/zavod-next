@@ -158,6 +158,27 @@ type UploadContentService interface {
 	ReadUploadContent(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, []byte, error)
 }
 
+// FileStream carries metadata and a streaming reader for an authorized file or upload.
+// Callers must close Reader once finished.
+type FileStream struct {
+	Name      string
+	Path      string
+	MimeType  string
+	SizeBytes int64
+	Reader    io.ReadCloser
+}
+
+// FileContentService optionally opens an authorized file (working tree, host path,
+// or validated Git revision) for streaming download or isolated preview without a fixed byte cap.
+type FileContentService interface {
+	OpenFileContent(ctx context.Context, sessionID, reqPath, ref string) (FileStream, error)
+}
+
+// UploadStreamService optionally opens a verified session attachment for streaming reads.
+type UploadStreamService interface {
+	OpenUploadContent(ctx context.Context, sessionID, attachmentID string) (AttachmentRef, io.ReadCloser, error)
+}
+
 // GitRefFileService optionally reads an authorized git project file at a validated Git revision.
 type GitRefFileService interface {
 	ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref string) (FileContent, error)

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -432,6 +433,141 @@ type gitRefWorkspaceReader interface {
 	ReadAuthorizedFileAtRef(ctx context.Context, projects []domain.ProjectRef, reqPath, ref string) (domain.FileContent, error)
 }
 
+type workspaceFileStreamOpener interface {
+	OpenAuthorizedFile(ctx context.Context, sessionDir string, projects []domain.ProjectRef, reqPath string) (domain.FileStream, error)
+}
+
+type workspaceGitRefStreamOpener interface {
+	OpenAuthorizedFileAtRef(ctx context.Context, projects []domain.ProjectRef, reqPath, ref string) (domain.FileStream, error)
+}
+
+type workspaceUploadStreamOpener interface {
+	OpenUploadContent(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, io.ReadCloser, error)
+}
+
+// OpenFileContent opens an authorized file (working tree, host path, or Git revision)
+// for unlimited streaming reads while enforcing the same authorization and TOCTOU
+// re-verification guarantees as ReadFile and ReadFileAtRef.
+func (e *Engine) OpenFileContent(ctx context.Context, sessionID, reqPath, ref string) (domain.FileStream, error) {
+	if sessionID == "" || reqPath == "" {
+		return domain.FileStream{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
+	}
+	if strings.HasPrefix(reqPath, "zavod-viz:") {
+		return domain.FileStream{}, fmt.Errorf("%w: visualizations cannot be streamed as raw files", domain.ErrForbidden)
+	}
+	if e.workspace == nil {
+		return domain.FileStream{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+	ref = strings.TrimSpace(ref)
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+
+	if ref != "" {
+		opener, ok := e.workspace.(workspaceGitRefStreamOpener)
+		if !ok {
+			return domain.FileStream{}, domain.ErrUnsupportedCapability
+		}
+		projects, err := e.store.ListProjects(ctx, sessionID)
+		if err != nil {
+			return domain.FileStream{}, err
+		}
+		sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
+		if err != nil {
+			return domain.FileStream{}, err
+		}
+		effectiveProjects := appendProjectRefs(projects, sessionWTs.allRefs)
+		authRoot := resolveAuthorizedReadRoot("", effectiveProjects, reqPath)
+
+		stream, err := opener.OpenAuthorizedFileAtRef(ctx, effectiveProjects, reqPath, ref)
+		if err != nil {
+			return domain.FileStream{}, err
+		}
+		currentSess, err := e.store.GetSession(ctx, sessionID)
+		if err != nil {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, err
+		}
+		if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized || authRoot.project == nil {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, fmt.Errorf("%w: workspace authorization changed during file read", domain.ErrForbidden)
+		}
+		currentProjects, err := e.store.ListProjects(ctx, sessionID)
+		if err != nil {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, err
+		}
+		required := sessionWTs.parentFor(*authRoot.project)
+		if !hasProjectBinding(currentProjects, required) {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, fmt.Errorf("%w: project authorization changed during file read", domain.ErrForbidden)
+		}
+		return stream, nil
+	}
+
+	opener, ok := e.workspace.(workspaceFileStreamOpener)
+	if !ok {
+		return domain.FileStream{}, domain.ErrUnsupportedCapability
+	}
+	if filepath.IsAbs(reqPath) {
+		stream, err := opener.OpenAuthorizedFile(ctx, sess.WorkspaceDir, nil, reqPath)
+		if err != nil {
+			return domain.FileStream{}, err
+		}
+		if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+			_ = stream.Reader.Close()
+			if errors.Is(err, domain.ErrNotFound) {
+				e.forgetWorktreeScanCache(sessionID)
+			}
+			return domain.FileStream{}, err
+		}
+		return stream, nil
+	}
+
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+	sessionWTs, err := e.resolveSessionWorktrees(ctx, sessionID, sess.CreatedAt, projects)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+	effectiveProjects := appendProjectRefs(projects, sessionWTs.allRefs)
+	authRoot := resolveAuthorizedReadRoot(sess.WorkspaceDir, effectiveProjects, reqPath)
+
+	stream, err := opener.OpenAuthorizedFile(ctx, sess.WorkspaceDir, effectiveProjects, reqPath)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+	currentSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		_ = stream.Reader.Close()
+		if errors.Is(err, domain.ErrNotFound) {
+			e.forgetWorktreeScanCache(sessionID)
+		}
+		return domain.FileStream{}, err
+	}
+	if currentSess.WorkspaceDir != sess.WorkspaceDir || authRoot.unauthorized {
+		_ = stream.Reader.Close()
+		return domain.FileStream{}, fmt.Errorf("%w: workspace authorization changed during file read", domain.ErrForbidden)
+	}
+	if authRoot.project != nil {
+		currentProjects, err := e.store.ListProjects(ctx, sessionID)
+		if err != nil {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, err
+		}
+		required := sessionWTs.parentFor(*authRoot.project)
+		if !hasProjectBinding(currentProjects, required) {
+			_ = stream.Reader.Close()
+			return domain.FileStream{}, fmt.Errorf("%w: project authorization changed during file read", domain.ErrForbidden)
+		}
+	}
+	return stream, nil
+}
+
 func (e *Engine) ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref string) (domain.FileContent, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -648,6 +784,33 @@ func (e *Engine) ReadUploadContent(ctx context.Context, sessionID, attachmentID 
 		return domain.AttachmentRef{}, nil, err
 	}
 	return e.workspace.ResolveUpload(ctx, sessionDir, attachmentID, nil)
+}
+
+// OpenUploadContent returns authoritative upload metadata and a verified streaming
+// reader for a previously uploaded session attachment without buffering it in memory.
+func (e *Engine) OpenUploadContent(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, io.ReadCloser, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+	}
+	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	if err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	if sessionDir == "" {
+		return domain.AttachmentRef{}, nil, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
+	}
+	if _, err := e.workspace.GetUpload(ctx, sessionDir, attachmentID); err != nil {
+		return domain.AttachmentRef{}, nil, err
+	}
+	opener, ok := e.workspace.(workspaceUploadStreamOpener)
+	if !ok {
+		att, data, err := e.workspace.ResolveUpload(ctx, sessionDir, attachmentID, nil)
+		if err != nil {
+			return domain.AttachmentRef{}, nil, err
+		}
+		return att, io.NopCloser(bytes.NewReader(data)), nil
+	}
+	return opener.OpenUploadContent(ctx, sessionDir, attachmentID)
 }
 
 func (e *Engine) sessionUploadDir(ctx context.Context, sessionID string) (string, error) {

@@ -266,7 +266,7 @@ func runACPHelper(t *testing.T, mode string) int {
 						{"optionId": "option-B", "name": "Deny once", "kind": "reject_once"},
 					},
 				}})
-			case "hold-silent":
+			case "hold-silent", "/compact ":
 				outstanding = inbound.ID
 			case "permission-delayed":
 				outstanding = inbound.ID

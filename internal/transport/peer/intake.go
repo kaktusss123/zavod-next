@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -86,7 +87,38 @@ func (h *Hub) GetCommandReceipt(ctx context.Context, address domain.IntakeAddres
 	return h.commandRPC(ctx, address, methodGetCommandReceipt, address, nil)
 }
 
-func (h *Hub) AcceptCommandUpload(ctx context.Context, upload domain.IntakeUploadRequest, data []byte) (domain.IntakeReceipt, error) {
+func (h *Hub) AcceptCommandUpload(ctx context.Context, upload domain.IntakeUploadRequest, content io.Reader) (domain.IntakeReceipt, error) {
+	if content == nil {
+		return domain.IntakeReceipt{}, fmt.Errorf("%w: upload content is required", domain.ErrBadRequest)
+	}
+	conn, ok := h.getPeer(upload.Address.NodeID)
+	if !ok {
+		return domain.IntakeReceipt{}, domain.ErrNodeOffline
+	}
+	info := conn.nodeInfoSnapshot()
+	if !info.SupportsCommandIntake || !conn.binaryFrames {
+		return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
+	}
+	if upload.Address.NodeEpoch == "" {
+		return domain.IntakeReceipt{}, fmt.Errorf("%w: nodeEpoch is required", domain.ErrBadRequest)
+	}
+	if upload.Address.NodeEpoch != info.NodeEpoch {
+		return domain.IntakeReceipt{}, fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
+	}
+	if conn.fileStreams {
+		var receipt domain.IntakeReceipt
+		if _, err := h.streamUploadToPeer(ctx, conn, methodAcceptCommandUpload, upload, content, &receipt); err != nil {
+			return domain.IntakeReceipt{}, err
+		}
+		if receipt.Address != upload.Address || receipt.Operation == "" || receipt.State == "" {
+			return domain.IntakeReceipt{}, domain.ErrPeerUncertain
+		}
+		return receipt, nil
+	}
+	data, err := h.readBoundedUpload(content)
+	if err != nil {
+		return domain.IntakeReceipt{}, err
+	}
 	if data == nil {
 		data = []byte{}
 	}

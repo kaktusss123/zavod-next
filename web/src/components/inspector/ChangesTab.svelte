@@ -60,6 +60,7 @@
     readonly root: FileRootIdentity;
     readonly targetLine: FileLineTarget | null;
     readonly triggerEl: HTMLElement | null;
+    readonly preferCode?: boolean;
   }
 
   interface Props {
@@ -1125,6 +1126,7 @@
         root,
         targetLine: effectiveTargetLine,
         triggerEl,
+        preferCode: true,
       });
       return;
     }
@@ -1140,6 +1142,7 @@
         root,
         ...(targetRef ? { ref: targetRef } : {}),
         targetLine: effectiveTargetLine,
+        preferCode: true,
       },
     );
   }

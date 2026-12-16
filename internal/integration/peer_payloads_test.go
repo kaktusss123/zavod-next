@@ -74,28 +74,27 @@ func TestTwoNodePeerUploadAtFileLimit(t *testing.T) {
 		}
 	}))
 
-	data := bytes.Repeat([]byte{0x00, 0x0a, 0xff, 0x0d}, (25<<20)/4)
-	post := func(oversize bool) (int, []byte) {
+	// 40 MiB exceeds the 32 MiB single WebSocket tunnel read limit, proving
+	// unbounded chunked streaming in both directions over the peer tunnel.
+	data := bytes.Repeat([]byte{0x00, 0x0a, 0xff, 0x0d}, (40<<20)/4)
+	post := func() (int, []byte) {
 		t.Helper()
-		var body bytes.Buffer
-		writer := multipart.NewWriter(&body)
-		part, err := writer.CreateFormFile("file", "attachment.bin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := part.Write(data); err != nil {
-			t.Fatal(err)
-		}
-		if oversize {
-			if _, err := part.Write([]byte{0xff}); err != nil {
-				t.Fatal(err)
+		pr, pw := io.Pipe()
+		writer := multipart.NewWriter(pw)
+		go func() {
+			part, err := writer.CreateFormFile("file", "large-attachment.bin")
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
 			}
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
+			if _, err := io.Copy(part, bytes.NewReader(data)); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.CloseWithError(writer.Close())
+		}()
 		url := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/uploads", hub.baseURL, nodeID, sessionID)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, &body)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, pr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,22 +110,66 @@ func TestTwoNodePeerUploadAtFileLimit(t *testing.T) {
 		}
 		return resp.StatusCode, raw
 	}
-	status, raw := post(false)
+
+	status, raw := post()
 	var uploaded api.AttachmentRef
 	if err := json.Unmarshal(raw, &uploaded); err != nil || status != http.StatusCreated ||
-		uploaded.Name != "attachment.bin" || uploaded.SizeBytes != int64(len(data)) {
-		t.Fatalf("upload at file limit: %d %s (%v)", status, raw, err)
+		uploaded.Name != "large-attachment.bin" || uploaded.SizeBytes != int64(len(data)) {
+		t.Fatalf("streaming upload > 32 MiB: %d %s (%v)", status, raw, err)
 	}
-	stored, err := os.ReadFile(filepath.Join(node.dataDir, "sessions", sessionID, filepath.FromSlash(uploaded.RelativePath)))
+	storedPath := filepath.Join(node.dataDir, "sessions", sessionID, filepath.FromSlash(uploaded.RelativePath))
+	stored, err := os.ReadFile(storedPath)
 	if err != nil || !bytes.Equal(stored, data) {
 		t.Fatalf("persisted upload: got %d bytes (%v), want original %d bytes", len(stored), err, len(data))
 	}
-	status, raw = post(true)
-	if status != http.StatusRequestEntityTooLarge || !bytes.Contains(raw, []byte("payload_too_large")) {
-		t.Fatalf("upload above file limit: %d %s", status, raw)
+
+	// Stream the same 40 MiB file back over the peer tunnel via /file/content.
+	downloadURL := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/file/content?path=%s&mode=download", hub.baseURL, nodeID, sessionID, storedPath)
+	dlResp, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatalf("streaming download > 32 MiB: %v", err)
 	}
+	defer func() { _ = dlResp.Body.Close() }()
+	dlBytes, err := io.ReadAll(dlResp.Body)
+	if err != nil || dlResp.StatusCode != http.StatusOK || !bytes.Equal(dlBytes, data) {
+		t.Fatalf("downloaded file mismatch: status=%d got=%d want=%d err=%v", dlResp.StatusCode, len(dlBytes), len(data), err)
+	}
+
+	// Stream upload content back via /uploads/{id}/content.
+	uploadContentURL := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/uploads/%s/content", hub.baseURL, nodeID, sessionID, uploaded.Id)
+	upResp, err := http.Get(uploadContentURL)
+	if err != nil {
+		t.Fatalf("streaming upload content > 32 MiB: %v", err)
+	}
+	defer func() { _ = upResp.Body.Close() }()
+	upBytes, err := io.ReadAll(upResp.Body)
+	if err != nil || upResp.StatusCode != http.StatusOK || !bytes.Equal(upBytes, data) {
+		t.Fatalf("upload content mismatch: status=%d got=%d want=%d err=%v", upResp.StatusCode, len(upBytes), len(data), err)
+	}
+
+	// Preview an HTML report across the peer tunnel with strict sandbox CSP.
+	reportBytes := []byte("<!doctype html><html><body><h1>Remote VM Report</h1></body></html>")
+	reportPath := filepath.Join(node.dataDir, "sessions", sessionID, "report.html")
+	if err := os.WriteFile(reportPath, reportBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevURL := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/file/content?path=%s&mode=preview", hub.baseURL, nodeID, sessionID, reportPath)
+	prevResp, err := http.Get(prevURL)
+	if err != nil {
+		t.Fatalf("remote HTML preview: %v", err)
+	}
+	defer func() { _ = prevResp.Body.Close() }()
+	prevBody, err := io.ReadAll(prevResp.Body)
+	if err != nil || prevResp.StatusCode != http.StatusOK ||
+		prevResp.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.Contains(prevResp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") ||
+		!bytes.Equal(prevBody, reportBytes) {
+		t.Fatalf("remote HTML preview failed: status=%d ct=%q csp=%q body=%q err=%v",
+			prevResp.StatusCode, prevResp.Header.Get("Content-Type"), prevResp.Header.Get("Content-Security-Policy"), string(prevBody), err)
+	}
+
 	if _, err := hub.srv.PeerHub.FetchShellSnapshot(t.Context(), nodeID); err != nil || offline.Load() != 0 {
-		t.Fatalf("same tunnel after uploads: offline transitions=%d, shell RPC error=%v", offline.Load(), err)
+		t.Fatalf("same tunnel after unlimited streams: offline transitions=%d, shell RPC error=%v", offline.Load(), err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -114,6 +115,23 @@ func TestHandleGetSessionUploadContent(t *testing.T) {
 
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d (%s), want 404", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("rejects same-length tampered upload with 403 before sending body", func(t *testing.T) {
+		tampered := append([]byte(nil), pngBytes...)
+		tampered[len(tampered)-1] ^= 0xff
+		uploadPath := filepath.Join(sess.Session.WorkspaceDir, filepath.FromSlash(pngAtt.RelativePath))
+		if err := os.WriteFile(uploadPath, tampered, 0o600); err != nil {
+			t.Fatalf("overwrite upload file: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/local/sessions/"+sess.Session.ID+"/uploads/"+pngAtt.ID+"/content", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d (%s), want 403 Forbidden for tampered upload", rec.Code, rec.Body.String())
 		}
 	})
 }

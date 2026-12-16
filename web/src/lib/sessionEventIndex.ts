@@ -439,7 +439,8 @@ export class SessionEventIndex {
         this.streamInlineUserDeltaOpen.has(ev.streamId) &&
         payload.kind !== "stream" &&
         payload.kind !== "queue" &&
-        payload.kind !== "session"
+        payload.kind !== "session" &&
+        payload.kind !== "context"
       ) {
         this.streamInlineUserDeltaOpen.delete(ev.streamId);
         touchesControl = true;
@@ -505,6 +506,13 @@ export class SessionEventIndex {
           this.usageTurnEvents.push(ev);
           if (tracker) tracker.flags.usageTouched = true;
         }
+        break;
+      }
+
+      case "context":
+      case "compaction": {
+        this.usageTurnEvents.push(ev);
+        if (tracker) tracker.flags.usageTouched = true;
         break;
       }
 

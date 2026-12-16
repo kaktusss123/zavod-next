@@ -2090,7 +2090,7 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"] | components["schemas"]["ContextEventPayload"];
         /**
          * @description Optional structured phase of an assistant message when reported by the harness.
          * @enum {string}
@@ -2298,6 +2298,18 @@ export interface components {
              */
             estimatedTokensAfter?: number;
             summary?: string;
+        };
+        /** @description Confirmed context window occupancy snapshot emitted during a turn when a harness reports updated context usage. */
+        ContextEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "context";
+            /** Format: int64 */
+            contextUsed: number;
+            /** Format: int64 */
+            contextLimit: number;
         };
         NodeCursor: {
             nodeEpoch: string;

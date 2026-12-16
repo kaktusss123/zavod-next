@@ -56,3 +56,56 @@ func TestStreamEventToAPI_Compaction(t *testing.T) {
 		t.Fatalf("summary = %v, want Сжато автоматически", cp.Summary)
 	}
 }
+
+func TestStreamEventToAPI_Context(t *testing.T) {
+	raw, err := json.Marshal(domain.ContextEventPayload{
+		Kind:         domain.StreamEventKindContext,
+		ContextUsed:  48477,
+		ContextLimit: 258400,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	ev, err := StreamEventToAPI(domain.StreamEvent{
+		Seq:         8,
+		SessionID:   "sess-1",
+		StreamID:    "sess-1:root",
+		TurnID:      "turn-1",
+		Kind:        domain.StreamEventKindContext,
+		PayloadJSON: raw,
+		CreatedAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("StreamEventToAPI: %v", err)
+	}
+
+	ctxEv, err := ev.Payload.AsContextEventPayload()
+	if err != nil {
+		t.Fatalf("AsContextEventPayload: %v", err)
+	}
+	if ctxEv.Kind != "context" || ctxEv.ContextUsed != 48477 || ctxEv.ContextLimit != 258400 {
+		t.Fatalf("unexpected context payload: %+v", ctxEv)
+	}
+
+	for _, invalid := range []domain.ContextEventPayload{
+		{Kind: domain.StreamEventKindContext, ContextUsed: -1, ContextLimit: 1000},
+		{Kind: domain.StreamEventKindContext, ContextUsed: 100, ContextLimit: 0},
+	} {
+		badRaw, err := json.Marshal(invalid)
+		if err != nil {
+			t.Fatalf("marshal invalid payload: %v", err)
+		}
+		if _, err := StreamEventToAPI(domain.StreamEvent{
+			Seq:         9,
+			SessionID:   "sess-1",
+			StreamID:    "sess-1:root",
+			TurnID:      "turn-1",
+			Kind:        domain.StreamEventKindContext,
+			PayloadJSON: badRaw,
+			CreatedAt:   time.Now().UTC(),
+		}); err == nil {
+			t.Fatalf("expected error for invalid context payload %+v", invalid)
+		}
+	}
+}

@@ -70,13 +70,6 @@ func (h *Hub) PutUpload(ctx context.Context, nodeID, sessionID, attachmentID, fi
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" || strings.TrimSpace(filename) == "" || content == nil {
 		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId, attachmentId, filename, and content are required", domain.ErrBadRequest)
 	}
-	if _, err := h.getFirstSendRecoveryPeer(nodeID); err != nil {
-		return domain.AttachmentRef{}, err
-	}
-	data, err := h.readBoundedUpload(content)
-	if err != nil {
-		return domain.AttachmentRef{}, err
-	}
 	pc, err := h.getFirstSendRecoveryPeer(nodeID)
 	if err != nil {
 		return domain.AttachmentRef{}, err
@@ -86,6 +79,25 @@ func (h *Hub) PutUpload(ctx context.Context, nodeID, sessionID, attachmentID, fi
 		AttachmentID: attachmentID,
 		Filename:     filename,
 		MimeType:     mimeType,
+	}
+	if pc.fileStreams {
+		var res domain.AttachmentRef
+		size, err := h.streamUploadToPeer(ctx, pc, MethodPutUpload, req, content, &res)
+		if err != nil {
+			return domain.AttachmentRef{}, err
+		}
+		if err := res.ValidateUploadRef(attachmentID, &size); err != nil {
+			return domain.AttachmentRef{}, fmt.Errorf("%w: %w", domain.ErrPeerUncertain, err)
+		}
+		return res, nil
+	}
+	data, err := h.readBoundedUpload(content)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	pc, err = h.getFirstSendRecoveryPeer(nodeID)
+	if err != nil {
+		return domain.AttachmentRef{}, err
 	}
 	res, err := h.sendUploadRPC(ctx, pc, MethodPutUpload, req, data, true)
 	if err != nil {

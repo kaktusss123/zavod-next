@@ -33,6 +33,7 @@ type peerConn struct {
 
 	binaryFrames bool
 	historyPages bool
+	fileStreams  bool
 	outbound     bool
 	writeMu      sync.Mutex
 
@@ -44,11 +45,12 @@ type peerConn struct {
 	shellSeq   int64
 	shellReady bool
 
-	mu          sync.Mutex
-	closed      bool
-	info        domain.NodeInfo
-	pendingRPC  map[string]chan rpcResult
-	sessionSubs map[string]*remoteSessionSub
+	mu            sync.Mutex
+	closed        bool
+	info          domain.NodeInfo
+	pendingRPC    map[string]chan rpcResult
+	sessionSubs   map[string]*remoteSessionSub
+	activeStreams map[string]*peerCallerStream
 }
 
 func newPeerConn(hub *Hub, peerID, cred string, conn *websocket.Conn, info domain.NodeInfo) *peerConn {
@@ -61,16 +63,17 @@ func newPeerConnWithContext(parent context.Context, hub *Hub, peerID, cred strin
 	}
 	ctx, cancel := context.WithCancel(parent)
 	return &peerConn{
-		hub:         hub,
-		peerID:      peerID,
-		cred:        cred,
-		conn:        conn,
-		ctx:         ctx,
-		cancel:      cancel,
-		info:        info,
-		shellEpoch:  info.NodeEpoch,
-		pendingRPC:  make(map[string]chan rpcResult),
-		sessionSubs: make(map[string]*remoteSessionSub),
+		hub:           hub,
+		peerID:        peerID,
+		cred:          cred,
+		conn:          conn,
+		ctx:           ctx,
+		cancel:        cancel,
+		info:          info,
+		shellEpoch:    info.NodeEpoch,
+		pendingRPC:    make(map[string]chan rpcResult),
+		sessionSubs:   make(map[string]*remoteSessionSub),
+		activeStreams: make(map[string]*peerCallerStream),
 	}
 }
 
@@ -314,6 +317,11 @@ func (pc *peerConn) readLoop() error {
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
 		}
+		if env.Type == FrameStreamReady || env.Type == FrameStreamCredit || env.Type == FrameStreamClose {
+			if pc.handleStreamFrame(env) {
+				continue
+			}
+		}
 		if pc.responder != nil && pc.responder.handleFrame(pc.ctx, env, &pc.responderWG) {
 			continue
 		}
@@ -327,6 +335,15 @@ func (pc *peerConn) handleBinaryMessage(raw []byte) {
 	}
 	header, data, err := decodeBinaryFrame(raw)
 	if err != nil {
+		return
+	}
+	if header.Type == FrameStreamData {
+		if pc.handleBinaryStreamData(header, data) {
+			return
+		}
+		if pc.responder != nil {
+			pc.responder.handleBinaryStream(header, data)
+		}
 		return
 	}
 	if isBinaryUploadRPC(header) {
@@ -571,6 +588,8 @@ func (pc *peerConn) stop() bool {
 	pc.pendingRPC = nil
 	subs := pc.sessionSubs
 	pc.sessionSubs = nil
+	streams := pc.activeStreams
+	pc.activeStreams = nil
 	pc.mu.Unlock()
 
 	if pc.responder != nil {
@@ -582,6 +601,9 @@ func (pc *peerConn) stop() bool {
 	}
 	for _, sub := range subs {
 		sub.closeLocal(domain.ErrPeerUncertain)
+	}
+	for _, st := range streams {
+		st.deliverClose(nil, nil, true)
 	}
 	return true
 }

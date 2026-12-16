@@ -32,6 +32,11 @@ const (
 	FrameSessionResync     FrameType = "session.resync"
 	FrameSessionClosed     FrameType = "session.closed"
 	FrameSessionError      FrameType = "session.error"
+	FrameStreamOpen        FrameType = "stream.open"
+	FrameStreamReady       FrameType = "stream.ready"
+	FrameStreamData        FrameType = "stream.data"
+	FrameStreamCredit      FrameType = "stream.credit"
+	FrameStreamClose       FrameType = "stream.close"
 )
 
 // RPC method names proxied from Hub to remote Node EngineService.
@@ -67,6 +72,7 @@ const (
 	MethodLocalDiff                  = "local_diff"
 	MethodReadFile                   = "read_file"
 	MethodReadFileAtRef              = "read_file_at_ref"
+	MethodReadFileContent            = "read_file_content"
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
 	MethodReadUploadContent          = "read_upload_content"
@@ -116,6 +122,7 @@ type helloPayload struct {
 	NodeInfo      domain.NodeInfo `json:"nodeInfo"`
 	BinaryFrames  bool            `json:"binaryFrames,omitempty"`
 	HistoryPages  bool            `json:"historyPages,omitempty"`
+	FileStreams   bool            `json:"fileStreams,omitempty"`
 	Bidirectional bool            `json:"bidirectional,omitempty"`
 }
 
@@ -125,6 +132,7 @@ type helloAckPayload struct {
 	NodeInfo      *domain.NodeInfo `json:"nodeInfo,omitempty"`
 	BinaryFrames  bool             `json:"binaryFrames,omitempty"`
 	HistoryPages  bool             `json:"historyPages,omitempty"`
+	FileStreams   bool             `json:"fileStreams,omitempty"`
 	Bidirectional bool             `json:"bidirectional,omitempty"`
 }
 

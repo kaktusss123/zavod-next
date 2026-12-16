@@ -147,6 +147,9 @@ func fakePi() int {
 				"sessionFile": sessionFile,
 				"model":       map[string]any{"provider": "example", "id": "mapped"},
 			}
+			if behavior == "context-window" {
+				state["model"] = map[string]any{"provider": "example", "id": "mapped", "contextWindow": 200000}
+			}
 			if behavior == "control-catalog" {
 				ctrl, _ := os.ReadFile(os.Getenv(fakeControlEnv))
 				if strings.TrimSpace(string(ctrl)) == "updated" {
@@ -207,7 +210,11 @@ func fakePi() int {
 			if behavior == "reject-model" {
 				failure = "model rejected"
 			}
-			respond(req, nil, failure)
+			var data any
+			if behavior == "context-window" && req.ModelID == "base" {
+				data = map[string]any{"provider": req.Provider, "id": req.ModelID, "contextWindow": 128000}
+			}
+			respond(req, data, failure)
 		case "set_thinking_level":
 			respond(req, nil, "")
 		case "steer":

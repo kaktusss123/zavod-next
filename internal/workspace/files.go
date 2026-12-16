@@ -1,14 +1,18 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -225,4 +229,234 @@ func readBoundedWithContext(ctx context.Context, r io.Reader, limit int64) ([]by
 		return buf[:limit], true, nil
 	}
 	return buf, false, nil
+}
+
+// OpenAuthorizedFile opens an authorized local file for unlimited streaming reads,
+// enforcing the exact same containment, symlink resolution, regular-file, and
+// secret-storage protections as ReadAuthorizedFile.
+func (i *Inspector) OpenAuthorizedFile(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	reqPath string,
+) (domain.FileStream, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.FileStream{}, err
+	}
+	if strings.TrimSpace(reqPath) == "" {
+		return domain.FileStream{}, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
+	}
+	if strings.ContainsRune(reqPath, '\x00') {
+		return domain.FileStream{}, fmt.Errorf("%w: path contains NUL byte", domain.ErrForbidden)
+	}
+	if hasTraversalSegment(reqPath) {
+		return domain.FileStream{}, fmt.Errorf("%w: path traversal is not allowed", domain.ErrForbidden)
+	}
+
+	if filepath.IsAbs(reqPath) {
+		cleanReq := filepath.Clean(reqPath)
+		return i.openLocalFileStream(ctx, cleanReq, cleanReq)
+	}
+	return i.openAuthorizedRelStream(ctx, sessionDir, projects, reqPath)
+}
+
+func (i *Inspector) openAuthorizedRelStream(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	reqPath string,
+) (domain.FileStream, error) {
+	normalized := strings.ReplaceAll(reqPath, "\\", "/")
+	cleanRel := path.Clean(normalized)
+	if cleanRel == "" || cleanRel == "." || cleanRel == ".." ||
+		strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
+		return domain.FileStream{}, fmt.Errorf("%w: invalid relative path", domain.ErrForbidden)
+	}
+
+	firstSeg, rest, hasSlash := strings.Cut(cleanRel, "/")
+	if hasSlash && rest != "" {
+		for _, p := range projects {
+			if p.Name == "" || p.CanonicalPath == "" || p.Name != firstSeg {
+				continue
+			}
+			res, err := i.openLocalFileStream(ctx, filepath.Join(p.CanonicalPath, filepath.FromSlash(rest)), cleanRel)
+			if err == nil {
+				return res, nil
+			}
+			if !errors.Is(err, domain.ErrNotFound) {
+				return domain.FileStream{}, err
+			}
+			if strings.TrimSpace(sessionDir) != "" {
+				sessionRes, sessionErr := i.openLocalFileStream(ctx, filepath.Join(sessionDir, filepath.FromSlash(cleanRel)), cleanRel)
+				if sessionErr == nil || !errors.Is(sessionErr, domain.ErrNotFound) {
+					return sessionRes, sessionErr
+				}
+			}
+			return domain.FileStream{}, err
+		}
+	}
+
+	if strings.TrimSpace(sessionDir) == "" {
+		return domain.FileStream{}, fmt.Errorf("%w: path is outside authorized workspace", domain.ErrForbidden)
+	}
+	return i.openLocalFileStream(ctx, filepath.Join(sessionDir, filepath.FromSlash(cleanRel)), cleanRel)
+}
+
+func (i *Inspector) openLocalFileStream(
+	ctx context.Context,
+	absPath, displayPath string,
+) (domain.FileStream, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.FileStream{}, err
+	}
+	if strings.TrimSpace(absPath) == "" || !filepath.IsAbs(absPath) {
+		return domain.FileStream{}, fmt.Errorf("%w: path must be absolute", domain.ErrForbidden)
+	}
+	cleanPath := filepath.Clean(absPath)
+	if i.isProtectedSecretPath(cleanPath) {
+		return domain.FileStream{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	resolved, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return domain.FileStream{}, mapRootError(err)
+	}
+	resolved = filepath.Clean(resolved)
+	if i.isProtectedSecretPath(resolved) {
+		return domain.FileStream{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	lstatInfo, err := os.Lstat(resolved)
+	if err != nil {
+		return domain.FileStream{}, mapRootError(err)
+	}
+	if lstatInfo.IsDir() {
+		return domain.FileStream{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
+	}
+	if !lstatInfo.Mode().IsRegular() {
+		return domain.FileStream{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
+
+	parentDir := filepath.Dir(resolved)
+	baseName := filepath.Base(resolved)
+	if resolved == parentDir || baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+		return domain.FileStream{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
+	}
+
+	root, err := openVerifiedRoot(parentDir)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+
+	f, err := root.OpenFile(baseName, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		_ = root.Close()
+		return domain.FileStream{}, mapRootError(err)
+	}
+
+	if i.isProtectedRootRel(parentDir, baseName) || i.isProtectedSecretPath(cleanPath) {
+		_ = f.Close()
+		_ = root.Close()
+		return domain.FileStream{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		_ = root.Close()
+		return domain.FileStream{}, mapRootError(err)
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		_ = root.Close()
+		return domain.FileStream{}, fmt.Errorf("%w: path is a directory", domain.ErrBadRequest)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		_ = root.Close()
+		return domain.FileStream{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
+
+	head := make([]byte, 512)
+	n, readErr := io.ReadFull(f, head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		_ = f.Close()
+		_ = root.Close()
+		return domain.FileStream{}, readErr
+	}
+	head = head[:n]
+
+	name := filepath.Base(cleanPath)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = baseName
+	}
+
+	return domain.FileStream{
+		Name:      name,
+		Path:      displayPath,
+		MimeType:  detectStreamMimeType(name, head),
+		SizeBytes: info.Size(),
+		Reader: &multiCloserReader{
+			reader: io.MultiReader(bytes.NewReader(head), f),
+			closeFn: func() error {
+				return errors.Join(f.Close(), root.Close())
+			},
+		},
+	}, nil
+}
+
+type multiCloserReader struct {
+	reader  io.Reader
+	closeFn func() error
+	once    sync.Once
+	err     error
+}
+
+func (r *multiCloserReader) Read(p []byte) (int, error) {
+	return r.reader.Read(p)
+}
+
+func (r *multiCloserReader) Close() error {
+	r.once.Do(func() {
+		if r.closeFn != nil {
+			r.err = r.closeFn()
+		}
+	})
+	return r.err
+}
+
+func detectStreamMimeType(filename string, head []byte) string {
+	ext := strings.ToLower(path.Ext(filename))
+	switch ext {
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".md", ".markdown":
+		return "text/markdown; charset=utf-8"
+	case ".avif":
+		if len(head) >= 12 && string(head[4:8]) == "ftyp" {
+			return "image/avif"
+		}
+	}
+	if len(head) > 0 {
+		sniffed := http.DetectContentType(head)
+		mediaType, _, err := mime.ParseMediaType(sniffed)
+		if err == nil {
+			mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+			if strings.HasPrefix(mediaType, "image/") {
+				return mediaType
+			}
+		}
+		if sniffed != "application/octet-stream" {
+			if extType := mime.TypeByExtension(ext); extType != "" && !strings.HasPrefix(strings.ToLower(extType), "image/") {
+				return extType
+			}
+			return sniffed
+		}
+	}
+	if extType := mime.TypeByExtension(ext); extType != "" && !strings.HasPrefix(strings.ToLower(extType), "image/") {
+		return extType
+	}
+	return "application/octet-stream"
 }

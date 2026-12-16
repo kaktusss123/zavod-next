@@ -1,9 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 
 	"github.com/google/uuid"
 
@@ -14,7 +14,7 @@ import (
 type intakePeerRouter interface {
 	AcceptCommand(context.Context, domain.IntakeSubmission) (domain.IntakeReceipt, error)
 	GetCommandReceipt(context.Context, domain.IntakeAddress) (domain.IntakeReceipt, error)
-	AcceptCommandUpload(context.Context, domain.IntakeUploadRequest, []byte) (domain.IntakeReceipt, error)
+	AcceptCommandUpload(context.Context, domain.IntakeUploadRequest, io.Reader) (domain.IntakeReceipt, error)
 }
 
 func (s *Server) AcceptCommand(ctx context.Context, req api.AcceptCommandRequestObject) (api.AcceptCommandResponseObject, error) {
@@ -86,19 +86,20 @@ func (s *Server) AcceptCommandUpload(ctx context.Context, req api.AcceptCommandU
 	if err != nil {
 		return nil, err
 	}
-	file, err := s.readMultipartUpload(req.Body)
+	file, err := s.openMultipartUpload(req.Body)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = file.Close() }()
 	upload := domain.IntakeUploadRequest{
 		Address: address, SessionID: req.Id, AttachmentID: req.AttachmentId,
 		Filename: file.filename, MIMEType: file.mimeType,
 	}
 	var receipt domain.IntakeReceipt
 	if local != nil {
-		receipt, err = local.AcceptCommandUpload(ctx, upload, bytes.NewReader(file.data))
+		receipt, err = local.AcceptCommandUpload(ctx, upload, file.reader)
 	} else {
-		receipt, err = peers.AcceptCommandUpload(ctx, upload, file.data)
+		receipt, err = peers.AcceptCommandUpload(ctx, upload, file.reader)
 	}
 	if err != nil {
 		return nil, err

@@ -33,6 +33,8 @@ export function describeStreamEvent(payload: StreamEventPayload): string {
       return `${payload.entries.length}`;
     case "compaction":
       return `${payload.tokensBefore ?? 0}:${payload.tokensAfter ?? 0}`;
+    case "context":
+      return `${payload.contextUsed}:${payload.contextLimit}`;
     default:
       return assertNever(payload);
   }

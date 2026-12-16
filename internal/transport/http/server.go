@@ -65,8 +65,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("%w: engine is required", domain.ErrBadRequest)
 	}
 	maxUpload := cfg.MaxUploadBytes
-	if maxUpload <= 0 {
-		maxUpload = domain.DefaultMaxUploadBytes
+	if maxUpload < 0 {
+		maxUpload = 0
 	}
 	return &Server{
 		engine:         cfg.Engine,

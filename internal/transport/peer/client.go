@@ -300,6 +300,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		NodeInfo:      info,
 		BinaryFrames:  true,
 		HistoryPages:  historyPages,
+		FileStreams:   true,
 		Bidirectional: c.hub != nil,
 	})
 	if err != nil {
@@ -333,6 +334,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 
 	binaryFrames := ackInfo.BinaryFrames
 	negotiatedHistoryPages := ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
+	negotiatedFileStreams := ackInfo.FileStreams && ackInfo.BinaryFrames
 
 	if ackInfo.NodeInfo != nil {
 		cp := *ackInfo.NodeInfo
@@ -357,7 +359,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if remoteInfo.Name == "" && c.peerName != "" {
 			remoteInfo.Name = c.peerName
 		}
-		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, c.engine, func() {
+		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, c.engine, func() {
 			c.setConnected(conn, true)
 		})
 	}
@@ -392,7 +394,14 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 				continue
 			}
 			header, data, err := decodeBinaryFrame(raw)
-			if err != nil || !isBinaryUploadRPC(header) {
+			if err != nil {
+				continue
+			}
+			if header.Type == FrameStreamData {
+				responder.handleBinaryStream(header, data)
+				continue
+			}
+			if !isBinaryUploadRPC(header) {
 				continue
 			}
 			responder.handleBinaryRPC(connCtx, header.Envelope, data, &wg)

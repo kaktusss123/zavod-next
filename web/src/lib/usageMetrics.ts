@@ -17,6 +17,8 @@ export interface ContextOccupancy {
   readonly seq?: number;
   readonly turnId?: string;
   readonly isStale: boolean;
+  readonly isEstimated?: boolean;
+  readonly isCompacting?: boolean;
 }
 
 export interface StreamUsageTotals {
@@ -63,7 +65,12 @@ function isNonNegFinite(v: unknown): v is number {
  */
 export function computeContextOccupancy(
   usage?: TokenUsage | null,
-  meta?: { readonly seq?: number; readonly turnId?: string; readonly isStale?: boolean },
+  meta?: {
+    readonly seq?: number;
+    readonly turnId?: string;
+    readonly isStale?: boolean;
+    readonly isEstimated?: boolean;
+  },
 ): ContextOccupancy | null {
   if (!usage) return null;
   const used = usage.contextUsed;
@@ -97,6 +104,7 @@ export function computeContextOccupancy(
     ...(meta?.seq !== undefined ? { seq: meta.seq } : {}),
     ...(meta?.turnId !== undefined ? { turnId: meta.turnId } : {}),
     isStale: Boolean(meta?.isStale),
+    ...(meta?.isEstimated ? { isEstimated: true } : {}),
   };
 }
 
@@ -291,8 +299,109 @@ export function projectSessionUsage(
   const turnsSeenByStream = new Map<string, Set<string>>();
   let latestContextStreamTurnId: string | undefined;
   let latestContext: ContextOccupancy | null = null;
+  let isCompacting = false;
+  let compactionStartSeq: number | null = null;
+  const completedCompactionIds = new Set<string>();
 
   for (const ev of scoped) {
+    if (ev.payload.kind === "context") {
+      if (ev.streamId === targetContextStreamId) {
+        const turnId = ev.turnId?.trim() || undefined;
+        if (turnId) {
+          latestContextStreamTurnId = turnId;
+        }
+        const candidate = computeContextOccupancy(
+          {
+            inputTokens: 0,
+            outputTokens: 0,
+            contextUsed: ev.payload.contextUsed,
+            contextLimit: ev.payload.contextLimit,
+          },
+          {
+            seq: ev.seq,
+            turnId,
+            isStale: options?.isStale,
+          },
+        );
+        if (candidate) {
+          latestContext = candidate;
+        }
+      }
+      continue;
+    }
+
+    if (ev.payload.kind === "compaction") {
+      if (ev.streamId !== targetContextStreamId) continue;
+      const phase = ev.payload.phase;
+      const turnId = ev.turnId?.trim() || undefined;
+      if (turnId) {
+        latestContextStreamTurnId = turnId;
+      }
+      if (phase === "started") {
+        isCompacting = true;
+        compactionStartSeq = ev.seq;
+        continue;
+      }
+      const startSeq = compactionStartSeq;
+      isCompacting = false;
+      compactionStartSeq = null;
+      if (phase === "cancelled") {
+        continue;
+      }
+      const compactionId = ev.payload.compactionId?.trim() || undefined;
+      const alreadyCompleted =
+        compactionId !== undefined && completedCompactionIds.has(compactionId);
+      if (compactionId !== undefined) {
+        completedCompactionIds.add(compactionId);
+      }
+      if (latestContext) {
+        const after = ev.payload.tokensAfter;
+        const estimatedAfter = ev.payload.estimatedTokensAfter;
+        if (isNonNegFinite(after)) {
+          const candidate = computeContextOccupancy(
+            {
+              inputTokens: 0,
+              outputTokens: 0,
+              contextUsed: after,
+              contextLimit: latestContext.limit,
+            },
+            {
+              seq: ev.seq,
+              turnId: turnId ?? latestContext.turnId,
+              isStale: options?.isStale,
+            },
+          );
+          if (candidate) {
+            latestContext = candidate;
+          }
+        } else if (isNonNegFinite(estimatedAfter)) {
+          const candidate = computeContextOccupancy(
+            {
+              inputTokens: 0,
+              outputTokens: 0,
+              contextUsed: estimatedAfter,
+              contextLimit: latestContext.limit,
+            },
+            {
+              seq: ev.seq,
+              turnId: turnId ?? latestContext.turnId,
+              isStale: options?.isStale,
+              isEstimated: true,
+            },
+          );
+          if (candidate) {
+            latestContext = candidate;
+          }
+        } else if (
+          !alreadyCompleted &&
+          (startSeq === null || (latestContext.seq ?? -Infinity) < startSeq)
+        ) {
+          latestContext = { ...latestContext, isStale: true };
+        }
+      }
+      continue;
+    }
+
     if (ev.payload.kind !== "turn" || isDeliveryReceiptTurn(ev.payload)) {
       continue;
     }
@@ -305,6 +414,10 @@ export function projectSessionUsage(
     }
     if (ev.payload.status !== "started") {
       turnSet.add(turnKey);
+      if (ev.streamId === targetContextStreamId) {
+        isCompacting = false;
+        compactionStartSeq = null;
+      }
     }
 
     if (ev.streamId === targetContextStreamId && ev.turnId?.trim()) {
@@ -348,6 +461,10 @@ export function projectSessionUsage(
     latestContext.turnId !== latestContextStreamTurnId
   ) {
     latestContext = { ...latestContext, isStale: true };
+  }
+
+  if (latestContext && isCompacting) {
+    latestContext = { ...latestContext, isCompacting: true };
   }
 
   let rootTotals: StreamUsageTotals | null = null;

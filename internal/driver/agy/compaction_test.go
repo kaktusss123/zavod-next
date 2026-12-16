@@ -465,6 +465,299 @@ func TestAgyKillEdgeCasesEarlyKillDelayedKillAllAndTrailingDrain(t *testing.T) {
 	})
 }
 
+func TestAgyCompactionFromParentCheckpoint(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "native-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "transcript.jsonl")
+	history := `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","step_index":3}` + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{NativeSessionID: "native-1"}, sink).(*Session)
+	run := func(id, rows, update string) []domain.CompactionEventPayload {
+		t.Helper()
+		send(t, session, t.Context(), id, "/compact ")
+		history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + rows + "\n"
+		if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":`+update+`}`))
+		if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		end, events := terminal(t, sink, id)
+		if end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("unexpected terminal status: %+v", end)
+		}
+		var markers []domain.CompactionEventPayload
+		for _, ev := range events {
+			if ev.Kind != domain.StreamEventKindCompaction {
+				continue
+			}
+			var p domain.CompactionEventPayload
+			if ev.StreamID != "root" || ev.TurnID != id || json.Unmarshal(ev.PayloadJSON, &p) != nil {
+				t.Fatalf("invalid compaction: %+v", ev)
+			}
+			markers = append(markers, p)
+		}
+		return markers
+	}
+
+	const usage = `{"sessionUpdate":"usage_update","used":18509,"size":1048576}`
+	const checkpoint = `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","content":"private summary","input_tokens":3196,"output_tokens":1017}`
+	want := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction, Phase: domain.CompactionCompleted}
+	if got := run("compact", checkpoint, usage); len(got) != 1 || got[0] != want {
+		t.Fatalf("expected only the completed marker, got %+v", got)
+	}
+	const skipped = `{"type":"CHECKPOINT","source":"SYSTEM","status":"FAILED"}
+{"type":"CHECKPOINT","source":"USER_EXPLICIT","status":"DONE"}`
+	if got := run("unconfirmed", skipped, usage); len(got) != 0 {
+		t.Fatalf("unexpected checkpoint from history or invalid rows: %+v", got)
+	}
+	const explicit = `{"sessionUpdate":"context_compacted","tokensAfter":1000}`
+	if got := run("both", checkpoint, explicit); len(got) != 1 || got[0].TokensAfter == nil || *got[0].TokensAfter != 1000 {
+		t.Fatalf("expected just the detailed ACP event, got %+v", got)
+	}
+
+	// The journal is unavailable at turn start, then returns with a previously
+	// unseen checkpoint from the prior turn. Its offset cannot be trusted.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	history += checkpoint + "\n"
+	if got := run("restored", "", usage); len(got) != 0 {
+		t.Fatalf("replayed a checkpoint after losing the baseline: %+v", got)
+	}
+	if got := run("recovered", checkpoint, usage); len(got) != 1 || got[0] != want {
+		t.Fatalf("missing checkpoint after journal recovery: %+v", got)
+	}
+}
+
+func TestAgyCompactionFromParentCheckpointMidTurn(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	dir := filepath.Join(cfg.AppDataDir, "brain", "native-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "transcript.jsonl")
+	history := `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","step_index":3}` + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{NativeSessionID: "native-1"}, sink).(*Session)
+
+	drain := func() []domain.NewStreamEvent {
+		var out []domain.NewStreamEvent
+		for {
+			select {
+			case ev := <-sink.events:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+
+	const turnID = "mid-turn-compact"
+	send(t, session, t.Context(), turnID, "/compact ")
+	_ = drain()
+
+	// Active thinking and pre-compaction context before the checkpoint arrives.
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking state"}}}`))
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":308262,"size":1048576}}`))
+	for _, ev := range drain() {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			t.Fatalf("unexpected pre-checkpoint compaction event: %+v", ev)
+		}
+	}
+
+	// First checkpoint completes while the turn stays open and continues working.
+	const checkpoint = `{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","content":"private summary","input_tokens":309287,"output_tokens":4538}`
+	history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":313825,"size":1048576}}`))
+	midEvents := drain()
+	var sawFinishedThinking, sawCompaction, sawContextAfterCompaction bool
+	for _, ev := range midEvents {
+		switch ev.Kind {
+		case domain.StreamEventKindThinking:
+			var p domain.ThinkingEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal thinking: %v", err)
+			}
+			if p.Finished && !sawCompaction {
+				sawFinishedThinking = true
+			}
+		case domain.StreamEventKindCompaction:
+			var p domain.CompactionEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal compaction: %v", err)
+			}
+			want := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction, Phase: domain.CompactionCompleted}
+			if ev.StreamID != "root" || ev.TurnID != turnID || p != want {
+				t.Fatalf("unexpected mid-turn compaction event: %+v (%+v)", ev, p)
+			}
+			sawCompaction = true
+		case domain.StreamEventKindContext:
+			if sawCompaction {
+				sawContextAfterCompaction = true
+			}
+		}
+	}
+	if !sawFinishedThinking {
+		t.Fatalf("expected active thinking to close before mid-turn compaction, got %+v", midEvents)
+	}
+	if !sawCompaction {
+		t.Fatalf("expected mid-turn compaction divider before turn settlement, got %+v", midEvents)
+	}
+	if !sawContextAfterCompaction {
+		t.Fatalf("expected context update after compaction divider so UI does not mark fresh context stale, got %+v", midEvents)
+	}
+
+	// Follow-up usage update and tool work must not duplicate the first compaction.
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":10670,"size":1048576}}`))
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","name":"read_file","kind":"read","status":"completed"}}`))
+	for _, ev := range drain() {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			t.Fatalf("duplicate compaction emitted on follow-up work: %+v", ev)
+		}
+	}
+
+	// A second compaction in the same open turn emits a second mid-turn divider.
+	history += checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":24000,"size":1048576}}`))
+	secondEvents := drain()
+	secondCompactions := 0
+	for _, ev := range secondEvents {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			secondCompactions++
+		}
+	}
+	if secondCompactions != 1 {
+		t.Fatalf("expected 1 compaction event for second mid-turn checkpoint, got %d (%+v)", secondCompactions, secondEvents)
+	}
+
+	// Settling the turn must not emit a duplicate compaction at terminal time.
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	end, tailEvents := terminal(t, sink, turnID)
+	if end.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected terminal status: %+v", end)
+	}
+	for _, ev := range tailEvents {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			t.Fatalf("duplicate compaction emitted at turn settlement: %+v", ev)
+		}
+	}
+
+	// Terminal fallback without a post-compaction usage_update must emit the
+	// compaction divider and clear stale pre-compaction context from turn usage.
+	const fallbackTurnID = "terminal-fallback-compact"
+	send(t, session, t.Context(), fallbackTurnID, "/compact ")
+	_ = drain()
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":308262,"size":1048576}}`))
+	_ = drain()
+	history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fallbackEnd, fallbackEvents := terminal(t, sink, fallbackTurnID)
+	if fallbackEnd.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected fallback terminal status: %+v", fallbackEnd)
+	}
+	fallbackCompactions := 0
+	for _, ev := range fallbackEvents {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			fallbackCompactions++
+		}
+	}
+	if fallbackCompactions != 1 {
+		t.Fatalf("expected 1 terminal-fallback compaction event, got %d (%+v)", fallbackCompactions, fallbackEvents)
+	}
+	if fallbackEnd.Usage != nil && (fallbackEnd.Usage.ContextUsed != nil || fallbackEnd.Usage.ContextLimit != nil) {
+		t.Fatalf("expected stale pre-compaction context cleared on terminal fallback, got %+v", fallbackEnd.Usage)
+	}
+
+	// Identical pre- and post-compaction usage_update values must still emit a
+	// fresh context event after the checkpoint divider, and a stale turn sync
+	// must not consume the active turn's checkpoint.
+	const sameCountTurnID = "same-count-after-compact"
+	send(t, session, t.Context(), sameCountTurnID, "/compact ")
+	_ = drain()
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+	_ = drain()
+	history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleTurn := &activeTurn{id: "stale-prior-turn"}
+	session.eventMu.Lock()
+	staleActive := session.syncParentJournalLocked(staleTurn, "native-1")
+	session.eventMu.Unlock()
+	if staleActive {
+		t.Fatalf("expected stale turn journal sync to return false")
+	}
+	if got := drain(); len(got) != 0 {
+		t.Fatalf("stale turn sync emitted unexpected events: %+v", got)
+	}
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+	sameEvents := drain()
+	sawSameCompaction, sawFreshContext := false, false
+	for _, ev := range sameEvents {
+		switch ev.Kind {
+		case domain.StreamEventKindCompaction:
+			sawSameCompaction = true
+		case domain.StreamEventKindContext:
+			if sawSameCompaction {
+				sawFreshContext = true
+			}
+		}
+	}
+	if !sawSameCompaction || !sawFreshContext {
+		t.Fatalf("expected compaction followed by re-emitted context on identical usage_update, got %+v", sameEvents)
+	}
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if sameEnd, _ := terminal(t, sink, sameCountTurnID); sameEnd.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected same-count terminal status: %+v", sameEnd)
+	}
+
+	// An unwritten primary prompt must not emit an orphaned compaction event
+	// even if a late checkpoint lands in the journal after baseline().
+	unwrittenOutcome := session.SendInput(t.Context(), domain.TurnInput{TurnID: "unwritten-turn", Text: "/compact "}, domain.DeliveryGuard{
+		WithWriteAttempt: func(func()) error {
+			history += checkpoint + "\n"
+			if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return domain.ErrLaunchSuperseded
+		},
+	})
+	if unwrittenOutcome.State != domain.DeliveryStateNotSent {
+		t.Fatalf("expected unwritten primary prompt to be not_sent, got %+v", unwrittenOutcome)
+	}
+	for _, ev := range drain() {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			t.Fatalf("unwritten primary prompt emitted orphaned compaction event: %+v", ev)
+		}
+	}
+}
+
 func TestAgyCompactionSessionUpdate(t *testing.T) {
 	sink := &agyCompactionSink{}
 	sess := &Session{
@@ -498,5 +791,54 @@ func TestAgyCompactionSessionUpdate(t *testing.T) {
 	}
 	if p.TokensBefore == nil || *p.TokensBefore != 180000 || p.TokensAfter == nil || *p.TokensAfter != 42000 {
 		t.Fatalf("unexpected payload: %+v", p)
+	}
+}
+
+func TestAgyLiveContextAndCompactionSync(t *testing.T) {
+	sink := &agyCompactionSink{}
+	turn := &activeTurn{
+		id:    "turn-agy-live",
+		tools: make(map[string]toolSnapshot),
+	}
+	sess := &Session{
+		spec:     domain.LaunchSpec{SessionID: "sess-agy", Harness: HarnessName},
+		sink:     sink,
+		nativeID: "native-1",
+		turn:     turn,
+	}
+
+	// 1. Live usage_update emits deduplicated context events mid-turn.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":240000,"size":1048576}}`))
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":240000,"size":1048576}}`))
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+
+	var ctxEvents []domain.ContextEventPayload
+	for _, ev := range sink.snapshot() {
+		if ev.Kind == domain.StreamEventKindContext {
+			var p domain.ContextEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatalf("unmarshal context: %v", err)
+			}
+			ctxEvents = append(ctxEvents, p)
+		}
+	}
+	if len(ctxEvents) != 2 ||
+		ctxEvents[0].ContextUsed != 240000 || ctxEvents[0].ContextLimit != 1048576 ||
+		ctxEvents[1].ContextUsed != 250000 || ctxEvents[1].ContextLimit != 1048576 {
+		t.Fatalf("unexpected live context events: %+v", ctxEvents)
+	}
+
+	// 2. context_compacted with tokensAfter updates turn.contextUsed so finalUsage doesn't regress.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"context_compacted","tokensBefore":250000,"tokensAfter":42000}}`))
+	final := turn.finalUsage()
+	if final == nil || final.ContextUsed == nil || *final.ContextUsed != 42000 || final.ContextLimit == nil || *final.ContextLimit != 1048576 {
+		t.Fatalf("expected post-compaction context in finalUsage, got %+v", final)
+	}
+
+	// 3. context_compacted without tokensAfter clears stale pre-compaction contextUsed.
+	sess.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"context_compacted"}}`))
+	final = turn.finalUsage()
+	if final != nil && (final.ContextUsed != nil || final.ContextLimit != nil) {
+		t.Fatalf("expected stale pre-compaction context cleared, got %+v", final)
 	}
 }

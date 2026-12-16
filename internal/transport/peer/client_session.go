@@ -40,6 +40,7 @@ type localResponder struct {
 	stopped     bool
 	shellSub    *clientSubEntry
 	sessionSubs map[string]*clientSubEntry
+	streams     map[string]*responderStream
 }
 
 func newLocalResponder(
@@ -63,6 +64,7 @@ func newLocalResponder(
 		binaryFrames: binaryFrames,
 		historyPages: historyPages,
 		sessionSubs:  make(map[string]*clientSubEntry),
+		streams:      make(map[string]*responderStream),
 	}
 }
 
@@ -105,6 +107,16 @@ func (s *localResponder) handleFrame(ctx context.Context, env Envelope, wg *sync
 	case FrameSubSessionStop:
 		s.stopSessionSub(env.ID)
 		return true
+
+	case FrameStreamOpen:
+		s.handleStreamOpen(ctx, env, wg)
+		return true
+
+	case FrameStreamCredit:
+		return s.handleStreamCredit(env)
+
+	case FrameStreamClose:
+		return s.handleStreamClose(env)
 
 	default:
 		return false
@@ -1170,5 +1182,10 @@ func (s *localResponder) stopAllSubs() {
 		entry.cancel()
 		delete(s.sessionSubs, id)
 	}
+	streams := s.takeAllStreamsLocked()
 	s.subMu.Unlock()
+
+	for _, rs := range streams {
+		rs.abortAll(domain.ErrNodeOffline)
+	}
 }

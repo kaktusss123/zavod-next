@@ -442,18 +442,26 @@ func (h *Hub) ListHarnessCommands(ctx context.Context, nodeID, harness, sessionI
 }
 
 func (h *Hub) SaveUpload(ctx context.Context, nodeID, sessionID, filename, mimeType string, content io.Reader) (domain.AttachmentRef, error) {
-	if _, ok := h.getPeer(nodeID); !ok {
-		return domain.AttachmentRef{}, domain.ErrNodeOffline
-	}
-	data, err := h.readBoundedUpload(content)
-	if err != nil {
-		return domain.AttachmentRef{}, err
-	}
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return domain.AttachmentRef{}, domain.ErrNodeOffline
 	}
 	req := saveUploadReq{SessionID: sessionID, Filename: filename, MimeType: mimeType}
+	if pc.fileStreams {
+		var res domain.AttachmentRef
+		if _, err := h.streamUploadToPeer(ctx, pc, MethodSaveUpload, req, content, &res); err != nil {
+			return domain.AttachmentRef{}, err
+		}
+		return res, nil
+	}
+	data, err := h.readBoundedUpload(content)
+	if err != nil {
+		return domain.AttachmentRef{}, err
+	}
+	pc, ok = h.getPeer(nodeID)
+	if !ok {
+		return domain.AttachmentRef{}, domain.ErrNodeOffline
+	}
 	return h.sendUploadRPC(ctx, pc, MethodSaveUpload, req, data, false)
 }
 
@@ -461,12 +469,19 @@ func (h *Hub) readBoundedUpload(content io.Reader) ([]byte, error) {
 	if content == nil {
 		return nil, fmt.Errorf("%w: upload content is required", domain.ErrBadRequest)
 	}
-	limited := io.LimitReader(content, h.maxUploadBytes+1)
+	limit := h.maxUploadBytes
+	if limit <= 0 {
+		limit = domain.DefaultMaxUploadBytes
+	}
+	limited := io.LimitReader(content, limit+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			return nil, domain.ErrPayloadTooLarge
+		}
 		return nil, fmt.Errorf("%w: read upload: %w", domain.ErrBadRequest, err)
 	}
-	if int64(len(data)) > h.maxUploadBytes {
+	if int64(len(data)) > limit {
 		return nil, domain.ErrPayloadTooLarge
 	}
 	return data, nil

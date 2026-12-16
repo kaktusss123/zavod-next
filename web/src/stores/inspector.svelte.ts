@@ -73,6 +73,7 @@ export interface OpenFileOptions {
   readonly inFileQuery?: string;
   readonly inFileMatchIndex?: number;
   readonly scrollTop?: number;
+  readonly preferCode?: boolean;
 }
 
 export interface FileViewerState {
@@ -94,6 +95,7 @@ export interface FileViewerState {
   readonly ambiguousCandidates: readonly FileLinkCandidate[] | null;
   readonly inFileQuery: string;
   readonly inFileMatchIndex: number;
+  readonly preferCode: boolean;
 }
 
 export interface ViewerFocusTarget {
@@ -134,6 +136,7 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   ambiguousCandidates: null,
   inFileQuery: "",
   inFileMatchIndex: 0,
+  preferCode: false,
 });
 
 function trimTrailingSlash(path: string): string {
@@ -746,6 +749,7 @@ export class InspectorStore {
       ambiguousCandidates: [...candidates],
       inFileQuery: "",
       inFileMatchIndex: 0,
+      preferCode: false,
     };
   }
 
@@ -804,6 +808,7 @@ export class InspectorStore {
       ambiguousCandidates: null,
       inFileQuery: options?.inFileQuery ?? "",
       inFileMatchIndex: options?.inFileMatchIndex ?? 0,
+      preferCode: Boolean(options?.preferCode),
     };
 
     const isCurrent = (): boolean =>
@@ -867,6 +872,7 @@ export class InspectorStore {
         inFileQuery: current.inFileQuery,
         inFileMatchIndex: current.inFileMatchIndex,
         scrollTop: this.viewerScrollTop,
+        preferCode: current.preferCode,
       },
     );
   }

@@ -38,4 +38,10 @@ func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLim
 	}); ok {
 		router.Get("/api/nodes/{nodeId}/sessions/{id}/uploads/{attachmentId}/content", contentSrv.HandleGetSessionUploadContent)
 	}
+	if fileContentSrv, ok := srv.(interface {
+		HandleGetSessionFileContent(http.ResponseWriter, *http.Request)
+	}); ok {
+		router.Get("/api/nodes/{nodeId}/sessions/{id}/file/content", fileContentSrv.HandleGetSessionFileContent)
+		router.Head("/api/nodes/{nodeId}/sessions/{id}/file/content", fileContentSrv.HandleGetSessionFileContent)
+	}
 }

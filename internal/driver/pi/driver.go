@@ -1,7 +1,9 @@
 package pi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -192,12 +194,25 @@ func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID str
 	}
 	s.nativeID = state.SessionFile
 	model := state.Model.modelID()
+	var contextLimit int64
+	if state.Model.ContextWindow != nil && *state.Model.ContextWindow > 0 {
+		contextLimit = *state.Model.ContextWindow
+	}
 	if modelID != "" {
-		if err := s.rpc.request(ctx, "set_model", map[string]any{"provider": provider, "modelId": modelID}, nil); err != nil {
-			return err
+		res := s.rpc.call(ctx, ctx, "set_model", map[string]any{"provider": provider, "modelId": modelID}, domain.DeliveryGuard{}, nil)
+		if res.err != nil {
+			return res.err
+		}
+		var selected modelWire
+		if trimmed := bytes.TrimSpace(res.data); len(trimmed) > 0 && json.Unmarshal(trimmed, &selected) == nil &&
+			selected.ContextWindow != nil && *selected.ContextWindow > 0 {
+			contextLimit = *selected.ContextWindow
+		} else if model != s.spec.ModelID {
+			contextLimit = 0
 		}
 		model = s.spec.ModelID
 	}
+	s.contextLimit = contextLimit
 	if level := s.spec.ThinkingLevel; level != "" {
 		if err := s.rpc.request(ctx, "set_thinking_level", map[string]any{"level": level}, nil); err != nil {
 			return err

@@ -1106,6 +1106,24 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     void unmount(done.card);
   });
 
+  it("keeps the completed divider visible for a compact command without an assistant reply or token counts", () => {
+    const events = [
+      makeEvent(1, { kind: "message", role: "user", text: "/compact " }),
+      makeEvent(2, { kind: "turn", status: "started" }),
+      makeEvent(3, { kind: "compaction", phase: "completed" }),
+      makeEvent(4, { kind: "turn", status: "completed" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root");
+    const card = mount(TurnCard, {
+      target, props: { turn, streams: [makeStream({ harness: "agy" })], allEvents: events },
+    });
+    flushSync();
+    const dividers = target.querySelectorAll('[data-testid="compaction-divider"]');
+    expect(dividers).toHaveLength(1);
+    expect(dividers[0].textContent?.trim()).toBe("Контекст сжат");
+    void unmount(card);
+  });
+
   it("marks harness estimates and prefers a reported count, including zero", () => {
     const events = [
       makeEvent(1, { kind: "compaction", phase: "completed", tokensBefore: 95000, estimatedTokensAfter: 24000 }),
