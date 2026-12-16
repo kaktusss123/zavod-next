@@ -2,6 +2,7 @@
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import { ApiError, type AtlassianApi } from "../../lib/api.js";
+  import { setJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
 
@@ -16,9 +17,18 @@
     remote: boolean;
     highlighted: boolean;
     loginRequested?: boolean;
+    onConnectionChanged?: (nodeId: string, product: Product, connected: boolean) => void;
   }
 
-  let { api, nodeId, online, remote, highlighted, loginRequested = false }: Props = $props();
+  let {
+    api,
+    nodeId,
+    online,
+    remote,
+    highlighted,
+    loginRequested = false,
+    onConnectionChanged,
+  }: Props = $props();
 
   const products = [
     { id: "jira", name: "Jira", summary: "Задачи, связи, комментарии и вложения", scopePlural: "проекты", scopeExample: "TEAM, DOCS" },
@@ -40,8 +50,10 @@
   let busy = $state(false);
   let loadError = $state("");
   let formError = $state("");
+  let redirectSuggestion = $state("");
   let notice = $state("");
   let jiraUpdated = $state(false);
+  let autoOpenedForLogin = false;
   let sequence = 0;
 
   const parsedKeys = $derived.by(() => {
@@ -124,12 +136,44 @@
     return "";
   }
 
-  function mapError(err: unknown): { message: string; unsupported: boolean } {
+  function isLikelyAuthRedirect(rawUrl: string): boolean {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== "https:") return true;
+      return /\/(login|signin|sso|auth|oauth|saml|oidc|idp|adfs)(\b|\/|\.)/i.test(u.pathname);
+    } catch {
+      return true;
+    }
+  }
+
+  function mapError(err: unknown): {
+    message: string;
+    unsupported: boolean;
+    redirectUrl?: string;
+  } {
     const msg = err instanceof Error ? err.message : "";
     if (err instanceof ApiError && (err.isNotFound || msg.includes("unknown peer method"))) {
       return {
         message: "API Jira и Confluence недоступен. Проверьте версию Завода на сервере и выбранном узле.",
         unsupported: true,
+      };
+    }
+    const redirectMatch = /server redirected \(HTTP (\d+)\)(?: to (https?:\/\/\S+))?/i.exec(msg);
+    if (redirectMatch) {
+      const code = redirectMatch[1];
+      const target = redirectMatch[2] ?? "";
+      if (target && !isLikelyAuthRedirect(target)) {
+        return {
+          message: `Сервер перенаправил запрос (HTTP ${code}) на ${target}. Токен по редиректу не пересылается.`,
+          unsupported: false,
+          redirectUrl: target,
+        };
+      }
+      return {
+        message: target
+          ? `Сервер перенаправил запрос (HTTP ${code}) на ${target}. Укажите конечный адрес без редиректа и проверьте, что токен принимается без SSO.`
+          : `Сервер вернул редирект (HTTP ${code}). Укажите конечный адрес без редиректа.`,
+        unsupported: false,
       };
     }
     if (msg.includes("rejected the credentials")) {
@@ -150,12 +194,19 @@
     if (msg.includes("re-enter the token")) {
       return { message: "При смене адреса, редакции или учётной записи введите токен заново.", unsupported: false };
     }
+    const statusMatch = /server returned HTTP (\d+)/i.exec(msg);
+    if (statusMatch) {
+      return {
+        message: `Сервер вернул HTTP ${statusMatch[1]}. Проверьте адрес и доступность инстанса.`,
+        unsupported: false,
+      };
+    }
     return { message: "Не удалось получить ответ. Проверьте подключение и обновите статус на узле.", unsupported: false };
   }
 
   function reset() {
     editing = removing = null;
-    loadError = formError = notice = token = "";
+    loadError = formError = redirectSuggestion = notice = token = "";
     showCloudId = false;
   }
 
@@ -205,6 +256,7 @@
     cloudId = "";
     showCloudId = false;
     formError = "";
+    redirectSuggestion = "";
     if ((current && prevUrl === current.baseUrl) || (next === "datacenter" && /\.atlassian\.net\/?$/i.test(prevUrl))) {
       baseUrl = "";
     }
@@ -212,23 +264,28 @@
 
   async function request(
     action: () => Promise<Schemas["AtlassianStatus"]>,
-    opts: { success?: string; mutated?: Product; keepForm?: boolean } = {},
+    opts: { success?: string; mutated?: Product; keepForm?: boolean; connected?: boolean } = {},
   ) {
     const seq = ++sequence;
     busy = true;
     if (opts.keepForm) {
       loadError = "";
     } else {
-      loadError = formError = notice = "";
+      loadError = formError = redirectSuggestion = notice = "";
     }
     try {
       const result = await action();
       if (seq !== sequence) return;
+      const hasJira = Boolean(result.connections.find((c) => c.product === "jira"));
+      setJiraConnected(api, nodeId, hasJira);
       if (opts.mutated === "jira") jiraUpdated = true;
       if (!opts.keepForm) reset();
       connections = result.connections;
       unavailable = result.unavailable ?? [];
       if (opts.success) notice = opts.success;
+      if (opts.mutated && opts.connected !== undefined) {
+        onConnectionChanged?.(nodeId, opts.mutated, opts.connected);
+      }
       if (opts.mutated) {
         const targetProduct = opts.mutated;
         void tick().then(() => {
@@ -248,6 +305,7 @@
         loadError = mapped.message;
       } else {
         formError = mapped.message;
+        redirectSuggestion = mapped.redirectUrl ?? "";
       }
     } finally {
       if (seq === sequence) busy = false;
@@ -260,6 +318,7 @@
     untrack(() => {
       sequence++;
       jiraUpdated = false;
+      autoOpenedForLogin = false;
       reset();
       busy = false;
       connections = null;
@@ -271,18 +330,34 @@
     };
   });
 
-  function save(event: SubmitEvent, product: Product, current?: Connection) {
-    event.preventDefault();
+  $effect(() => {
+    if (!loginRequested) {
+      autoOpenedForLogin = false;
+      return;
+    }
+    if (!online || jiraUpdated || autoOpenedForLogin || connections === null || editing || removing) {
+      return;
+    }
+    const currentJira = connections.find((c) => c.product === "jira");
+    autoOpenedForLogin = true;
+    untrack(() => {
+      edit("jira", currentJira);
+    });
+  });
+
+  function submitConnection(product: Product, current?: Connection) {
     if (!online || busy) return;
     const scope = isAllScope ? ["*"] : parsedKeys;
     if (!isAllScope && (scope.length > 50 || scope.some((k) => !/^[A-Za-z0-9_~.-]{1,128}$/.test(k)))) {
       formError = "Укажите до 50 ключей через запятую (латиница, цифры, _ . - ~).";
+      redirectSuggestion = "";
       return;
     }
     const trimmedToken = token.trim();
     const requireToken = needsToken(product, current);
     if (requireToken && !trimmedToken) {
       formError = "Введите токен для проверки подключения.";
+      redirectSuggestion = "";
       return;
     }
     const body: Schemas["AtlassianLogin"] = {
@@ -292,11 +367,27 @@
       ...(trimmedToken ? { token: trimmedToken } : {}),
       ...(edition === "cloud" ? { email: email.trim(), cloudId: cloudId.trim() } : {}),
     };
-    token = "";
     const successText = current && !trimmedToken
       ? "Область доступа обновлена и проверена."
-      : "Подключение проверено. Чтобы увидеть новые инструменты в открытой сессии, перезапустите её среду.";
-    void request(() => api.connect(nodeId, product, body), { success: successText, mutated: product });
+      : "Подключение проверено.";
+    void request(() => api.connect(nodeId, product, body), {
+      success: successText,
+      mutated: product,
+      connected: true,
+    });
+  }
+
+  function save(event: SubmitEvent, product: Product, current?: Connection) {
+    event.preventDefault();
+    submitConnection(product, current);
+  }
+
+  function applyRedirectAndRetry(product: Product, current?: Connection) {
+    if (!redirectSuggestion || busy) return;
+    baseUrl = redirectSuggestion;
+    redirectSuggestion = "";
+    formError = "";
+    submitConnection(product, current);
   }
 </script>
 
@@ -512,6 +603,7 @@
                     void request(() => api.disconnect(nodeId, product.id), {
                       success: "Токен удалён с узла.",
                       mutated: product.id,
+                      connected: false,
                     })}
                 >
                   {#if busy}
@@ -538,7 +630,7 @@
                 : !willVerifyNewToken
                   ? "Сохранённый токен на узле останется прежним."
                   : ""}
-            <form class="atlDrawer" onsubmit={(event) => save(event, product.id, current)} autocomplete="off">
+            <form class="atlDrawer" novalidate onsubmit={(event) => save(event, product.id, current)} autocomplete="off">
               <fieldset class="atlFieldset" disabled={busy}>
                 {#if needsReauth}
                   <div class="atlFormAlert atlFormAlertWarn" role="alert">
@@ -697,7 +789,22 @@
                 {#if formError}
                   <div class="atlFormAlert atlFormAlertDanger" role="alert">
                     <Icon name="circle-alert" size={14} class="atlBannerIcon" />
-                    <p>{formError}</p>
+                    <div class="atlFormAlertBody">
+                      <p>{formError}</p>
+                      {#if redirectSuggestion}
+                        <div class="atlFormAlertActions">
+                          <button
+                            type="button"
+                            class="atlBtn atlBtnSm atlBtnPrimary"
+                            data-testid="atlassian-apply-redirect"
+                            disabled={busy}
+                            onclick={() => applyRedirectAndRetry(product.id, current)}
+                          >
+                            Подставить {formatHost(redirectSuggestion)} и повторить
+                          </button>
+                        </div>
+                      {/if}
+                    </div>
                   </div>
                 {/if}
 
@@ -1044,6 +1151,20 @@
     margin: 0;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  .atlFormAlertBody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .atlFormAlertActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .atlInlineAlertWarn,

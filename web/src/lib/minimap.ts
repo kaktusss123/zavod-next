@@ -91,7 +91,9 @@ export function buildMinimapMarks(turns: readonly XRayTurn[]): readonly MinimapM
       turn.userMessages.find((m) => m.inputMode !== "steer") ?? turn.userMessages[0];
     let question =
       primaryUser.origin === "update_resume"
-        ? "Автопродолжение после обновления"
+        ? primaryUser.text.includes("restarted the agent process")
+          ? "Автопродолжение после перезапуска"
+          : "Автопродолжение после обновления"
         : summarizePreviewText(primaryUser.text, 160);
     if (!question && primaryUser.attachments && primaryUser.attachments.length > 0) {
       question = primaryUser.attachments[0]?.name || "(вложение)";

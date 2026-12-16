@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import type { AtlassianApi } from "../../lib/api.js";
+  import { getJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import {
     buildDraftFilePreviewTarget,
@@ -625,6 +626,7 @@
     return node ? node.state === "online" : wsConnected;
   });
   const catalogHarness = $derived(modeView.params.harness);
+  const jiraConnected = $derived(getJiraConnected(atlassian, catalogNodeId));
   const catalogProjectPathsKey = $derived(
     materialProjects.map((p) => p.path).join("\u0000"),
   );
@@ -661,6 +663,7 @@
             canManageSecrets: sessionWriteDisabledReason === null,
             secretsDisabledReason: sessionWriteDisabledReason ?? undefined,
             selectedSecretCount: sessionDraft.selectedSecretFileIds.length,
+            jiraConnected,
           }),
   );
   const activePopupOpen = $derived(
@@ -1051,6 +1054,11 @@
       return;
     }
     if (item.kind === "jira-link") {
+      if (jiraConnected === false && onOpenJiraSettings && catalogNodeId) {
+        popup.reset();
+        onOpenJiraSettings(catalogNodeId, addButtonEl);
+        return;
+      }
       popupRef?.openSubview("jira");
       return;
     }
@@ -1432,14 +1440,18 @@
         {isPhone}
         ignoreOutsideEl={addButtonEl}
         {textareaEl}
+        keepOpenOnTextareaClick={popup.source === "trigger"}
         onSelect={applyPopupItem}
         {atlassian}
         jiraNodeId={catalogNodeId}
+        {jiraConnected}
         currentTaskKey={mode === "draft" ? (firstSend.draft.task?.key ?? null) : (session?.task?.key ?? null)}
-        onOpenJiraSettings={() => {
-          popup.reset();
-          if (catalogNodeId) onOpenJiraSettings?.(catalogNodeId, addButtonEl);
-        }}
+        onOpenJiraSettings={onOpenJiraSettings && catalogNodeId
+          ? () => {
+              popup.reset();
+              onOpenJiraSettings(catalogNodeId, addButtonEl);
+            }
+          : undefined}
         onSelectTask={(mode === "draft" ? !firstSend.isLaunchLocked : canWriteSession)
           ? async (nextTask) => {
               subviewFileQuery = null;
@@ -1492,9 +1504,13 @@
         onHoverIndex={(idx) => {
           popup.activeIndex = idx;
         }}
-        onClose={() => {
+        onClose={(opts) => {
           subviewFileQuery = null;
-          popup.close({ buttonEl: addButtonEl, textareaEl });
+          popup.close(
+            opts?.restoreFocus === false
+              ? undefined
+              : { buttonEl: addButtonEl, textareaEl },
+          );
         }}
       />
 

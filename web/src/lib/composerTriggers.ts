@@ -59,6 +59,7 @@ export interface BuildMaterialItemsOptions {
   readonly secretsDisabledReason?: string;
   readonly selectedSecretCount?: number;
   readonly includeEmptyProjectRow?: boolean;
+  readonly jiraConnected?: boolean | null;
 }
 
 export interface BuildCommandItemsOptions {
@@ -355,7 +356,10 @@ export function buildMaterialPopupItems(
         kind: "jira-link",
         icon: "circle-dot",
         label: "Задача Jira",
-        detail: "По номеру, названию или ссылке",
+        detail:
+          options.jiraConnected === false
+            ? "Подключить в настройках"
+            : "По номеру, названию или ссылке",
       },
       {
         id: "action:mr-link",

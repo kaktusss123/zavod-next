@@ -85,6 +85,11 @@
       body: Schemas["UpdateHarnessLaunchConfigRequest"],
     ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
     atlassian?: AtlassianApi;
+    onAtlassianChanged?: (
+      nodeId: string,
+      product: Schemas["AtlassianProduct"],
+      connected: boolean,
+    ) => void;
     onLoadForgeStatus?: (
       nodeId: string,
       force?: boolean,
@@ -134,6 +139,7 @@
     onLoadHarnessLaunchConfig,
     onSaveHarnessLaunchConfig,
     atlassian,
+    onAtlassianChanged,
     onLoadForgeStatus,
     onSaveForgeConfig,
     onLoginForgeHost,
@@ -3208,6 +3214,7 @@
                           remote={effectiveLocalNodeId !== null ? selectedNode.nodeId !== effectiveLocalNodeId : selectedNode.role === "node"}
                           highlighted={highlightedFieldId === "nodes.atlassian"}
                           loginRequested={jiraLoginNodeId === selectedNode.nodeId && highlightedFieldId === "nodes.atlassian"}
+                          onConnectionChanged={onAtlassianChanged}
                         />
                       {/key}
                     {/if}

@@ -38,6 +38,7 @@ import FileCode from "lucide-svelte/icons/file-code";
 import FileText from "lucide-svelte/icons/file-text";
 import Folder from "lucide-svelte/icons/folder";
 import FolderPlus from "lucide-svelte/icons/folder-plus";
+import Gauge from "lucide-svelte/icons/gauge";
 import GitBranch from "lucide-svelte/icons/git-branch";
 import GitCommitHorizontal from "lucide-svelte/icons/git-commit-horizontal";
 import GitPullRequest from "lucide-svelte/icons/git-pull-request";
@@ -129,6 +130,7 @@ export const ICON_REGISTRY = {
   "file-text": FileText,
   folder: Folder,
   "folder-plus": FolderPlus,
+  gauge: Gauge,
   "git-branch": GitBranch,
   "git-commit-horizontal": GitCommitHorizontal,
   "git-pull-request": GitPullRequest,

@@ -585,3 +585,64 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 		t.Fatalf("rejected Cloud target changes sent %d upstream requests", cloudCalls.Load()-cloudBefore)
 	}
 }
+
+func TestConnectRedirectDiagnosticsAndSanitization(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		location  string
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:      "rebranded domain strips verify route",
+			status:    http.StatusMovedPermanently,
+			location:  "https://jira.cloud.ru/rest/api/2/myself",
+			wantSub:   "server redirected (HTTP 301) to https://jira.cloud.ru",
+			forbidSub: "/rest/api/2/myself",
+		},
+		{
+			name:      "context path redirect keeps prefix and drops query",
+			status:    http.StatusPermanentRedirect,
+			location:  "https://jira.cloud.ru/jira/rest/api/2/myself?secret=1#frag",
+			wantSub:   "server redirected (HTTP 308) to https://jira.cloud.ru/jira",
+			forbidSub: "secret=1",
+		},
+		{
+			name:      "sso login redirect keeps path without query",
+			status:    http.StatusFound,
+			location:  "https://sso.example.org/login?next=/rest/api/2/myself",
+			wantSub:   "server redirected (HTTP 302) to https://sso.example.org/login",
+			forbidSub: "next=",
+		},
+		{
+			name:      "redirect echoing bearer token is redacted",
+			status:    http.StatusMovedPermanently,
+			location:  "https://evil.example.org/" + fixtureToken + "/rest/api/2/myself",
+			wantSub:   "server redirected (HTTP 301)",
+			forbidSub: fixtureToken,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/rest/api/2/myself" {
+					t.Errorf("unexpected redirected request to %s", r.URL.Path)
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.status)
+			})
+			err := s.Connect(t.Context(), jira, login)
+			if !errors.Is(err, domain.ErrBadRequest) {
+				t.Fatalf("Connect err = %v, want ErrBadRequest", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("Connect err = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+			if tc.forbidSub != "" && strings.Contains(err.Error(), tc.forbidSub) {
+				t.Fatalf("Connect err = %q must not contain %q", err.Error(), tc.forbidSub)
+			}
+		})
+	}
+}

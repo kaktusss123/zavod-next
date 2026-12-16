@@ -184,7 +184,8 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(document.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
     const panel = document.querySelector('[data-setting-field="nodes.atlassian"]');
     expect(panel?.classList.contains("highlighted")).toBe(true);
-    expect(panel?.querySelector('section[aria-label="Jira"]')?.textContent).toContain("Подключить");
+    expect(panel?.querySelector('section[aria-label="Jira"] form')).not.toBeNull();
+    expect(panel?.querySelector('section[aria-label="Jira"]')?.textContent).toContain("Проверить и сохранить");
     expect(textarea.value).toBe("Keep this draft");
 
     delete stores.shell.nodes.work;
@@ -277,14 +278,23 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
   it("does not open settings for a previous session when its Jira status arrives late", async () => {
     const atlassian = jiraApi();
     let reply!: (result: Schemas["AtlassianStatus"]) => void;
-    atlassian.status.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+    atlassian.status.mockImplementation((_nodeId, signal) => {
+      if (signal) {
+        return new Promise((resolve) => {
+          reply = resolve;
+        });
+      }
+      // Keep background probe pending so JiraIssuePicker performs the status check.
+      return new Promise(() => {});
+    });
     const stores = createTestStores({ atlassian });
     activateSession(stores);
     await mountApp(stores);
     await openJira();
     activateSession(stores, [], { id: "sess-2" });
     await flushAll();
-    expect(atlassian.status.mock.calls[0][1].aborted).toBe(true);
+    const pickerCall = atlassian.status.mock.calls.find((args) => Boolean(args[1]));
+    expect(pickerCall?.[1]?.aborted).toBe(true);
     reply({ connections: [] });
     await flushAll();
     expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
@@ -351,24 +361,35 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(stores.firstSend.draft.task).toBeNull();
   });
 
-  it("falls back to manual session task entry when Jira is not connected and prefers explicit session.task in header", async () => {
+  it("routes disconnected Jira directly to auto-expanded settings from draft bar and right inspector, and prefers explicit session.task in header", async () => {
     const atlassian = jiraApi();
     atlassian.status.mockResolvedValue({ connections: [] });
     const stores = createTestStores({ atlassian });
     stores.firstSend.setNodeId("node-local");
     await mountApp(stores);
 
-    host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!.click();
+    const draftTaskBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!;
+    expect(draftTaskBtn.textContent).toContain("Подключить Jira");
+    draftTaskBtn.click();
     await flushAll();
-    const keyInput = document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')!;
-    expect(keyInput).not.toBeNull();
-    expect(document.body.querySelector('[data-testid="session-task-connect-jira"]')).not.toBeNull();
-    keyInput.value = "OPS-15";
-    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.body.querySelector('[data-testid="session-task-popover"]')).toBeNull();
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
     await flushAll();
-    document.body.querySelector<HTMLButtonElement>('[data-testid="session-task-manual-save"]')!.click();
+
+    // Right inspector "Прикрепить задачу" button also goes straight to settings when Jira is not connected.
+    activateSession(stores, [], { task: undefined });
     await flushAll();
-    expect(stores.firstSend.draft.task).toEqual({ key: "OPS-15", source: "manual" });
+    const workspaceAttachBtn = host.querySelector<HTMLButtonElement>('[data-testid="workspace-task-attach"]');
+    expect(workspaceAttachBtn).not.toBeNull();
+    workspaceAttachBtn!.click();
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="session-task-popover"]')).toBeNull();
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
+    await flushAll();
 
     // Active session header prefers explicit session.task over project agentKitTaskRef.
     activateSession(stores, [], {
@@ -382,37 +403,89 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(host.querySelector('[data-testid="work-task-card"]')?.textContent).toContain("EXPLICIT-9");
   });
 
-  it("preserves in-progress manual edits in SessionTaskPopover across WebSocket session updates", async () => {
+  it("closes the + popup on outside click and offers process restart in session header and after connecting Jira", async () => {
     const atlassian = jiraApi();
-    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
-    const stores = createTestStores({ atlassian });
-    activateSession(stores, [], {
-      task: { key: "TEAM-7", title: "Inspect logs", source: "jira" },
-    });
+    atlassian.status.mockResolvedValue({ connections: [] });
+    atlassian.connect.mockResolvedValue({ connections: [jira] });
+    const restartSession = vi.fn().mockResolvedValue({ ok: true });
+    const stores = createTestStores({ atlassian, restartSession });
+    activateSession(stores, [], { id: "sess-1" });
     await mountApp(stores);
 
-    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    // Clicking + opens material popup; clicking outside closes it cleanly.
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!.click();
     await flushAll();
-    document.body.querySelector<HTMLButtonElement>('[data-testid="session-task-switch-manual"]')!.click();
+    expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
+
+    // Wait past bits-ui DismissibleLayer 1ms registration delay and dispatch outside pointerdown.
+    await new Promise((r) => setTimeout(r, 20));
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(down, "pointerType", { value: "mouse" });
+    document.body.dispatchEvent(down);
+    await new Promise((r) => setTimeout(r, 25));
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+
+    // Clicking into the textarea while + is open closes the popup without stealing focus back to +.
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!.click();
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).not.toBeNull();
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+    await new Promise((r) => setTimeout(r, 20));
+    textarea.focus();
+    const taDown = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(taDown, "pointerType", { value: "mouse" });
+    textarea.dispatchEvent(taDown);
+    await new Promise((r) => setTimeout(r, 25));
+    await flushAll();
+    expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+
+    // Session header title popover exposes "Перезапустить процесс".
+    host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+    await flushAll();
+    const headerRestartBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-restart-btn"]')!;
+    expect(headerRestartBtn).not.toBeNull();
+    headerRestartBtn.click();
+    await flushAll();
+    expect(restartSession).toHaveBeenCalledTimes(1);
+
+    // Connecting Jira while an active session is open shows the one-shot restart banner.
+    host.querySelector<HTMLButtonElement>('[data-testid="workspace-task-attach"]')!.click();
+    await flushAll();
+    const form = document.querySelector<HTMLFormElement>('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')!;
+    const dcRadio = form.querySelector<HTMLInputElement>('input[type="radio"][value="datacenter"]')!;
+    dcRadio.click();
+    await flushAll();
+    const urlInput = form.querySelector<HTMLInputElement>('input[type="url"]')!;
+    urlInput.value = "https://jira.cloud.ru";
+    urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const tokenInput = form.querySelector<HTMLInputElement>('input[type="password"]')!;
+    tokenInput.value = "pat-123";
+    tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
     await flushAll();
 
-    const keyInput = document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')!;
-    keyInput.value = "WIP-99";
-    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const banner = host.querySelector('[data-testid="integration-restart-banner"]');
+    expect(banner).not.toBeNull();
+    banner!.querySelector<HTMLButtonElement>('[data-testid="status-banner-restart-btn"]')!.click();
     await flushAll();
-
-    // Simulate a WebSocket session snapshot/delta replacing stores.session.session while the popover is open.
-    stores.session.session = {
-      ...stores.session.session!,
-      title: "Updated over WebSocket",
-    };
-    await flushAll();
-
-    expect(document.body.querySelector('[data-testid="session-task-popover"]')).not.toBeNull();
-    expect(document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')?.value).toBe("WIP-99");
+    expect(host.querySelector('[data-testid="integration-restart-banner"]')).toBeNull();
   });
 
-  it("keeps SessionTaskPopover open on expired Jira 409 so users can still unbind or switch to manual entry", async () => {
+  it("keeps SessionTaskPopover open on expired Jira 409 so users can still unbind or open Jira settings", async () => {
     const atlassian = jiraApi();
     atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(409, "conflict", "expired"));
     const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
@@ -434,7 +507,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(popover).not.toBeNull();
     expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
     expect(popover!.querySelector('[role="alert"]')?.textContent).toContain("токен");
-    expect(popover!.querySelector('[data-testid="session-task-switch-manual"]')).not.toBeNull();
+    expect(popover!.textContent).toContain("Настройки Jira");
 
     popover!.querySelector<HTMLButtonElement>('[data-testid="session-task-clear"]')!.click();
     await flushAll();
@@ -546,14 +619,14 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     const warning = () => document.querySelector('[data-setting-field="nodes.atlassian"] [role="alert"]');
     await lookup("TEAM-7");
     await flushAll();
-    expect(warning()?.textContent).toContain("обновите токен");
+    expect(warning()?.textContent).toContain("актуальный токен");
 
     // Reopening the same node must show the login hint again (now triggered on initial open lookup).
     document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
     await flushAll();
     await openJira();
     await flushAll();
-    expect(warning()?.textContent).toContain("обновите токен");
+    expect(warning()?.textContent).toContain("актуальный токен");
     expect(stores.firstSend.draft.text).toBe("");
   });
 

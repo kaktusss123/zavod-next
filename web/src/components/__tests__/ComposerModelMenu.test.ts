@@ -535,15 +535,8 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       flushSync();
       expect(onRefresh).toHaveBeenCalledTimes(1);
 
-      // Manual refresh button triggers explicit refresh immediately
-      const refreshBtn = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-access-refresh"]',
-      )!;
-      expect(refreshBtn).not.toBeNull();
-      refreshBtn.click();
-      flushSync();
-      expect(onRefresh).toHaveBeenCalledTimes(2);
-      expect(onRefresh).toHaveBeenNthCalledWith(2, { refresh: true });
+      // Background SWR only: manual refresh footer bar is omitted.
+      expect(document.body.querySelector('[data-testid="composer-access-refresh"]')).toBeNull();
 
       // After 20s cooldown, opening triggers SWR again
       trigger.click();
@@ -551,12 +544,12 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       vi.advanceTimersByTime(20_001);
       trigger.click();
       flushSync();
-      expect(onRefresh).toHaveBeenCalledTimes(3);
-      expect(onRefresh).toHaveBeenNthCalledWith(3);
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(onRefresh).toHaveBeenNthCalledWith(2);
 
       unmount(comp);
 
-      // When modes temporarily empty in draft mode with stale value, menu opens with clear and refresh controls
+      // When modes temporarily empty in draft mode with stale value, menu opens with clear control and triggers background SWR
       const onRefreshEmpty = vi.fn();
       const emptyComp = mount(ComposerAccessMenu, {
         target: host,
@@ -576,10 +569,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       emptyTrigger.click();
       flushSync();
       expect(onRefreshEmpty).toHaveBeenCalledTimes(1);
-      const emptyRefreshBtn = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-access-refresh"]',
-      )!;
-      expect(emptyRefreshBtn).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="composer-access-refresh"]')).toBeNull();
       unmount(emptyComp);
     } finally {
       vi.useRealTimers();
@@ -644,20 +634,25 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     )!;
     expect(speedSection).not.toBeNull();
     expect(speedSection.textContent).toContain("Скорость");
-    expect(speedSection.textContent).toContain("Стандарт");
-    expect(speedSection.textContent).toContain("Обычная скорость");
-    expect(speedSection.textContent).toContain("Fast");
-    expect(speedSection.textContent).toContain("2x speed, increased usage");
-    expect(speedSection.textContent).toContain("Ultrafast");
-    expect(speedSection.textContent).toContain("The fastest available responses");
+    expect(
+      speedSection.querySelector('[data-testid="composer-speed-active-label"]')?.textContent?.trim(),
+    ).toBe("Стандарт");
+    // Compact segmented speed control uses icon-only segments with no visible cost caption beneath the rail.
+    expect(speedSection.querySelector('[role="radiogroup"]')).not.toBeNull();
 
     const stdBtn = speedSection.querySelector<HTMLButtonElement>('[data-service-tier="default"]')!;
     const ultrafastBtn = speedSection.querySelector<HTMLButtonElement>('[data-service-tier="ultrafast"]')!;
-    expect(stdBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(ultrafastBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(stdBtn.textContent?.trim()).toBe("");
+    expect(ultrafastBtn.textContent?.trim()).toBe("");
+    expect(stdBtn.getAttribute("role")).toBe("radio");
+    expect(stdBtn.getAttribute("aria-checked")).toBe("true");
+    expect(ultrafastBtn.getAttribute("aria-checked")).toBe("false");
+    expect(ultrafastBtn.getAttribute("aria-label")).toContain("Ultrafast");
     ultrafastBtn.click();
     flushSync();
     expect(onChange).toHaveBeenCalledWith("serviceTier", "ultrafast");
+    // Selecting speed keeps the popover open for multi-parameter adjustments.
+    expect(document.body.querySelector('[data-testid="composer-model-menu"]')).not.toBeNull();
     unmount(standardComp);
 
     // 2. Non-standard tier displays compact badge on composer trigger using tier's native name.

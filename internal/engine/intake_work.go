@@ -167,7 +167,7 @@ func (e *Engine) recoverIntakeRestart(ctx context.Context, p domain.PendingIntak
 	rt.restarting = true
 	stopGen := rt.stopGen
 	rt.mu.Unlock()
-	e.scheduleIntakeRestartLocked(p.SessionID, rt, stopGen, &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation})
+	e.scheduleIntakeRestartLocked(p.SessionID, rt, stopGen, false, &domain.IntakeIdentity{Address: p.Address, Operation: p.Operation})
 	return nil
 }
 

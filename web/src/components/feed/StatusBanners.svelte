@@ -3,6 +3,7 @@
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import ShieldAlert from "lucide-svelte/icons/shield-alert";
   import WifiOff from "lucide-svelte/icons/wifi-off";
+  import X from "lucide-svelte/icons/x";
   import type { ResyncReason } from "../../gen/client.js";
   import Button from "../ui/Button.svelte";
 
@@ -13,9 +14,11 @@
     resyncing: boolean;
     lastResyncReason: ResyncReason | null;
     sandboxRestartRequired: boolean;
+    integrationRestartRequired?: boolean;
     restarting: boolean;
     restartError: string | null;
     onRestart?: () => void;
+    onDismissIntegrationRestart?: () => void;
     onResync?: () => void;
     onOpenWorkspace?: () => void;
   }
@@ -27,15 +30,17 @@
     resyncing,
     lastResyncReason,
     sandboxRestartRequired,
+    integrationRestartRequired = false,
     restarting,
     restartError,
     onRestart,
+    onDismissIntegrationRestart,
     onResync,
     onOpenWorkspace,
   }: Props = $props();
 </script>
 
-{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || restarting || restartError}
+{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || integrationRestartRequired || restarting || restartError}
 <div class="zavod-column-track pt-2">
   <div class="zavod-column-shell space-y-1.5">
   {#if !nodeOnline}
@@ -92,30 +97,50 @@
     </div>
   {/if}
 
-  {#if sandboxRestartRequired || restarting}
+  {#if sandboxRestartRequired || integrationRestartRequired || restarting}
     <div
       role="status"
+      data-testid={integrationRestartRequired && !sandboxRestartRequired ? "integration-restart-banner" : undefined}
       class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[0.8125rem] leading-[1.125rem] text-[#ffdf9f]"
     >
       <div class="flex min-w-0 flex-1 basis-52 items-center gap-2">
         <ShieldAlert class="h-3.5 w-3.5 shrink-0" />
         <span>
           {#if restarting}
-            Перезапускаем процесс агента для нового состава проектов…
-          {:else}
+            {sandboxRestartRequired
+              ? "Перезапускаем процесс агента для нового состава проектов…"
+              : "Перезапускаем процесс агента…"}
+          {:else if sandboxRestartRequired}
             Состав проектов изменился — перезапустите процесс агента, чтобы открыть доступ к новым папкам.
+          {:else}
+            Подключена интеграция — перезапустите процесс агента, чтобы открыть доступ к новым инструментам.
           {/if}
         </span>
       </div>
       <div class="flex items-center gap-1">
         {#if onRestart && !restarting}
-          <Button variant="warning" size="xs" onclick={onRestart}>
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="status-banner-restart-btn"
+            onclick={onRestart}
+          >
             <RefreshCw class="h-3 w-3" />
             Перезапустить процесс
           </Button>
         {/if}
-        {#if onOpenWorkspace}
+        {#if sandboxRestartRequired && onOpenWorkspace}
           <Button variant="ghost" size="xs" onclick={onOpenWorkspace}>Проекты</Button>
+        {/if}
+        {#if integrationRestartRequired && !sandboxRestartRequired && !restarting && onDismissIntegrationRestart}
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label="Скрыть уведомление о перезапуске"
+            onclick={onDismissIntegrationRestart}
+          >
+            <X class="h-3 w-3" />
+          </Button>
         {/if}
       </div>
     </div>
