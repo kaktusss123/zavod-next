@@ -177,7 +177,10 @@
     all = current?.scope[0] === "*";
     keys = all ? "" : (current?.scope.join(", ") ?? "");
     void tick().then(() => {
-      panelEl?.querySelector<HTMLInputElement>(`#atl-url-${product}`)?.focus();
+      const form = panelEl?.querySelector<HTMLFormElement>(`#atl-url-${product}`)?.form;
+      if (form && !form.contains(document.activeElement)) {
+        panelEl?.querySelector<HTMLInputElement>(`#atl-url-${product}`)?.focus();
+      }
     });
   }
 
@@ -185,7 +188,11 @@
     reset();
     removing = product;
     void tick().then(() => {
-      panelEl?.querySelector<HTMLButtonElement>(`[data-cancel-remove="${product}"]`)?.focus();
+      const cancel = panelEl?.querySelector<HTMLButtonElement>(`[data-cancel-remove="${product}"]`);
+      const drawer = cancel?.closest(".atlDangerDrawer");
+      if (cancel && drawer && !drawer.contains(document.activeElement)) {
+        cancel.focus();
+      }
     });
   }
 
@@ -223,6 +230,14 @@
       connections = result.connections;
       unavailable = result.unavailable ?? [];
       if (opts.success) notice = opts.success;
+      if (opts.mutated) {
+        const targetProduct = opts.mutated;
+        void tick().then(() => {
+          if (document.activeElement === document.body || !panelEl?.contains(document.activeElement)) {
+            panelEl?.querySelector<HTMLButtonElement>(`[data-product-action="${targetProduct}"]`)?.focus();
+          }
+        });
+      }
     } catch (err) {
       if (seq !== sequence) return;
       const mapped = mapError(err);

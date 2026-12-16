@@ -938,6 +938,7 @@
 
     .jpSearchInput {
       height: 2.5rem;
+      padding-right: 2.5rem;
       font-size: 1rem;
     }
 

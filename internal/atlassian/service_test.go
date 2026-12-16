@@ -549,7 +549,7 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 	before := calls.Load()
 	for _, mutated := range []domain.AtlassianLogin{
 		{Edition: datacenter, BaseURL: login.BaseURL + "/other", Scope: []string{"APP"}},
-		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", Scope: []string{"APP"}},
+		{Edition: cloud, BaseURL: login.BaseURL, Email: "a@example.org", Scope: []string{"APP"}},
 	} {
 		if err := s.Connect(t.Context(), jira, mutated); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("expected ErrBadRequest for target change without token (%+v), got %v", mutated, err)
@@ -559,7 +559,7 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 		t.Fatalf("rejected target changes sent %d upstream requests", calls.Load()-before)
 	}
 
-	// Verify Cloud email and CloudID target changes without a token also fail with zero upstream calls.
+	// Verify Cloud edition, email, and CloudID target changes without a token also fail with zero upstream calls.
 	var cloudCalls atomic.Int32
 	cloudSvc := New(t.TempDir(), roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		cloudCalls.Add(1)
@@ -572,6 +572,7 @@ func TestConnectReusesTokenForScopeOnlyUpdateAndBlocksTargetChange(t *testing.T)
 	mustConnect(t, cloudSvc, jira, cloudLogin)
 	cloudBefore := cloudCalls.Load()
 	for _, mutated := range []domain.AtlassianLogin{
+		{Edition: datacenter, BaseURL: "https://team.atlassian.net", Scope: []string{"APP"}},
 		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "other@example.org", CloudID: "site-a", Scope: []string{"APP"}},
 		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", CloudID: "site-b", Scope: []string{"APP"}},
 		{Edition: cloud, BaseURL: "https://team.atlassian.net", Email: "a@example.org", CloudID: "", Scope: []string{"APP"}},
