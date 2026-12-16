@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,11 @@ func (s *Service) doRequest(ctx context.Context, c *connection, route string, pa
 			return fmt.Errorf("server rate limit, retry after %d seconds", n)
 		}
 		return errors.New("server rate limit, try again later")
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if target := sanitizeRedirectTarget(req.URL, resp.Header.Get("Location"), route, c); target != "" {
+			return fmt.Errorf("server redirected (HTTP %d) to %s", resp.StatusCode, target)
+		}
+		return fmt.Errorf("server redirected (HTTP %d)", resp.StatusCode)
 	default:
 		return fmt.Errorf("server returned HTTP %d", resp.StatusCode)
 	}
@@ -115,6 +121,39 @@ func (s *Service) doRequest(ctx context.Context, c *connection, route string, pa
 
 func (c *connection) containsCredential(text string) bool {
 	return strings.Contains(text, c.Token) || (c.Edition == cloud && strings.Contains(text, base64.StdEncoding.EncodeToString([]byte(c.Email+":"+c.Token))))
+}
+
+// sanitizeRedirectTarget extracts a credential-free, query-free URL from a 3xx Location header.
+// When the redirect points at the same API route (for example after a domain rebrand or context
+// path move), it strips that route suffix so the caller receives the clean site base URL.
+func sanitizeRedirectTarget(base *url.URL, location, route string, c *connection) string {
+	raw := strings.TrimSpace(location)
+	if raw == "" || base == nil || c.containsCredential(raw) {
+		return ""
+	}
+	u, err := base.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return ""
+	}
+	if c.containsCredential(u.Host) || c.containsCredential(u.Path) {
+		return ""
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	if cleanPath != "" {
+		cleanPath = path.Clean(cleanPath)
+	}
+	if route != "" && strings.HasSuffix(cleanPath, route) {
+		cleanPath = strings.TrimRight(strings.TrimSuffix(cleanPath, route), "/")
+	}
+	out := (&url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   cleanPath,
+	}).String()
+	if c.containsCredential(out) {
+		return ""
+	}
+	return out
 }
 
 func (s *Service) verify(ctx context.Context, c *connection) error {

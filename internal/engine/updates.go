@@ -20,6 +20,7 @@ const (
 	updateResumePlanTTL          = 5 * time.Minute
 	updateRestartStopTurnTimeout = 4 * time.Second
 	updateResumePromptText       = "ZAVOD server restarted to apply an update and interrupted your previous turn. Any running shell commands or subagents were stopped. Inspect the current workspace and process state before continuing your previous task."
+	restartResumePromptText      = "ZAVOD restarted the agent process for this session and interrupted your previous turn. Any running shell commands or subagents were stopped. Inspect the current workspace and process state before continuing your previous task."
 )
 
 var _ domain.NodeUpdateService = (*Engine)(nil)
@@ -263,64 +264,77 @@ func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context, sessionIDs []
 }
 
 func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID string) {
+	e.dispatchSystemResumeTurn(
+		ctx,
+		sessionID,
+		"resume_start",
+		"update-resume-",
+		updateResumePromptText,
+		domain.SessionStatusInterrupted,
+	)
+}
+
+// prepareReservedSystemResumeLocked validates store eligibility, persists the system resume
+// direct-input lease, publishes its stream event, and admits the background worker.
+// Caller MUST hold commitPublishMu with rt.turnActive=true and rt.turnID=turnID already reserved.
+// Returns nil without releasing rt's turn reservation if the resume cannot proceed.
+func (e *Engine) prepareReservedSystemResumeLocked(
+	ctx context.Context,
+	sessionID string,
+	rt *sessionRuntime,
+	stopGen uint64,
+	turnID string,
+	wasPaused bool,
+	logPhase string,
+	commandPrefix string,
+	promptText string,
+	allowedStatuses ...domain.SessionStatus,
+) *directSendWork {
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "load_session_failed", "err", err)
-		return
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "load_session_failed", "err", err)
+		return nil
 	}
-	if reason := updateResumeSessionSkipReason(sess, domain.SessionStatusInterrupted); reason != "" {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", reason)
-		return
+	if reason := updateResumeSessionSkipReason(sess, allowedStatuses...); reason != "" {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", reason)
+		return nil
 	}
 	if _, hasDriver := e.drivers[sess.Harness]; !hasDriver {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "driver_unavailable", "harness", sess.Harness)
-		return
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "driver_unavailable", "harness", sess.Harness)
+		return nil
 	}
 	hasPending, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
 	if err != nil {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "check_pending_delivery_failed", "err", err)
-		return
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "check_pending_delivery_failed", "err", err)
+		return nil
 	}
 	if hasPending {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "pending_or_uncertain_delivery")
-		return
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "pending_or_uncertain_delivery")
+		return nil
 	}
 
-	rt, target := e.snapshotDirectInputTarget(sessionID)
-	turnID := newID()
-	wasPaused := false
-	_, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, target.stopGen, turnID, &wasPaused)
-	if err != nil || !reserved {
-		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "reserve_turn_failed", "reserved", reserved, "err", err)
-		return
-	}
-
-	commandID := "update-resume-" + turnID
+	commandID := commandPrefix + turnID
 	cmd := domain.SubmitInputCmd{
 		CommandID: commandID,
 		SessionID: sessionID,
 		Mode:      domain.InputModeSend,
-		Text:      updateResumePromptText,
+		Text:      promptText,
 		Origin:    domain.MessageOriginUpdateResume,
 	}
 	bodyHash, err := cmd.RequestBodyHash()
 	if err != nil {
-		rt.releaseTurn(turnID)
-		return
+		return nil
 	}
 
-	attemptID := newID()
-	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == target.stopGen &&
+	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
 		rt.turnActive && rt.turnID == turnID
 	rt.mu.Unlock()
 	if !current {
-		e.commitPublishMu.Unlock()
-		rt.releaseTurn(turnID)
-		return
+		return nil
 	}
 
+	attemptID := newID()
 	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{
 		CommandID: commandID,
 		BodyHash:  bodyHash,
@@ -329,14 +343,12 @@ func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID strin
 		TurnID:    turnID,
 		AttemptID: attemptID,
 		Mode:      domain.InputModeSend,
-		Text:      updateResumePromptText,
+		Text:      promptText,
 		Origin:    domain.MessageOriginUpdateResume,
 	})
 	if err != nil {
-		e.commitPublishMu.Unlock()
-		rt.releaseTurn(turnID)
-		e.cfg.Logger.Warn("persist update resume turn", "sessionId", sessionID, "err", err)
-		return
+		e.cfg.Logger.Warn("persist system resume turn", "phase", logPhase, "sessionId", sessionID, "err", err)
+		return nil
 	}
 
 	rt.mu.Lock()
@@ -346,28 +358,87 @@ func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID strin
 		e.publishSessionAndShell(*lease.Event)
 	}
 
-	work := directSendWork{
+	if !e.admitWorker() {
+		return nil
+	}
+	return &directSendWork{
 		cmd:       cmd,
 		session:   sess,
 		rt:        rt,
-		stopGen:   target.stopGen,
+		stopGen:   stopGen,
 		turnID:    turnID,
 		paused:    wasPaused,
 		attemptID: lease.Attempt.AttemptID,
 	}
-	if !e.admitWorker() {
-		e.commitPublishMu.Unlock()
-		rt.releaseTurn(turnID)
-		return
-	}
-	e.commitPublishMu.Unlock()
+}
 
+func (e *Engine) dispatchSystemResumeTurn(
+	ctx context.Context,
+	sessionID string,
+	logPhase string,
+	commandPrefix string,
+	promptText string,
+	allowedStatuses ...domain.SessionStatus,
+) bool {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "load_session_failed", "err", err)
+		return false
+	}
+	if reason := updateResumeSessionSkipReason(sess, allowedStatuses...); reason != "" {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", reason)
+		return false
+	}
+	if _, hasDriver := e.drivers[sess.Harness]; !hasDriver {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "driver_unavailable", "harness", sess.Harness)
+		return false
+	}
+	hasPending, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
+	if err != nil {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "check_pending_delivery_failed", "err", err)
+		return false
+	}
+	if hasPending {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "pending_or_uncertain_delivery")
+		return false
+	}
+
+	rt, target := e.snapshotDirectInputTarget(sessionID)
+	turnID := newID()
+	wasPaused := false
+	_, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, target.stopGen, turnID, &wasPaused)
+	if err != nil || !reserved {
+		e.cfg.Logger.Info("skipping session from system resume", "phase", logPhase, "sessionId", sessionID, "reason", "reserve_turn_failed", "reserved", reserved, "err", err)
+		return false
+	}
+
+	e.commitPublishMu.Lock()
+	work := e.prepareReservedSystemResumeLocked(
+		ctx,
+		sessionID,
+		rt,
+		target.stopGen,
+		turnID,
+		wasPaused,
+		logPhase,
+		commandPrefix,
+		promptText,
+		allowedStatuses...,
+	)
+	e.commitPublishMu.Unlock()
+	if work == nil {
+		rt.releaseTurn(turnID)
+		return false
+	}
+
+	w := *work
 	go func() {
 		defer e.wg.Done()
-		if _, err := e.runDirectSend(e.baseCtx, work); err != nil && !errors.Is(err, domain.ErrLaunchSuperseded) {
-			e.cfg.Logger.Warn("dispatch update resume turn", "sessionId", sessionID, "err", err)
+		if _, err := e.runDirectSend(e.baseCtx, w); err != nil && !errors.Is(err, domain.ErrLaunchSuperseded) {
+			e.cfg.Logger.Warn("dispatch system resume turn", "phase", logPhase, "sessionId", sessionID, "err", err)
 		}
 	}()
+	return true
 }
 
 func (e *Engine) sessionHasPendingOrUncertainDelivery(ctx context.Context, sessionID string) (bool, error) {

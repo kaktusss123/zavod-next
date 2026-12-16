@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -450,5 +451,211 @@ func TestEngineNeedsRestartPauseStoreFailureFailsClosedAndRecoversOnStop(t *test
 	}
 	if got := ds1.stdinWrite.Load(); got != 1 {
 		t.Fatalf("tainted process received extra writes during StopSession: %d", got)
+	}
+}
+
+func TestEngineRestartSessionAutoResumesActiveRunningTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := newMockStore("node-ar", "epoch-ar")
+
+	var (
+		mu       sync.Mutex
+		sessions []*mockDriverSession
+	)
+	drv := &mockDriver{
+		name: "generic",
+		caps: domain.Capabilities{Harness: "generic", SupportsSteer: true, SupportsNativeResume: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			nativeID := spec.NativeSessionID
+			if nativeID == "" {
+				nativeID = "native-ar-1"
+			}
+			ds := newMockDriverSession(5000+int(spec.LaunchAttemptID), nativeID, sink)
+			if err := onSpawned(domain.RuntimeLease{
+				SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID,
+				PID: ds.PID(), PGID: ds.PGID(), StartedAt: time.Now().UTC(),
+			}); err != nil {
+				_ = ds.Close(context.Background())
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				ds.stdinWrite.Add(1)
+				mu.Lock()
+				ds.sentInputs = append(ds.sentInputs, input.Text)
+				mu.Unlock()
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			mu.Lock()
+			sessions = append(sessions, ds)
+			mu.Unlock()
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     &mockWorkspace{},
+		Drivers:       map[string]domain.HarnessDriver{"generic": drv},
+		ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createTestSession(t, eng, "generic")
+
+	// Start an active turn and pause the queue with a queued item to verify paused queues stay paused.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-ar-send-1",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "work on task",
+	}); err != nil {
+		t.Fatalf("SubmitInput(send): %v", err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-ar-queue-1",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeQueue,
+		Text:      "later queued item",
+	}); err != nil {
+		t.Fatalf("SubmitInput(queue): %v", err)
+	}
+	if _, err := st.SetQueuePaused(ctx, sess.ID, true); err != nil {
+		t.Fatalf("SetQueuePaused: %v", err)
+	}
+
+	// Restart while the turn is actively running.
+	if err := eng.RestartSession(ctx, sess.ID); err != nil {
+		t.Fatalf("RestartSession: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var ds2 *mockDriverSession
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		if len(sessions) >= 2 && sessions[1].stdinWrite.Load() >= 1 {
+			ds2 = sessions[1]
+			mu.Unlock()
+			break
+		}
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ds2 == nil {
+		t.Fatalf("expected restarted session ds2 to auto-resume active turn")
+	}
+
+	mu.Lock()
+	sent2 := append([]string(nil), ds2.sentInputs...)
+	mu.Unlock()
+	if len(sent2) != 1 || !strings.Contains(sent2[0], "restarted the agent process") {
+		t.Fatalf("unexpected auto-resume inputs on ds2: %v", sent2)
+	}
+
+	after, err := st.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if !after.QueuePaused {
+		t.Fatalf("expected queuePaused=true to remain preserved across restart auto-resume")
+	}
+}
+
+func TestEngineRestartSessionDoesNotAutoResumeWhenWaitingInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := newMockStore("node-ar-wait", "epoch-ar-wait")
+	var (
+		mu       sync.Mutex
+		sessions []*mockDriverSession
+	)
+	drv := &mockDriver{
+		name: "generic",
+		caps: domain.Capabilities{Harness: "generic", SupportsSteer: true, SupportsNativeResume: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			nativeID := spec.NativeSessionID
+			if nativeID == "" {
+				nativeID = "native-ar-wait-1"
+			}
+			ds := newMockDriverSession(5100+int(spec.LaunchAttemptID), nativeID, sink)
+			if err := onSpawned(domain.RuntimeLease{
+				SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID,
+				PID: ds.PID(), PGID: ds.PGID(), StartedAt: time.Now().UTC(),
+			}); err != nil {
+				_ = ds.Close(context.Background())
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				ds.stdinWrite.Add(1)
+				mu.Lock()
+				ds.sentInputs = append(ds.sentInputs, input.Text)
+				mu.Unlock()
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			mu.Lock()
+			sessions = append(sessions, ds)
+			mu.Unlock()
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     &mockWorkspace{},
+		Drivers:       map[string]domain.HarnessDriver{"generic": drv},
+		ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createTestSession(t, eng, "generic")
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-wait-1",
+		SessionID: sess.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "ask permission",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+
+	mu.Lock()
+	ds1 := sessions[0]
+	mu.Unlock()
+	if err := ds1.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID:   "dlg-1",
+		SessionID:   sess.ID,
+		Kind:        "permission",
+		PayloadJSON: []byte(`{"tool":"bash"}`),
+	}); err != nil {
+		t.Fatalf("OnDialogOpen: %v", err)
+	}
+
+	if err := eng.RestartSession(ctx, sess.ID); err != nil {
+		t.Fatalf("RestartSession: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	if len(sessions) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 driver sessions, got %d", len(sessions))
+	}
+	ds2 := sessions[1]
+	mu.Unlock()
+	if got := ds2.stdinWrite.Load(); got != 0 {
+		t.Fatalf("waiting_input session must not auto-resume on restart, got %d writes", got)
 	}
 }

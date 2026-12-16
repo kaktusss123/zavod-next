@@ -38,6 +38,7 @@
     buildSentAttachmentPreviewTarget,
     type AttachmentPreviewTarget,
   } from "./lib/attachmentPreview.js";
+  import { probeJiraConnection } from "./lib/atlassianStatusCache.svelte.js";
   import {
     BackgroundNotificationTracker,
     dispatchBrowserNotification,
@@ -139,6 +140,7 @@
   let settingsInitialSection = $state<SettingsSectionId>("delivery");
   let settingsInitialField = $state<string | null>(null);
   let jiraLoginNodeId = $state<string | null>(null);
+  let integrationRestartSessionKey = $state<string | null>(null);
   let inspectorTab = $state<InspectorTab>("workspace");
 
   let paletteOpen = $state(false);
@@ -1192,6 +1194,39 @@
   const hasFeedContent = $derived(
     hasHistory || hasQueueFeedContent || Boolean(activeOptimisticPending),
   );
+  const activeSessionAddressKey = $derived(
+    app.session.activeNodeId && app.session.activeSessionId
+      ? `${app.session.activeNodeId}:${app.session.activeSessionId}`
+      : null,
+  );
+  const integrationRestartRequired = $derived(
+    Boolean(
+      activeSessionAddressKey &&
+        integrationRestartSessionKey === activeSessionAddressKey,
+    ),
+  );
+  const jiraProbeNodeId = $derived.by(() => {
+    const targetNodeId = hasActiveSession
+      ? app.session.activeNodeId
+      : (app.firstSend.attempt?.nodeId ?? app.firstSend.draft.nodeId);
+    if (!targetNodeId) return null;
+    const node = app.shell.getNode(targetNodeId);
+    return node?.state === "online" ? targetNodeId : null;
+  });
+
+  $effect(() => {
+    const targetNodeId = jiraProbeNodeId;
+    if (!targetNodeId || !app.api.atlassian) return;
+    untrack(() => {
+      void probeJiraConnection(app.api.atlassian, targetNodeId);
+    });
+  });
+
+  $effect(() => {
+    if (app.session.restarting && integrationRestartRequired) {
+      integrationRestartSessionKey = null;
+    }
+  });
 
   const hasAuthoritativeSnapshot = $derived.by(() => {
     const nodeId = app.session.activeNodeId;
@@ -2191,6 +2226,11 @@
       onToggleLeft={() => togglePanel("left")}
       onToggleRight={() => togglePanel("right")}
       onOpenLocalSearch={hasActiveSession ? () => openLocalSearch() : undefined}
+      onRestartProcess={hasActiveSession ? () => void app.session.restart() : undefined}
+      restartingProcess={app.session.restarting}
+      restartDisabledReason={app.session.restartPhase === "uncertain"
+        ? "Сначала сверьте состояние прошлого перезапуска"
+        : effectiveSessionWriteDisabledReason}
       onOpenJiraSettings={(target, trigger) => {
         jiraLoginNodeId = target;
         shellFocus.rememberModalOpen("canvas", trigger);
@@ -2302,11 +2342,18 @@
             resyncing={app.session.resyncing}
             lastResyncReason={app.session.lastResyncReason}
             sandboxRestartRequired={app.session.sandboxRestartRequired}
+            {integrationRestartRequired}
             restarting={app.session.restarting}
             restartError={null}
             onRestart={sessionWritable && app.session.restartPhase !== "uncertain"
-              ? () => void app.session.restart()
+              ? () => {
+                  integrationRestartSessionKey = null;
+                  void app.session.restart();
+                }
               : undefined}
+            onDismissIntegrationRestart={() => {
+              integrationRestartSessionKey = null;
+            }}
             onResync={() => app.session.resubscribe(true)}
             onOpenWorkspace={() => openInspectorTab("workspace")}
           />
@@ -2907,6 +2954,18 @@
     ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
     : undefined}
   atlassian={app.api.atlassian}
+  onAtlassianChanged={(changedNodeId, _product, connected) => {
+    if (
+      connected &&
+      hasActiveSession &&
+      app.session.activeNodeId === changedNodeId &&
+      app.session.activeSessionId
+    ) {
+      integrationRestartSessionKey = `${changedNodeId}:${app.session.activeSessionId}`;
+    } else if (!connected && integrationRestartSessionKey?.startsWith(`${changedNodeId}:`)) {
+      integrationRestartSessionKey = null;
+    }
+  }}
   onLoadForgeStatus={app.api.getForgeStatus
     ? (nodeId, force) => app.api.getForgeStatus!(nodeId, force)
     : undefined}

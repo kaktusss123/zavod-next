@@ -346,23 +346,29 @@ func (e *Engine) interruptOrphanedSubagentsLocked(ctx context.Context, sessionID
 // Revocation synchronizes with individual nonblocking writes. Interrupting and
 // closing the driver process happens asynchronously.
 func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
-	_, _, err := e.retireSessionProcess(ctx, sessionID, false, nil)
+	_, _, _, err := e.retireSessionProcess(ctx, sessionID, false, nil)
 	return err
 }
 
-func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, error) {
+func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, bool, error) {
 	if sessionID == "" {
-		return nil, 0, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+		return nil, 0, false, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	if e.isShuttingDown() {
-		return nil, 0, domain.ErrLaunchSuperseded
+		return nil, 0, false, domain.ErrLaunchSuperseded
 	}
 	prevSess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
+	}
+
+	hasPendingDelivery := false
+	if restart {
+		pending, pErr := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
+		hasPendingDelivery = pErr != nil || pending
 	}
 
 	rt := e.getOrCreateRuntime(sessionID)
@@ -371,8 +377,12 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	// Close the write guard before writing the revocation to SQLite.
 	if restart && rt.restarting {
 		rt.unlockWriteState()
-		return nil, 0, fmt.Errorf("%w: session restart in progress", domain.ErrConflict)
+		return nil, 0, false, fmt.Errorf("%w: session restart in progress", domain.ErrConflict)
 	}
+	resumeCandidate := restart &&
+		!hasPendingDelivery &&
+		updateResumeRuntimeSkipReasonLocked(rt) == "" &&
+		updateResumeSessionSkipReason(prevSess, domain.SessionStatusRunning) == ""
 	wasStopping, wasRestarting := rt.stopping, rt.restarting
 	rt.stopping = true
 	rt.restarting = restart
@@ -394,7 +404,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 		rt.restarting = wasRestarting
 		rt.stopGen--
 		rt.unlockWriteState()
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	rt.mu.Lock()
@@ -468,7 +478,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 		}()
 	}
 
-	return rt, stopGen, nil
+	return rt, stopGen, resumeCandidate, nil
 }
 
 func (e *Engine) stopDriverAsync(rt *sessionRuntime, ds domain.DriverSession, oldLaunchID int64, stopDone chan struct{}) {

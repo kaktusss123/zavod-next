@@ -54,6 +54,12 @@ func TestRestartWaitsForExitAndReadsCurrentSandboxRoots(t *testing.T) {
 				t.Fatal(err)
 			}
 			old := drv.latestSession(id)
+			old.mu.Lock()
+			firstTurnID := old.sentInputs[0].TurnID
+			old.mu.Unlock()
+			if err := old.emitAssistantMessageAndComplete(ctx, firstTurnID, "done"); err != nil {
+				t.Fatal(err)
+			}
 			if err := eng.DetachProject(ctx, id, filepath.Base(oldRoot)); err != nil {
 				t.Fatal(err)
 			}

@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 describe("Atlassian connections", () => {
-  it("sends credentials only on explicit connect and clears them after a failed verification", async () => {
+  it("sends credentials only on explicit connect, preserves token on failure, and clears it on success", async () => {
     const connect = vi.fn().mockRejectedValueOnce(new Error("server rejected the credentials"))
       .mockResolvedValueOnce(configured);
     const disconnect = vi.fn().mockResolvedValue({ connections: [] });
@@ -79,7 +79,7 @@ describe("Atlassian connections", () => {
       edition: "cloud", baseUrl: "https://team.atlassian.net", token: "fixture-value",
       scope: ["TEAM"], email: "user@example.org", cloudId: "site-id",
     });
-    expect(field('input[type="password"]').value).toBe("");
+    expect(field('input[type="password"]').value).toBe("fixture-value");
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("Не удалось войти");
     fill('input[type="password"]', "fixture-next");
     click("Проверить и сохранить");
@@ -96,6 +96,60 @@ describe("Atlassian connections", () => {
     await settle();
     expect(disconnect).toHaveBeenCalledWith("work", "jira");
     expect(document.body.textContent).not.toContain("Test reader");
+  });
+
+  it("surfaces HTTP 301 redirect target, keeps token in field, and retries with the redirected URL in one click", async () => {
+    const connect = vi.fn()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "bad request: server redirected (HTTP 301) to https://jira.cloud.ru"))
+      .mockResolvedValueOnce({
+        connections: [{
+          product: "jira",
+          edition: "datacenter",
+          baseUrl: "https://jira.cloud.ru",
+          scope: ["*"],
+          account: "Reader",
+          email: "",
+          cloudId: "",
+        }],
+      });
+    const onConnectionChanged = vi.fn();
+    const component = mount(AtlassianSection, {
+      target: document.body,
+      props: {
+        api: { status: async () => ({ connections: [] }), connect, disconnect: vi.fn(), lookupJiraIssues: vi.fn() },
+        nodeId: "work", remote: true, online: true, highlighted: true, loginRequested: true,
+        onConnectionChanged,
+      },
+    });
+    cleanup = () => unmount(component);
+    await settle();
+
+    // loginRequested auto-expands the Jira form immediately without an extra click.
+    expect(document.querySelector("form")).not.toBeNull();
+    field('input[type="radio"][value="datacenter"]').click();
+    await settle();
+    fill('input[type="url"]', "https://jira.sbercloud.tech");
+    fill('input[type="password"]', "pat-secret-1");
+    click("Проверить и сохранить");
+    await settle();
+
+    // Token stays intact and the 301 diagnostic offers a one-click apply + retry button.
+    expect(field('input[type="password"]').value).toBe("pat-secret-1");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("HTTP 301");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("https://jira.cloud.ru");
+
+    const applyBtn = document.querySelector<HTMLButtonElement>('[data-testid="atlassian-apply-redirect"]')!;
+    expect(applyBtn).not.toBeNull();
+    applyBtn.click();
+    await settle();
+
+    expect(connect).toHaveBeenNthCalledWith(2, "work", "jira", {
+      edition: "datacenter",
+      baseUrl: "https://jira.cloud.ru",
+      scope: ["*"],
+      token: "pat-secret-1",
+    });
+    expect(onConnectionChanged).toHaveBeenCalledWith("work", "jira", true);
   });
 
   it("updates scope on an existing connection without re-entering the token and requires a token when target changes", async () => {
@@ -166,8 +220,8 @@ describe("Atlassian connections", () => {
     });
     cleanup = () => unmount(component);
     await settle();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("обновите токен");
-    click("Обновить токен");
+    // loginRequested auto-expands the Jira form with the reauth warning already visible.
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("актуальный токен");
     fill('input[aria-label="Ключи проектов Jira"]', "TEAM, NEW");
     field('[data-testid="atlassian-refresh-btn"]').click();
     await settle();

@@ -43,6 +43,9 @@
     onToggleLeft: () => void;
     onToggleRight: () => void;
     onOpenLocalSearch?: () => void;
+    onRestartProcess?: () => void;
+    restartingProcess?: boolean;
+    restartDisabledReason?: string | null;
     onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     leftToggleEl?: HTMLButtonElement | null;
     rightToggleEl?: HTMLButtonElement | null;
@@ -70,6 +73,9 @@
     onToggleLeft,
     onToggleRight,
     onOpenLocalSearch,
+    onRestartProcess,
+    restartingProcess = false,
+    restartDisabledReason = null,
     onOpenJiraSettings,
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
@@ -371,6 +377,9 @@
             isPhone={layout.isPhone}
             nodeBadgeLabel={headerNodeBadgeLabel}
             {onOpenLocalSearch}
+            {onRestartProcess}
+            {restartingProcess}
+            {restartDisabledReason}
           />
         {/key}
       {:else if isSessionRoute}

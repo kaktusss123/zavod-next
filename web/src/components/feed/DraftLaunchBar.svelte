@@ -33,6 +33,7 @@
     reduceCoveredProjectPaths,
   } from "../../lib/projectPaths.js";
   import type { AtlassianApi } from "../../lib/api.js";
+  import { getJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -316,6 +317,15 @@
       : undefined,
   );
   const draftTask = $derived(firstSend.draft.task);
+  const taskNodeId = $derived(
+    selectedNode?.state === "online" ? effectiveNodeId : null,
+  );
+  const jiraConnected = $derived(getJiraConnected(atlassian, taskNodeId));
+  const jiraNeedsConnect = $derived(
+    !draftTask &&
+      jiraConnected === false &&
+      Boolean(taskNodeId && onOpenJiraSettings),
+  );
 </script>
 
 {#snippet taskTrigger(
@@ -348,14 +358,16 @@
       type="button"
       disabled={taskDisabled}
       data-testid="draft-task"
-      aria-label="Прикрепить задачу сессии"
+      aria-label={jiraNeedsConnect ? "Подключить Jira" : "Прикрепить задачу сессии"}
       class="inline-flex max-w-full shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
         ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
         : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
     >
       <Icon name="circle-dot" size={13} class="shrink-0" />
-      <span class="truncate">Задача</span>
-      <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+      <span class="truncate">{jiraNeedsConnect ? "Подключить Jira" : "Задача"}</span>
+      {#if !jiraNeedsConnect}
+        <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+      {/if}
     </button>
   {/if}
 {/snippet}

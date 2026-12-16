@@ -30,32 +30,32 @@ func errProcessRestartRequired() error {
 }
 
 // RestartSession retires the current CLI before opening the same native
-// session with the current project roots. It leaves the queue pause setting
-// alone and never creates an input or a turn.
+// session with the current project roots and integrations. It preserves queue
+// pause state and automatically resumes an interrupted active running turn.
 func (e *Engine) RestartSession(ctx context.Context, sessionID string) error {
 	return e.restartSession(ctx, sessionID, nil)
 }
 
 func (e *Engine) restartSession(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) error {
-	rt, stopGen, err := e.retireSessionProcess(ctx, sessionID, true, intake)
+	rt, stopGen, resumeAfterRestart, err := e.retireSessionProcess(ctx, sessionID, true, intake)
 	if err != nil {
 		return err
 	}
 	if intake == nil {
-		return e.continueRestart(ctx, sessionID, rt, stopGen, nil)
+		return e.continueRestart(ctx, sessionID, rt, stopGen, resumeAfterRestart, nil)
 	}
 
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	if !e.isShuttingDown() {
-		e.scheduleIntakeRestartLocked(sessionID, rt, stopGen, intake)
+		e.scheduleIntakeRestartLocked(sessionID, rt, stopGen, resumeAfterRestart, intake)
 	}
 	return nil
 }
 
-func (e *Engine) scheduleIntakeRestartLocked(sessionID string, rt *sessionRuntime, stopGen uint64, intake *domain.IntakeIdentity) {
+func (e *Engine) scheduleIntakeRestartLocked(sessionID string, rt *sessionRuntime, stopGen uint64, resumeAfterRestart bool, intake *domain.IntakeIdentity) {
 	e.startIntakeWorkLocked(func(ctx context.Context) {
-		err := e.continueRestart(ctx, sessionID, rt, stopGen, intake)
+		err := e.continueRestart(ctx, sessionID, rt, stopGen, resumeAfterRestart, intake)
 		if ctx.Err() != nil {
 			// Startup decides whether a pending restart crossed the write boundary.
 			return
@@ -75,17 +75,72 @@ func (e *Engine) scheduleIntakeRestartLocked(sessionID string, rt *sessionRuntim
 	})
 }
 
-func (e *Engine) continueRestart(ctx context.Context, sessionID string, rt *sessionRuntime, stopGen uint64, intake *domain.IntakeIdentity) (err error) {
+func (e *Engine) continueRestart(ctx context.Context, sessionID string, rt *sessionRuntime, stopGen uint64, resumeAfterRestart bool, intake *domain.IntakeIdentity) (err error) {
 	defer func() {
+		var resumeWork *directSendWork
+		shouldDispatchQueue := false
+
 		e.commitPublishMu.Lock()
 		rt.mu.Lock()
 		current := rt.stopGen == stopGen
 		if current {
 			rt.restarting = false
 		}
-		rt.mu.Unlock()
-		e.commitPublishMu.Unlock()
 		if current && err == nil {
+			if resumeAfterRestart {
+				// Atomically hand off from restarting to an active system resume turn under
+				// commitPublishMu + rt.mu so neither a concurrent StopSession nor a direct
+				// send / queued dispatch can race in between.
+				if !e.isShuttingDown() && !rt.deleted && !rt.stopping && !rt.turnActive &&
+					rt.status == domain.SessionStatusIdle && !driverNeedsRestart(rt.driverSession) {
+					turnID := newID()
+					wasPaused := rt.queuePaused
+					rt.turnActive = true
+					rt.turnID = turnID
+					rt.mu.Unlock()
+
+					work := e.prepareReservedSystemResumeLocked(
+						e.baseCtx,
+						sessionID,
+						rt,
+						stopGen,
+						turnID,
+						wasPaused,
+						"restart_resume",
+						"restart-resume-",
+						restartResumePromptText,
+						domain.SessionStatusIdle,
+					)
+					if work != nil {
+						resumeWork = work
+					} else {
+						rt.releaseTurn(turnID)
+						shouldDispatchQueue = true
+					}
+				} else {
+					rt.mu.Unlock()
+					shouldDispatchQueue = true
+				}
+			} else {
+				rt.mu.Unlock()
+				shouldDispatchQueue = true
+			}
+		} else {
+			rt.mu.Unlock()
+		}
+		e.commitPublishMu.Unlock()
+
+		if resumeWork != nil {
+			work := *resumeWork
+			go func() {
+				defer e.wg.Done()
+				if _, sendErr := e.runDirectSend(e.baseCtx, work); sendErr != nil && !errors.Is(sendErr, domain.ErrLaunchSuperseded) {
+					e.cfg.Logger.Warn("dispatch system resume turn", "phase", "restart_resume", "sessionId", sessionID, "err", sendErr)
+				}
+			}()
+			return
+		}
+		if shouldDispatchQueue {
 			e.triggerQueueDispatch(sessionID)
 		}
 	}()

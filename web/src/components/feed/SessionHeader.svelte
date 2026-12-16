@@ -41,6 +41,9 @@
     isPhone?: boolean;
     nodeBadgeLabel?: string | null;
     onOpenLocalSearch?: () => void;
+    onRestartProcess?: () => void;
+    restartingProcess?: boolean;
+    restartDisabledReason?: string | null;
   }
 
   let {
@@ -56,6 +59,9 @@
     isPhone = false,
     nodeBadgeLabel = null,
     onOpenLocalSearch,
+    onRestartProcess,
+    restartingProcess = false,
+    restartDisabledReason = null,
   }: Props = $props();
 
   let menuOpen = $state(false);
@@ -743,6 +749,48 @@
                     {/if}
                   </button>
                 {/if}
+              {/if}
+
+              {#if onRestartProcess}
+                {@const restartDisabled =
+                  !writeEnabled ||
+                  restartingProcess ||
+                  session.status === "stopping" ||
+                  Boolean(restartDisabledReason)}
+                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <Tooltip
+                  text={restartDisabledReason ??
+                    (restartingProcess
+                      ? "Перезапуск процесса уже выполняется"
+                      : session.status === "stopping"
+                        ? "Дождитесь остановки процесса"
+                        : !writeEnabled
+                          ? "Недоступно без связи с узлом"
+                          : "")}
+                  disabled={!restartDisabled}
+                  placement="bottom"
+                  class="w-full"
+                >
+                  <button
+                    type="button"
+                    data-testid="session-header-restart-btn"
+                    disabled={restartDisabled}
+                    onclick={() => {
+                      menuOpen = false;
+                      onRestartProcess();
+                    }}
+                    class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <Icon
+                        name={restartingProcess ? "loader-circle" : "refresh-cw"}
+                        size={14}
+                        class="shrink-0 text-[#aaa9a2] {restartingProcess ? 'animate-spin' : ''}"
+                      />
+                      <span>{restartingProcess ? "Перезапуск…" : "Перезапустить процесс"}</span>
+                    </span>
+                  </button>
+                </Tooltip>
               {/if}
 
               <div class="my-1 border-t border-[#3b3c39]"></div>

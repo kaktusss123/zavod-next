@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import { ApiError, type AtlassianApi } from "../../lib/api.js";
+  import { setJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import { safeExternalHttpUrl } from "../../lib/crq.js";
   import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -101,6 +102,7 @@
         const status = await api.status(nodeId, signal);
         if (controller.signal.aborted) return;
         const jira = status.connections.find((c) => c.product === "jira");
+        setJiraConnected(api, nodeId, Boolean(jira));
         if (!jira) {
           if (onNotConnected) onNotConnected();
           else onSettings?.();
@@ -136,7 +138,7 @@
         if (onNotConnected && !site) {
           onNotConnected();
         } else if (isTaskMode) {
-          error = "Jira отклонила сохранённый токен или адрес изменился. Обновите настройки или укажите ключ вручную.";
+          error = "Jira отклонила сохранённый токен или адрес изменился. Обновите настройки.";
           errorCanOpenSettings = Boolean(onSettings);
         } else if (onSettings) {
           onSettings();

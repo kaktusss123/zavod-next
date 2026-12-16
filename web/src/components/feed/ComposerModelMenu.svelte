@@ -233,6 +233,23 @@
   );
   const showDepthColumn = $derived(thinkingLevels.length > 0);
   const showSpeedSection = $derived(serviceTierOptions.length > 0);
+  const showRightColumn = $derived(showDepthColumn || showSpeedSection);
+  const activeServiceTierOption = $derived(
+    serviceTierOptions.find((tier) => tier.id === serviceTier) ?? null,
+  );
+  const activeServiceTierName = $derived(
+    activeServiceTierOption?.name ??
+      (serviceTier
+        ? formatServiceTierLabel(
+            serviceTier,
+            selectedModel ?? fallbackModel,
+            activeCapability,
+          )
+        : null),
+  );
+  const isActiveSpeedElevated = $derived(
+    serviceTier !== null && serviceTier !== STANDARD_SERVICE_TIER_ID,
+  );
   const activeSpeedBadge = $derived(
     showServiceTier && serviceTier !== null && serviceTier !== STANDARD_SERVICE_TIER_ID
       ? formatServiceTierLabel(
@@ -331,13 +348,39 @@
 
   async function handleServiceTierClick(tierId: string): Promise<void> {
     if (tierId === serviceTier && !serviceTierIssue) {
-      open = false;
       return;
     }
-    const res = await onChange("serviceTier", tierId);
-    if (res !== false) {
-      open = false;
+    await onChange("serviceTier", tierId);
+  }
+
+  function handleSpeedKeydown(event: KeyboardEvent, currentIdx: number): void {
+    const count = serviceTierOptions.length;
+    if (count === 0) return;
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIdx = (currentIdx + 1) % count;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIdx = (currentIdx - 1 + count) % count;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = count - 1;
     }
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const target = serviceTierOptions[nextIdx];
+    if (!target) return;
+    void handleServiceTierClick(target.id);
+    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    radios?.[nextIdx]?.focus();
+  }
+
+  function speedIconKind(tierId: string, idx: number): "standard" | "fast" | "ultrafast" {
+    if (tierId === STANDARD_SERVICE_TIER_ID) return "standard";
+    const normalized = tierId.toLowerCase();
+    if (normalized.includes("ultra") || idx >= 2) return "ultrafast";
+    return "fast";
   }
 
   function handleClear(field: "modelId" | "thinkingLevel" | "serviceTier"): void {
@@ -497,9 +540,7 @@
                 )}
                 class="flex {showExecutorRail
                   ? 'w-[min(27.625rem,calc(100vw-16px))]'
-                  : 'w-[min(23.25rem,calc(100vw-16px))]'} {showSpeedSection
-                  ? 'max-h-[min(32rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),78vh)]'
-                  : 'max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)]'} flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+                  : 'w-[min(23.25rem,calc(100vw-16px))]'} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
               >
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
@@ -568,7 +609,7 @@
           <div
             class="model-picker-grid grid min-h-0 flex-1"
             data-has-rail={showExecutorRail ? "true" : "false"}
-            data-has-depth={showDepthColumn ? "true" : "false"}
+            data-has-depth={showRightColumn ? "true" : "false"}
             data-phone={isPhone ? "true" : "false"}
           >
             {#if showExecutorRail}
@@ -820,120 +861,161 @@
               {/if}
             </section>
 
-            {#if showDepthColumn}
-              <section
-                aria-label="Глубина"
-                class="flex min-h-0 flex-col overflow-y-auto overscroll-contain border-l border-[#303030] p-[0.4375rem]"
-              >
-                <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
-                  Глубина
-                </div>
-                {#if thinkingSavedText}
-                  <div
-                    data-testid="composer-thinking-saved-note"
-                    class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
+            {#if showRightColumn}
+              <div class="flex min-h-0 flex-col border-l border-[#303030]">
+                {#if showDepthColumn}
+                  <section
+                    aria-label="Глубина"
+                    class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-[0.4375rem]"
                   >
-                    {thinkingSavedText}
-                  </div>
+                    <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                      Глубина
+                    </div>
+                    {#if thinkingSavedText}
+                      <div
+                        data-testid="composer-thinking-saved-note"
+                        class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
+                      >
+                        {thinkingSavedText}
+                      </div>
+                    {/if}
+                    <div class="flex flex-col gap-0.5">
+                      {#each thinkingLevels as level (level)}
+                        {@const active = level === thinkingLevel}
+                        {@const attempted =
+                          thinkingIssue?.attemptedValue === level && !active}
+                        {@const attemptedUncertain = thinkingIssue?.uncertain ?? false}
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          disabled={disabled || thinkingSaving}
+                          onclick={() => void handleThinkingClick(level)}
+                          class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
+                            ? 'min-h-[44px]'
+                            : 'min-h-[2.0625rem]'} {active
+                            ? 'bg-[#252525] text-white'
+                            : attempted
+                              ? attemptedUncertain
+                                ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+                                : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
+                              : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
+                        >
+                          <span>{level}</span>
+                          {#if active}
+                            <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
+                          {/if}
+                        </button>
+                      {/each}
+                    </div>
+                  </section>
                 {/if}
-                <div class="flex flex-col gap-0.5">
-                  {#each thinkingLevels as level (level)}
-                    {@const active = level === thinkingLevel}
-                    {@const attempted =
-                      thinkingIssue?.attemptedValue === level && !active}
-                    {@const attemptedUncertain = thinkingIssue?.uncertain ?? false}
-                    <button
-                      type="button"
-                      aria-pressed={active}
-                      disabled={disabled || thinkingSaving}
-                      onclick={() => void handleThinkingClick(level)}
-                      class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
-                        ? 'min-h-[44px]'
-                        : 'min-h-[2.0625rem]'} {active
-                        ? 'bg-[#252525] text-white'
-                        : attempted
-                          ? attemptedUncertain
-                            ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-                            : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
-                          : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
-                    >
-                      <span>{level}</span>
-                      {#if active}
-                        <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
-                      {/if}
-                    </button>
-                  {/each}
-                </div>
-              </section>
-            {/if}
-          </div>
 
-          {#if showSpeedSection}
-            <section
-              aria-label="Скорость"
-              data-testid="composer-speed-section"
-              class="shrink-0 border-t border-[#303030] p-[0.4375rem]"
-            >
-              <div class="mb-1 px-2 text-[0.75rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
-                Скорость
-              </div>
-              {#if serviceTierSavedText}
-                <div
-                  data-testid="composer-speed-saved-note"
-                  class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
-                >
-                  {serviceTierSavedText}
-                </div>
-              {/if}
-              <div class="flex flex-col gap-0.5">
-                {#each serviceTierOptions as tier (tier.id)}
-                  {@const active = tier.id === serviceTier}
-                  {@const attempted =
-                    serviceTierIssue?.attemptedValue === tier.id && !active}
-                  {@const attemptedUncertain = serviceTierIssue?.uncertain ?? false}
-                  <button
-                    type="button"
-                    data-testid="composer-speed-option"
-                    data-service-tier={tier.id}
-                    aria-pressed={active}
-                    disabled={disabled || serviceTierSaving}
-                    onclick={() => void handleServiceTierClick(tier.id)}
-                    class="flex w-full items-center justify-between gap-2 rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
-                      ? 'min-h-[44px]'
-                      : 'min-h-[2rem]'} {active
-                      ? 'bg-[#252525] text-white'
-                      : attempted
-                        ? attemptedUncertain
-                          ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-                          : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
-                        : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
+                {#if showSpeedSection}
+                  <section
+                    aria-label="Скорость"
+                    data-testid="composer-speed-section"
+                    class="mt-auto shrink-0 {showDepthColumn ? 'border-t border-[#303030]' : ''} p-[0.4375rem]"
                   >
-                    <span class="min-w-0 flex-1">
-                      <span class="block text-[0.8125rem] leading-[1.125rem] font-medium">
-                        {tier.name}
+                    <div class="mb-1.5 flex items-baseline justify-between gap-1.5 px-1">
+                      <span class="text-[0.75rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                        Скорость
                       </span>
-                      {#if tier.description}
-                        <span class="block text-[0.71875rem] leading-[1rem] font-normal text-[#9e9e9e]">
-                          {tier.description}
+                      {#if activeServiceTierName}
+                        <span
+                          data-testid="composer-speed-active-label"
+                          class="truncate text-[0.75rem] font-medium {isActiveSpeedElevated
+                            ? 'text-[#e3a33b]'
+                            : 'text-[#ecebe6]'}"
+                        >
+                          {activeServiceTierName}
                         </span>
                       {/if}
-                    </span>
-                    {#if active}
-                      <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
-                    {:else if attempted}
-                      <span
-                        class="shrink-0 text-[0.625rem] {attemptedUncertain
-                          ? 'text-status-uncertain'
-                          : 'text-status-danger'}"
+                    </div>
+                    {#if serviceTierSavedText}
+                      <div
+                        data-testid="composer-speed-saved-note"
+                        class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2 py-1 text-[0.71875rem] leading-snug text-[#cccccc]"
                       >
-                        {attemptedUncertain ? "исход неизвестен" : "отклонено"}
-                      </span>
+                        {serviceTierSavedText}
+                      </div>
                     {/if}
-                  </button>
-                {/each}
+                    <div
+                      role="radiogroup"
+                      aria-label="Скорость"
+                      class="grid gap-[2px] rounded-[0.5rem] border border-[rgba(240,236,224,0.13)] bg-[#101010] p-[2px]"
+                      style:grid-template-columns={`repeat(${Math.min(serviceTierOptions.length, 3)}, minmax(0, 1fr))`}
+                    >
+                      {#each serviceTierOptions as tier, idx (tier.id)}
+                        {@const active = tier.id === serviceTier}
+                        {@const elevated = tier.id !== STANDARD_SERVICE_TIER_ID}
+                        {@const iconKind = speedIconKind(tier.id, idx)}
+                        {@const attempted =
+                          serviceTierIssue?.attemptedValue === tier.id && !active}
+                        {@const attemptedUncertain = serviceTierIssue?.uncertain ?? false}
+                        {@const focusable =
+                          active || (!activeServiceTierOption && idx === 0)}
+                        <Tooltip
+                          text={tier.name}
+                          detail={tier.description}
+                          placement="top"
+                          class="block min-w-0"
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            tabindex={focusable ? 0 : -1}
+                            data-testid="composer-speed-option"
+                            data-service-tier={tier.id}
+                            aria-label={tier.description
+                              ? `${tier.name} — ${tier.description}`
+                              : tier.name}
+                            disabled={disabled || serviceTierSaving}
+                            onclick={() => void handleServiceTierClick(tier.id)}
+                            onkeydown={(e) => handleSpeedKeydown(e, idx)}
+                            class="inline-flex w-full items-center justify-center rounded-[0.375rem] border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+                              ? 'min-h-[40px]'
+                              : 'h-[1.875rem]'} {active
+                              ? elevated
+                                ? 'border-[rgba(227,163,59,0.42)] bg-[rgba(227,163,59,0.14)] text-[#f3c169]'
+                                : 'border-[rgba(240,236,224,0.18)] bg-[#22221f] text-white'
+                              : attempted
+                                ? attemptedUncertain
+                                  ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+                                  : 'border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
+                                : 'border-transparent bg-transparent text-[#999992] hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6]'}"
+                          >
+                            {#if iconKind === "standard"}
+                              <Icon name="gauge" size={14} />
+                            {:else if iconKind === "fast"}
+                              <Icon name="zap" size={14} />
+                            {:else}
+                              <svg
+                                aria-hidden="true"
+                                focusable="false"
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="shrink-0"
+                              >
+                                <path d="M9.5 3 2.5 13h6l-.8 8 7-10h-6l.8-8z" />
+                                <path d="M17.5 3 12 11h4.5l-.6 6 5.6-8H17l.5-6z" />
+                              </svg>
+                            {/if}
+                          </button>
+                        </Tooltip>
+                      {/each}
+                    </div>
+                  </section>
+                {/if}
               </div>
-            </section>
-          {/if}
+            {/if}
+          </div>
 
           {#if hasRuntimeSection && runtimeComparison && restartAvailability && onRequestApplyRestart}
             <div class="shrink-0 border-t border-[#303030] bg-[#151515] p-[0.4375rem] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">

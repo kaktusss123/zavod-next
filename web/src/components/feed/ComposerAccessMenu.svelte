@@ -320,31 +320,6 @@
               {/each}
             </div>
           </div>
-          {#if onRefreshCapabilities}
-            <div class="mt-1 flex shrink-0 items-center justify-between gap-2 border-t border-[#2a2a2a] px-1 pt-1">
-              <span class="text-[0.6875rem] text-[#8e8e88]">Режимы доступа узла</span>
-              <button
-                type="button"
-                data-testid="composer-access-refresh"
-                disabled={refreshingCapabilities}
-                aria-label={refreshingCapabilities ? "Обновление режимов доступа…" : "Обновить режимы доступа"}
-                onclick={() => {
-                  lastAutoRefreshMs = Date.now();
-                  void onRefreshCapabilities({ refresh: true });
-                }}
-                class="inline-flex items-center gap-1 rounded-[0.4375rem] px-2 py-1 text-[0.71875rem] font-medium text-[#cccccc] transition-colors hover:bg-[#2a2a2a] hover:text-white disabled:opacity-45 cursor-pointer {isPhone
-                  ? 'min-h-[44px] px-3 text-xs'
-                  : ''}"
-              >
-                <Icon
-                  name="refresh-cw"
-                  size={12}
-                  class={refreshingCapabilities ? "animate-spin" : ""}
-                />
-                <span>{refreshingCapabilities ? "Обновление…" : "Обновить"}</span>
-              </button>
-            </div>
-          {/if}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

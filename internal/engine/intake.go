@@ -339,7 +339,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		if len(r.Body) != 0 {
 			return fmt.Errorf("%w: stop does not accept a body", domain.ErrBadRequest)
 		}
-		_, _, err := e.retireSessionProcess(ctx, r.SessionID, false, identity)
+		_, _, _, err := e.retireSessionProcess(ctx, r.SessionID, false, identity)
 		return err
 	case domain.IntakeRestart:
 		if len(r.Body) != 0 {

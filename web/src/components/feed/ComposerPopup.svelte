@@ -27,16 +27,18 @@
     isPhone?: boolean;
     ignoreOutsideEl?: HTMLElement | null;
     textareaEl?: HTMLElement | null;
+    keepOpenOnTextareaClick?: boolean;
     onSelect: (item: ComposerPopupItem) => void;
     atlassian?: AtlassianApi;
     jiraNodeId?: string | null;
+    jiraConnected?: boolean | null;
     currentTaskKey?: string | null;
     onOpenJiraSettings?: () => void;
     onInsertReference?: (value: string) => void;
     onSelectTask?: (task: Schemas["SessionTask"]) => void;
     onProjectFileQueryChange?: (query: string | null) => void;
     onHoverIndex: (index: number) => void;
-    onClose: () => void;
+    onClose: (options?: { readonly restoreFocus?: boolean }) => void;
   }
 
   let {
@@ -56,9 +58,11 @@
     isPhone = false,
     ignoreOutsideEl = null,
     textareaEl = null,
+    keepOpenOnTextareaClick = true,
     onSelect,
     atlassian,
     jiraNodeId = null,
+    jiraConnected = null,
     currentTaskKey = null,
     onOpenJiraSettings,
     onInsertReference,
@@ -208,10 +212,17 @@
     const target = event.target;
     if (
       target instanceof Node &&
-      (ignoreOutsideEl?.contains(target) || textareaEl?.contains(target))
+      (ignoreOutsideEl?.contains(target) ||
+        (keepOpenOnTextareaClick && textareaEl?.contains(target)))
     ) {
       event.preventDefault();
+      return;
     }
+    // bits-ui PopoverContentState checks `closest('[data-popover-trigger]') === triggerNode`,
+    // which evaluates `null === null` and skips closing when Popover.Root uses customAnchor
+    // without a Popover.Trigger. Close explicitly without stealing focus from the clicked target.
+    event.preventDefault();
+    onClose({ restoreFocus: false });
   }
 </script>
 
@@ -458,6 +469,10 @@
                   return;
                 }
                 if (item.kind === "jira-link") {
+                  if (jiraConnected === false && onOpenJiraSettings) {
+                    onOpenJiraSettings();
+                    return;
+                  }
                   openSubview("jira");
                   return;
                 }
@@ -516,7 +531,7 @@
                   <span class="sr-only"> {item.detail}</span>
                 {/if}
               </span>
-              {#if (item.kind === "project-submenu" || item.kind === "jira-link" || item.kind === "mr-link") && !item.disabled}
+              {#if (item.kind === "project-submenu" || (item.kind === "jira-link" && jiraConnected !== false) || item.kind === "mr-link") && !item.disabled}
                 <span
                   aria-hidden="true"
                   class="shrink-0 self-center text-[1.125rem] leading-none text-[#aaaaaa]"

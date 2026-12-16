@@ -20,7 +20,11 @@
     turnHasAgentActivity = false,
   }: Props = $props();
 
-  const label = "Автопродолжение после обновления";
+  const label = $derived(
+    message.text.includes("restarted the agent process")
+      ? "Автопродолжение после перезапуска"
+      : "Автопродолжение после обновления",
+  );
   const view = $derived(
     resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
   );
