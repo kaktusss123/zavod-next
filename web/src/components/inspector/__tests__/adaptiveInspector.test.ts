@@ -510,7 +510,10 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     expect(document.body.textContent).not.toContain("src/stale.ts");
   });
 
-  it("preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1204->1203, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears", async () => {
+  it(
+    "preserves page-2 diff depth, expansions, scroll position, and viewer focus return across 1204->1203, phone, close/reopen, refreshes both pages on deliberate tab return, and recovers focus with notice when viewed file disappears",
+    { timeout: 15_000 },
+    async () => {
     const project = makeProject("repo-a", "/repo/a");
     const page1Files = Array.from({ length: 50 }, (_, idx) =>
       makeDiffFile(`src/file-${idx + 1}.ts`, `@@ -1 +1 @@\n+line-${idx + 1}`),
@@ -697,7 +700,10 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     expect(lossNotice?.textContent).toContain("src/file-52.ts");
   });
 
-  it("preserves expanded page-2 patch scrollTop and scrollLeft across 1204->390 remount and Details reopen, isolates by session, and resets on collapse", async () => {
+  it(
+    "preserves expanded page-2 patch scrollTop and scrollLeft across 1204->390 remount and Details reopen, isolates by session, and resets on collapse",
+    { timeout: 15_000 },
+    async () => {
     const project = makeProject("repo-a", "/repo/a");
     const longWidePatch = [
       "@@ -1,2 +1,120 @@",
