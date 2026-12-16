@@ -256,6 +256,7 @@ type NodeInfo struct {
 	SupportsUpdates              bool `json:",omitempty"`
 	SupportsQuotas               bool `json:",omitempty"`
 	SupportsSessionTask          bool `json:",omitempty"`
+	AutoRenameEnabled            bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
 

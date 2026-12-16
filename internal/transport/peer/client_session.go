@@ -292,6 +292,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.UpdateNodeSettings(ctx, req)
 
+	case MethodRegenerateSessionTitle:
+		svc, ok := eng.(domain.SessionTitleService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.RegenerateSessionTitle(ctx, req.SessionID)
+
 	case MethodGetAgySharedPermissions, MethodUpdateAgySharedPermissions:
 		svc, ok := eng.(domain.AgySharedPermissionsService)
 		if !ok {

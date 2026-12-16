@@ -38,8 +38,11 @@ func (h *Hub) ListPeerCatalogs(ctx context.Context) ([]domain.NodeInfo, error) {
 				return
 			}
 			if current, ok := h.getPeer(node.NodeID); ok && current == pc &&
-				fresh.NodeEpoch == node.NodeEpoch && fresh.Capabilities != nil {
-				nodes[i].Capabilities = fresh.Capabilities
+				fresh.NodeEpoch == node.NodeEpoch {
+				if fresh.Capabilities != nil {
+					nodes[i].Capabilities = fresh.Capabilities
+				}
+				nodes[i].AutoRenameEnabled = fresh.AutoRenameEnabled
 			}
 		})
 	}

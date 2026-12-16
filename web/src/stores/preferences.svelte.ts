@@ -12,6 +12,39 @@ export interface HarnessPermissionRules {
   readonly deny: readonly string[];
 }
 
+export interface AutoRenameSaveResult {
+  readonly ok: boolean;
+  readonly conflict?: boolean;
+  readonly error?: string;
+}
+
+function cloneAutoRename(
+  value: Schemas["AutoRenameSettings"] | undefined,
+): Schemas["AutoRenameSettings"] | undefined {
+  return value ? { ...value } : undefined;
+}
+
+export function normalizeAutoRenameSettings(
+  raw: Schemas["AutoRenameSettings"] | null | undefined,
+): Schemas["AutoRenameSettings"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const enabled = Boolean(raw.enabled);
+  const harness =
+    typeof raw.harness === "string" ? raw.harness.trim().toLowerCase() : "";
+  const modelId = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
+  const thinkingLevel =
+    typeof raw.thinkingLevel === "string" ? raw.thinkingLevel.trim() : "";
+  if (!enabled && !harness && !modelId && !thinkingLevel) {
+    return undefined;
+  }
+  return {
+    enabled,
+    ...(harness ? { harness } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
 export interface NodeSettingsSyncApi {
   readonly getNodeSettings?: (
     nodeId: string,
@@ -393,6 +426,7 @@ export class PreferencesStore {
   notificationsSound = $state<boolean>(false);
   harnessDefaultModes = $state<Record<string, string>>({});
   permissionRules = $state<Record<string, HarnessPermissionRules>>({});
+  autoRename = $state<Schemas["AutoRenameSettings"] | undefined>(undefined);
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
@@ -406,6 +440,10 @@ export class PreferencesStore {
   private readonly storage: PreferencesStorage | null;
   private readonly usesWindowStorage: boolean;
   private serverSyncApi: NodeSettingsSyncApi | null = null;
+  private lastSyncedAutoRename: Schemas["AutoRenameSettings"] | undefined = undefined;
+  private autoRenameEditSeq = 0;
+  private activeLoadPromise: Promise<boolean> | null = null;
+  private activeSavePromise: Promise<void> | null = null;
   private activeSaveEpoch: number | null = null;
   private serverSavePending = false;
   private suppressServerSave = false;
@@ -535,94 +573,110 @@ export class PreferencesStore {
       this.suppressServerSave = true;
       try {
         this.permissionRules = {};
+        this.autoRenameEditSeq += 1;
+        this.autoRename = undefined;
+        this.lastSyncedAutoRename = undefined;
       } finally {
         this.suppressServerSave = false;
       }
     }
     this.serverLoadInFlight = true;
     this.activeSaveEpoch = null;
+    this.activeSavePromise = null;
     this.dirtyDuringLoad = Object.create(null);
     this.pendingHarnessModeOps = Object.create(null);
     this.pendingRuleOps = [];
     this.serverSavePending = false;
     this.serverSyncBusy = true;
     this.serverSyncError = null;
-    try {
-      const res = await api.getNodeSettings(nodeId);
-      if (epoch !== this.serverSyncEpoch) return false;
-      this.serverLoadInFlight = false;
-      this.serverSyncVersion = res.version;
-      this.serverSyncLoaded = true;
-      this.serverSyncConflict = false;
-      this.serverSyncError = null;
-      // Preserve edits performed *after* this load/reload started (including during forceOverwrite reload).
-      const dirtyKeys = this.dirtyDuringLoad;
-      const modeOps = this.pendingHarnessModeOps;
-      const ruleOps = this.pendingRuleOps;
-      const hasModeOps = Object.keys(modeOps).length > 0;
-      const hadLocalEditsDuringLoad =
-        Object.keys(dirtyKeys).length > 0 || hasModeOps || ruleOps.length > 0;
-      this.dirtyDuringLoad = Object.create(null);
-      this.pendingHarnessModeOps = Object.create(null);
-      this.pendingRuleOps = [];
-      if (res.version > 0) {
-        this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
-      } else if (!dirtyKeys.permissionRules) {
-        // Fresh v0 node must never inherit stale cached rules from a previous node.
-        this.suppressServerSave = true;
-        try {
-          this.setPermissionRules({});
-        } finally {
-          this.suppressServerSave = false;
-        }
-      }
-      if (hasModeOps && !dirtyKeys.harnessDefaultModes) {
-        this.suppressServerSave = true;
-        try {
-          for (const [harness, mode] of Object.entries(modeOps)) {
-            this.setHarnessDefaultMode(harness, mode);
+    const loadPromise = (async (): Promise<boolean> => {
+      try {
+        const res = await api.getNodeSettings!(nodeId);
+        if (epoch !== this.serverSyncEpoch) return false;
+        this.serverLoadInFlight = false;
+        this.serverSyncVersion = res.version;
+        this.serverSyncLoaded = true;
+        this.serverSyncConflict = false;
+        this.serverSyncError = null;
+        // Preserve edits performed *after* this load/reload started (including during forceOverwrite reload).
+        const dirtyKeys = this.dirtyDuringLoad;
+        const modeOps = this.pendingHarnessModeOps;
+        const ruleOps = this.pendingRuleOps;
+        const hasModeOps = Object.keys(modeOps).length > 0;
+        const hadLocalEditsDuringLoad =
+          Object.keys(dirtyKeys).length > 0 || hasModeOps || ruleOps.length > 0;
+        this.dirtyDuringLoad = Object.create(null);
+        this.pendingHarnessModeOps = Object.create(null);
+        this.pendingRuleOps = [];
+        if (res.version > 0) {
+          this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
+        } else {
+          // Fresh v0 node must never inherit stale cached rules or auto-rename config from a previous node.
+          if (!dirtyKeys.autoRename) {
+            this.autoRenameEditSeq += 1;
+            this.autoRename = undefined;
+            this.lastSyncedAutoRename = undefined;
           }
-        } finally {
-          this.suppressServerSave = false;
-        }
-      }
-      if (ruleOps.length > 0 && !dirtyKeys.permissionRules) {
-        this.suppressServerSave = true;
-        try {
-          for (const op of ruleOps) {
-            if (op.op === "add") {
-              this.addPermissionRule(op.harness, op.kind, op.pattern);
-            } else {
-              this.removePermissionRule(op.harness, op.kind, op.pattern);
+          if (!dirtyKeys.permissionRules) {
+            this.suppressServerSave = true;
+            try {
+              this.setPermissionRules({});
+            } finally {
+              this.suppressServerSave = false;
             }
           }
-        } finally {
-          this.suppressServerSave = false;
         }
-      }
-      if (hadLocalEditsDuringLoad) {
-        this.scheduleServerSave();
-      }
-      return true;
-    } catch (err) {
-      if (epoch !== this.serverSyncEpoch) return false;
-      this.serverLoadInFlight = false;
-      this.dirtyDuringLoad = Object.create(null);
-      this.pendingHarnessModeOps = Object.create(null);
-      this.pendingRuleOps = [];
-      this.serverSyncError =
-        err instanceof Error && err.message
-          ? err.message
-          : "Не удалось загрузить настройки узла.";
-      return false;
-    } finally {
-      if (epoch === this.serverSyncEpoch) {
+        if (hasModeOps && !dirtyKeys.harnessDefaultModes) {
+          this.suppressServerSave = true;
+          try {
+            for (const [harness, mode] of Object.entries(modeOps)) {
+              this.setHarnessDefaultMode(harness, mode);
+            }
+          } finally {
+            this.suppressServerSave = false;
+          }
+        }
+        if (ruleOps.length > 0 && !dirtyKeys.permissionRules) {
+          this.suppressServerSave = true;
+          try {
+            for (const op of ruleOps) {
+              if (op.op === "add") {
+                this.addPermissionRule(op.harness, op.kind, op.pattern);
+              } else {
+                this.removePermissionRule(op.harness, op.kind, op.pattern);
+              }
+            }
+          } finally {
+            this.suppressServerSave = false;
+          }
+        }
+        if (hadLocalEditsDuringLoad) {
+          this.scheduleServerSave();
+        }
+        return true;
+      } catch (err) {
+        if (epoch !== this.serverSyncEpoch) return false;
         this.serverLoadInFlight = false;
-        if (this.activeSaveEpoch !== epoch) {
-          this.serverSyncBusy = false;
+        this.dirtyDuringLoad = Object.create(null);
+        this.pendingHarnessModeOps = Object.create(null);
+        this.pendingRuleOps = [];
+        this.serverSyncError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось загрузить настройки узла.";
+        return false;
+      } finally {
+        if (epoch === this.serverSyncEpoch) {
+          this.activeLoadPromise = null;
+          this.serverLoadInFlight = false;
+          if (this.activeSaveEpoch !== epoch) {
+            this.serverSyncBusy = false;
+          }
         }
       }
-    }
+    })();
+    this.activeLoadPromise = loadPromise;
+    return loadPromise;
   }
 
   async reloadNodeSettings(): Promise<boolean> {
@@ -656,6 +710,7 @@ export class PreferencesStore {
       notificationsSound: this.notificationsSound,
       harnessDefaultModes: { ...this.harnessDefaultModes },
       permissionRules,
+      ...(this.autoRename ? { autoRename: { ...this.autoRename } } : {}),
     };
   }
 
@@ -693,12 +748,18 @@ export class PreferencesStore {
           normalizePermissionRulesRecord(settings.permissionRules),
         );
       }
+      const normalizedAutoRename = normalizeAutoRenameSettings(settings.autoRename);
+      this.lastSyncedAutoRename = normalizedAutoRename;
+      if (!skipFields.autoRename) {
+        this.autoRenameEditSeq += 1;
+        this.autoRename = cloneAutoRename(normalizedAutoRename);
+      }
     } finally {
       this.suppressServerSave = false;
     }
   }
 
-  private scheduleServerSave(): void {
+  private enqueueServerSave(): Promise<void> | null {
     if (
       this.suppressServerSave ||
       !this.serverSyncLoaded ||
@@ -707,13 +768,24 @@ export class PreferencesStore {
       !this.serverSyncApi?.updateNodeSettings ||
       this.serverSyncConflict
     ) {
-      return;
+      return null;
     }
-    if (this.activeSaveEpoch === this.serverSyncEpoch) {
+    if (this.activeSaveEpoch === this.serverSyncEpoch && this.activeSavePromise) {
       this.serverSavePending = true;
-      return;
+      return this.activeSavePromise;
     }
-    void this.flushServerSave(this.serverSyncEpoch);
+    const promise = this.flushServerSave(this.serverSyncEpoch);
+    this.activeSavePromise = promise;
+    void promise.finally(() => {
+      if (this.activeSavePromise === promise) {
+        this.activeSavePromise = null;
+      }
+    });
+    return promise;
+  }
+
+  private scheduleServerSave(): void {
+    void this.enqueueServerSave();
   }
 
   private async flushServerSave(epoch: number): Promise<void> {
@@ -742,6 +814,9 @@ export class PreferencesStore {
           break;
         }
         this.serverSyncVersion = res.version;
+        this.lastSyncedAutoRename = normalizeAutoRenameSettings(
+          res.settings?.autoRename ?? settings.autoRename,
+        );
         this.serverSyncConflict = false;
         this.serverSyncError = null;
       } while (
@@ -771,6 +846,93 @@ export class PreferencesStore {
         }
       }
     }
+  }
+
+  /**
+   * Updates the owning local node's auto-rename settings through the same
+   * serialized CAS save loop as other node settings so concurrent preference
+   * writes never race `serverSyncVersion` or wipe `autoRename`.
+   */
+  async setAutoRename(
+    next: Schemas["AutoRenameSettings"] | null | undefined,
+  ): Promise<AutoRenameSaveResult> {
+    const normalized = normalizeAutoRenameSettings(next);
+    const initialNodeId = this.serverSyncNodeId;
+    let lastAwaitedLoad: Promise<boolean> | null = null;
+    let lastLoadOk = true;
+    while (
+      this.activeLoadPromise &&
+      this.activeLoadPromise !== lastAwaitedLoad
+    ) {
+      lastAwaitedLoad = this.activeLoadPromise;
+      lastLoadOk = await lastAwaitedLoad;
+      if (initialNodeId !== null && this.serverSyncNodeId !== initialNodeId) {
+        return { ok: false, error: "Настройки узла были перезагружены." };
+      }
+    }
+    if (!lastLoadOk) {
+      return {
+        ok: false,
+        error: this.serverSyncError ?? "Не удалось загрузить настройки узла.",
+      };
+    }
+    if (
+      !this.serverSyncLoaded ||
+      this.serverLoadInFlight ||
+      !this.serverSyncNodeId ||
+      !this.serverSyncApi?.updateNodeSettings
+    ) {
+      return {
+        ok: false,
+        error: this.serverSyncError ?? "Настройки узла ещё не загружены.",
+      };
+    }
+    if (this.serverSyncConflict) {
+      return {
+        ok: false,
+        conflict: true,
+        error:
+          this.serverSyncError ??
+          "Настройки на узле изменены в другом браузере. Обновите их с узла, чтобы продолжить синхронизацию.",
+      };
+    }
+
+    const epoch = this.serverSyncEpoch;
+    const editSeq = ++this.autoRenameEditSeq;
+    this.autoRename = cloneAutoRename(normalized);
+    this.serverSyncError = null;
+
+    const savePromise = this.enqueueServerSave();
+    if (!savePromise) {
+      if (this.autoRenameEditSeq === editSeq) {
+        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
+      }
+      return {
+        ok: false,
+        conflict: this.serverSyncConflict,
+        error:
+          this.serverSyncError ??
+          "Не удалось сохранить настройки автопереименования.",
+      };
+    }
+    await savePromise;
+
+    if (epoch !== this.serverSyncEpoch) {
+      return { ok: false, error: "Настройки узла были перезагружены." };
+    }
+    if (this.serverSyncConflict || this.serverSyncError) {
+      if (this.autoRenameEditSeq === editSeq) {
+        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
+      }
+      return {
+        ok: false,
+        conflict: this.serverSyncConflict,
+        error:
+          this.serverSyncError ??
+          "Не удалось сохранить настройки автопереименования.",
+      };
+    }
+    return { ok: true };
   }
 
   setBusySubmitMode(next: BusySubmitPreference): void {

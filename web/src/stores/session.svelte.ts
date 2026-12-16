@@ -1075,6 +1075,20 @@ export class SessionStore {
     );
   }
 
+  regenerateTitle(): Promise<Session | null> {
+    // Authoritative session metadata updates arrive in monotonic seq order over
+    // the session subscription, so the unordered HTTP response must not
+    // overwrite WS state.
+    return this.runActiveRequest((api, nodeId, sessionId) => {
+      if (!api.regenerateSessionTitle) {
+        return Promise.reject(
+          new Error("Перегенерация названия недоступна на этом сервере."),
+        );
+      }
+      return api.regenerateSessionTitle(nodeId, sessionId);
+    });
+  }
+
   /**
    * Sends a session PATCH addressed to an explicit (nodeId, sessionId) without
    * dropping the outcome when the active view changes. Authoritative session

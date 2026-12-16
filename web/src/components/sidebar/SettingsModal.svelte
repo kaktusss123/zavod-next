@@ -56,6 +56,7 @@
   import Icon from "../ui/Icon.svelte";
   import type { AtlassianApi } from "../../lib/api.js";
   import AtlassianSection from "./AtlassianSection.svelte";
+  import AutoRenameSection from "./AutoRenameSection.svelte";
   import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
 
   interface Props {
@@ -225,6 +226,7 @@
         resetUndoTimer.setFocus(false, undoPauseOwner);
         resetUndoTimer.dismiss();
         resetLaunchConfigState();
+        remoteNodeSettingsById = {};
         resetRemotePermState();
       });
       return;
@@ -284,9 +286,12 @@
   });
 
   const FORGE_SEARCH_RE = /(github|gitlab|\bgh\b|\bglab\b|crq|forge|интеграц)/i;
+  const AUTO_RENAME_SEARCH_RE =
+    /(автопереименован|переименован|перегенерир|auto-?rename|\brename\b|\btitle\b|заголов)/i;
 
   function integrationField(query: string) {
     if (/(jira|confluence|atlassian|mcp|cloud|data center|джира|конфлюенс)/i.test(query)) return "nodes.atlassian";
+    if (AUTO_RENAME_SEARCH_RE.test(query)) return "nodes.autoRename";
     return FORGE_SEARCH_RE.test(query) ? "nodes.forgeIntegrations" : null;
   }
 
@@ -311,8 +316,13 @@
   const notificationsSound = $derived(preferences.notificationsSound);
   const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
   const permissionRules = $derived(preferences.permissionRules);
+  let remoteNodeSettingsById = $state<
+    Record<string, Schemas["NodeSettingsResponse"]>
+  >({});
   let remotePermNodeId = $state<string | null>(null);
-  let remotePermState = $state<Schemas["NodeSettingsResponse"] | null>(null);
+  const remotePermState = $derived(
+    remotePermNodeId ? (remoteNodeSettingsById[remotePermNodeId] ?? null) : null,
+  );
   let remotePermLoading = $state(false);
   let remotePermSaving = $state(false);
   let remotePermError = $state<string | null>(null);
@@ -554,10 +564,37 @@
     }
   }
 
+  function setRemoteNodeSettings(
+    nodeId: string,
+    next: Schemas["NodeSettingsResponse"] | null,
+  ): void {
+    if (next === null) {
+      if (!Object.hasOwn(remoteNodeSettingsById, nodeId)) return;
+      const copy = { ...remoteNodeSettingsById };
+      delete copy[nodeId];
+      remoteNodeSettingsById = copy;
+      return;
+    }
+    remoteNodeSettingsById = {
+      ...remoteNodeSettingsById,
+      [nodeId]: next,
+    };
+  }
+
+  function handleRemoteSettingsUpdated(
+    nodeId: string,
+    updated: Schemas["NodeSettingsResponse"] | null,
+  ): void {
+    if (!open) return;
+    setRemoteNodeSettings(nodeId, updated);
+    if (updated !== null && remotePermNodeId === nodeId) {
+      remotePermError = null;
+    }
+  }
+
   function resetRemotePermState(): void {
     remotePermReqSeq += 1;
     remotePermNodeId = null;
-    remotePermState = null;
     remotePermLoading = false;
     remotePermSaving = false;
     remotePermError = null;
@@ -568,19 +605,20 @@
   ): Promise<void> {
     if (!permTargetNode || !onSaveNodeSettings || !remotePermState || !remotePermReady) return;
     const nodeId = permTargetNode.nodeId;
+    const currentState = remotePermState;
     const reqSeq = remotePermReqSeq;
     remotePermSaving = true;
     remotePermError = null;
     try {
       const updated = await onSaveNodeSettings(nodeId, {
-        expectedVersion: remotePermState.version,
+        expectedVersion: currentState.version,
         settings: {
-          ...remotePermState.settings,
+          ...currentState.settings,
           permissionRules: nextRules,
         },
       });
       if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
-        remotePermState = updated;
+        setRemoteNodeSettings(nodeId, updated);
       }
     } catch (err) {
       if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
@@ -770,6 +808,14 @@
   const effectiveLocalNodeId = $derived(
     localNodeId ?? preferences.serverSyncNodeId ?? null,
   );
+  const isSelectedNodeLocal = $derived(
+    Boolean(
+      selectedNode &&
+        (effectiveLocalNodeId !== null
+          ? selectedNode.nodeId === effectiveLocalNodeId
+          : selectedNode.role === "local"),
+    ),
+  );
   const isRemotePermTarget = $derived(
     Boolean(
       permTargetNode &&
@@ -837,16 +883,16 @@
     if (!onLoadNodeSettings) return;
     const seq = ++remotePermReqSeq;
     remotePermNodeId = nodeId;
-    remotePermState = null;
+    setRemoteNodeSettings(nodeId, null);
     remotePermLoading = true;
     remotePermError = null;
     try {
       const res = await onLoadNodeSettings(nodeId);
       if (seq !== remotePermReqSeq || !open) return;
-      remotePermState = res;
+      setRemoteNodeSettings(nodeId, res);
     } catch (err) {
       if (seq !== remotePermReqSeq || !open) return;
-      remotePermState = null;
+      setRemoteNodeSettings(nodeId, null);
       remotePermError =
         err instanceof Error && err.message
           ? err.message
@@ -865,7 +911,8 @@
     const targetId = permTargetNode.nodeId;
     if (!isRemotePermNode || permTargetNode.state !== "online") {
       untrack(() => {
-        if (remotePermNodeId !== null || remotePermState !== null || remotePermLoading) {
+        setRemoteNodeSettings(targetId, null);
+        if (remotePermNodeId !== null || remotePermLoading || remotePermError !== null) {
           resetRemotePermState();
         }
       });
@@ -873,6 +920,11 @@
     }
     untrack(() => {
       if (remotePermNodeId !== targetId) {
+        if (Object.hasOwn(remoteNodeSettingsById, targetId)) {
+          remotePermNodeId = targetId;
+          remotePermError = null;
+          return;
+        }
         void loadRemotePermissionSettings(targetId);
         return;
       }
@@ -1136,7 +1188,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы jira confluence atlassian mcp cloud data center джира конфлюенс",
+        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable автопереименование переименование перегенерировать название заголовок auto-rename autorename rename title regenerate запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы jira confluence atlassian mcp cloud data center джира конфлюенс",
       ]
         .join(" ")
         .toLowerCase();
@@ -2890,6 +2942,23 @@
                         {/if}
                       </div>
                     {/if}
+
+                    {#key selectedNode.nodeId}
+                      <AutoRenameSection
+                        node={selectedNode}
+                        isLocal={isSelectedNodeLocal}
+                        {preferences}
+                        {isPhone}
+                        highlighted={highlightedFieldId === "nodes.autoRename"}
+                        externalRemoteSettings={isSelectedNodeLocal
+                          ? undefined
+                          : (remoteNodeSettingsById[selectedNode.nodeId] ?? null)}
+                        onRemoteSettingsUpdated={handleRemoteSettingsUpdated}
+                        {onLoadNodeSettings}
+                        {onSaveNodeSettings}
+                        {onRefreshNodes}
+                      />
+                    {/key}
 
                     {#if onLoadHarnessLaunchConfig || onSaveHarnessLaunchConfig}
                       {@const launchHighlighted =

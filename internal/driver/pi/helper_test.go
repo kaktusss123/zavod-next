@@ -304,14 +304,45 @@ func fakePi() int {
 				dialog("extension", "confirm", map[string]any{"title": "Extension command"})
 				break
 			}
-			if err := os.WriteFile(sessionFile, []byte("{}\n"), 0o600); err != nil {
-				return 2
+			if sessionFile != "" {
+				if err := os.WriteFile(sessionFile, []byte("{}\n"), 0o600); err != nil {
+					return 2
+				}
 			}
 			if req.Message != "park" {
 				respond(req, nil, "")
 			}
 			send(map[string]any{"type": "agent_start"})
 			switch req.Message {
+			case "oneshot-ok":
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+					"type": "text_delta", "contentIndex": 0, "delta": "Fix ",
+				}})
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+					"type": "text_delta", "contentIndex": 0, "delta": "auth timeout",
+				}})
+				send(map[string]any{"type": "message_end", "message": map[string]any{
+					"role": "assistant", "stopReason": "stop",
+					"content": []any{map[string]any{"type": "text", "text": "Fix auth timeout"}},
+				}})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+			case "oneshot-delta-only":
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+					"type": "text_delta", "contentIndex": 0, "delta": "Refactor ",
+				}})
+				send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{
+					"type": "text_delta", "contentIndex": 0, "delta": "peer hub",
+				}})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+			case "oneshot-error":
+				send(map[string]any{"type": "message_end", "message": map[string]any{
+					"role": "assistant", "stopReason": "error", "errorMessage": "rate limit exceeded",
+				}})
+				send(map[string]any{"type": "agent_end", "willRetry": false})
+			case "oneshot-aborted":
+				send(map[string]any{"type": "agent_end", "willRetry": false, "aborted": true, "stopReason": "aborted"})
 			case "stream":
 				fakeStream(send)
 			case "dialog":

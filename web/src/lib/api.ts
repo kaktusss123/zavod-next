@@ -281,6 +281,10 @@ export interface ZavodApi extends AgySharedApi {
     sessionId: string,
     body: Schemas["PatchSessionRequest"],
   ): Promise<SessionMutationResult>;
+  regenerateSessionTitle?(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<Session>;
   deleteSession(
     nodeId: string,
     sessionId: string,
@@ -929,6 +933,16 @@ export function createZavodApi(
           ...(body.guardedArchive?.action === "hide" ? { archivedAt: current.acceptedAt } : {}),
         };
       });
+    },
+
+    regenerateSessionTitle(nodeId, sessionId) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/regenerate-title", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        ),
+      );
     },
 
     deleteSession(nodeId, sessionId) {

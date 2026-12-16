@@ -445,7 +445,7 @@ export function getAllowedThinkingLevels(
   return model?.thinkingLevels ?? [];
 }
 
-function pickDefaultModel(
+export function pickDefaultModel(
   cap: Capabilities,
 ): Capabilities["models"][number] | null {
   if (cap.defaultModelId) {
@@ -711,8 +711,9 @@ export function validateLaunchDraft(
     return { ok: false, reason: "Введите сообщение или прикрепите файл перед отправкой." };
   }
 
+  const manualTitle = draft.title.trim();
   const trimmedTitle =
-    draft.title.trim() ||
+    manualTitle ||
     deriveInitialSessionTitle(
       draft.text,
       activeFiles.map((f) => f.ref?.name ?? f.file?.name ?? ""),
@@ -730,6 +731,7 @@ export function validateLaunchDraft(
   const req: Schemas["CreateSessionRequest"] = {
     harness: cap.harness,
     ...(trimmedTitle ? { title: trimmedTitle } : {}),
+    ...(manualTitle ? { titleManual: true } : {}),
     ...(selectedModel ? { modelId: selectedModel.id } : {}),
     ...(draft.thinkingLevel ? { thinkingLevel: draft.thinkingLevel } : {}),
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),

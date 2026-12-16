@@ -586,6 +586,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 			SupportsUpdates:              true,
 			SupportsQuotas:               true,
 			SupportsSessionTask:          true,
+			AutoRenameEnabled:            true,
 			Capabilities:                 []domain.Capabilities{{Harness: "agy"}},
 		},
 	}
@@ -620,6 +621,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 		!info.SupportsUpdates ||
 		!info.SupportsQuotas ||
 		!info.SupportsSessionTask ||
+		!info.AutoRenameEnabled ||
 		len(info.Capabilities) != 1 {
 		t.Fatalf("ListOfflineNodeInfos dropped metadata/flags: %+v", info)
 	}

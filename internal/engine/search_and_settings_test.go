@@ -293,3 +293,33 @@ func TestApplyCachedNodeSettingsRejectsStaleVersion(t *testing.T) {
 		t.Fatalf("stale v1 overwrote v2 cache: rules=%+v ok=%v", rules, ok)
 	}
 }
+
+func TestOmitDefaultCreateOptionsTitleManual(t *testing.T) {
+	cmdFalse := map[string]any{
+		"operation": string(domain.IntakeCreate),
+		"body": map[string]any{
+			"harness":     "codex",
+			"title":       "Placeholder",
+			"titleManual": false,
+		},
+	}
+	omitDefaultSessionGitOptions(cmdFalse)
+	bodyFalse := cmdFalse["body"].(map[string]any)
+	if _, exists := bodyFalse["titleManual"]; exists {
+		t.Fatalf("expected titleManual=false to be omitted from create intake body: %+v", bodyFalse)
+	}
+
+	cmdTrue := map[string]any{
+		"operation": string(domain.IntakeCreate),
+		"body": map[string]any{
+			"harness":     "codex",
+			"title":       "Manual Title",
+			"titleManual": true,
+		},
+	}
+	omitDefaultSessionGitOptions(cmdTrue)
+	bodyTrue := cmdTrue["body"].(map[string]any)
+	if bodyTrue["titleManual"] != true {
+		t.Fatalf("expected titleManual=true to be preserved: %+v", bodyTrue)
+	}
+}
