@@ -315,7 +315,7 @@ func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
 				return
 			case <-ticker.C:
 				s.eventMu.Lock()
-				s.syncParentJournalSteersLocked(turn, nativeID)
+				s.syncParentJournalLocked(turn, nativeID)
 				s.eventMu.Unlock()
 				s.mu.Lock()
 				hasPending := s.turn == turn && !s.closed && turn.hasPendingSteerLocked()
@@ -332,16 +332,17 @@ func (s *Session) startSteerJournalWatcher(turn *activeTurn) {
 	}()
 }
 
-// syncParentJournalSteersLocked advances the parent transcript.jsonl reader and
-// emits DeliveryEvidenceRegistered for each steered prompt only once agy
-// actually appends its USER_INPUT record after the previous planner response.
+// syncParentJournalLocked advances the parent transcript.jsonl reader,
+// emits DeliveryEvidenceRegistered once agy appends steered USER_INPUT records,
+// and emits completed compaction markers from confirmed system CHECKPOINT records
+// when agy omits explicit ACP compaction updates.
 // Caller must hold Session.eventMu.
-func (s *Session) syncParentJournalSteersLocked(turn *activeTurn, nativeID string) bool {
+func (s *Session) syncParentJournalLocked(turn *activeTurn, nativeID string) bool {
 	if !s.parentJournalEnabled() || turn == nil || !validChildID(nativeID) {
 		return false
 	}
-	userInputs, active := s.parentJournal.advance(s.journalDir, nativeID)
-	if userInputs == 0 {
+	userInputs, checkpoints, active := s.parentJournal.advance(s.journalDir, nativeID)
+	if userInputs == 0 && checkpoints == 0 {
 		return active
 	}
 	type steerEmit struct {
@@ -350,7 +351,8 @@ func (s *Session) syncParentJournalSteersLocked(turn *activeTurn, nativeID strin
 	}
 	var toEmit []steerEmit
 	s.mu.Lock()
-	if s.turn == turn {
+	sameTurn := s.turn == turn
+	if sameTurn {
 		for userInputs > 0 {
 			if !turn.primaryJournalSeen {
 				turn.primaryJournalSeen = true
@@ -388,6 +390,20 @@ func (s *Session) syncParentJournalSteersLocked(turn *activeTurn, nativeID strin
 		}
 		s.emitDeliveryEvidence(turn.id, item.attemptID, domain.DeliveryEvidenceRegistered, "", nil)
 	}
+	// Some agy versions omit explicit compaction updates and only write a
+	// system CHECKPOINT. Prefer explicit ACP reports and never forward the
+	// private checkpoint text.
+	if sameTurn && checkpoints > 0 && !turn.acpCompaction {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.endThinking(ctx, turn)
+		for range checkpoints {
+			_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
+				Kind:  domain.StreamEventKindCompaction,
+				Phase: domain.CompactionCompleted,
+			})
+		}
+	}
 	return active
 }
 
@@ -405,7 +421,7 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	s.mu.Lock()
 	nativeID := s.nativeID
 	s.mu.Unlock()
-	journalActive := s.syncParentJournalSteersLocked(turn, nativeID)
+	journalActive := s.syncParentJournalLocked(turn, nativeID)
 
 	s.mu.Lock()
 	if unwritten != nil {
@@ -741,14 +757,6 @@ func (s *Session) emitTerminal(turn *activeTurn, payload domain.TurnEventPayload
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.endThinking(ctx, turn)
-	// Some agy versions only send usage_update and end_turn for /compact.
-	// Prefer explicit ACP reports and never forward the private checkpoint text.
-	if s.parentJournal.checkpointDone && !turn.acpCompaction {
-		_ = s.emit(ctx, "root", turn.id, domain.StreamEventKindCompaction, domain.CompactionEventPayload{
-			Kind:  domain.StreamEventKindCompaction,
-			Phase: domain.CompactionCompleted,
-		})
-	}
 	for _, dlg := range dialogs {
 		s.cancelOpenedDialog(ctx, dlg)
 	}

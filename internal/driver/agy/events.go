@@ -188,7 +188,7 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 	turnID := turn.id
 	if hasPendingSteer && (update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" ||
 		update.Type == "tool_call" || update.Type == "tool_call_update") {
-		s.syncParentJournalSteersLocked(turn, nativeID)
+		s.syncParentJournalLocked(turn, nativeID)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -317,6 +317,9 @@ func (s *Session) handleNotification(method string, raw json.RawMessage) {
 		update.Usage.apply(&turn.snapshotUsage)
 		s.mu.Unlock()
 	case "usage_update":
+		// Sync the parent journal before emitting the live context update so any
+		// completed CHECKPOINT divider precedes the post-compaction context sample.
+		s.syncParentJournalLocked(turn, nativeID)
 		var emitCtx *domain.ContextEventPayload
 		s.mu.Lock()
 		if update.Used != nil && update.Size != nil && *update.Used >= 0 && *update.Size > 0 {

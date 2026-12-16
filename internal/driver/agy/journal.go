@@ -624,14 +624,12 @@ type parentJournalTracker struct {
 	offset             int64
 	active             bool
 	checkpointBaseline bool
-	checkpointDone     bool
 }
 
 func (t *parentJournalTracker) baseline(appDir, nativeID string) {
 	// A recovered journal can include unread checkpoints from an earlier turn.
 	// Only trust checkpoints if we observed this turn's starting offset.
 	t.checkpointBaseline = false
-	t.checkpointDone = false
 	if !validChildID(nativeID) || appDir == "" {
 		return
 	}
@@ -654,42 +652,43 @@ func (t *parentJournalTracker) baseline(appDir, nativeID string) {
 	t.checkpointBaseline = true
 }
 
-func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int, active bool) {
+func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs, checkpoints int, active bool) {
 	if !validChildID(nativeID) || appDir == "" {
-		return 0, false
+		return 0, 0, false
 	}
 	if t.nativeID != nativeID {
 		t.nativeID = nativeID
 		t.offset = 0
 		t.active = false
+		t.checkpointBaseline = false
 	}
 	f, err := openChildJournal(appDir, nativeID)
 	if err != nil {
 		if errors.Is(err, domain.ErrPayloadTooLarge) {
 			t.active = false
-			return 0, false
+			return 0, 0, false
 		}
-		return 0, t.active
+		return 0, 0, t.active
 	}
 	defer func() { _ = f.Close() }()
 	stat, err := f.Stat()
 	if err != nil {
-		return 0, t.active
+		return 0, 0, t.active
 	}
 	if stat.Size() > maxJournalBytes {
 		t.active = false
-		return 0, false
+		return 0, 0, false
 	}
 	t.active = true
 	if stat.Size() < t.offset {
 		t.offset = stat.Size()
-		return 0, true
+		return 0, 0, true
 	}
 	if stat.Size() <= t.offset {
-		return 0, true
+		return 0, 0, true
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
-		return 0, true
+		return 0, 0, true
 	}
 	reader := bufio.NewReaderSize(io.LimitReader(f, maxJournalBytes-t.offset), 64<<10)
 	var (
@@ -726,7 +725,7 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 							userInputs++
 						case "CHECKPOINT":
 							if t.checkpointBaseline && header.Source == "SYSTEM" && header.Status == "DONE" {
-								t.checkpointDone = true
+								checkpoints++
 							}
 						}
 					}
@@ -739,7 +738,7 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs int,
 			continue
 		default:
 			// EOF or read error before newline: keep offset before the incomplete line.
-			return userInputs, true
+			return userInputs, checkpoints, true
 		}
 	}
 }
