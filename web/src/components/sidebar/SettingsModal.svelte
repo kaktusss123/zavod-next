@@ -56,6 +56,7 @@
   import Icon from "../ui/Icon.svelte";
   import type { AtlassianApi } from "../../lib/api.js";
   import AtlassianSection from "./AtlassianSection.svelte";
+  import AutoRenameSection from "./AutoRenameSection.svelte";
   import ForgeIntegrationsSection from "./ForgeIntegrationsSection.svelte";
 
   interface Props {
@@ -284,9 +285,12 @@
   });
 
   const FORGE_SEARCH_RE = /(github|gitlab|\bgh\b|\bglab\b|crq|forge|интеграц)/i;
+  const AUTO_RENAME_SEARCH_RE =
+    /(автопереименован|переименован|перегенерир|auto-?rename|\brename\b|\btitle\b|заголов)/i;
 
   function integrationField(query: string) {
     if (/(jira|confluence|atlassian|mcp|cloud|data center|джира|конфлюенс)/i.test(query)) return "nodes.atlassian";
+    if (AUTO_RENAME_SEARCH_RE.test(query)) return "nodes.autoRename";
     return FORGE_SEARCH_RE.test(query) ? "nodes.forgeIntegrations" : null;
   }
 
@@ -770,6 +774,14 @@
   const effectiveLocalNodeId = $derived(
     localNodeId ?? preferences.serverSyncNodeId ?? null,
   );
+  const isSelectedNodeLocal = $derived(
+    Boolean(
+      selectedNode &&
+        (effectiveLocalNodeId !== null
+          ? selectedNode.nodeId === effectiveLocalNodeId
+          : selectedNode.role === "local"),
+    ),
+  );
   const isRemotePermTarget = $derived(
     Boolean(
       permTargetNode &&
@@ -1136,7 +1148,7 @@
         node.nodeId,
         node.role,
         node.role === "local" ? "локальный этот mac" : "удалённый",
-        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы jira confluence atlassian mcp cloud data center джира конфлюенс",
+        "узлы узел машины подключения устройства браузеры телефон QR-код peers обновления обновление проверить версия релиз update updates channel edge stable автопереименование переименование перегенерировать название заголовок auto-rename autorename rename title regenerate запуск сред прокси proxy http_proxy https_proxy all_proxy env переменные окружения лаунчер обёртка wrapper бинарь команда agy codex pi github gitlab gh glab pr mr crq ci pipeline токен token интеграции запросы jira confluence atlassian mcp cloud data center джира конфлюенс",
       ]
         .join(" ")
         .toLowerCase();
@@ -2890,6 +2902,19 @@
                         {/if}
                       </div>
                     {/if}
+
+                    {#key selectedNode.nodeId}
+                      <AutoRenameSection
+                        node={selectedNode}
+                        isLocal={isSelectedNodeLocal}
+                        {preferences}
+                        {isPhone}
+                        highlighted={highlightedFieldId === "nodes.autoRename"}
+                        {onLoadNodeSettings}
+                        {onSaveNodeSettings}
+                        {onRefreshNodes}
+                      />
+                    {/key}
 
                     {#if onLoadHarnessLaunchConfig || onSaveHarnessLaunchConfig}
                       {@const launchHighlighted =

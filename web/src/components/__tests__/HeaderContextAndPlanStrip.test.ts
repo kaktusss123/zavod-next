@@ -173,8 +173,23 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     }
   });
 
-  it("regenerates session title using the shared 120-char auto-title derivation without cutting a 64-char prompt mid-phrase", async () => {
-    const stores = createTestStores();
+  it("shows regenerate-title in SessionHeader only when autoRenameEnabled is true on the owning node and calls regenerateSessionTitle", async () => {
+    const regenerateSessionTitle = vi.fn().mockResolvedValue({
+      id: "sess-1",
+      title: "Фикс подписи материалов при загрузке",
+      harness: "codex",
+      workspaceDir: "/tmp/session",
+      status: "idle",
+      hasUncertain: false,
+      queuePaused: false,
+      sandboxRestartRequired: false,
+      updatedAt: "2026-12-06T00:05:00Z",
+      createdAt: "2026-12-06T00:00:00Z",
+      modelId: "gpt-5.4",
+      thinkingLevel: "high",
+      permissionMode: "workspace-write",
+    });
+    const stores = createTestStores({ regenerateSessionTitle });
     activateSession(stores, [
       {
         seq: 1,
@@ -189,7 +204,6 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
         },
       },
     ]);
-    const patchSpy = vi.spyOn(stores.session, "patchSession").mockResolvedValue(null);
     const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
 
     const component = mount(App, {
@@ -203,14 +217,29 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
         .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
         .click();
       await flushAll();
-      document.body
-        .querySelector<HTMLButtonElement>('[data-testid="session-header-regenerate-title-btn"]')!
-        .click();
+      expect(
+        document.body.querySelector('[data-testid="session-header-regenerate-title-btn"]'),
+      ).toBeNull();
+
+      // Enabling autoRenameEnabled on the owning node exposes the action.
+      stores.shell.nodes = {
+        ...stores.shell.nodes,
+        "node-local": {
+          ...stores.shell.nodes["node-local"]!,
+          autoRenameEnabled: true,
+        },
+      };
       await flushAll();
 
-      expect(patchSpy).toHaveBeenCalledWith({
-        title: "При добавлении файла у меня залипает подпись добавить материалы",
-      });
+      const regenBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      );
+      expect(regenBtn).not.toBeNull();
+      regenBtn!.click();
+      await flushAll();
+
+      expect(regenerateSessionTitle).toHaveBeenCalledWith("node-local", "sess-1");
+      expect(stores.session.session?.title).toBe("Фикс подписи материалов при загрузке");
     } finally {
       unmount(component);
     }

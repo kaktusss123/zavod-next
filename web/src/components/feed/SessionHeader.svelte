@@ -14,7 +14,6 @@
     getArchiveBlockReason,
     isLegacyNodeSession,
   } from "../../lib/archivePolicy.js";
-  import { deriveInitialSessionTitle } from "../../lib/firstSendState.js";
   import { classifySessionTone } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -66,6 +65,7 @@
   let customSnoozeDraft = $state("2ч");
   let titleDraft = $state("");
   let busy = $state(false);
+  let regenerating = $state(false);
   let renameError = $state<string | null>(null);
   let titleFormEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
@@ -83,6 +83,9 @@
   }
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
+  const canRegenerateTitle = $derived(
+    writeEnabled && node?.autoRenameEnabled === true,
+  );
   const stackNodeSubtitle = $derived(Boolean(nodeBadgeLabel));
   const isRunningSession = $derived(
     summary
@@ -283,6 +286,7 @@
     choosingSnooze = false;
     customSnoozeOpen = false;
     busy = false;
+    regenerating = false;
     renameError = null;
     titleDraft = session.title;
     editingTitle = true;
@@ -294,41 +298,28 @@
   }
 
   async function regenerateTitle(): Promise<void> {
-    if (!writeEnabled || busy) return;
-    const firstUserMsg = sessionStore.events.find((e) => {
-      if (e.payload.kind !== "message") return false;
-      return (
-        e.payload.role === "user" &&
-        e.payload.origin !== "update_resume" &&
-        ((typeof e.payload.text === "string" && e.payload.text.trim().length > 0) ||
-          (Array.isArray(e.payload.attachments) && e.payload.attachments.length > 0))
-      );
-    });
-    const nextTitle =
-      firstUserMsg && firstUserMsg.payload.kind === "message"
-        ? deriveInitialSessionTitle(
-            firstUserMsg.payload.text ?? "",
-            (firstUserMsg.payload.attachments ?? []).map((att) => att.name ?? ""),
-          )
-        : "";
-    if (!nextTitle) {
-      menuOpen = false;
-      return;
-    }
-    menuOpen = false;
-    if (nextTitle === session.title) return;
+    if (!canRegenerateTitle || busy) return;
     const requestId = ++renameRequestId;
     busy = true;
+    regenerating = true;
     renameError = null;
     try {
-      await sessionStore.patchSession({ title: nextTitle });
+      const updated = await sessionStore.regenerateTitle();
+      if (requestId !== renameRequestId) return;
+      if (updated !== null) {
+        menuOpen = false;
+      }
     } catch (err) {
       if (requestId !== renameRequestId) return;
-      renameError = err instanceof Error ? err.message : "Не удалось переименовать задачу";
+      renameError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось перегенерировать название";
       menuOpen = true;
     } finally {
       if (requestId === renameRequestId) {
         busy = false;
+        regenerating = false;
       }
     }
   }
@@ -340,6 +331,7 @@
     renameRequestId += 1;
     editingTitle = false;
     busy = false;
+    regenerating = false;
     renameError = null;
     suppressCloseAutoFocus = movedOutside;
     menuOpen = false;
@@ -398,6 +390,7 @@
       renameRequestId += 1;
       editingTitle = false;
       busy = false;
+      regenerating = false;
       choosingSnooze = false;
       customSnoozeOpen = false;
       renameError = null;
@@ -706,20 +699,30 @@
                 <button
                   type="button"
                   data-testid="session-header-rename-btn"
+                  disabled={busy}
                   onclick={() => void startEditTitle()}
                   class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                 >
                   <span>Переименовать…</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="session-header-regenerate-title-btn"
-                  disabled={busy}
-                  onclick={() => void regenerateTitle()}
-                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
-                >
-                  <span>Перегенерировать название</span>
-                </button>
+                {#if canRegenerateTitle}
+                  <button
+                    type="button"
+                    data-testid="session-header-regenerate-title-btn"
+                    disabled={busy}
+                    onclick={() => void regenerateTitle()}
+                    class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                  >
+                    {#if regenerating}
+                      <span class="inline-flex items-center gap-2">
+                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#aaa9a2]" />
+                        <span>Перегенерация…</span>
+                      </span>
+                    {:else}
+                      <span>Перегенерировать название</span>
+                    {/if}
+                  </button>
+                {/if}
               {/if}
 
               <div class="my-1 border-t border-[#3b3c39]"></div>

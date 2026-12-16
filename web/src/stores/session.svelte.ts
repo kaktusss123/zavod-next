@@ -1075,6 +1075,30 @@ export class SessionStore {
     );
   }
 
+  regenerateTitle(): Promise<Session | null> {
+    return this.runActiveRequest(
+      (api, nodeId, sessionId) => {
+        if (!api.regenerateSessionTitle) {
+          return Promise.reject(
+            new Error("Перегенерация названия недоступна на этом сервере."),
+          );
+        }
+        return api.regenerateSessionTitle(nodeId, sessionId);
+      },
+      (updated) => {
+        if (this.session && this.session.id === updated.id) {
+          this.session = {
+            ...this.session,
+            title: updated.title,
+            updatedAt: updated.updatedAt,
+          };
+        } else {
+          this.session = updated;
+        }
+      },
+    );
+  }
+
   /**
    * Sends a session PATCH addressed to an explicit (nodeId, sessionId) without
    * dropping the outcome when the active view changes. Authoritative session
