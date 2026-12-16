@@ -58,6 +58,12 @@ type sessionRuntime struct {
 
 	crqDeltaBufs       map[crqDeltaKey]*crqDeltaBuffer
 	crqDeltaTotalBytes int
+
+	titleManual          bool
+	autoRenameTriggered  bool
+	autoRenameGen        uint64
+	autoRenameCancel     context.CancelFunc
+	manualRenameInFlight bool
 }
 
 func (rt *sessionRuntime) lockWriteState() {
@@ -103,6 +109,8 @@ type Engine struct {
 	snoozeWake          snoozeWakeStore
 	searchStore         domain.SessionSearchStore
 	nodeSettingsStore   domain.NodeSettingsStore
+	autoRenameStore     domain.SessionAutoRenameStore
+	autoRenameSem       chan struct{}
 	updateActivityStore domain.UpdateActivityStore
 	updater             domain.NodeUpdateService
 	snoozeNotifyCh      chan struct{}
@@ -198,6 +206,7 @@ func New(cfg Config) (*Engine, error) {
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
+	autoRenameStore, _ := cfg.Store.(domain.SessionAutoRenameStore)
 	updateActivityStore, _ := cfg.Store.(domain.UpdateActivityStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
@@ -215,6 +224,8 @@ func New(cfg Config) (*Engine, error) {
 		snoozeWake:          snoozeWake,
 		searchStore:         searchStore,
 		nodeSettingsStore:   nodeSettingsStore,
+		autoRenameStore:     autoRenameStore,
+		autoRenameSem:       make(chan struct{}, 3),
 		updateActivityStore: updateActivityStore,
 		updater:             cfg.Updater,
 		nodeSettings:        domain.DefaultNodeSettings(),
@@ -489,6 +500,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsUpdates:              e.updater != nil,
 		SupportsQuotas:               true,
 		SupportsSessionTask:          true,
+		AutoRenameEnabled:            e.isAutoRenameReady(),
 	}, nil
 }
 

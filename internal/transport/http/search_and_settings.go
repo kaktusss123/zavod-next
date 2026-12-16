@@ -55,6 +55,10 @@ type searchAndSettingsPeerRouter interface {
 	UpdateNodeSettings(ctx context.Context, nodeID string, req domain.UpdateNodeSettingsRequest) (domain.NodeSettingsState, error)
 }
 
+type sessionTitlePeerRouter interface {
+	RegenerateSessionTitle(ctx context.Context, nodeID, sessionID string) (domain.Session, error)
+}
+
 func (s *Server) SearchNodeSessions(
 	ctx context.Context,
 	req api.SearchNodeSessionsRequestObject,
@@ -157,6 +161,38 @@ func (s *Server) UpdateNodeSettings(
 		return nil, err
 	}
 	return api.UpdateNodeSettings200JSONResponse(convert.NodeSettingsStateToAPI(state)), nil
+}
+
+func (s *Server) RegenerateSessionTitle(
+	ctx context.Context,
+	req api.RegenerateSessionTitleRequestObject,
+) (api.RegenerateSessionTitleResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var sess domain.Session
+	if isLocal {
+		svc, ok := s.engine.(domain.SessionTitleService)
+		if !ok {
+			return nil, fmt.Errorf("%w: session title regeneration is not supported", domain.ErrUnsupportedCapability)
+		}
+		sess, err = svc.RegenerateSessionTitle(ctx, req.Id)
+	} else {
+		if s.peers == nil {
+			return nil, domain.ErrNodeOffline
+		}
+		peers, ok := s.peers.(sessionTitlePeerRouter)
+		if !ok {
+			return nil, fmt.Errorf("%w: peer router does not support session title regeneration", domain.ErrUnsupportedCapability)
+		}
+		sess, err = peers.RegenerateSessionTitle(ctx, req.NodeId, req.Id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.RegenerateSessionTitle200JSONResponse(convert.SessionToAPI(sess)), nil
 }
 
 func (s *Server) requireSearchAndSettingsPeers() (searchAndSettingsPeerRouter, error) {

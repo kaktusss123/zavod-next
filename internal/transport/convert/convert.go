@@ -150,6 +150,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsAgySharedPermissions: boolPtr(n.SupportsAgySharedPermissions),
 		SupportsUpdates:              boolPtr(n.SupportsUpdates),
 		SupportsQuotas:               boolPtr(n.SupportsQuotas),
+		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		Capabilities:                 caps,
 	}
 }

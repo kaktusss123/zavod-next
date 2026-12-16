@@ -798,16 +798,46 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       unmount(uncertainCard);
     }
 
-    // SessionHeader regenerateTitle skips origin="update_resume" and picks the first real user prompt
-    const patchSession = vi.fn().mockResolvedValue({ id: "sess-1" });
-    const stores = createTestStores({ patchSession });
+    // SessionHeader regenerateTitle is hidden unless node.autoRenameEnabled === true,
+    // and delegates title regeneration to the owning node's backend endpoint.
+    const regenerateSessionTitle = vi
+      .fn()
+      .mockResolvedValue(makeSession({ title: "Настоящий запрос пользователя" }));
+    const stores = createTestStores({ regenerateSessionTitle });
     activateSession(stores, events);
+    const localNode = stores.shell.getNode("node-local")!;
+    const headerDisabled = mount(SessionHeader, {
+      target: host,
+      props: {
+        session: makeSession({ title: "Old title" }),
+        sessionStore: stores.session,
+        archive: stores.archive,
+        node: { ...localNode, autoRenameEnabled: false },
+        wsConnected: true,
+        summarySynced: true,
+        writeEnabled: true,
+      },
+    });
+    try {
+      await flushAll();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+        .click();
+      await flushAll();
+      expect(
+        document.body.querySelector('[data-testid="session-header-regenerate-title-btn"]'),
+      ).toBeNull();
+    } finally {
+      unmount(headerDisabled);
+    }
+
     const header = mount(SessionHeader, {
       target: host,
       props: {
         session: makeSession({ title: "Old title" }),
         sessionStore: stores.session,
         archive: stores.archive,
+        node: { ...localNode, autoRenameEnabled: true },
         wsConnected: true,
         summarySynced: true,
         writeEnabled: true,
@@ -825,9 +855,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
         )!
         .click();
       await flushAll();
-      expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", {
-        title: "Настоящий запрос пользователя",
-      });
+      expect(regenerateSessionTitle).toHaveBeenCalledWith("node-local", "sess-1");
     } finally {
       unmount(header);
     }

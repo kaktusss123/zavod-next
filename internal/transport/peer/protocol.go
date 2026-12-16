@@ -93,6 +93,7 @@ const (
 	MethodSearchSessions             = "search_sessions"
 	MethodGetNodeSettings            = "get_node_settings"
 	MethodUpdateNodeSettings         = "update_node_settings"
+	MethodRegenerateSessionTitle     = "regenerate_session_title"
 	MethodGetAgySharedPermissions    = "get_agy_shared_permissions"
 	MethodUpdateAgySharedPermissions = "update_agy_shared_permissions"
 	MethodGetUpdateStatus            = "get_update_status"

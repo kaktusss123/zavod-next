@@ -36,7 +36,12 @@
     restartAvailability?: ProcessRestartAvailability;
     refreshingCapabilities?: boolean;
     onRefreshCapabilities?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
+    showServiceTier?: boolean;
     isPhone?: boolean;
+    popoverSide?: "top" | "bottom";
+    popoverZIndexVar?: string;
+    triggerTestId?: string;
+    menuTestId?: string;
     onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
     onChange: (
@@ -58,7 +63,12 @@
     restartAvailability,
     refreshingCapabilities = false,
     onRefreshCapabilities,
+    showServiceTier = true,
     isPhone = false,
+    popoverSide = "top",
+    popoverZIndexVar = "--zavod-z-menu",
+    triggerTestId = "composer-model",
+    menuTestId = "composer-model-menu",
     onRequestApplyRestart,
     onSelectHarness,
     onChange,
@@ -126,7 +136,9 @@
     getAllowedThinkingLevels(activeCapability, selectedModel ?? fallbackModel),
   );
   const serviceTierOptions = $derived<readonly ServiceTierChoice[]>(
-    getAllowedServiceTierOptions(activeCapability, selectedModel ?? fallbackModel),
+    showServiceTier
+      ? getAllowedServiceTierOptions(activeCapability, selectedModel ?? fallbackModel)
+      : [],
   );
   const allowedServiceTierIds = $derived<readonly string[]>(
     serviceTierOptions.map((tier) => tier.id),
@@ -150,7 +162,8 @@
       !thinkingLevels.includes(thinkingLevel),
   );
   const serviceTierUnavailable = $derived(
-    Boolean(activeCapability) &&
+    showServiceTier &&
+      Boolean(activeCapability) &&
       models.length > 0 &&
       serviceTier !== null &&
       !allowedServiceTierIds.includes(serviceTier),
@@ -221,7 +234,7 @@
   const showDepthColumn = $derived(thinkingLevels.length > 0);
   const showSpeedSection = $derived(serviceTierOptions.length > 0);
   const activeSpeedBadge = $derived(
-    serviceTier !== null && serviceTier !== STANDARD_SERVICE_TIER_ID
+    showServiceTier && serviceTier !== null && serviceTier !== STANDARD_SERVICE_TIER_ID
       ? formatServiceTierLabel(
           serviceTier,
           selectedModel ?? fallbackModel,
@@ -290,7 +303,8 @@
   ): Promise<void> {
     const hasSecondaryOptions =
       getAllowedThinkingLevels(activeCapability, targetModel).length > 0 ||
-      getAllowedServiceTierOptions(activeCapability, targetModel).length > 0;
+      (showServiceTier &&
+        getAllowedServiceTierOptions(activeCapability, targetModel).length > 0);
     if (targetModel.id === modelId && !modelIssue) {
       if (!hasSecondaryOptions) {
         open = false;
@@ -337,6 +351,14 @@
     void onChange(field, null);
     open = false;
   }
+
+  function mergeFloatingStyle(style: unknown, zIndex: string): string {
+    const base = typeof style === "string" ? style.trim() : "";
+    if (!base) return `z-index: ${zIndex};`;
+    return base.endsWith(";")
+      ? `${base} z-index: ${zIndex};`
+      : `${base}; z-index: ${zIndex};`;
+  }
 </script>
 
 {#if activeCapability || harness || capabilitiesList.length > 0}
@@ -359,7 +381,7 @@
             bind:this={triggerEl}
             type="button"
             disabled={isDisabled}
-            data-testid="composer-model"
+            data-testid={triggerTestId}
             aria-label={triggerAriaLabel}
             class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] text-[0.875rem] leading-[1.125rem] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
@@ -431,8 +453,7 @@
 
       <Popover.Portal>
         <Popover.Content
-          bind:ref={menuContentEl}
-          side="top"
+          side={popoverSide}
           align="end"
           alignOffset={-4}
           sideOffset={8}
@@ -456,14 +477,30 @@
             }
             restoreFocusWithoutTooltip(triggerEl);
           }}
-          data-testid="composer-model-menu"
-          style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex {showExecutorRail
-            ? 'w-[min(27.625rem,calc(100vw-16px))]'
-            : 'w-[min(23.25rem,calc(100vw-16px))]'} {showSpeedSection
-            ? 'max-h-[min(32rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),78vh)]'
-            : 'max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)]'} flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          style="z-index: var({popoverZIndexVar});"
         >
+          {#snippet child({ wrapperProps, props })}
+            <div
+              {...wrapperProps}
+              style={mergeFloatingStyle(
+                wrapperProps.style,
+                `var(${popoverZIndexVar})`,
+              )}
+            >
+              <div
+                {...props}
+                bind:this={menuContentEl}
+                data-testid={menuTestId}
+                style={mergeFloatingStyle(
+                  props.style,
+                  `var(${popoverZIndexVar})`,
+                )}
+                class="flex {showExecutorRail
+                  ? 'w-[min(27.625rem,calc(100vw-16px))]'
+                  : 'w-[min(23.25rem,calc(100vw-16px))]'} {showSpeedSection
+                  ? 'max-h-[min(32rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),78vh)]'
+                  : 'max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)]'} flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+              >
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
               <div
@@ -912,6 +949,9 @@
               />
             </div>
           {/if}
+              </div>
+            </div>
+          {/snippet}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

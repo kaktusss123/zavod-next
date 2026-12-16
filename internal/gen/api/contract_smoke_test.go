@@ -231,6 +231,10 @@ func (s *stubTransportServer) PatchSession(context.Context, api.PatchSessionRequ
 	return api.PatchSession200JSONResponse{}, nil
 }
 
+func (s *stubTransportServer) RegenerateSessionTitle(_ context.Context, req api.RegenerateSessionTitleRequestObject) (api.RegenerateSessionTitleResponseObject, error) {
+	return api.RegenerateSessionTitle200JSONResponse{Id: req.Id, Title: "Regenerated title"}, nil
+}
+
 func (s *stubTransportServer) RespondDialog(context.Context, api.RespondDialogRequestObject) (api.RespondDialogResponseObject, error) {
 	return api.RespondDialog200JSONResponse{}, nil
 }

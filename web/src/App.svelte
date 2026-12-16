@@ -2899,7 +2899,7 @@
   onOpenPeers={() => openPeersModal("canvas", null)}
   onOpenUpdates={() => openUpdatesModal("canvas", null)}
   updates={app.updates}
-  onRefreshNodes={() => app.shell.loadNodes({ refresh: true })}
+  onRefreshNodes={(opts) => app.shell.loadNodes(opts)}
   onLoadHarnessLaunchConfig={app.api.getHarnessLaunchConfig
     ? (nodeId) => app.api.getHarnessLaunchConfig!(nodeId)
     : undefined}

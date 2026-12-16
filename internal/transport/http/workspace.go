@@ -542,6 +542,11 @@ func (s *Server) HandleGetSessionFileContent(w http.ResponseWriter, r *http.Requ
 	}
 
 	contentType, disposition, csp := resolveFileContentHeaders(filename, stream.MimeType, mode == "preview")
+	if disposition == "inline" {
+		w.Header().Del("X-Frame-Options")
+	} else {
+		w.Header().Set("X-Frame-Options", "DENY")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("Referrer-Policy", "no-referrer")

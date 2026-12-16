@@ -103,12 +103,16 @@ func omitDefaultSessionGitOptions(command map[string]any) {
 	body, _ := command["body"].(map[string]any)
 	for key := range body {
 		if (key != "syncRepos" && strings.EqualFold(key, "syncRepos")) ||
-			(key != "baseByProject" && strings.EqualFold(key, "baseByProject")) {
+			(key != "baseByProject" && strings.EqualFold(key, "baseByProject")) ||
+			(key != "titleManual" && strings.EqualFold(key, "titleManual")) {
 			return
 		}
 	}
 	if body["syncRepos"] == false {
 		delete(body, "syncRepos")
+	}
+	if body["titleManual"] == false {
+		delete(body, "titleManual")
 	}
 	if bases, ok := body["baseByProject"].(map[string]any); ok && len(bases) == 0 {
 		delete(body, "baseByProject")
@@ -205,6 +209,7 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 	case domain.IntakeCreate:
 		var payload struct {
 			Title, Harness, ModelID, ThinkingLevel, ServiceTier, PermissionMode, WorktreeBranch string
+			TitleManual                                                                         bool
 			ProjectPaths                                                                        []string
 			Task                                                                                *domain.SessionTask
 			domain.SessionGitOptions
@@ -214,8 +219,9 @@ func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdent
 		}
 		_, err := e.CreateSession(ctx, domain.CreateSessionCmd{
 			Intake: identity, CommandID: identity.Address.CommandID, Title: payload.Title,
-			Harness: payload.Harness, ModelID: payload.ModelID, ThinkingLevel: payload.ThinkingLevel,
-			ServiceTier: payload.ServiceTier, PermissionMode: payload.PermissionMode, ProjectPaths: payload.ProjectPaths,
+			TitleManual: payload.TitleManual, Harness: payload.Harness, ModelID: payload.ModelID,
+			ThinkingLevel: payload.ThinkingLevel, ServiceTier: payload.ServiceTier,
+			PermissionMode: payload.PermissionMode, ProjectPaths: payload.ProjectPaths,
 			WorktreeBranch: payload.WorktreeBranch, Task: payload.Task, SessionGitOptions: payload.SessionGitOptions,
 		})
 		return err

@@ -1141,6 +1141,33 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/regenerate-title:
+    post:
+      operationId: regenerateSessionTitle
+      summary: Regenerate a session title using the owning node's configured auto-rename model
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Session updated with regenerated title
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/input:
     post:
       operationId: submitInput
@@ -2336,6 +2363,9 @@ components:
         supportsQuotas:
           type: boolean
           description: Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`.
+        autoRenameEnabled:
+          type: boolean
+          description: Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
         capabilities:
           type: array
           items:
@@ -2538,6 +2568,19 @@ components:
           items:
             type: string
 
+    AutoRenameSettings:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        harness:
+          type: string
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+
     NodeSettings:
       type: object
       properties:
@@ -2565,6 +2608,8 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/HarnessPermissionRules'
+        autoRename:
+          $ref: '#/components/schemas/AutoRenameSettings'
 
     NodeSettingsResponse:
       type: object
@@ -3690,6 +3735,9 @@ components:
       properties:
         title:
           type: string
+        titleManual:
+          type: boolean
+          description: Marks the initial title as explicitly entered by the user so automatic session renaming will not overwrite it.
         harness:
           type: string
         modelId:

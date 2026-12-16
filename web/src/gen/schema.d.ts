@@ -590,6 +590,23 @@ export interface paths {
         patch: operations["patchSession"];
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/regenerate-title": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Regenerate a session title using the owning node's configured auto-rename model */
+        post: operations["regenerateSessionTitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/input": {
         parameters: {
             query?: never;
@@ -1074,6 +1091,8 @@ export interface components {
             supportsUpdates?: boolean;
             /** @description Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`. */
             supportsQuotas?: boolean;
+            /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
+            autoRenameEnabled?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -1158,6 +1177,12 @@ export interface components {
             ask: string[];
             deny: string[];
         };
+        AutoRenameSettings: {
+            enabled: boolean;
+            harness?: string;
+            modelId?: string;
+            thinkingLevel?: string;
+        };
         NodeSettings: {
             /** @enum {string} */
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
@@ -1175,6 +1200,7 @@ export interface components {
             permissionRules?: {
                 [key: string]: components["schemas"]["HarnessPermissionRules"];
             };
+            autoRename?: components["schemas"]["AutoRenameSettings"];
         };
         NodeSettingsResponse: {
             /** Format: int64 */
@@ -1752,6 +1778,8 @@ export interface components {
         };
         CreateSessionRequest: {
             title?: string;
+            /** @description Marks the initial title as explicitly entered by the user so automatic session renaming will not overwrite it. */
+            titleManual?: boolean;
             harness: string;
             modelId?: string;
             thinkingLevel?: string;
@@ -4046,6 +4074,37 @@ export interface operations {
         };
         responses: {
             /** @description Updated session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    regenerateSessionTitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session updated with regenerated title */
             200: {
                 headers: {
                     [name: string]: unknown;

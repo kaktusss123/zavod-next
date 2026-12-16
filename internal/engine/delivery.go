@@ -381,6 +381,9 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
+	if cmd.Origin != domain.MessageOriginUpdateResume {
+		e.maybeScheduleInitialAutoRename(cmd.SessionID, sess.Title)
+	}
 	if cmd.Intake != nil {
 		return domain.SubmitInputResult{
 			CommandID: cmd.CommandID, Mode: domain.InputModeSend, Accepted: true,

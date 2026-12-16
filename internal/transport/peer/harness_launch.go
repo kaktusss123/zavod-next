@@ -58,14 +58,17 @@ func (h *Hub) listPeerCatalogs(ctx context.Context, refresh bool) ([]domain.Node
 			if err := h.callStrictRPCOnPeer(ctx, pc, MethodNodeInfo, payload, nil, &fresh); err != nil {
 				return
 			}
-			if fresh.NodeEpoch != node.NodeEpoch || fresh.Capabilities == nil {
+			if fresh.NodeEpoch != node.NodeEpoch {
 				return
 			}
 			h.mu.Lock()
 			if confirmedPeerLocked(h.peers[node.NodeID]) == pc {
 				updated := pc.updateNodeInfo(fresh)
 				h.lastInfo[node.NodeID] = updated
-				nodes[i].Capabilities = updated.Capabilities
+				if fresh.Capabilities != nil {
+					nodes[i].Capabilities = updated.Capabilities
+				}
+				nodes[i].AutoRenameEnabled = updated.AutoRenameEnabled
 			}
 			h.mu.Unlock()
 		})
