@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,6 +131,31 @@ func TestCompleteOnce(t *testing.T) {
 			Prompt:  "oneshot-cancelled",
 		}); err == nil || !strings.Contains(err.Error(), "cancelled") {
 			t.Fatalf("CompleteOnce(cancelled) err = %v, want cancelled error", err)
+		}
+	})
+
+	t.Run("skips session/close RPC when caller context is already cancelled", func(t *testing.T) {
+		cfg, frameLog := fakeConfig(t, "ok")
+		d := New(cfg)
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		_, err := d.CompleteOnce(ctx, domain.OneShotRequest{
+			ModelID: "flash",
+			Prompt:  "hold-silent",
+		})
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CompleteOnce(hold-silent) err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("CompleteOnce took %v after timeout; expected immediate teardown without session/close wait", elapsed)
+		}
+		for _, f := range readFrames(t, frameLog) {
+			if f.Method == "session/close" {
+				t.Fatalf("unexpected session/close RPC after context cancellation")
+			}
 		}
 	})
 }

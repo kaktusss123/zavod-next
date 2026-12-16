@@ -21,6 +21,11 @@
     preferences: PreferencesStore;
     isPhone?: boolean;
     highlighted?: boolean;
+    externalRemoteSettings?: Schemas["NodeSettingsResponse"] | null;
+    onRemoteSettingsUpdated?: (
+      nodeId: string,
+      updated: Schemas["NodeSettingsResponse"] | null,
+    ) => void;
     onLoadNodeSettings?: (
       nodeId: string,
     ) => Promise<Schemas["NodeSettingsResponse"]>;
@@ -37,12 +42,14 @@
     preferences,
     isPhone = false,
     highlighted = false,
+    externalRemoteSettings,
+    onRemoteSettingsUpdated,
     onLoadNodeSettings,
     onSaveNodeSettings,
     onRefreshNodes,
   }: Props = $props();
 
-  let remoteState = $state<Schemas["NodeSettingsResponse"] | null>(null);
+  let internalRemoteState = $state<Schemas["NodeSettingsResponse"] | null>(null);
   let remoteLoading = $state(false);
   let remoteError = $state<string | null>(null);
   let remoteConflict = $state(false);
@@ -50,13 +57,21 @@
   let saving = $state(false);
   let refreshingModels = $state(false);
   let modelMenuOpen = $state(false);
-  let reqSeq = 0;
+  let loadSeq = 0;
+  let saveSeq = 0;
+  let loadedNodeId: string | null = null;
   let localAutoLoadAttemptedFor: string | null = null;
 
+  const nodeId = $derived(node.nodeId);
   const isOnline = $derived(node.state === "online");
   const supportsSettings = $derived(node.supportsNodeSettings === true);
+  const remoteState = $derived(
+    externalRemoteSettings !== undefined
+      ? externalRemoteSettings
+      : internalRemoteState,
+  );
   const localSyncedForNode = $derived(
-    preferences.serverSyncLoaded && preferences.serverSyncNodeId === node.nodeId,
+    preferences.serverSyncLoaded && preferences.serverSyncNodeId === nodeId,
   );
   const localLoading = $derived(
     isLocal &&
@@ -64,7 +79,7 @@
       supportsSettings &&
       !localSyncedForNode &&
       preferences.serverSyncBusy &&
-      preferences.serverSyncNodeId === node.nodeId,
+      preferences.serverSyncNodeId === nodeId,
   );
   const syncApiUnavailable = $derived(
     isOnline &&
@@ -86,7 +101,7 @@
   const errorMessage = $derived(
     isLocal
       ? (localError ??
-          (preferences.serverSyncNodeId === node.nodeId
+          (preferences.serverSyncNodeId === nodeId
             ? preferences.serverSyncError
             : null))
       : remoteError,
@@ -142,20 +157,20 @@
       return null;
     }
     if (!currentHarness || !currentModelId) {
-      return "Выберите среду и модель — пока конфигурация неполная, автоматическое переименование и кнопка «Перегенерировать название» останутся неактивными.";
+      return "Выберите среду и модель — пока конфигурация неполная, автоматическое переименование не работает, а кнопка «Перегенерировать название» скрыта.";
     }
     if (!activeCapability) {
-      return `Среда «${currentHarness}» недоступна на этом узле — автоматическое переименование и кнопка «Перегенерировать название» останутся неактивными до выбора доступной среды и модели.`;
+      return `Среда «${currentHarness}» не найдена на этом узле — автоматическое переименование и кнопка «Перегенерировать название» останутся недоступными до выбора доступной среды и модели.`;
     }
     const problem = launchProblem(activeCapability);
     if (problem) {
-      return `Среда «${activeCapability.harness}»: ${problem}. Автоматическое переименование и кнопка «Перегенерировать название» останутся неактивными до устранения проблемы.`;
+      return `Среда «${activeCapability.harness}»: ${problem}. Автопереименование включено, но запросы генерации будут завершаться ошибкой, пока среда не станет готова.`;
     }
     if (
       activeCapability.models.length > 0 &&
       !activeCapability.models.some((m) => m.id === currentModelId)
     ) {
-      return `Модель «${currentModelId}» больше недоступна в среде «${activeCapability.harness}» — выберите доступную модель для автоматического переименования и «Перегенерировать название».`;
+      return `Модель «${currentModelId}» отсутствует в текущем каталоге среды «${activeCapability.harness}». Автопереименование включено, но запросы генерации будут завершаться ошибкой, пока не выбрана доступная модель.`;
     }
     return null;
   });
@@ -188,23 +203,25 @@
 
   async function loadRemoteSettings(targetNodeId: string): Promise<void> {
     if (!onLoadNodeSettings) return;
-    const seq = ++reqSeq;
+    const seq = ++loadSeq;
     remoteLoading = true;
     remoteError = null;
     remoteConflict = false;
     try {
       const res = await onLoadNodeSettings(targetNodeId);
-      if (seq !== reqSeq || node.nodeId !== targetNodeId) return;
-      remoteState = res;
+      if (seq !== loadSeq || nodeId !== targetNodeId) return;
+      internalRemoteState = res;
+      onRemoteSettingsUpdated?.(targetNodeId, res);
     } catch (err) {
-      if (seq !== reqSeq || node.nodeId !== targetNodeId) return;
-      remoteState = null;
+      if (seq !== loadSeq || nodeId !== targetNodeId) return;
+      internalRemoteState = null;
+      onRemoteSettingsUpdated?.(targetNodeId, null);
       remoteError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось загрузить настройки автопереименования.";
     } finally {
-      if (seq === reqSeq && node.nodeId === targetNodeId) {
+      if (seq === loadSeq && nodeId === targetNodeId) {
         remoteLoading = false;
       }
     }
@@ -213,14 +230,14 @@
   async function reloadSettings(): Promise<void> {
     localError = null;
     if (isLocal) {
-      if (preferences.serverSyncNodeId === node.nodeId && preferences.serverSyncLoaded) {
+      if (preferences.serverSyncNodeId === nodeId && preferences.serverSyncLoaded) {
         await preferences.reloadNodeSettings();
         return;
       }
       if (onLoadNodeSettings && onSaveNodeSettings) {
-        localAutoLoadAttemptedFor = node.nodeId;
+        localAutoLoadAttemptedFor = nodeId;
         await preferences.loadNodeSettings(
-          node.nodeId,
+          nodeId,
           {
             getNodeSettings: onLoadNodeSettings,
             updateNodeSettings: onSaveNodeSettings,
@@ -230,19 +247,30 @@
       }
       return;
     }
-    await loadRemoteSettings(node.nodeId);
+    await loadRemoteSettings(nodeId);
   }
 
   $effect(() => {
-    const targetNodeId = node.nodeId;
+    const targetNodeId = nodeId;
     const online = isOnline;
     const supported = supportsSettings;
     const local = isLocal;
     const loader = onLoadNodeSettings;
     const saver = onSaveNodeSettings;
     untrack(() => {
+      if (loadedNodeId !== null && loadedNodeId !== targetNodeId) {
+        loadSeq += 1;
+        saveSeq += 1;
+        internalRemoteState = null;
+        remoteLoading = false;
+        remoteError = null;
+        remoteConflict = false;
+        localError = null;
+        saving = false;
+      }
+      loadedNodeId = targetNodeId;
       if (!online || !supported) {
-        reqSeq += 1;
+        loadSeq += 1;
         remoteLoading = false;
         return;
       }
@@ -278,7 +306,8 @@
       }
     });
     return () => {
-      reqSeq += 1;
+      loadSeq += 1;
+      remoteLoading = false;
     };
   });
 
@@ -286,7 +315,8 @@
     next: Schemas["AutoRenameSettings"],
   ): Promise<boolean> {
     if (!canEdit || saving) return false;
-    const targetNodeId = node.nodeId;
+    const targetNodeId = nodeId;
+    const seq = ++saveSeq;
     const normalized = normalizeAutoRenameSettings(next);
     saving = true;
     localError = null;
@@ -294,7 +324,7 @@
     try {
       if (isLocal) {
         const result = await preferences.setAutoRename(normalized);
-        if (node.nodeId !== targetNodeId) return false;
+        if (seq !== saveSeq || nodeId !== targetNodeId) return false;
         if (!result.ok) {
           localError =
             result.error ?? "Не удалось сохранить настройки автопереименования.";
@@ -302,9 +332,9 @@
         }
       } else {
         if (!onSaveNodeSettings || !remoteState) return false;
-        const seq = ++reqSeq;
+        const baseState = remoteState;
         const nextSettings: Schemas["NodeSettings"] = {
-          ...remoteState.settings,
+          ...baseState.settings,
         };
         if (normalized) {
           nextSettings.autoRename = normalized;
@@ -312,11 +342,12 @@
           delete nextSettings.autoRename;
         }
         const updated = await onSaveNodeSettings(targetNodeId, {
-          expectedVersion: remoteState.version,
+          expectedVersion: baseState.version,
           settings: nextSettings,
         });
-        if (seq !== reqSeq || node.nodeId !== targetNodeId) return false;
-        remoteState = updated;
+        onRemoteSettingsUpdated?.(targetNodeId, updated);
+        if (seq !== saveSeq || nodeId !== targetNodeId) return false;
+        internalRemoteState = updated;
         remoteConflict = false;
         remoteError = null;
       }
@@ -327,7 +358,7 @@
       }
       return true;
     } catch (err) {
-      if (node.nodeId !== targetNodeId) return false;
+      if (seq !== saveSeq || nodeId !== targetNodeId) return false;
       if (err instanceof ApiError && err.status === 409) {
         remoteConflict = true;
         remoteError =
@@ -340,7 +371,7 @@
       }
       return false;
     } finally {
-      if (node.nodeId === targetNodeId) {
+      if (seq === saveSeq && nodeId === targetNodeId) {
         saving = false;
       }
     }

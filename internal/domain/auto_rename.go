@@ -257,27 +257,44 @@ func formatAttachmentNames(names []string) string {
 // escapeConversationClosingTag neutralizes any closing </conversation> tag inside untrusted
 // dialogue so it cannot break out of the prompt's <conversation> data delimiter.
 func escapeConversationClosingTag(s string) string {
-	lower := strings.ToLower(s)
 	const needle = "</conversation"
-	if !strings.Contains(lower, needle) {
+	var b strings.Builder
+	pos := 0
+	for i := 0; i <= len(s)-len(needle); {
+		if s[i] == '<' && hasASCIIFoldPrefix(s[i:], needle) {
+			if pos == 0 {
+				b.Grow(len(s) + 8)
+			}
+			b.WriteString(s[pos:i])
+			b.WriteString("< /")
+			b.WriteString(s[i+2 : i+len(needle)])
+			i += len(needle)
+			pos = i
+			continue
+		}
+		i++
+	}
+	if pos == 0 {
 		return s
 	}
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	pos := 0
-	for {
-		idx := strings.Index(lower[pos:], needle)
-		if idx < 0 {
-			b.WriteString(s[pos:])
-			break
-		}
-		matchStart := pos + idx
-		b.WriteString(s[pos:matchStart])
-		b.WriteString("< /")
-		b.WriteString(s[matchStart+2 : matchStart+len(needle)])
-		pos = matchStart + len(needle)
-	}
+	b.WriteString(s[pos:])
 	return b.String()
+}
+
+func hasASCIIFoldPrefix(s, lowerASCII string) bool {
+	if len(s) < len(lowerASCII) {
+		return false
+	}
+	for i := range len(lowerASCII) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerASCII[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func clipHeadRunes(s string, maxRunes int) string {
@@ -437,13 +454,27 @@ func stripLeadingMarkdownMarkers(s string) string {
 }
 
 func stripKnownTitlePrefix(s string) string {
-	lower := strings.ToLower(s)
 	for _, prefix := range generatedTitlePrefixes {
-		if strings.HasPrefix(lower, prefix) {
-			return strings.TrimSpace(s[len(prefix):])
+		if rest, ok := trimFoldPrefix(s, prefix); ok {
+			return strings.TrimSpace(rest)
 		}
 	}
 	return s
+}
+
+func trimFoldPrefix(s, lowerPrefix string) (string, bool) {
+	si := 0
+	for _, pr := range lowerPrefix {
+		if si >= len(s) {
+			return "", false
+		}
+		sr, size := utf8.DecodeRuneInString(s[si:])
+		if unicode.ToLower(sr) != pr {
+			return "", false
+		}
+		si += size
+	}
+	return s[si:], true
 }
 
 func unwrapMatchingDelimiters(s string) string {

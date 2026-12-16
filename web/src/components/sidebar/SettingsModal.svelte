@@ -226,6 +226,7 @@
         resetUndoTimer.setFocus(false, undoPauseOwner);
         resetUndoTimer.dismiss();
         resetLaunchConfigState();
+        remoteNodeSettingsById = {};
         resetRemotePermState();
       });
       return;
@@ -315,8 +316,13 @@
   const notificationsSound = $derived(preferences.notificationsSound);
   const harnessDefaultModes = $derived(preferences.harnessDefaultModes);
   const permissionRules = $derived(preferences.permissionRules);
+  let remoteNodeSettingsById = $state<
+    Record<string, Schemas["NodeSettingsResponse"]>
+  >({});
   let remotePermNodeId = $state<string | null>(null);
-  let remotePermState = $state<Schemas["NodeSettingsResponse"] | null>(null);
+  const remotePermState = $derived(
+    remotePermNodeId ? (remoteNodeSettingsById[remotePermNodeId] ?? null) : null,
+  );
   let remotePermLoading = $state(false);
   let remotePermSaving = $state(false);
   let remotePermError = $state<string | null>(null);
@@ -558,10 +564,37 @@
     }
   }
 
+  function setRemoteNodeSettings(
+    nodeId: string,
+    next: Schemas["NodeSettingsResponse"] | null,
+  ): void {
+    if (next === null) {
+      if (!Object.hasOwn(remoteNodeSettingsById, nodeId)) return;
+      const copy = { ...remoteNodeSettingsById };
+      delete copy[nodeId];
+      remoteNodeSettingsById = copy;
+      return;
+    }
+    remoteNodeSettingsById = {
+      ...remoteNodeSettingsById,
+      [nodeId]: next,
+    };
+  }
+
+  function handleRemoteSettingsUpdated(
+    nodeId: string,
+    updated: Schemas["NodeSettingsResponse"] | null,
+  ): void {
+    if (!open) return;
+    setRemoteNodeSettings(nodeId, updated);
+    if (updated !== null && remotePermNodeId === nodeId) {
+      remotePermError = null;
+    }
+  }
+
   function resetRemotePermState(): void {
     remotePermReqSeq += 1;
     remotePermNodeId = null;
-    remotePermState = null;
     remotePermLoading = false;
     remotePermSaving = false;
     remotePermError = null;
@@ -572,19 +605,20 @@
   ): Promise<void> {
     if (!permTargetNode || !onSaveNodeSettings || !remotePermState || !remotePermReady) return;
     const nodeId = permTargetNode.nodeId;
+    const currentState = remotePermState;
     const reqSeq = remotePermReqSeq;
     remotePermSaving = true;
     remotePermError = null;
     try {
       const updated = await onSaveNodeSettings(nodeId, {
-        expectedVersion: remotePermState.version,
+        expectedVersion: currentState.version,
         settings: {
-          ...remotePermState.settings,
+          ...currentState.settings,
           permissionRules: nextRules,
         },
       });
       if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
-        remotePermState = updated;
+        setRemoteNodeSettings(nodeId, updated);
       }
     } catch (err) {
       if (reqSeq === remotePermReqSeq && remotePermNodeId === nodeId && open) {
@@ -849,16 +883,16 @@
     if (!onLoadNodeSettings) return;
     const seq = ++remotePermReqSeq;
     remotePermNodeId = nodeId;
-    remotePermState = null;
+    setRemoteNodeSettings(nodeId, null);
     remotePermLoading = true;
     remotePermError = null;
     try {
       const res = await onLoadNodeSettings(nodeId);
       if (seq !== remotePermReqSeq || !open) return;
-      remotePermState = res;
+      setRemoteNodeSettings(nodeId, res);
     } catch (err) {
       if (seq !== remotePermReqSeq || !open) return;
-      remotePermState = null;
+      setRemoteNodeSettings(nodeId, null);
       remotePermError =
         err instanceof Error && err.message
           ? err.message
@@ -877,7 +911,8 @@
     const targetId = permTargetNode.nodeId;
     if (!isRemotePermNode || permTargetNode.state !== "online") {
       untrack(() => {
-        if (remotePermNodeId !== null || remotePermState !== null || remotePermLoading) {
+        setRemoteNodeSettings(targetId, null);
+        if (remotePermNodeId !== null || remotePermLoading || remotePermError !== null) {
           resetRemotePermState();
         }
       });
@@ -885,6 +920,11 @@
     }
     untrack(() => {
       if (remotePermNodeId !== targetId) {
+        if (Object.hasOwn(remoteNodeSettingsById, targetId)) {
+          remotePermNodeId = targetId;
+          remotePermError = null;
+          return;
+        }
         void loadRemotePermissionSettings(targetId);
         return;
       }
@@ -2910,6 +2950,10 @@
                         {preferences}
                         {isPhone}
                         highlighted={highlightedFieldId === "nodes.autoRename"}
+                        externalRemoteSettings={isSelectedNodeLocal
+                          ? undefined
+                          : (remoteNodeSettingsById[selectedNode.nodeId] ?? null)}
+                        onRemoteSettingsUpdated={handleRemoteSettingsUpdated}
                         {onLoadNodeSettings}
                         {onSaveNodeSettings}
                         {onRefreshNodes}

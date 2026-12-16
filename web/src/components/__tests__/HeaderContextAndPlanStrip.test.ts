@@ -239,7 +239,11 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       await flushAll();
 
       expect(regenerateSessionTitle).toHaveBeenCalledWith("node-local", "sess-1");
-      expect(stores.session.session?.title).toBe("Фикс подписи материалов при загрузке");
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      // Unordered HTTP responses do not overwrite authoritative WS session state directly.
+      expect(stores.session.session?.title).toBe(
+        "Verify draft persistence with a deliberately long conversation title",
+      );
     } finally {
       unmount(component);
     }

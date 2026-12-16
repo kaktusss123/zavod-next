@@ -1076,27 +1076,17 @@ export class SessionStore {
   }
 
   regenerateTitle(): Promise<Session | null> {
-    return this.runActiveRequest(
-      (api, nodeId, sessionId) => {
-        if (!api.regenerateSessionTitle) {
-          return Promise.reject(
-            new Error("Перегенерация названия недоступна на этом сервере."),
-          );
-        }
-        return api.regenerateSessionTitle(nodeId, sessionId);
-      },
-      (updated) => {
-        if (this.session && this.session.id === updated.id) {
-          this.session = {
-            ...this.session,
-            title: updated.title,
-            updatedAt: updated.updatedAt,
-          };
-        } else {
-          this.session = updated;
-        }
-      },
-    );
+    // Authoritative session metadata updates arrive in monotonic seq order over
+    // the session subscription, so the unordered HTTP response must not
+    // overwrite WS state.
+    return this.runActiveRequest((api, nodeId, sessionId) => {
+      if (!api.regenerateSessionTitle) {
+        return Promise.reject(
+          new Error("Перегенерация названия недоступна на этом сервере."),
+        );
+      }
+      return api.regenerateSessionTitle(nodeId, sessionId);
+    });
   }
 
   /**

@@ -121,6 +121,9 @@ func (d *Driver) CompleteOnce(ctx context.Context, req domain.OneShotRequest) (s
 	mu.Unlock()
 
 	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = call(closeCtx, tr, "session/close", sessionRef{opened.SessionID}, nil)

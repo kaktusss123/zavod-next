@@ -19,6 +19,7 @@ import {
 } from "../../stores/preferences.svelte.js";
 import { SessionStore } from "../../stores/session.svelte.js";
 import SessionHeader from "../feed/SessionHeader.svelte";
+import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import {
   activateSession,
@@ -344,7 +345,167 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     prefs.destroy();
   });
 
-  it("SessionStore.regenerateTitle updates active session title while guarding against session switches", async () => {
+  it("PreferencesStore.setAutoRename drains overlapping reloads and rolls back to latest confirmed lastSyncedAutoRename", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+
+    let serverVersion = 1;
+    let serverSettings: Schemas["NodeSettings"] = {
+      busySubmitMode: "steer",
+      actionGroupDefault: "collapsed",
+      readingFont: "system",
+      feedColumnWidth: "normal",
+      notificationsEnabled: false,
+      notificationsSound: false,
+      harnessDefaultModes: {},
+      permissionRules: {},
+      autoRename: {
+        enabled: true,
+        harness: "codex",
+        modelId: "gpt-5.4-mini",
+      },
+    };
+
+    const loadResolvers: Array<{
+      resolve: (res: Schemas["NodeSettingsResponse"]) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const putResolvers: Array<{
+      body: Schemas["UpdateNodeSettingsRequest"];
+      resolve: (res: Schemas["NodeSettingsResponse"]) => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const api: NodeSettingsSyncApi = {
+      getNodeSettings: vi.fn(
+        () =>
+          new Promise<Schemas["NodeSettingsResponse"]>((resolve, reject) => {
+            loadResolvers.push({ resolve, reject });
+          }),
+      ),
+      updateNodeSettings: vi.fn(
+        (_nodeId, body) =>
+          new Promise<Schemas["NodeSettingsResponse"]>((resolve, reject) => {
+            putResolvers.push({ body, resolve, reject });
+          }),
+      ),
+    };
+
+    // Overlapping reloadNodeSettings while setAutoRename is waiting on Load 1:
+    // setAutoRename must drain Load 2 before sending PUT (never returning { ok: true } without PUT).
+    const load1 = prefs.loadNodeSettings("node-local", api);
+    const saveAfterLoads = prefs.setAutoRename({
+      enabled: true,
+      harness: "pi",
+      modelId: "claude-haiku-4-5",
+    });
+    const load2 = prefs.reloadNodeSettings();
+    expect(loadResolvers).toHaveLength(2);
+
+    // Resolve stale Load 1 first; Load 2 is still in flight so no PUT may be sent yet.
+    loadResolvers[0]!.resolve({
+      version: 1,
+      updatedAt: "2026-12-16T10:00:00Z",
+      settings: serverSettings,
+    });
+    await load1;
+    await Promise.resolve();
+    expect(putResolvers).toHaveLength(0);
+
+    // Resolve Load 2 with version=5; now setAutoRename sends PUT with expectedVersion=5.
+    serverVersion = 5;
+    loadResolvers[1]!.resolve({
+      version: serverVersion,
+      updatedAt: "2026-12-16T10:01:00Z",
+      settings: serverSettings,
+    });
+    await load2;
+    await vi.waitFor(() => {
+      expect(putResolvers).toHaveLength(1);
+    });
+    expect(putResolvers[0]!.body.expectedVersion).toBe(5);
+    expect(putResolvers[0]!.body.settings.autoRename).toEqual({
+      enabled: true,
+      harness: "pi",
+      modelId: "claude-haiku-4-5",
+    });
+
+    serverVersion = 6;
+    serverSettings = putResolvers[0]!.body.settings;
+    putResolvers[0]!.resolve({
+      version: serverVersion,
+      updatedAt: "2026-12-16T10:02:00Z",
+      settings: serverSettings,
+    });
+    expect(await saveAfterLoads).toEqual({ ok: true });
+
+    // If an overlapping reload fails, setAutoRename must report ok:false instead of falsely succeeding.
+    const load3 = prefs.reloadNodeSettings();
+    const saveAfterFailedReload = prefs.setAutoRename({
+      enabled: false,
+      harness: "pi",
+      modelId: "claude-haiku-4-5",
+    });
+    loadResolvers[2]!.reject(new Error("reload network failure"));
+    expect(await load3).toBe(false);
+    const failedReloadRes = await saveAfterFailedReload;
+    expect(failedReloadRes.ok).toBe(false);
+    expect(putResolvers).toHaveLength(1);
+
+    // Recover with a clean reload, then test queued saves where PUT #1 commits B and PUT #2 fails with 409:
+    // rollback must restore B (latest confirmed lastSyncedAutoRename), NOT stale pre-await A.
+    const load4 = prefs.reloadNodeSettings();
+    loadResolvers[3]!.resolve({
+      version: serverVersion,
+      updatedAt: "2026-12-16T10:03:00Z",
+      settings: serverSettings, // currently pi / claude-haiku-4-5 (A)
+    });
+    expect(await load4).toBe(true);
+
+    const saveB = prefs.setAutoRename({
+      enabled: true,
+      harness: "codex",
+      modelId: "gpt-5.4",
+    });
+    await vi.waitFor(() => {
+      expect(putResolvers).toHaveLength(2);
+    });
+    // While PUT for B is still in flight, queue C.
+    const saveC = prefs.setAutoRename({
+      enabled: true,
+      harness: "pi",
+      modelId: "claude-sonnet-4-5",
+    });
+
+    // Confirm PUT for B -> server now holds B at version 7.
+    serverVersion = 7;
+    serverSettings = putResolvers[1]!.body.settings;
+    putResolvers[1]!.resolve({
+      version: serverVersion,
+      updatedAt: "2026-12-16T10:04:00Z",
+      settings: serverSettings,
+    });
+
+    // Next queued PUT for C fails with 409 conflict.
+    await vi.waitFor(() => {
+      expect(putResolvers).toHaveLength(3);
+    });
+    expect(putResolvers[2]!.body.expectedVersion).toBe(7);
+    putResolvers[2]!.reject(new ApiError(409, "conflict", "version mismatch"));
+
+    const resC = await saveC;
+    await saveB;
+    expect(resC.ok).toBe(false);
+    expect(resC.conflict).toBe(true);
+    expect(prefs.autoRename).toEqual({
+      enabled: true,
+      harness: "codex",
+      modelId: "gpt-5.4",
+    });
+
+    prefs.destroy();
+  });
+
+  it("SessionStore.regenerateTitle leaves authoritative title updates to ordered WS events and guards against session switches", async () => {
     let resolveRegen!: (s: Schemas["Session"]) => void;
     const regenerateSessionTitle = vi.fn(
       () =>
@@ -353,30 +514,87 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         }),
     );
     const api = createMockApi({ regenerateSessionTitle });
-    const store = new SessionStore({ send: () => true }, api);
+    let lastSubId = "";
+    const store = new SessionStore(
+      {
+        send: (frame) => {
+          if (frame.type === "subscribe.session") {
+            lastSubId = frame.subId;
+          }
+          return true;
+        },
+      },
+      api,
+    );
     store.open("node-local", "sess-1");
-    store.session = makeSession({
-      id: "sess-1",
-      title: "Исходное название",
-      status: "running",
-      queuePaused: true,
+    store.handleFrame({
+      type: "session.snapshot",
+      subId: lastSubId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: makeSession({
+          id: "sess-1",
+          title: "Исходное название",
+          status: "running",
+          queuePaused: true,
+        }),
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
     });
 
     const p1 = store.regenerateTitle();
     expect(regenerateSessionTitle).toHaveBeenCalledWith("node-local", "sess-1");
+
+    // Newer WS session event arrives before HTTP response resolves.
+    store.handleFrame({
+      type: "session.events",
+      subId: lastSubId,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          createdAt: "2026-12-16T11:01:00Z",
+          payload: {
+            kind: "session",
+            action: "updated",
+            session: makeSession({
+              id: "sess-1",
+              title: "Новое название из WS",
+              status: "running",
+              queuePaused: true,
+              updatedAt: "2026-12-16T11:01:00Z",
+            }),
+          },
+        },
+      ],
+    });
+    expect(store.session?.title).toBe("Новое название из WS");
+
+    // Unordered HTTP response resolves afterwards and must NOT revert the newer WS title.
     resolveRegen(
       makeSession({
         id: "sess-1",
-        title: "Новое название от модели",
+        title: "Устаревший HTTP-ответ",
         status: "idle",
         queuePaused: false,
         updatedAt: "2026-12-16T11:00:00Z",
       }),
     );
     const updated = await p1;
-    expect(updated?.title).toBe("Новое название от модели");
-    // Title and updatedAt update immediately while preserving live WS status/queuePaused.
-    expect(store.session?.title).toBe("Новое название от модели");
+    expect(updated?.title).toBe("Устаревший HTTP-ответ");
+    expect(store.session?.title).toBe("Новое название из WS");
     expect(store.session?.status).toBe("running");
     expect(store.session?.queuePaused).toBe(true);
 
@@ -474,7 +692,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       resolveRegen(makeSession({ title: "Обновлённый заголовок" }));
       await flushAll();
 
-      expect(stores.session.session?.title).toBe("Обновлённый заголовок");
+      expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
       expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
 
       // Reopen menu and verify error handling keeps menu open with alert.
@@ -496,6 +714,121 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       const alert = menu!.querySelector<HTMLElement>('[role="alert"]');
       expect(alert?.textContent).toContain("Нет сообщений для генерации названия");
       expect(btn2.disabled).toBe(false);
+    } finally {
+      unmount(header);
+    }
+  });
+
+  it("SessionHeader keeps regeneration in-flight state and errors across menu close and reopen without duplicate requests", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (s: Schemas["Session"]) => void;
+    const regenerateSessionTitle = vi
+      .fn<NonNullable<ZavodApi["regenerateSessionTitle"]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Schemas["Session"]>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Schemas["Session"]>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const stores = createTestStores({ regenerateSessionTitle });
+    activateSession(stores, [], { title: "Старое название" });
+    const node = makeNode({ autoRenameEnabled: true });
+
+    const header = mount(SessionHeader, {
+      target: host,
+      props: {
+        session: stores.session.session!,
+        sessionStore: stores.session,
+        archive: stores.archive,
+        node,
+        wsConnected: true,
+        summarySynced: true,
+        writeEnabled: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-title-menu-trigger"]',
+      )!;
+
+      // Open menu and start regeneration.
+      trigger.click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="session-header-regenerate-title-btn"]',
+        )!
+        .click();
+      await flushAll();
+      expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
+
+      // Close popover while regeneration is in flight.
+      trigger.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+
+      // Reopen popover: button must remain disabled with loading label and ignore clicks.
+      trigger.click();
+      await flushAll();
+      const reopenedBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      )!;
+      expect(reopenedBtn.disabled).toBe(true);
+      expect(reopenedBtn.textContent).toContain("Перегенерация…");
+      reopenedBtn.click();
+      await flushAll();
+      expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
+
+      // Close popover again, then fail the in-flight request while closed.
+      trigger.click();
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+
+      rejectFirst(new ApiError(502, "internal_error", "Ошибка модели"));
+      await flushAll();
+      // Menu stays closed while user works, preserving the error until reopened.
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+
+      // Reopening surfaces the preserved error and re-enables the button.
+      trigger.click();
+      await flushAll();
+      const alert = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-title-menu"] [role="alert"]',
+      );
+      expect(alert?.textContent).toContain("Ошибка модели");
+      const retryBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      )!;
+      expect(retryBtn.disabled).toBe(false);
+
+      // Second attempt succeeds while menu is closed; reopening shows clean idle state.
+      retryBtn.click();
+      await flushAll();
+      expect(regenerateSessionTitle).toHaveBeenCalledTimes(2);
+      trigger.click();
+      await flushAll();
+      resolveSecond(makeSession({ title: "Готовое название" }));
+      await flushAll();
+
+      trigger.click();
+      await flushAll();
+      expect(
+        document.body.querySelector('[data-testid="session-title-menu"] [role="alert"]'),
+      ).toBeNull();
+      const finalBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      )!;
+      expect(finalBtn.disabled).toBe(false);
+      expect(finalBtn.textContent?.trim()).toBe("Перегенерировать название");
     } finally {
       unmount(header);
     }
@@ -865,6 +1198,316 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(2);
     } finally {
       unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("AutoRenameSection survives NodeInfo object refreshes during in-flight remote GET and PUT without hanging or dropping version updates", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const stores = createTestStores();
+    const remoteNode = makeNode({
+      nodeId: "node-remote",
+      name: "Remote Linux",
+      role: "node",
+      state: "online",
+      supportsNodeSettings: true,
+      capabilities: [CAP_PI],
+    });
+    stores.shell.nodes = { "node-remote": remoteNode };
+
+    let resolveGet!: (res: Schemas["NodeSettingsResponse"]) => void;
+    const putCalls: Array<{
+      body: Schemas["UpdateNodeSettingsRequest"];
+      resolve: (res: Schemas["NodeSettingsResponse"]) => void;
+    }> = [];
+
+    const onLoadNodeSettings = vi.fn(
+      () =>
+        new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+          resolveGet = resolve;
+        }),
+    );
+    const onSaveNodeSettings = vi.fn(
+      (_nodeId: string, body: Schemas["UpdateNodeSettingsRequest"]) =>
+        new Promise<Schemas["NodeSettingsResponse"]>((resolve) => {
+          putCalls.push({ body, resolve });
+        }),
+    );
+    const onRefreshNodes = vi.fn(() => {
+      // Simulate ShellStore.loadNodes() replacing NodeInfo object references with fresh copies.
+      stores.shell.nodes = { "node-remote": { ...stores.shell.nodes["node-remote"]! } };
+    });
+
+    const comp = mount(AutoRenameSection, {
+      target: host,
+      props: {
+        get node() {
+          return stores.shell.nodes["node-remote"]!;
+        },
+        isLocal: false,
+        preferences: prefs,
+        onLoadNodeSettings,
+        onSaveNodeSettings,
+        onRefreshNodes,
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-testid="auto-rename-loading"]')).not.toBeNull();
+
+      // Replace node object while GET is in flight.
+      stores.shell.nodes = { "node-remote": { ...remoteNode, name: "Remote Linux" } };
+      await flushMicrotasks();
+      expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
+
+      resolveGet({
+        version: 1,
+        updatedAt: "2026-12-16T10:00:00Z",
+        settings: {},
+      });
+      await flushMicrotasks();
+
+      // Spinner cleared and toggle rendered.
+      expect(document.querySelector('[data-testid="auto-rename-loading"]')).toBeNull();
+      const toggle = document.querySelector<HTMLButtonElement>(
+        '[data-testid="auto-rename-toggle"]',
+      )!;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+      // Click toggle -> PUT v1 in flight; replace node object mid-flight.
+      toggle.click();
+      await flushMicrotasks();
+      expect(putCalls).toHaveLength(1);
+      expect(putCalls[0]!.body.expectedVersion).toBe(1);
+
+      stores.shell.nodes = { "node-remote": { ...remoteNode, autoRenameEnabled: true } };
+      await flushMicrotasks();
+
+      // Confirm PUT v1 -> v2; state must keep version=2 instead of dropping response.
+      putCalls[0]!.resolve({
+        version: 2,
+        updatedAt: "2026-12-16T10:01:00Z",
+        settings: putCalls[0]!.body.settings,
+      });
+      await flushMicrotasks();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(toggle.disabled).toBe(false);
+
+      // Next edit must send expectedVersion=2 (not stale 1).
+      toggle.click();
+      await flushMicrotasks();
+      expect(putCalls).toHaveLength(2);
+      expect(putCalls[1]!.body.expectedVersion).toBe(2);
+      putCalls[1]!.resolve({
+        version: 3,
+        updatedAt: "2026-12-16T10:02:00Z",
+        settings: putCalls[1]!.body.settings,
+      });
+      await flushMicrotasks();
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+    } finally {
+      unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("SettingsModal shares remote node settings version between Access and Nodes tabs without stale 409 conflicts", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    prefs.serverSyncNodeId = "node-local";
+
+    const localNode = makeNode();
+    const remoteNode = makeNode({
+      nodeId: "node-remote",
+      name: "Remote Box",
+      role: "node",
+      state: "online",
+      supportsNodeSettings: true,
+      capabilities: [CAP_CODEX, CAP_PI],
+    });
+
+    let remoteVersion = 1;
+    let remoteSettings: Schemas["NodeSettings"] = {
+      permissionRules: {
+        codex: { allow: ["git status*"], deny: [] },
+      },
+    };
+    const putExpectedVersions: number[] = [];
+
+    const onLoadNodeSettings = vi.fn(async (nodeId: string) => {
+      expect(nodeId).toBe("node-remote");
+      return {
+        version: remoteVersion,
+        updatedAt: "2026-12-16T10:00:00Z",
+        settings: remoteSettings,
+      };
+    });
+    const onSaveNodeSettings = vi.fn(
+      async (nodeId: string, body: Schemas["UpdateNodeSettingsRequest"]) => {
+        expect(nodeId).toBe("node-remote");
+        putExpectedVersions.push(body.expectedVersion);
+        if (body.expectedVersion !== remoteVersion) {
+          throw new ApiError(409, "conflict", "version mismatch");
+        }
+        remoteVersion += 1;
+        remoteSettings = body.settings;
+        return {
+          version: remoteVersion,
+          updatedAt: "2026-12-16T10:01:00Z",
+          settings: remoteSettings,
+        };
+      },
+    );
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        localNodeId: localNode.nodeId,
+        activeNode: remoteNode,
+        nodes: [localNode, remoteNode],
+        onLoadNodeSettings,
+        onSaveNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      // Loaded v1 on Access tab.
+      expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
+
+      // Switch to Nodes tab (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-remote"]')!
+        .click();
+      await flushMicrotasks();
+
+      const toggle = document.querySelector<HTMLButtonElement>(
+        '[data-testid="auto-rename-toggle"]',
+      )!;
+      toggle.click();
+      await flushMicrotasks();
+      expect(putExpectedVersions).toEqual([1]);
+      expect(remoteVersion).toBe(2);
+      expect(remoteSettings.autoRename?.enabled).toBe(true);
+
+      // Switch back to Access tab and add a permission rule -> must send expectedVersion=2 (not stale 1).
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-session"]')!
+        .click();
+      await flushMicrotasks();
+
+      const ruleInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-permission-rule-input"]',
+      )!;
+      ruleInput.value = "npm test*";
+      ruleInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-permission-rule-add-btn"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(putExpectedVersions).toEqual([1, 2]);
+      expect(remoteVersion).toBe(3);
+      expect(remoteSettings.permissionRules?.codex?.allow).toContain("npm test*");
+      expect(remoteSettings.autoRename?.enabled).toBe(true);
+
+      // Switch back to Nodes tab and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-remote"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="auto-rename-toggle"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(putExpectedVersions).toEqual([1, 2, 3]);
+      expect(remoteVersion).toBe(4);
+      expect(remoteSettings.permissionRules?.codex?.allow).toContain("npm test*");
+      expect(remoteSettings.autoRename?.enabled).toBe(false);
+    } finally {
+      unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("AutoRenameSection differentiates incomplete config warnings from enabled-but-failing harness or model warnings", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+
+    const renderWithConfig = async (
+      node: NodeInfo,
+      autoRename: Schemas["AutoRenameSettings"],
+    ): Promise<string> => {
+      const comp = mount(AutoRenameSection, {
+        target: host,
+        props: {
+          node,
+          isLocal: false,
+          preferences: prefs,
+          externalRemoteSettings: {
+            version: 1,
+            updatedAt: "2026-12-16T10:00:00Z",
+            settings: { autoRename },
+          },
+          onLoadNodeSettings: vi.fn(),
+          onSaveNodeSettings: vi.fn(),
+        },
+      });
+      try {
+        await flushMicrotasks();
+        const hint = document.querySelector<HTMLElement>(
+          '[data-testid="auto-rename-incomplete-hint"]',
+        );
+        expect(hint).not.toBeNull();
+        return hint!.textContent ?? "";
+      } finally {
+        unmount(comp);
+      }
+    };
+
+    try {
+      const node = makeNode({
+        nodeId: "node-remote",
+        role: "node",
+        autoRenameEnabled: true,
+        capabilities: [CAP_AGY_UNAUTH, CAP_CODEX],
+      });
+
+      // Incomplete config (missing modelId): button stays hidden / inactive.
+      const incompleteText = await renderWithConfig(node, {
+        enabled: true,
+        harness: "codex",
+      });
+      expect(incompleteText).toContain("Перегенерировать название");
+      expect(incompleteText).toContain("скрыта");
+
+      // Configured harness + modelId, but harness is auth_required: enabled, requests will fail.
+      const unauthText = await renderWithConfig(node, {
+        enabled: true,
+        harness: "agy",
+        modelId: "gemini-2.5-pro",
+      });
+      expect(unauthText).toContain("Автопереименование включено");
+      expect(unauthText).toContain("ошибкой");
+      expect(unauthText).not.toContain("останутся неактивными");
+
+      // Configured harness + modelId, but modelId is absent from current catalog: enabled, requests will fail.
+      const staleModelText = await renderWithConfig(node, {
+        enabled: true,
+        harness: "codex",
+        modelId: "retired-model-id",
+      });
+      expect(staleModelText).toContain("Автопереименование включено");
+      expect(staleModelText).toContain("ошибкой");
+      expect(staleModelText).not.toContain("останутся неактивными");
+    } finally {
       prefs.destroy();
     }
   });

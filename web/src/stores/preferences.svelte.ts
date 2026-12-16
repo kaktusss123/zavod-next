@@ -18,6 +18,12 @@ export interface AutoRenameSaveResult {
   readonly error?: string;
 }
 
+function cloneAutoRename(
+  value: Schemas["AutoRenameSettings"] | undefined,
+): Schemas["AutoRenameSettings"] | undefined {
+  return value ? { ...value } : undefined;
+}
+
 export function normalizeAutoRenameSettings(
   raw: Schemas["AutoRenameSettings"] | null | undefined,
 ): Schemas["AutoRenameSettings"] | undefined {
@@ -746,7 +752,7 @@ export class PreferencesStore {
       this.lastSyncedAutoRename = normalizedAutoRename;
       if (!skipFields.autoRename) {
         this.autoRenameEditSeq += 1;
-        this.autoRename = normalizedAutoRename;
+        this.autoRename = cloneAutoRename(normalizedAutoRename);
       }
     } finally {
       this.suppressServerSave = false;
@@ -851,11 +857,28 @@ export class PreferencesStore {
     next: Schemas["AutoRenameSettings"] | null | undefined,
   ): Promise<AutoRenameSaveResult> {
     const normalized = normalizeAutoRenameSettings(next);
-    if (this.serverLoadInFlight && this.activeLoadPromise) {
-      await this.activeLoadPromise;
+    const initialNodeId = this.serverSyncNodeId;
+    let lastAwaitedLoad: Promise<boolean> | null = null;
+    let lastLoadOk = true;
+    while (
+      this.activeLoadPromise &&
+      this.activeLoadPromise !== lastAwaitedLoad
+    ) {
+      lastAwaitedLoad = this.activeLoadPromise;
+      lastLoadOk = await lastAwaitedLoad;
+      if (initialNodeId !== null && this.serverSyncNodeId !== initialNodeId) {
+        return { ok: false, error: "Настройки узла были перезагружены." };
+      }
+    }
+    if (!lastLoadOk) {
+      return {
+        ok: false,
+        error: this.serverSyncError ?? "Не удалось загрузить настройки узла.",
+      };
     }
     if (
       !this.serverSyncLoaded ||
+      this.serverLoadInFlight ||
       !this.serverSyncNodeId ||
       !this.serverSyncApi?.updateNodeSettings
     ) {
@@ -874,23 +897,32 @@ export class PreferencesStore {
       };
     }
 
-    const prevConfirmed = this.lastSyncedAutoRename;
     const epoch = this.serverSyncEpoch;
     const editSeq = ++this.autoRenameEditSeq;
-    this.autoRename = normalized;
+    this.autoRename = cloneAutoRename(normalized);
     this.serverSyncError = null;
 
     const savePromise = this.enqueueServerSave();
-    if (savePromise) {
-      await savePromise;
+    if (!savePromise) {
+      if (this.autoRenameEditSeq === editSeq) {
+        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
+      }
+      return {
+        ok: false,
+        conflict: this.serverSyncConflict,
+        error:
+          this.serverSyncError ??
+          "Не удалось сохранить настройки автопереименования.",
+      };
     }
+    await savePromise;
 
     if (epoch !== this.serverSyncEpoch) {
       return { ok: false, error: "Настройки узла были перезагружены." };
     }
     if (this.serverSyncConflict || this.serverSyncError) {
       if (this.autoRenameEditSeq === editSeq) {
-        this.autoRename = prevConfirmed;
+        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
       }
       return {
         ok: false,
