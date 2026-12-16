@@ -479,6 +479,39 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(popupButtons).not.toContain("Сделать задачей сессии");
   });
 
+  it("ignores stale Composer task patch completion after switching to another session", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false });
+    let resolvePatch!: (res: { id: string; seq: number; nodeEpoch: string }) => void;
+    const patchSession = vi.fn<ZavodApi["patchSession"]>(
+      () => new Promise((resolve) => { resolvePatch = resolve; }),
+    );
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { id: "sess-1" });
+    await mountApp(stores);
+
+    await openJira();
+    const pick = async (label: string) => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button');
+      Array.from(buttons).find((b) => b.textContent?.includes(label))!.click();
+      await flushAll();
+    };
+    await pick(issue.title);
+    await pick("Сделать задачей сессии");
+    expect(patchSession).toHaveBeenCalledTimes(1);
+
+    // Switch to sess-2 while sess-1's patchSession is still in flight.
+    activateSession(stores, [], { id: "sess-2" });
+    await flushAll();
+    resolvePatch({ id: "sess-1", seq: 2, nodeEpoch: "epoch-local" });
+    await flushAll();
+
+    // runActiveRequest returns null for the stale request, and sess-2 must NOT receive a false error notice.
+    expect(host.querySelector('[data-testid="composer-footer"]')?.textContent).not.toContain("Не удалось прикрепить задачу к сессии");
+  });
+
   it("does not suggest changing credentials when the node only supports Jira settings", async () => {
     const atlassian = jiraApi();
     atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(400, "bad_request", 'unknown peer method "jira_issue_lookup"'));

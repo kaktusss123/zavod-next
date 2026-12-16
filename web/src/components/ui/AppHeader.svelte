@@ -215,9 +215,11 @@
   );
 
   async function saveHeaderSessionTask(next: Schemas["SessionTask"] | null): Promise<void> {
+    const reqGen = sessionStore.openGeneration;
     const res = await sessionStore.patchSession({
       taskPatch: next ? { task: next } : {},
     });
+    if (sessionStore.openGeneration !== reqGen) return;
     if (!res) {
       throw new Error("Не удалось обновить задачу сессии.");
     }
@@ -225,6 +227,12 @@
   const showHeaderTaskBadge = $derived(
     hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
   );
+
+  $effect(() => {
+    if (!showHeaderTaskBadge) {
+      headerTaskMenuOpen = false;
+    }
+  });
 
   // Align the header column with the feed and composer track. Only add edge
   // clearance when the positioned column would actually overlap a visible edge control.
@@ -451,32 +459,34 @@
   {#if showRightToggle || showHeaderTaskBadge}
     <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
       {#if showHeaderTaskBadge && primaryTaskRef}
-        <SessionTaskPopover
-          bind:open={headerTaskMenuOpen}
-          task={explicitSessionTask}
-          fallbackTaskRef={explicitSessionTask ? null : primaryTaskRef}
-          nodeId={sessionStore.activeNodeId}
-          {atlassian}
-          disabled={!writeEnabled}
-          disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
-          align="end"
-          isPhone={layout.isPhone}
-          onSaveTask={saveHeaderSessionTask}
-          {onOpenJiraSettings}
-        >
-          {#snippet triggerSnippet(triggerProps, setRef)}
-            <button
-              {...triggerProps}
-              use:attachTriggerRef={setRef}
-              type="button"
-              disabled={!writeEnabled}
-              data-testid="header-task-badge"
-              class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:text-[#ecebe6] disabled:cursor-default cursor-pointer"
-            >
-              {primaryTaskRef}
-            </button>
-          {/snippet}
-        </SessionTaskPopover>
+        {#key headerTaskScopeKey}
+          <SessionTaskPopover
+            bind:open={headerTaskMenuOpen}
+            task={explicitSessionTask}
+            fallbackTaskRef={explicitSessionTask ? null : primaryTaskRef}
+            nodeId={sessionStore.activeNodeId}
+            {atlassian}
+            disabled={!writeEnabled}
+            disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
+            align="end"
+            isPhone={layout.isPhone}
+            onSaveTask={saveHeaderSessionTask}
+            {onOpenJiraSettings}
+          >
+            {#snippet triggerSnippet(triggerProps, setRef)}
+              <button
+                {...triggerProps}
+                use:attachTriggerRef={setRef}
+                type="button"
+                disabled={!writeEnabled}
+                data-testid="header-task-badge"
+                class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:text-[#ecebe6] disabled:cursor-default cursor-pointer"
+              >
+                {primaryTaskRef}
+              </button>
+            {/snippet}
+          </SessionTaskPopover>
+        {/key}
       {/if}
       {#if showRightToggle}
         <Tooltip

@@ -1436,12 +1436,20 @@
                 return;
               }
               commandNotice = null;
+              const reqTargetKey = targetKey;
+              const reqGen = sessionStore.openGeneration;
               try {
                 const res = await sessionStore.patchSession({ taskPatch: { task: nextTask } });
+                if (targetKey !== reqTargetKey || sessionStore.openGeneration !== reqGen) {
+                  return;
+                }
                 if (!res) {
                   commandNotice = "Не удалось прикрепить задачу к сессии.";
                 }
               } catch (err) {
+                if (targetKey !== reqTargetKey || sessionStore.openGeneration !== reqGen) {
+                  return;
+                }
                 commandNotice =
                   err instanceof Error && err.message.trim()
                     ? err.message

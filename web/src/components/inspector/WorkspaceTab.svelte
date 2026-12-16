@@ -107,19 +107,32 @@
   let taskEditPopoverOpen = $state(false);
   let taskAttachPopoverOpen = $state(false);
   const boundTask = $derived<Schemas["SessionTask"] | null>(session.session?.task ?? null);
+  const hasBoundTask = $derived(boundTask !== null);
   const boundTaskHref = $derived(safeExternalHttpUrl(boundTask?.url));
+  const workspaceTaskScopeKey = $derived(
+    `${session.openGeneration}:${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}`,
+  );
 
   $effect(() => {
-    void session.activeNodeId;
-    void session.activeSessionId;
+    void workspaceTaskScopeKey;
     taskEditPopoverOpen = false;
     taskAttachPopoverOpen = false;
   });
 
+  $effect(() => {
+    if (hasBoundTask) {
+      taskAttachPopoverOpen = false;
+    } else {
+      taskEditPopoverOpen = false;
+    }
+  });
+
   async function saveWorkspaceSessionTask(next: Schemas["SessionTask"] | null): Promise<void> {
+    const reqGen = session.openGeneration;
     const res = await session.patchSession({
       taskPatch: next ? { task: next } : {},
     });
+    if (session.openGeneration !== reqGen) return;
     if (!res) {
       throw new Error("Не удалось обновить задачу сессии.");
     }
@@ -880,32 +893,34 @@
                 </a>
               </Tooltip>
             {/if}
-            <SessionTaskPopover
-              bind:open={taskEditPopoverOpen}
-              task={boundTask}
-              nodeId={session.activeNodeId}
-              {atlassian}
-              disabled={!canWrite}
-              disabledReason={writeDisabledReason ?? undefined}
-              align="end"
-              {isPhone}
-              onSaveTask={saveWorkspaceSessionTask}
-              {onOpenJiraSettings}
-            >
-              {#snippet triggerSnippet(triggerProps, bindTrigger)}
-                <button
-                  {...triggerProps}
-                  use:attachTriggerRef={bindTrigger}
-                  type="button"
-                  disabled={!canWrite}
-                  data-testid="workspace-task-edit"
-                  aria-label="Изменить задачу сессии"
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-                >
-                  <Icon name="pencil" size={13} />
-                </button>
-              {/snippet}
-            </SessionTaskPopover>
+            {#key workspaceTaskScopeKey}
+              <SessionTaskPopover
+                bind:open={taskEditPopoverOpen}
+                task={boundTask}
+                nodeId={session.activeNodeId}
+                {atlassian}
+                disabled={!canWrite}
+                disabledReason={writeDisabledReason ?? undefined}
+                align="end"
+                {isPhone}
+                onSaveTask={saveWorkspaceSessionTask}
+                {onOpenJiraSettings}
+              >
+                {#snippet triggerSnippet(triggerProps, bindTrigger)}
+                  <button
+                    {...triggerProps}
+                    use:attachTriggerRef={bindTrigger}
+                    type="button"
+                    disabled={!canWrite}
+                    data-testid="workspace-task-edit"
+                    aria-label="Изменить задачу сессии"
+                    class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    <Icon name="pencil" size={13} />
+                  </button>
+                {/snippet}
+              </SessionTaskPopover>
+            {/key}
           </div>
         </div>
         <div class="flex items-start gap-2 px-1 py-0.5">
@@ -1288,35 +1303,37 @@
           {@render workspaceProjectPicker(true)}
         {/if}
         {#if !boundTask}
-          <SessionTaskPopover
-            bind:open={taskAttachPopoverOpen}
-            task={null}
-            nodeId={session.activeNodeId}
-            {atlassian}
-            disabled={!canWrite}
-            disabledReason={writeDisabledReason ?? undefined}
-            align="end"
-            {isPhone}
-            onSaveTask={saveWorkspaceSessionTask}
-            {onOpenJiraSettings}
-          >
-            {#snippet triggerSnippet(triggerProps, bindTrigger)}
-              <button
-                {...triggerProps}
-                use:attachTriggerRef={bindTrigger}
-                type="button"
-                disabled={!canWrite}
-                data-testid="workspace-task-attach"
-                aria-label="Прикрепить задачу"
-                class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
-                  ? 'zavod-float-empty-attach'
-                  : ''}"
-              >
-                <CircleDot class="h-3.5 w-3.5" />
-                <span>Прикрепить задачу</span>
-              </button>
-            {/snippet}
-          </SessionTaskPopover>
+          {#key workspaceTaskScopeKey}
+            <SessionTaskPopover
+              bind:open={taskAttachPopoverOpen}
+              task={null}
+              nodeId={session.activeNodeId}
+              {atlassian}
+              disabled={!canWrite}
+              disabledReason={writeDisabledReason ?? undefined}
+              align="end"
+              {isPhone}
+              onSaveTask={saveWorkspaceSessionTask}
+              {onOpenJiraSettings}
+            >
+              {#snippet triggerSnippet(triggerProps, bindTrigger)}
+                <button
+                  {...triggerProps}
+                  use:attachTriggerRef={bindTrigger}
+                  type="button"
+                  disabled={!canWrite}
+                  data-testid="workspace-task-attach"
+                  aria-label="Прикрепить задачу"
+                  class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
+                    ? 'zavod-float-empty-attach'
+                    : ''}"
+                >
+                  <CircleDot class="h-3.5 w-3.5" />
+                  <span>Прикрепить задачу</span>
+                </button>
+              {/snippet}
+            </SessionTaskPopover>
+          {/key}
         {/if}
       </div>
     {/if}
