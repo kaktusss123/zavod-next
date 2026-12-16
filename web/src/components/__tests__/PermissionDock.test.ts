@@ -1214,8 +1214,10 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
       const pathCard = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
       const pathTarget = pathCard.querySelector<HTMLElement>('[data-testid="permission-target"]')!;
       expect(pathTarget.textContent?.trim()).toBe(scriptPath);
+      expect(pathTarget.closest(".zavod-tooltip-trigger")).toBeNull();
+      expect(pathTarget.className).toContain("[overflow-wrap:anywhere]");
+      expect(pathTarget.className).not.toContain("break-words");
       expect(pathTarget.className).not.toContain("truncate");
-      expect(pathTarget.querySelector("span")?.className ?? "").not.toContain("truncate");
       expect(pathCard.querySelector('[data-testid="permission-workflow-script"]')).toBeNull();
 
       await openSnapshot(stores, {

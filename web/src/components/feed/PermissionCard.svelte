@@ -356,26 +356,27 @@
     {/if}
 
     {#if targetDisplay}
-      <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
+      {#if targetDisplay.wrap}
         <div
           data-testid="permission-target"
-          class="flex min-w-0 items-baseline rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug {targetDisplay.wrap
-            ? 'whitespace-pre-wrap break-words [overflow-wrap:anywhere]'
-            : 'truncate'}"
+          class="min-w-0 rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug font-medium text-[#f2f1ec] whitespace-pre-wrap [overflow-wrap:anywhere]"
         >
-          {#each targetDisplay.parts as part, idx (idx)}
-            <span
-              class={part.tone === "dim"
-                ? "shrink truncate text-[#8b8b85]"
-                : targetDisplay.wrap
-                  ? "min-w-0 font-medium text-[#f2f1ec]"
-                  : "min-w-0 truncate font-medium text-[#f2f1ec]"}
-            >
-              {part.text}
-            </span>
-          {/each}
+          {targetDisplay.full}
         </div>
-      </Tooltip>
+      {:else}
+        <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
+          <div
+            data-testid="permission-target"
+            class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+          >
+            {#each targetDisplay.parts as part, idx (idx)}
+              <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
+                {part.text}
+              </span>
+            {/each}
+          </div>
+        </Tooltip>
+      {/if}
     {/if}
 
     {#if spec.mcpArguments}
@@ -385,7 +386,7 @@
     {#if spec.workflowScript}
       <pre
         data-testid="permission-workflow-script"
-        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap [overflow-wrap:anywhere]"
       >{spec.workflowScript}</pre>
     {/if}
 
