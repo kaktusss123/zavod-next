@@ -1024,6 +1024,17 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       expect(activeMark).not.toBeNull();
       expect(activeMark?.textContent).toBe("FINDME_SECRET");
 
+      // Search still owns this disclosure. A click must not lose the active match.
+      const scroll = target.querySelector<HTMLElement>(".virtual-scroll-region")!;
+      scroll.scrollTop = 320;
+      const track = vi.spyOn(foldBtn.parentElement!, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, -120, 400, 600));
+      foldBtn.click();
+      flushSync();
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(scroll.scrollTop).toBe(320);
+      track.mockRestore();
+
       // Clear search -> returns to folded state; expand and manually fold to set foldUserOverride = false.
       feedState.set("query", "");
       feedState.set("match", null);

@@ -487,9 +487,24 @@
 
   function toggleWorkFold(button: HTMLElement): void {
     const next = !isFoldExpanded;
-    if (!next) anchorBeforeCollapse(button);
     foldUserOverride = next;
     onFoldToggle?.(next);
+    // A plan jump releases the fold on click, but an active search still keeps it open.
+    if (!isFoldExpanded) anchorBeforeCollapse(button);
+  }
+
+  // Group labels can wrap. Tool jumps and inline streams share the space below the header.
+  function trackGroupHeader(content: HTMLElement) {
+    const header = content.parentElement?.querySelector<HTMLElement>(":scope > [data-action-group-toggle]");
+    if (!header) return;
+    const measure = () => {
+      content.style.setProperty("--strip-height", `${header.getBoundingClientRect().height}px`);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return { destroy: () => observer.disconnect() };
   }
 
   const activeSeriesSegmentId = $derived.by<string | null>(() => {
@@ -799,10 +814,9 @@
           data-sticky-spoiler={expanded ? "true" : undefined}
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
-          style:top={expanded && isPriorWorkSegment ? "var(--fold-height)" : undefined}
           onclick={(e) => toggleGroup(segment.id, e.currentTarget)}
           class="zavod-strip-head max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
-            ? 'sticky top-0 z-10 flex w-full py-1.5'
+            ? 'sticky z-10 flex w-full py-1.5'
             : 'inline-flex bg-transparent px-0 py-0.5'}"
         >
           <span
@@ -999,7 +1013,7 @@
         {/if}
 
         {#if expanded}
-          <div class="mt-2 ml-2 space-y-0.5 border-l border-[#ffffff14] pl-3">
+          <div use:trackGroupHeader class="group-actions mt-2 ml-2 space-y-0.5 border-l border-[#ffffff14] pl-3">
             {#each expandedEntries as entry (entry.kind === "read_batch" ? entry.id : entry.action.id)}
               {#if entry.kind === "read_batch"}
                 {@const batchOpen = Boolean(expandedReadBatches[entry.id])}
@@ -1230,7 +1244,8 @@
     align-items: center;
     gap: 2px;
     height: 1.125rem;
-    max-width: 55%;
+    /* Reserve label space in narrow inline streams before clipping the tick strip. */
+    max-width: clamp(1.5rem, 100% - 10rem, 55%);
     overflow: hidden;
     flex-shrink: 0;
   }
@@ -1334,6 +1349,7 @@
   }
 
   article {
+    --group-top: var(--feed-inset, 0px);
     --fold-height: 2.125rem;
     --fold-gap: 0.5rem;
   }
@@ -1457,9 +1473,17 @@
 
   .fold-btn[aria-expanded="true"] {
     position: sticky;
-    top: 0;
+    top: var(--feed-inset, 0px);
     z-index: 20;
     pointer-events: auto;
+  }
+
+  .zavod-strip-head[aria-expanded="true"] {
+    top: var(--group-top);
+  }
+
+  .group-actions {
+    --feed-inset: calc(var(--group-top) + var(--strip-height, 0px));
   }
 
   .fold-btn[aria-expanded="true"],
@@ -1474,6 +1498,7 @@
   }
 
   .fold-work-seg {
+    --group-top: calc(var(--feed-inset, 0px) + var(--fold-height));
     margin-left: 0.25rem;
     padding-left: 0.875rem;
     border-left: 1px solid rgba(240, 236, 224, 0.12);

@@ -540,6 +540,10 @@
 </div>
 
 <style>
+  .zavod-station {
+    scroll-margin-top: var(--feed-inset, 0px);
+  }
+
   .zavod-st-head:hover {
     background: rgba(240, 236, 224, 0.035);
   }
