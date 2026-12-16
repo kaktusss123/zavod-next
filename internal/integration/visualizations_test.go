@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,22 +40,49 @@ func TestTwoNodePeerVisualization(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "zavod_visualize", Arguments: map[string]any{"title": "Chart", "html": html}})
-	_ = client.Close()
 	if err != nil || call.IsError || len(call.Content) != 1 {
+		_ = client.Close()
 		t.Fatalf("publish: %+v %v", call, err)
 	}
+	const fileHTML = "<div class=\"proto\">Assembled on disk</div>"
+	draftPath := filepath.Join(sess.WorkspaceDir, "drafts", "proto.html")
+	if err := os.MkdirAll(filepath.Dir(draftPath), 0700); err != nil {
+		_ = client.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(draftPath, []byte(fileHTML), 0600); err != nil {
+		_ = client.Close()
+		t.Fatal(err)
+	}
+	fileCall, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "zavod_visualize", Arguments: map[string]any{"title": "Proto", "file": "drafts/proto.html", "mode": "wide"}})
+	_ = client.Close()
+	if err != nil || fileCall.IsError || len(fileCall.Content) != 1 {
+		t.Fatalf("publish file: %+v %v", fileCall, err)
+	}
+	if err := os.Remove(draftPath); err != nil {
+		t.Fatal(err)
+	}
 	key := strings.TrimSuffix(strings.TrimPrefix(call.Content[0].(*mcp.TextContent).Text, "![Chart]("), ")")
-	get := func(sessionID string) (int, []byte) {
-		target := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/file?path=%s", hub.baseURL, nodeID, sessionID, url.QueryEscape(key))
+	fileKey := strings.TrimSuffix(strings.TrimPrefix(fileCall.Content[0].(*mcp.TextContent).Text, "![Proto]("), "?wide)")
+	get := func(sessionID, targetKey string) (int, []byte) {
+		target := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/file?path=%s", hub.baseURL, nodeID, sessionID, url.QueryEscape(targetKey))
 		return httpJSON(t, http.MethodGet, target, "", nil)
 	}
-	status, raw := get(id)
+	status, raw := get(id, key)
 	var result api.FileContent
 	if err := json.Unmarshal(raw, &result); err != nil || status != http.StatusOK || result.Content == nil || *result.Content != html || result.Path != key || result.Truncated || result.Binary {
 		t.Fatalf("read through hub: %d %s (%v)", status, raw, err)
 	}
-	if status, raw = get(other); status != http.StatusNotFound || strings.Contains(string(raw), "button") {
+	status, raw = get(id, fileKey)
+	var fileResult api.FileContent
+	if err := json.Unmarshal(raw, &fileResult); err != nil || status != http.StatusOK || fileResult.Content == nil || *fileResult.Content != fileHTML || fileResult.Path != fileKey || fileResult.Truncated || fileResult.Binary {
+		t.Fatalf("read file snapshot through hub: %d %s (%v)", status, raw, err)
+	}
+	if status, raw = get(other, key); status != http.StatusNotFound || strings.Contains(string(raw), "button") {
 		t.Fatalf("cross-session read: %d %s", status, raw)
+	}
+	if status, raw = get(other, fileKey); status != http.StatusNotFound || strings.Contains(string(raw), "Assembled") {
+		t.Fatalf("cross-session file snapshot read: %d %s", status, raw)
 	}
 	target := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/file?path=%s&ref=HEAD", hub.baseURL, nodeID, id, url.QueryEscape(key))
 	if status, raw = httpJSON(t, http.MethodGet, target, "", nil); status != http.StatusBadRequest {

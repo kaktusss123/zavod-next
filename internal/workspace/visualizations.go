@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -27,12 +28,7 @@ func validPage(html string) bool {
 	return len(html) <= maxVisualizationBytes && utf8.ValidString(html) && !strings.ContainsRune(html, 0) && strings.TrimSpace(html) != ""
 }
 
-func visualizationRoot(dir string, create bool) (*os.Root, error) {
-	parent, err := openVerifiedRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = parent.Close() }()
+func visualizationSubdir(parent *os.Root, dir string, create bool) (*os.Root, error) {
 	const name = "visualizations"
 	if create {
 		if err := parent.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -43,13 +39,20 @@ func visualizationRoot(dir string, create bool) (*os.Root, error) {
 	return root, mapRootError(err)
 }
 
-// PublishVisualization returns a content address scoped to the current session.
-// A retry writes identical bytes; an edit always gets a different address.
-func PublishVisualization(sessionDir, html string) (string, error) {
+func visualizationRoot(dir string, create bool) (*os.Root, error) {
+	parent, err := openVerifiedRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	return visualizationSubdir(parent, dir, create)
+}
+
+func publishVisualizationInRoot(parent *os.Root, sessionDir, html string) (string, error) {
 	if !validPage(html) {
 		return "", domain.ErrBadRequest
 	}
-	root, err := visualizationRoot(sessionDir, true)
+	root, err := visualizationSubdir(parent, sessionDir, true)
 	if err != nil {
 		return "", err
 	}
@@ -59,6 +62,139 @@ func PublishVisualization(sessionDir, html string) (string, error) {
 		return "", err
 	}
 	return "zavod-viz:" + id, nil
+}
+
+// PublishVisualization returns a content address scoped to the current session.
+// A retry writes identical bytes; an edit always gets a different address.
+func PublishVisualization(sessionDir, html string) (string, error) {
+	if !validPage(html) {
+		return "", domain.ErrBadRequest
+	}
+	parent, err := openVerifiedRoot(sessionDir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = parent.Close() }()
+	return publishVisualizationInRoot(parent, sessionDir, html)
+}
+
+func resolveVisualizationSourcePath(sessionDir, reqPath string) ([]string, error) {
+	if strings.TrimSpace(reqPath) == "" {
+		return nil, domain.ErrBadRequest
+	}
+	if strings.ContainsRune(reqPath, 0) || strings.ContainsRune(reqPath, '\\') || hasTraversalSegment(reqPath) {
+		return nil, domain.ErrForbidden
+	}
+
+	var rel string
+	if filepath.IsAbs(reqPath) {
+		var err error
+		rel, err = filepath.Rel(filepath.Clean(sessionDir), filepath.Clean(reqPath))
+		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return nil, domain.ErrForbidden
+		}
+		rel = filepath.ToSlash(rel)
+	} else {
+		cleanRel := path.Clean(reqPath)
+		if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "/") || !filepath.IsLocal(filepath.FromSlash(cleanRel)) {
+			return nil, domain.ErrForbidden
+		}
+		rel = cleanRel
+	}
+
+	segs := strings.Split(rel, "/")
+	if len(segs) == 0 {
+		return nil, domain.ErrForbidden
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, domain.ErrForbidden
+		}
+	}
+	if strings.EqualFold(segs[0], uploadsSubdir) {
+		return nil, domain.ErrForbidden
+	}
+	if strings.HasSuffix(reqPath, "/") || strings.HasSuffix(reqPath, string(filepath.Separator)) {
+		return nil, domain.ErrBadRequest
+	}
+	ext := strings.ToLower(path.Ext(segs[len(segs)-1]))
+	if ext != ".html" && ext != ".htm" {
+		return nil, domain.ErrBadRequest
+	}
+	return segs, nil
+}
+
+func readVisualizationSource(ctx context.Context, root *os.Root, name string) (string, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", mapRootError(err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", mapRootError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", domain.ErrForbidden
+	}
+	if info.Size() > maxVisualizationBytes {
+		return "", domain.ErrBadRequest
+	}
+	data, truncated, err := readBoundedWithContext(ctx, f, maxVisualizationBytes)
+	if err != nil {
+		return "", err
+	}
+	html := string(data)
+	if truncated || !validPage(html) {
+		return "", domain.ErrBadRequest
+	}
+	return html, nil
+}
+
+// PublishVisualizationFile reads a regular .html/.htm file inside sessionDir
+// (outside uploads/, without following symlinks) and publishes a content-addressed
+// snapshot scoped to the current session.
+func PublishVisualizationFile(ctx context.Context, sessionDir, reqPath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	parent, err := openVerifiedRoot(sessionDir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = parent.Close() }()
+
+	segs, err := resolveVisualizationSourcePath(sessionDir, reqPath)
+	if err != nil {
+		return "", err
+	}
+
+	cur := parent
+	curPath := filepath.Clean(sessionDir)
+	for _, seg := range segs[:len(segs)-1] {
+		nextPath := filepath.Join(curPath, seg)
+		next, _, err := openVerifiedSubdir(cur, seg, nextPath)
+		if err != nil {
+			if cur != parent {
+				_ = cur.Close()
+			}
+			return "", mapRootError(err)
+		}
+		if cur != parent {
+			_ = cur.Close()
+		}
+		cur = next
+		curPath = nextPath
+	}
+	if cur != parent {
+		defer func() { _ = cur.Close() }()
+	}
+
+	html, err := readVisualizationSource(ctx, cur, segs[len(segs)-1])
+	if err != nil {
+		return "", err
+	}
+	return publishVisualizationInRoot(parent, sessionDir, html)
 }
 
 func readPage(ctx context.Context, root *os.Root, name string) (string, error) {
