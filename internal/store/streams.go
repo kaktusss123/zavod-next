@@ -272,13 +272,13 @@ func (s *Store) AppendEvents(
 func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (domain.SessionSnapshot, error) {
 	var snap domain.SessionSnapshot
 
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("get node meta: %w", err)
 		}
 
-		sess, err := getSessionAtTx(ctx, q, sessionID, s.now())
+		sess, err := getSessionAtTx(ctx, tx, q, sessionID, s.now())
 		if err != nil {
 			return err
 		}

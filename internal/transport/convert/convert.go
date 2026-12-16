@@ -140,6 +140,44 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 	}
 }
 
+func SessionTaskToAPI(t *domain.SessionTask) *api.SessionTask {
+	if t == nil || t.Key == "" {
+		return nil
+	}
+	var src *api.SessionTaskSource
+	if t.Source != "" {
+		v := api.SessionTaskSource(t.Source)
+		src = &v
+	}
+	return &api.SessionTask{
+		Key:    t.Key,
+		Title:  strPtr(t.Title),
+		Url:    strPtr(t.URL),
+		Source: src,
+	}
+}
+
+func SessionTaskFromAPI(t *api.SessionTask) *domain.SessionTask {
+	if t == nil {
+		return nil
+	}
+	var src domain.SessionTaskSource
+	if t.Source != nil {
+		src = domain.SessionTaskSource(*t.Source)
+	}
+	out := &domain.SessionTask{
+		Key:    t.Key,
+		Source: src,
+	}
+	if t.Title != nil {
+		out.Title = *t.Title
+	}
+	if t.Url != nil {
+		out.URL = *t.Url
+	}
+	return out
+}
+
 func SessionToAPI(s domain.Session) api.Session {
 	var archiveRev *int64
 	if s.ArchiveRevision != nil && *s.ArchiveRevision > 0 {
@@ -163,6 +201,7 @@ func SessionToAPI(s domain.Session) api.Session {
 		SnoozedUntil:           s.SnoozedUntil,
 		SnoozeIndefinite:       boolPtr(s.SnoozeIndefinite),
 		ArchiveRevision:        archiveRev,
+		Task:                   SessionTaskToAPI(s.Task),
 		CreatedAt:              s.CreatedAt,
 		UpdatedAt:              s.UpdatedAt,
 	}
@@ -215,6 +254,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		Result:               SessionResultPreviewToAPI(s.Result),
 		RunningSubagentCount: intToInt32Ptr(s.RunningSubagentCount),
 		ChangeRequests:       ChangeRequestsToAPIOpt(s.ChangeRequests),
+		Task:                 SessionTaskToAPI(s.Task),
 		CreatedAt:            s.CreatedAt,
 		UpdatedAt:            s.UpdatedAt,
 	}

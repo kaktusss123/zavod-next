@@ -15,11 +15,13 @@ import (
 func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (domain.JiraLookupResult, error) {
 	var out domain.JiraLookupResult
 	text := strings.TrimSpace(req.Query)
-	if req.Site == "" || text == "" || len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
+	if req.Site == "" || len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return out, domain.ErrBadRequest
 	}
 	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID}
 	switch {
+	case text == "":
+		q.Operation = JiraMyIssues
 	case strings.Contains(text, "://") || strings.HasPrefix(text, "//"):
 		key := jiraURLKey(req.Site, text)
 		if domain.JiraProjectKey(key) == "" {
@@ -47,7 +49,13 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 	out.Issues = make([]domain.JiraIssue, 0, len(result.Items))
 	out.Truncated = result.NextCursor != ""
 	for _, item := range result.Items {
-		issue := domain.JiraIssue{Key: item.Key, Title: item.Title, URL: item.URL, Status: item.Status}
+		issue := domain.JiraIssue{
+			Key:            item.Key,
+			Title:          item.Title,
+			URL:            item.URL,
+			Status:         item.Status,
+			StatusCategory: item.StatusCategory,
+		}
 		if q.Operation == JiraIssue {
 			issue.Description = &item.Body
 		}

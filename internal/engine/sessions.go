@@ -14,6 +14,13 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	if cmd.CommandID == "" {
 		cmd.CommandID = newID()
 	}
+	if cmd.Task != nil {
+		normalized, err := domain.NormalizeSessionTask(cmd.Task)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
+		}
+		cmd.Task = normalized
+	}
 	if cmd.BodyHash == "" {
 		cmd.BodyHash = computeBodyHash(struct {
 			Title          string
@@ -22,7 +29,8 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ThinkingLevel  string
 			PermissionMode string
 			ProjectPaths   []string
-			WorktreeBranch string `json:",omitempty"`
+			WorktreeBranch string              `json:",omitempty"`
+			Task           *domain.SessionTask `json:",omitempty"`
 			domain.SessionGitOptions
 		}{
 			Title:             cmd.Title,
@@ -32,6 +40,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			PermissionMode:    cmd.PermissionMode,
 			ProjectPaths:      cmd.ProjectPaths,
 			WorktreeBranch:    strings.TrimSpace(cmd.WorktreeBranch),
+			Task:              cmd.Task,
 			SessionGitOptions: cmd.SessionGitOptions,
 		})
 	}
@@ -293,6 +302,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	}
 	e.commitPublishMu.Unlock()
 
+	if cmd.TaskPatch != nil {
+		e.syncAgentManifest(cmd.SessionID)
+	}
 	if liveRT != nil && liveDS != nil {
 		e.syncLivePermissionMode(ctx, liveRT, liveDS)
 	}

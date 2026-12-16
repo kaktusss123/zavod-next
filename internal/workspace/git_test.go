@@ -380,7 +380,7 @@ func TestLocalDiffWorkspaceJSONTamperAndTruncation(t *testing.T) {
 	}
 	projects := []domain.ProjectRef{refA}
 
-	if err := ins.SyncAgentManifest(sessionDir, projects); err != nil {
+	if err := ins.SyncAgentManifest(sessionDir, projects, nil); err != nil {
 		t.Fatalf("SyncAgentManifest: %v", err)
 	}
 

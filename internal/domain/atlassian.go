@@ -51,11 +51,12 @@ type JiraLookup struct {
 }
 
 type JiraIssue struct {
-	Key         string  `json:"key"`
-	Title       string  `json:"title"`
-	URL         string  `json:"url"`
-	Status      string  `json:"status"`
-	Description *string `json:"description,omitempty"`
+	Key            string  `json:"key"`
+	Title          string  `json:"title"`
+	URL            string  `json:"url"`
+	Status         string  `json:"status"`
+	StatusCategory string  `json:"statusCategory,omitempty"`
+	Description    *string `json:"description,omitempty"`
 }
 
 type JiraLookupResult struct {

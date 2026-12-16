@@ -43,7 +43,7 @@ func TestReadAuthorizedFileWorkspaceJSONTamperDoesNotExpandScope(t *testing.T) {
 	}
 	projects := []domain.ProjectRef{projRef}
 
-	if err := ins.SyncAgentManifest(sessionDir, projects); err != nil {
+	if err := ins.SyncAgentManifest(sessionDir, projects, nil); err != nil {
 		t.Fatalf("SyncAgentManifest: %v", err)
 	}
 

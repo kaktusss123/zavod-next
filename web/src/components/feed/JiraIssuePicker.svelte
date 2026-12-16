@@ -8,27 +8,42 @@
 
   type Issue = Schemas["JiraIssue"];
   type Result = Schemas["JiraLookupResult"];
-  type Connection = Schemas["AtlassianConnection"];
+  type SessionTask = Schemas["SessionTask"];
 
   interface Props {
     api?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     nodeId: string | null;
-    onBack: () => void;
+    mode?: "mention" | "session-task";
+    currentTaskKey?: string | null;
+    hideFooter?: boolean;
+    onBack?: () => void;
     onSettings?: () => void;
+    onNotConnected?: () => void;
     onInsert?: (text: string) => void;
+    onSelectTask?: (task: SessionTask) => void;
   }
 
-  let { api, nodeId, onBack, onSettings, onInsert }: Props = $props();
+  let {
+    api,
+    nodeId,
+    mode = "mention",
+    currentTaskKey = null,
+    hideFooter = false,
+    onBack,
+    onSettings,
+    onNotConnected,
+    onInsert,
+    onSelectTask,
+  }: Props = $props();
 
   let input: HTMLInputElement;
   let choices: HTMLDivElement;
-  let connection = $state<Connection | null>(null);
   let site = $state("");
   let cloudId = "";
   let query = $state("");
+  let myIssues = $state<Result | null>(null);
   let result = $state<Result | null>(null);
   let preview = $state<Issue | null>(null);
-  let truncated = $state(false);
   let busy = $state(false);
   let error = $state("");
   let errorCanOpenSettings = $state(false);
@@ -36,17 +51,29 @@
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  function statusTone(status: string): "done" | "progress" | "waiting" | "neutral" {
+  const isTaskMode = $derived(mode === "session-task");
+  const visibleList = $derived(query.trim() ? result : myIssues);
+
+  function statusTone(status: string, category?: string): "done" | "progress" | "waiting" | "neutral" {
+    const cat = category?.trim().toLowerCase() ?? "";
+    if (cat === "done") return "done";
+    if (cat === "indeterminate") return "progress";
+    if (cat === "new") return "neutral";
     const s = status.trim().toLowerCase();
     if (!s) return "neutral";
-    if (/(done|closed|resolved|fixed|готов|закрыт|выполн|решен)/.test(s)) return "done";
-    if (/(progress|review|testing|active|работ|ревью|проверк|тест)/.test(s)) return "progress";
+    if (/(done|closed|resolved|fixed|готов|закрыт|выполнен|решен)/.test(s)) return "done";
     if (/(block|wait|hold|pause|блок|ожид|пауз)/.test(s)) return "waiting";
+    if (/(progress|review|testing|active|работ|ревью|проверк|тест)/.test(s)) return "progress";
     return "neutral";
   }
 
-  function formatHost(raw: string): string {
-    return raw.replace(/^https:\/\//i, "").replace(/\/+$/, "");
+  function toSessionTask(issue: Issue): SessionTask {
+    return {
+      key: issue.key,
+      title: issue.title,
+      url: issue.url,
+      source: "jira",
+    };
   }
 
   function cancel() {
@@ -64,32 +91,38 @@
       return;
     }
     requestedText = text;
-    const fromChoice = choices.contains(document.activeElement);
+    const fromChoice = choices?.contains(document.activeElement) ?? false;
     busy = true;
     const controller = new AbortController();
     request = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
     try {
-      if (!text) {
+      if (text === undefined) {
         const status = await api.status(nodeId, signal);
         if (controller.signal.aborted) return;
         const jira = status.connections.find((c) => c.product === "jira");
         if (!jira) {
-          onSettings?.();
+          if (onNotConnected) onNotConnected();
+          else onSettings?.();
           return;
         }
-        connection = jira;
         site = jira.baseUrl;
         cloudId = jira.cloudId;
         await tick();
-        if (!controller.signal.aborted) input.focus();
+        if (!controller.signal.aborted) input?.focus();
+        const mine = await api.lookupJiraIssues(nodeId, { site, cloudId, query: "" }, signal);
+        if (controller.signal.aborted) return;
+        myIssues = mine;
       } else {
         const data = await api.lookupJiraIssues(nodeId, { site, cloudId, query: text }, signal);
         if (controller.signal.aborted) return;
         const first = data.issues[0];
-        if (first?.description !== undefined) {
+        if (text === "") {
+          myIssues = data;
+          result = null;
+          preview = null;
+        } else if (first?.description !== undefined) {
           preview = first;
-          truncated = data.truncated;
         } else {
           result = data;
         }
@@ -100,7 +133,8 @@
       if (site && unsupported) {
         error = "Поиск Jira недоступен. Обновите Завод на выбранном узле.";
       } else if (err instanceof ApiError && (err.isConflict || (!site && (err.isNotFound || unsupported)))) {
-        onSettings?.();
+        if (onNotConnected && !site) onNotConnected();
+        else onSettings?.();
       } else if (err instanceof ApiError && err.isNotFound) {
         error = "Задача не найдена или недоступна. Проверьте ключ и разрешённые проекты.";
         errorCanOpenSettings = true;
@@ -134,7 +168,11 @@
     error = "";
     errorCanOpenSettings = false;
     const text = query.trim();
-    if (text.length >= 2) timer = setTimeout(() => void load(text), 350);
+    if (text.length >= 2) {
+      timer = setTimeout(() => void load(text), 350);
+    } else if (text.length === 0 && site && !myIssues) {
+      void load("");
+    }
   }
 
   function clearQuery() {
@@ -158,7 +196,7 @@
     } else if (preview && (event.key === "ArrowRight" || event.key === "ArrowLeft") && choices.contains(document.activeElement)) {
       event.preventDefault();
       focusChoice(event.key === "ArrowRight" ? 1 : -1);
-    } else if (event.key === "Escape" && preview && result) {
+    } else if (event.key === "Escape" && preview && visibleList) {
       event.preventDefault();
       event.stopPropagation();
       back();
@@ -167,50 +205,53 @@
 
   function search(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !query.trim()) return;
-    if (error) void load(requestedText);
-    else if (preview || result?.issues.length) focusChoice(1);
-    else void load(query.trim());
+    if (busy) return;
+    if (error) {
+      void load(requestedText);
+      return;
+    }
+    const text = query.trim();
+    if (!text) {
+      if (visibleList?.issues.length) focusChoice(1);
+      else if (site) void load("");
+      return;
+    }
+    if (preview || result?.issues.length) focusChoice(1);
+    else void load(text);
   }
 
   function back() {
-    if (preview && result) {
+    if (preview && visibleList) {
       preview = null;
       void tick().then(() => input?.focus());
-    } else {
+    } else if (onBack) {
       onBack();
     }
   }
 
-  function snapshot(issue: Issue) {
-    const lines = [
-      `${issue.key} — ${issue.title}`,
-      issue.url,
-      ...(issue.status ? [`Статус: ${issue.status}`] : []),
-      "",
-      issue.description ?? "",
-    ];
-    if (truncated) lines.push("[Начало описания. Полный текст доступен в Jira.]");
-    return lines
-      .join("\n")
-      .split(/\r\n?|\n/)
-      .map((line) => "> " + line)
-      .join("\n");
+  function handleRowClick(issue: Issue) {
+    if (isTaskMode && onSelectTask) {
+      onSelectTask(toSessionTask(issue));
+    } else {
+      void load(issue.key);
+    }
   }
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="jpRoot" onkeydown={navigate}>
   <div class="jpHeader">
-    <button
-      type="button"
-      class="jpBack"
-      onclick={back}
-      aria-label={preview && result ? "К результатам поиска" : "К материалам"}
-    >
-      <Icon name="arrow-left" size={14} />
-      <span>{preview && result ? "Результаты" : "Jira"}</span>
-    </button>
+    {#if onBack || (preview && visibleList)}
+      <button
+        type="button"
+        class="jpBack"
+        onclick={back}
+        aria-label={preview && visibleList ? "К списку задач" : "К материалам"}
+      >
+        <Icon name="arrow-left" size={14} />
+        <span>{preview && visibleList ? "Список" : "Jira"}</span>
+      </button>
+    {/if}
 
     <form class="jpSearchForm" onsubmit={search}>
       <span class="jpSearchIcon" aria-hidden="true">
@@ -246,6 +287,8 @@
             Проверяем подключение Jira…
           {:else if requestedText && /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/i.test(requestedText.trim())}
             Загружаем {requestedText.trim().toUpperCase()}…
+          {:else if !requestedText}
+            Загружаем ваши открытые задачи…
           {:else}
             Ищем задачи в Jira…
           {/if}
@@ -273,8 +316,9 @@
     {:else if preview}
       {@const issue = preview}
       {@const hasDesc = Boolean(issue.description?.trim())}
-      {@const tone = statusTone(issue.status)}
+      {@const tone = statusTone(issue.status, issue.statusCategory)}
       {@const externalHref = safeExternalHttpUrl(issue.url)}
+      {@const isCurrentTask = Boolean(currentTaskKey && currentTaskKey.toUpperCase() === issue.key.toUpperCase())}
       <div class="jpPreview" role="status">
         <div class="jpPreviewHead">
           <div class="jpPreviewMeta">
@@ -304,44 +348,66 @@
           <p class="jpDesc" class:jpDescEmpty={!hasDesc}>
             {issue.description?.trim() || "У задачи нет описания."}
           </p>
-          {#if truncated && hasDesc}
-            <span class="jpTruncNote">Показано начало — в черновик попадёт этот фрагмент.</span>
-          {/if}
         </div>
 
         <div class="jpPreviewActions">
-          <button
-            type="button"
-            class="jpBtn jpBtnPrimary"
-            onclick={() => onInsert?.(issue.url)}
-          >
-            Вставить ссылку
-          </button>
-          {#if hasDesc}
+          {#if isTaskMode}
             <button
               type="button"
-              class="jpBtn"
-              onclick={() => onInsert?.(snapshot(issue))}
+              class="jpBtn jpBtnPrimary"
+              onclick={() => onSelectTask?.(toSessionTask(issue))}
             >
-              {truncated ? "С началом описания" : "С описанием"}
+              {isCurrentTask ? "Оставить задачей сессии" : "Выбрать задачей сессии"}
             </button>
+          {:else}
+            <button
+              type="button"
+              class="jpBtn jpBtnPrimary"
+              onclick={() => onInsert?.(issue.url)}
+            >
+              Вставить ссылку
+            </button>
+            {#if onSelectTask && !isCurrentTask}
+              <button
+                type="button"
+                class="jpBtn"
+                onclick={() => onSelectTask?.(toSessionTask(issue))}
+              >
+                Сделать задачей сессии
+              </button>
+            {/if}
           {/if}
         </div>
 
         <p class="jpConsequence">
-          {hasDesc
-            ? "Ссылка вставит адрес задачи, «С описанием» — цитату в черновик."
-            : "Вставит адрес задачи в текущую позицию черновика."}
+          {#if isTaskMode}
+            Ключ, название и ссылка попадут в контекст сессии — агент прочитает описание, связи, комментарии и вложения через Jira MCP.
+          {:else}
+            Вставит ссылку в черновик — агент сам прочитает описание, связи, комментарии и вложения через Jira MCP.
+          {/if}
         </p>
       </div>
-    {:else if result}
-      {#if result.issues.length}
-        <span class="sr-only" role="status">Найдено задач: {result.issues.length}</span>
+    {:else if visibleList}
+      {@const isMine = !query.trim()}
+      {#if visibleList.issues.length}
+        <span class="sr-only" role="status">Найдено задач: {visibleList.issues.length}</span>
       {/if}
       <div class="jpList">
-        {#each result.issues as issue (issue.key)}
-          {@const tone = statusTone(issue.status)}
-          <button type="button" class="jpRow" onclick={() => void load(issue.key)}>
+        {#if isMine && visibleList.issues.length > 0}
+          <div class="jpSectionHead">
+            <span>Мои открытые задачи</span>
+            <span class="jpSectionSub">недавно обновлённые</span>
+          </div>
+        {/if}
+        {#each visibleList.issues as issue (issue.key)}
+          {@const tone = statusTone(issue.status, issue.statusCategory)}
+          {@const activeTask = Boolean(currentTaskKey && currentTaskKey.toUpperCase() === issue.key.toUpperCase())}
+          <button
+            type="button"
+            class="jpRow"
+            class:jpRowActive={activeTask}
+            onclick={() => handleRowClick(issue)}
+          >
             <span class="jpRowMain">
               <span class="jpRowMeta">
                 <AtlassianMark product="jira" size={12} class="jpMark" />
@@ -349,67 +415,50 @@
                 {#if issue.status}
                   <span class="jpStatus jpStatus-{tone}">{issue.status}</span>
                 {/if}
+                {#if activeTask}
+                  <span class="jpCurrentTag">текущая</span>
+                {/if}
               </span>
               <span class="jpRowTitle">{issue.title}</span>
             </span>
-            <Icon name="chevron-right" size={14} class="jpRowChev" />
+            <Icon name={isTaskMode ? (activeTask ? "check" : "plus") : "chevron-right"} size={14} class="jpRowChev" />
           </button>
         {:else}
           <div class="jpEmpty" role="status">
-            <p>По запросу «{query.trim()}» задач не найдено.</p>
-            <button type="button" class="jpBtn jpBtnGhost" onclick={clearQuery}>
-              Очистить запрос
-            </button>
-          </div>
-        {/each}
-        {#if result.truncated}
-          <p class="jpListNote">Показаны первые {result.issues.length} задач — уточните запрос.</p>
-        {/if}
-      </div>
-    {:else if site}
-      <div class="jpIdle">
-        <div class="jpIdleHead">
-          <AtlassianMark product="jira" size={14} class="jpMark" />
-          <span class="jpIdleHost">{formatHost(site)}</span>
-          {#if connection}
-            <span class="jpIdleEdition">{connection.edition === "cloud" ? "Cloud" : "Data Center"}</span>
-          {/if}
-        </div>
-        {#if connection}
-          <div class="jpIdleScope">
-            {#if connection.scope[0] === "*"}
-              <span class="jpIdleHint">Доступны все проекты учётной записи</span>
+            {#if isMine}
+              <p>На вас нет открытых задач в доступных проектах. Введите ключ (<code class="jpInlineCode">TEAM-123</code>), ссылку или слова из названия.</p>
             {:else}
-              <span class="jpIdleHint">Проекты:</span>
-              {#each connection.scope.slice(0, 6) as key, idx (`${key}:${idx}`)}
-                <span class="jpScopeChip">{key}</span>
-              {/each}
-              {#if connection.scope.length > 6}
-                <span class="jpIdleHint">+{connection.scope.length - 6}</span>
-              {/if}
+              <p>По запросу «{query.trim()}» задач не найдено.</p>
+              <button type="button" class="jpBtn jpBtnGhost" onclick={clearQuery}>
+                Очистить запрос
+              </button>
             {/if}
           </div>
+        {/each}
+        {#if visibleList.truncated}
+          <p class="jpListNote">Показаны первые {visibleList.issues.length} — введите текст или ключ для поиска.</p>
         {/if}
-        <p class="jpIdleHint">Введите ключ (<code class="jpInlineCode">TEAM-123</code>), вставьте ссылку из Jira или слова из названия.</p>
       </div>
     {/if}
   </div>
 
-  <div class="jpFooter">
-    <span class="jpHints">
-      {#if preview}
-        Enter вставить · Esc {result ? "к списку" : "закрыть"}
-      {:else}
-        ↑↓ выбор · Enter открыть · Esc закрыть
+  {#if !hideFooter}
+    <div class="jpFooter">
+      <span class="jpHints">
+        {#if preview}
+          Enter {isTaskMode ? "выбрать" : "вставить"} · Esc {visibleList ? "к списку" : "закрыть"}
+        {:else}
+          ↑↓ выбор · Enter {isTaskMode ? "выбрать" : "открыть"} · Esc закрыть
+        {/if}
+      </span>
+      {#if site && onSettings}
+        <button type="button" class="jpSettingsBtn" onclick={() => onSettings?.()}>
+          <Icon name="settings" size={12} />
+          <span>Настройки</span>
+        </button>
       {/if}
-    </span>
-    {#if site && onSettings}
-      <button type="button" class="jpSettingsBtn" onclick={() => onSettings?.()}>
-        <Icon name="settings" size={12} />
-        <span>Настройки</span>
-      </button>
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -535,57 +584,21 @@
     color: #9c9b95;
   }
 
-  .jpIdle {
+  .jpSectionHead {
     display: flex;
-    flex-direction: column;
-    gap: 0.4375rem;
-    padding: 0.625rem;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.25rem 0.625rem 0.1875rem;
+    font-size: 0.71875rem;
+    font-weight: 500;
+    color: #a5a49c;
   }
 
-  .jpIdleHead {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem;
-  }
-
-  .jpIdleHost {
-    font-family: var(--font-mono);
-    font-size: 0.78125rem;
-    color: var(--zavod-text-primary);
-  }
-
-  .jpIdleEdition {
-    padding: 0.0625rem 0.375rem;
-    border-radius: 0.25rem;
-    background: #222220;
-    color: #9c9b95;
-    font-family: var(--font-mono);
-    font-size: 0.65625rem;
-  }
-
-  .jpIdleScope {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.25rem;
-  }
-
-  .jpScopeChip {
-    padding: 0.0625rem 0.375rem;
-    border-radius: 0.25rem;
-    border: 1px solid rgba(240, 236, 224, 0.08);
-    background: #1c1c1a;
-    color: #cfcfc9;
-    font-family: var(--font-mono);
-    font-size: 0.65625rem;
-  }
-
-  .jpIdleHint {
-    margin: 0;
-    font-size: 0.75rem;
-    line-height: 1.4;
-    color: #9c9b95;
+  .jpSectionSub {
+    font-weight: 400;
+    font-size: 0.6875rem;
+    color: #7d7c76;
   }
 
   .jpInlineCode {
@@ -618,6 +631,10 @@
 
   .jpRow:hover {
     background: #2b2b2b;
+  }
+
+  .jpRowActive {
+    background: rgba(148, 199, 242, 0.08);
   }
 
   .jpRow:focus-visible {
@@ -683,6 +700,11 @@
     color: #efc06e;
   }
 
+  .jpCurrentTag {
+    font-size: 0.65625rem;
+    color: #8adbb0;
+  }
+
   .jpRowTitle {
     display: -webkit-box;
     line-clamp: 2;
@@ -722,6 +744,7 @@
   .jpEmpty p {
     margin: 0;
     font-size: 0.78125rem;
+    line-height: 1.45;
     color: #9c9b95;
   }
 
@@ -756,7 +779,6 @@
     gap: 0.375rem;
   }
 
-  /* Preview sheet */
   .jpPreview {
     display: flex;
     flex-direction: column;
@@ -818,11 +840,6 @@
   .jpDescEmpty {
     color: #7d7c76;
     font-style: normal;
-  }
-
-  .jpTruncNote {
-    font-size: 0.6875rem;
-    color: #efc06e;
   }
 
   .jpPreviewActions {

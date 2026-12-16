@@ -2186,9 +2186,15 @@
       writeEnabled={sessionWritable}
       {hasActiveSession}
       {isSessionRoute}
+      atlassian={app.api.atlassian}
       onToggleLeft={() => togglePanel("left")}
       onToggleRight={() => togglePanel("right")}
       onOpenLocalSearch={hasActiveSession ? () => openLocalSearch() : undefined}
+      onOpenJiraSettings={(target, trigger) => {
+        jiraLoginNodeId = target;
+        shellFocus.rememberModalOpen("canvas", trigger);
+        openSettingsModal(undefined, "nodes", "nodes.atlassian");
+      }}
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
@@ -2602,6 +2608,7 @@
           nodeDisplayName={activeNode ? activeNode.name : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
+          atlassian={app.api.atlassian}
           suppressEscape={hasOpenModal() || localSearchOpen || changesOverlayOpen || effectiveSubagentDrawerOpen}
           onInspectSubagent={handleInspectSubagent}
           onOpenChanges={() => openInspectorTab("changes")}
@@ -2609,6 +2616,11 @@
             streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
           }}
           onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
         />
       {/key}
     {/if}
@@ -2636,6 +2648,7 @@
           rightOpen={layout.rightOpen}
           {hasActiveSession}
           sessionChangeRequests={activeChangeRequests}
+          atlassian={app.api.atlassian}
           onTabChange={(tab) => (inspectorTab = tab)}
           onClose={() => togglePanel("right")}
           onJumpToPlanEntry={(entryId, stepTitle) => {
@@ -2645,6 +2658,11 @@
             streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
           }}
           onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
           bind:closeButtonEl={rightCloseBtn}
         />
       {/key}

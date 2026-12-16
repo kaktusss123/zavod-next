@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 
 func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	const token = "test-node-only-credential"
-	const issue = `{"id":"42","key":"TEAM-7","fields":{"project":{"key":"TEAM"},"summary":"Inspect logs","description":"Details","status":{"name":"Open"}}}`
+	const issue = `{"id":"42","key":"TEAM-7","fields":{"project":{"key":"TEAM"},"summary":"Inspect logs","description":"Details","status":{"name":"Open","statusCategory":{"key":"new"}},"issuelinks":[{"type":{"name":"Blocks","outward":"blocks"},"outwardIssue":{"key":"TEAM-8","fields":{"summary":"Blocked work","status":{"name":"To Do"}}}}],"attachment":[{"id":"901","filename":"trace.log","mimeType":"text/plain","size":10}]}}`
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/wiki/") {
 			login, pw, ok := r.BasicAuth()
@@ -44,6 +45,10 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 			data = issue
 		case "/jira/rest/api/2/issue/42/comment":
 			data = `{"total":1,"comments":[{"id":"88","author":{"displayName":"Reader"},"body":"Comment"}]}`
+		case "/jira/secure/attachment/901/trace.log":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = fmt.Fprint(w, "trace-data")
+			return
 		case "/wiki/rest/api/content/search":
 			data = `{"results":[{"type":"page","id":"70","title":"Guide","space":{"key":"DOC"}}]}`
 		case "/wiki/api/v2/pages/70":
@@ -86,6 +91,9 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		t.Fatal(got)
 	}
 	lookup := target + "/jira/issues"
+	if got := call("POST", lookup, domain.JiraLookup{Site: login.BaseURL, Query: ""}, 200); !strings.Contains(got, `"key":"TEAM-7"`) || strings.Contains(got, "description") {
+		t.Fatal(got)
+	}
 	q := domain.JiraLookup{Site: login.BaseURL, Query: "logs"}
 	if got := call("POST", lookup, q, 200); !strings.Contains(got, `"key":"TEAM-7"`) || strings.Contains(got, "description") {
 		t.Fatal(got)
@@ -127,7 +135,7 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 	tools, err := client.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 7 {
+	if err != nil || len(tools.Tools) != 8 {
 		t.Fatalf("tools: %+v %v", tools, err)
 	}
 	issueArgs := map[string]any{"key": "TEAM-7"}
@@ -137,7 +145,7 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		want string
 	}{
 		{atlassian.JiraSearch, map[string]any{"text": "logs"}, "TEAM-7"},
-		{atlassian.JiraIssue, issueArgs, "Details"},
+		{atlassian.JiraIssue, issueArgs, "TEAM-8"},
 		{atlassian.JiraComments, issueArgs, "Comment"},
 		{atlassian.ConfluenceSearch, map[string]any{"scope": "DOC"}, "Guide"},
 		{atlassian.ConfluencePage, map[string]any{"pageId": "70"}, "Read me"},
@@ -152,6 +160,20 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 			t.Fatalf("%s: %s", tc.name, raw)
 		}
 	}
+	dlResult, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name:      atlassian.JiraAttachment,
+		Arguments: map[string]any{"key": "TEAM-7", "attachmentId": "901"},
+	})
+	if err != nil || dlResult.IsError || len(dlResult.Content) != 1 {
+		t.Fatalf("download attachment: %+v %v", dlResult, err)
+	}
+	var dl atlassian.AttachmentDownload
+	if err := json.Unmarshal([]byte(dlResult.Content[0].(*mcp.TextContent).Text), &dl); err != nil {
+		t.Fatalf("unmarshal download: %v", err)
+	}
+	if fileBytes, err := os.ReadFile(dl.Path); err != nil || string(fileBytes) != "trace-data" {
+		t.Fatalf("downloaded file = %q, err=%v", string(fileBytes), err)
+	}
 	call("DELETE", target+"/jira", nil, 200)
 	call("POST", lookup, q, 409)
 	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.JiraIssue, Arguments: issueArgs}); err == nil && !result.IsError {
@@ -162,5 +184,78 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	}
 	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.ConfluencePage, Arguments: map[string]any{"pageId": "70"}}); err == nil && !result.IsError {
 		t.Fatal("deleted session remained accessible")
+	}
+}
+
+func TestSessionTaskEndToEndOverPeerAndManifest(t *testing.T) {
+	hub, node, nodeID, _ := startPeerPayloadNodes(t, nil)
+	sessionsURL := hub.baseURL + "/api/nodes/" + nodeID + "/sessions"
+
+	code, raw := httpJSON(t, "POST", sessionsURL, "create-task-1", map[string]any{
+		"harness": "codex",
+		"title":   "Work on TEAM-42",
+		"task": map[string]any{
+			"key":    "TEAM-42",
+			"title":  "Fix retry loop",
+			"url":    "https://jira.example.org/browse/TEAM-42",
+			"source": "jira",
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create session status %d: %s", code, raw)
+	}
+	var created struct {
+		Session struct {
+			ID           string              `json:"id"`
+			WorkspaceDir string              `json:"workspaceDir"`
+			Task         *domain.SessionTask `json:"task"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatalf("unmarshal create response: %v", err)
+	}
+	if created.Session.Task == nil || created.Session.Task.Key != "TEAM-42" || created.Session.Task.Source != domain.SessionTaskSourceJira {
+		t.Fatalf("created session task = %+v", created.Session.Task)
+	}
+	agentsMD, err := os.ReadFile(filepath.Join(created.Session.WorkspaceDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsMD), "## Session Task") || !strings.Contains(string(agentsMD), "`TEAM-42`") {
+		t.Fatalf("AGENTS.md missing Session Task: err=%v\n%s", err, string(agentsMD))
+	}
+	wsJSON, err := os.ReadFile(filepath.Join(created.Session.WorkspaceDir, "workspace.json"))
+	if err != nil || !strings.Contains(string(wsJSON), `"TEAM-42"`) {
+		t.Fatalf("workspace.json missing task: err=%v\n%s", err, string(wsJSON))
+	}
+
+	// Patch task to a new manual key and verify manifest updates one-way.
+	patchURL := sessionsURL + "/" + created.Session.ID
+	code, raw = httpJSON(t, "PATCH", patchURL, "", map[string]any{
+		"taskPatch": map[string]any{
+			"task": map[string]any{
+				"key":    "OPS-9",
+				"source": "manual",
+			},
+		},
+	})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"OPS-9"`) {
+		t.Fatalf("patch task status %d: %s", code, raw)
+	}
+	agentsMD, err = os.ReadFile(filepath.Join(created.Session.WorkspaceDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsMD), "`OPS-9`") || strings.Contains(string(agentsMD), "TEAM-42") {
+		t.Fatalf("AGENTS.md did not update task: err=%v\n%s", err, string(agentsMD))
+	}
+
+	// Clear task and verify Session Task section disappears from AGENTS.md and SQLite.
+	code, raw = httpJSON(t, "PATCH", patchURL, "", map[string]any{
+		"taskPatch": map[string]any{},
+	})
+	if code != http.StatusOK || strings.Contains(string(raw), `"OPS-9"`) {
+		t.Fatalf("clear task status %d: %s", code, raw)
+	}
+	agentsMD, err = os.ReadFile(filepath.Join(created.Session.WorkspaceDir, "AGENTS.md"))
+	if err != nil || strings.Contains(string(agentsMD), "## Session Task") {
+		t.Fatalf("AGENTS.md still has Session Task after clear: err=%v\n%s", err, string(agentsMD))
+	}
+	if sess, err := node.store.GetSession(t.Context(), created.Session.ID); err != nil || sess.Task != nil {
+		t.Fatalf("store task after clear = %+v, err=%v", sess.Task, err)
 	}
 }

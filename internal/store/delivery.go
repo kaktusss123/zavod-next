@@ -420,7 +420,7 @@ func (s *Store) appendDeliveryEventTx(
 func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
 		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}
@@ -486,7 +486,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("load latest root turn for crash recovery: %w", err)
 			}
-			if _, err := s.appendSessionUpdateTx(ctx, q, id, now); err != nil {
+			if _, err := s.appendSessionUpdateTx(ctx, tx, q, id, now); err != nil {
 				return err
 			}
 		}

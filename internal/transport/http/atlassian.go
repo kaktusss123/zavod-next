@@ -48,7 +48,19 @@ func (s *Server) LookupJiraIssues(ctx context.Context, req api.LookupJiraIssuesR
 	}
 	out := api.LookupJiraIssues200JSONResponse{Issues: make([]api.JiraIssue, 0, len(result.Issues)), Truncated: result.Truncated}
 	for _, i := range result.Issues {
-		out.Issues = append(out.Issues, api.JiraIssue{Key: i.Key, Title: i.Title, Url: i.URL, Status: i.Status, Description: i.Description})
+		var cat *string
+		if i.StatusCategory != "" {
+			v := i.StatusCategory
+			cat = &v
+		}
+		out.Issues = append(out.Issues, api.JiraIssue{
+			Key:            i.Key,
+			Title:          i.Title,
+			Url:            i.URL,
+			Status:         i.Status,
+			StatusCategory: cat,
+			Description:    i.Description,
+		})
 	}
 	return out, nil
 }

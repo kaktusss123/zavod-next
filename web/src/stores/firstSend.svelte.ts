@@ -133,6 +133,21 @@ function loadPersistedDraft(
           rawDraft.projectPaths.filter((p): p is string => typeof p === "string"),
         )
       : [];
+    const readOptionalTask = (value: unknown): Schemas["SessionTask"] | null => {
+      if (!value || typeof value !== "object") return null;
+      const obj = value as Record<string, unknown>;
+      const key = typeof obj.key === "string" ? obj.key.trim() : "";
+      if (!key || /\s/.test(key)) return null;
+      const title = typeof obj.title === "string" ? obj.title.trim() : "";
+      const url = typeof obj.url === "string" ? obj.url.trim() : "";
+      const source = obj.source === "jira" || obj.source === "manual" ? obj.source : undefined;
+      return {
+        key,
+        ...(title ? { title } : {}),
+        ...(url ? { url } : {}),
+        ...(source ? { source } : {}),
+      };
+    };
     const draft: FirstSendDraft = {
       text,
       selection,
@@ -149,6 +164,7 @@ function loadPersistedDraft(
       inheritedPermissionPreference: rawDraft.inheritedPermissionPreference === null ||
         typeof rawDraft.inheritedPermissionPreference === "string" ? rawDraft.inheritedPermissionPreference : undefined,
       title: typeof rawDraft.title === "string" ? rawDraft.title : "",
+      task: readOptionalTask(rawDraft.task),
     };
     const pendingAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
       ? parsed.pendingAttachmentNames.filter(
@@ -284,6 +300,29 @@ export class FirstSendStore {
       this.draft = { ...this.draft, title };
       this.persistDraft();
     }
+  }
+
+  setTask(task: Schemas["SessionTask"] | null): void {
+    if (this.isLaunchLocked) return;
+    if (!task) {
+      this.draft = { ...this.draft, task: null };
+      this.persistDraft();
+      return;
+    }
+    const key = task.key.trim();
+    if (!key) return;
+    const title = task.title?.trim() ?? "";
+    const url = task.url?.trim() ?? "";
+    this.draft = {
+      ...this.draft,
+      task: {
+        key,
+        ...(title ? { title } : {}),
+        ...(url ? { url } : {}),
+        source: task.source ?? "manual",
+      },
+    };
+    this.persistDraft();
   }
 
   setNodeId(nodeId: string | null): void {

@@ -25,12 +25,12 @@ type blockedManifestInspector struct {
 	writes   atomic.Int32
 }
 
-func (i *blockedManifestInspector) SyncAgentManifest(dir string, projects []domain.ProjectRef) error {
+func (i *blockedManifestInspector) SyncAgentManifest(dir string, projects []domain.ProjectRef, task *domain.SessionTask) error {
 	if i.writes.Add(1) == 1 {
 		i.firstDir <- dir
 		<-i.release
 	}
-	return i.WorkspaceInspector.SyncAgentManifest(dir, projects)
+	return i.WorkspaceInspector.SyncAgentManifest(dir, projects, task)
 }
 
 func TestCreateReplayAndProjectChangesKeepLatestManifest(t *testing.T) {

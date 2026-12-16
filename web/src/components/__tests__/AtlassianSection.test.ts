@@ -123,30 +123,33 @@ describe("Atlassian connections", () => {
     expect(document.body.textContent).toContain("Введите токен");
   });
 
-  it.each(["jira", "confluence"])("keeps the %s scope in place and restores the draft when toggled", async product => {
+  it.each(["jira", "confluence"])("treats an empty %s scope field as all accessible without a toggle or duplicate chips", async product => {
     const status = async () => product === "jira" ? { connections: [] } : configured;
-    await setup({ status, connect: vi.fn(), disconnect: vi.fn() });
+    const connect = vi.fn().mockResolvedValue(configured);
+    await setup({ status, connect, disconnect: vi.fn() });
     click("Подключить");
+    // No scope mode radio toggle and no duplicate chip strip under the scope input.
+    expect(document.querySelector('input[type="radio"][value="all"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Выбранные ключи"]')).toBeNull();
     const keysSelector = product === "jira"
       ? 'input[aria-label="Ключи проектов Jira"]'
       : 'input[aria-label="Ключи пространств Confluence"]';
     const keys = field(keysSelector);
-    const allRadio = field('input[type="radio"][value="all"]');
-    const selectedRadio = field('input[type="radio"][value="selected"]');
-    expect(keys.checkValidity()).toBe(false);
-    fill(keysSelector, "TEAM, DOCS");
-    allRadio.focus();
-    allRadio.click();
-    await settle();
-    expect(keys.isConnected).toBe(true);
-    expect(keys.disabled).toBe(true);
     expect(keys.required).toBe(false);
-    expect(document.activeElement).toBe(allRadio);
-    selectedRadio.click();
+    expect(document.body.textContent).toContain("Пусто — агент получит доступ ко всем");
+    fill('input[type="url"]', "https://team.atlassian.net");
+    fill('input[type="email"]', "user@example.org");
+    fill('input[type="password"]', "fixture-token");
+    click("Проверить и сохранить");
     await settle();
-    expect(keys.disabled).toBe(false);
-    expect(keys.required).toBe(true);
-    expect(keys.value).toBe("TEAM, DOCS");
+    expect(connect).toHaveBeenCalledWith("work", product, {
+      edition: "cloud",
+      baseUrl: "https://team.atlassian.net",
+      email: "user@example.org",
+      cloudId: "",
+      scope: ["*"],
+      token: "fixture-token",
+    });
   });
 
   it("preserves reauth state and open edit draft across read-only status refresh and tolerates duplicate scope keys", async () => {
@@ -178,7 +181,7 @@ describe("Atlassian connections", () => {
     expect(tokenLabel?.querySelector("a")).toBeNull();
   });
 
-  it("discards Cloud credentials when switching Confluence to Data Center and requires explicit scope", async () => {
+  it("discards Cloud credentials when switching Confluence to Data Center and allows empty scope as wildcard", async () => {
     const connect = vi.fn().mockResolvedValue(configured);
     await setup({ status: async () => configured, connect, disconnect: vi.fn() });
     click("Подключить");
@@ -190,11 +193,10 @@ describe("Atlassian connections", () => {
     expect(field('input[type="password"]').value).toBe("");
     fill('input[type="url"]', "https://team.example.org/docs");
     fill('input[type="password"]', "dc-fixture");
-    fill('input[aria-label="Ключи пространств Confluence"]', "*");
+    fill('input[aria-label="Ключи пространств Confluence"]', "BAD KEY!");
     click("Проверить и сохранить");
     expect(connect).not.toHaveBeenCalled();
-    field('input[type="radio"][value="all"]').click();
-    await settle();
+    fill('input[aria-label="Ключи пространств Confluence"]', "");
     click("Проверить и сохранить");
     await settle();
     expect(connect).toHaveBeenCalledWith("work", "confluence", {

@@ -177,6 +177,15 @@ func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchS
 			}
 		}
 	}
+	if cmd.TaskPatch != nil {
+		want, err := domain.NormalizeSessionTask(cmd.TaskPatch.Task)
+		if err != nil {
+			return domain.Session{}, err
+		}
+		if !res.Task.Equal(want) {
+			return domain.Session{}, fmt.Errorf("%w: peer did not confirm session task update", domain.ErrUnsupportedCapability)
+		}
+	}
 	return res, nil
 }
 

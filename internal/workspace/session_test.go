@@ -104,7 +104,7 @@ func TestSyncAgentManifestAtomicAndOneWay(t *testing.T) {
 		},
 	}
 
-	if err := ins.SyncAgentManifest(sessionDir, projects); err != nil {
+	if err := ins.SyncAgentManifest(sessionDir, projects, nil); err != nil {
 		t.Fatalf("SyncAgentManifest: %v", err)
 	}
 
@@ -157,16 +157,41 @@ func TestSyncAgentManifestAtomicAndOneWay(t *testing.T) {
 		t.Fatalf("AGENTS.md missing project info:\n%s", string(agentsMD))
 	}
 
-	// Re-sync with empty list overwrites one-way without reading back previous projects.
-	if err := ins.SyncAgentManifest(sessionDir, nil); err != nil {
+	// Re-sync with empty list and task writes Session Task to AGENTS.md and workspace.json.
+	task := &domain.SessionTask{
+		Key:    "TEAM-77",
+		Title:  "Fix webhook retry",
+		URL:    "https://jira.example.org/browse/TEAM-77",
+		Source: domain.SessionTaskSourceJira,
+	}
+	if err := ins.SyncAgentManifest(sessionDir, nil, task); err != nil {
+		t.Fatalf("SyncAgentManifest with task: %v", err)
+	}
+	rawJSONTask, err := os.ReadFile(wsPath)
+	if err != nil {
+		t.Fatalf("read workspace.json task: %v", err)
+	}
+	if !strings.Contains(string(rawJSONTask), `"TEAM-77"`) || !strings.Contains(string(rawJSONTask), `"Fix webhook retry"`) {
+		t.Fatalf("workspace.json missing task:\n%s", string(rawJSONTask))
+	}
+	agentsMDTask, err := os.ReadFile(filepath.Join(sessionDir, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md task: %v", err)
+	}
+	if !strings.Contains(string(agentsMDTask), "## Session Task") || !strings.Contains(string(agentsMDTask), "`TEAM-77`") || !strings.Contains(string(agentsMDTask), "https://jira.example.org/browse/TEAM-77") {
+		t.Fatalf("AGENTS.md missing task section:\n%s", string(agentsMDTask))
+	}
+
+	// Re-sync with empty list and nil task overwrites one-way without reading back previous projects or task.
+	if err := ins.SyncAgentManifest(sessionDir, nil, nil); err != nil {
 		t.Fatalf("SyncAgentManifest empty: %v", err)
 	}
 	rawJSON2, err := os.ReadFile(wsPath)
 	if err != nil {
 		t.Fatalf("read workspace.json 2: %v", err)
 	}
-	if strings.Contains(string(rawJSON2), "repo-alpha") {
-		t.Fatalf("expected one-way overwrite to clear previous projects, got:\n%s", string(rawJSON2))
+	if strings.Contains(string(rawJSON2), "repo-alpha") || strings.Contains(string(rawJSON2), "TEAM-77") {
+		t.Fatalf("expected one-way overwrite to clear previous projects and task, got:\n%s", string(rawJSON2))
 	}
 
 	// Ensure no leftover .tmp files exist in sessionDir.

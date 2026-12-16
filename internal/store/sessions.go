@@ -78,9 +78,9 @@ SELECT CASE WHEN EXISTS (
 func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
 	var res domain.CreateSessionResult
 
-	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeCreate, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, cmd.Intake, domain.IntakeCreate, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
-		replay, err := lookupCreateReplayTx(ctx, q, cmd.CommandID, cmd.BodyHash, now)
+		replay, err := lookupCreateReplayTx(ctx, tx, q, cmd.CommandID, cmd.BodyHash, now)
 		if err != nil {
 			return err
 		}
@@ -154,7 +154,13 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			}
 		}
 
-		sess, err := getSessionAtTx(ctx, q, sessionID, now)
+		if cmd.Task != nil {
+			if err := syncSessionTaskTx(ctx, tx, sessionID, cmd.Task, nowStr); err != nil {
+				return err
+			}
+		}
+
+		sess, err := getSessionAtTx(ctx, tx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -200,7 +206,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 }
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
-	return getSessionAtTx(ctx, db.New(s.readers), sessionID, s.now())
+	return getSessionAtTx(ctx, s.readers, db.New(s.readers), sessionID, s.now())
 }
 
 func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
@@ -223,6 +229,11 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 				summary.ChangeRequests = crqs
 			}
 		}
+		task, err := getSessionTaskQuery(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		summary.Task = task
 		return nil
 	})
 	return summary, err
@@ -251,6 +262,10 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 		if err != nil {
 			return err
 		}
+		tasksBySession, err := listAllSessionTasksQuery(ctx, tx)
+		if err != nil {
+			return err
+		}
 
 		now := s.now()
 		items := make([]domain.SessionSummary, 0, len(rows))
@@ -261,6 +276,9 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			}
 			if crqs := crqsBySession[r.ID]; len(crqs) > 0 {
 				summary.ChangeRequests = crqs
+			}
+			if task := tasksBySession[r.ID]; task != nil {
+				summary.Task = task
 			}
 			items = append(items, summary)
 		}
@@ -286,9 +304,9 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		ev   domain.StreamEvent
 	)
 
-	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakePatch, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, cmd.Intake, domain.IntakePatch, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
-		current, err := getSessionAtTx(ctx, q, cmd.SessionID, now)
+		current, err := getSessionAtTx(ctx, tx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
@@ -332,8 +350,13 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 				return err
 			}
 		}
+		if cmd.TaskPatch != nil {
+			if err := syncSessionTaskTx(ctx, tx, cmd.SessionID, cmd.TaskPatch.Task, nowStr); err != nil {
+				return err
+			}
+		}
 
-		sess, err = getSessionAtTx(ctx, q, cmd.SessionID, now)
+		sess, err = getSessionAtTx(ctx, tx, q, cmd.SessionID, now)
 		if err != nil {
 			return err
 		}
@@ -471,9 +494,9 @@ func (s *Store) updateSessionRuntime(
 		ev   domain.StreamEvent
 	)
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
-		current, err := getSessionAtTx(ctx, q, sessionID, now)
+		current, err := getSessionAtTx(ctx, tx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -516,7 +539,7 @@ func (s *Store) updateSessionRuntime(
 			}
 		}
 
-		sess, err = getSessionAtTx(ctx, q, sessionID, now)
+		sess, err = getSessionAtTx(ctx, tx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -580,8 +603,8 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 
 func (s *Store) LookupCreateReplay(ctx context.Context, commandID, bodyHash string) (*domain.CreateSessionResult, error) {
 	var result *domain.CreateSessionResult
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
-		replay, err := lookupCreateReplayTx(ctx, q, commandID, bodyHash, s.now())
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		replay, err := lookupCreateReplayTx(ctx, tx, q, commandID, bodyHash, s.now())
 		result = replay
 		return err
 	})
@@ -602,7 +625,7 @@ func (s *Store) LookupCreateReceipt(ctx context.Context, commandID string) (stri
 	return receipt.SessionID, nil
 }
 
-func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHash string, now time.Time) (*domain.CreateSessionResult, error) {
+func lookupCreateReplayTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, commandID, bodyHash string, now time.Time) (*domain.CreateSessionResult, error) {
 	if commandID == "" {
 		return nil, nil
 	}
@@ -611,7 +634,7 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 		return nil, err
 	}
 	if receipt != nil {
-		sess, err := getSessionAtTx(ctx, q, receipt.SessionID, now)
+		sess, err := getSessionAtTx(ctx, dbtx, q, receipt.SessionID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -633,7 +656,7 @@ func lookupCreateReplayTx(ctx context.Context, q *db.Queries, commandID, bodyHas
 	return nil, fmt.Errorf("session for create command %q was deleted: %w", commandID, domain.ErrNotFound)
 }
 
-func getSessionAtTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.Session, error) {
+func getSessionAtTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID string, now time.Time) (domain.Session, error) {
 	row, err := q.GetSessionByID(ctx, sessionID)
 	if err != nil {
 		return domain.Session{}, mapSQLiteErr(err, "get session")
@@ -643,6 +666,9 @@ func getSessionAtTx(ctx context.Context, q *db.Queries, sessionID string, now ti
 		return domain.Session{}, err
 	}
 	if err := attachSessionSnoozeTx(ctx, q, &sess, now); err != nil {
+		return domain.Session{}, err
+	}
+	if err := attachSessionTaskTx(ctx, dbtx, &sess); err != nil {
 		return domain.Session{}, err
 	}
 	return sess, nil

@@ -32,12 +32,20 @@ type manifestProject struct {
 	AddedAt         *time.Time         `json:"addedAt,omitempty"`
 }
 
+type manifestTask struct {
+	Key    string                   `json:"key"`
+	Title  string                   `json:"title,omitempty"`
+	URL    string                   `json:"url,omitempty"`
+	Source domain.SessionTaskSource `json:"source,omitempty"`
+}
+
 type workspaceManifest struct {
 	Version       int               `json:"version"`
 	ReadOnly      bool              `json:"readOnly"`
 	SourceOfTruth string            `json:"sourceOfTruth"`
 	GeneratedAt   time.Time         `json:"generatedAt"`
 	SessionDir    string            `json:"sessionDir"`
+	Task          *manifestTask     `json:"task,omitempty"`
 	Projects      []manifestProject `json:"projects"`
 }
 
@@ -93,8 +101,8 @@ func (i *Inspector) EnsureSessionDir(sessionID string) (string, error) {
 }
 
 // SyncAgentManifest atomically writes workspace.json and AGENTS.md strictly one-way
-// from the provided SQLite-backed projects list. It never reads either file back.
-func (i *Inspector) SyncAgentManifest(sessionDir string, projects []domain.ProjectRef) error {
+// from the provided SQLite-backed session task and projects list. It never reads either file back.
+func (i *Inspector) SyncAgentManifest(sessionDir string, projects []domain.ProjectRef, task *domain.SessionTask) error {
 	if strings.TrimSpace(sessionDir) == "" {
 		return fmt.Errorf("%w: session directory is required", domain.ErrBadRequest)
 	}
@@ -105,7 +113,7 @@ func (i *Inspector) SyncAgentManifest(sessionDir string, projects []domain.Proje
 	}
 	defer func() { _ = root.Close() }()
 
-	manifestBytes, err := i.renderWorkspaceJSON(sessionDir, projects)
+	manifestBytes, err := i.renderWorkspaceJSON(sessionDir, projects, task)
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", manifestJSONName, err)
 	}
@@ -113,7 +121,7 @@ func (i *Inspector) SyncAgentManifest(sessionDir string, projects []domain.Proje
 		return fmt.Errorf("write %s: %w", manifestJSONName, err)
 	}
 
-	agentsBytes := renderAgentsMarkdown(sessionDir, projects)
+	agentsBytes := renderAgentsMarkdown(sessionDir, projects, task)
 	if err := writeFileAtomic(root, manifestMDName, agentsBytes, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", manifestMDName, err)
 	}
@@ -166,7 +174,7 @@ func ensureContainedDir(root *os.Root, name string, perm os.FileMode) error {
 	return nil
 }
 
-func (i *Inspector) renderWorkspaceJSON(sessionDir string, projects []domain.ProjectRef) ([]byte, error) {
+func (i *Inspector) renderWorkspaceJSON(sessionDir string, projects []domain.ProjectRef, task *domain.SessionTask) ([]byte, error) {
 	items := make([]manifestProject, 0, len(projects))
 	for _, p := range projects {
 		var addedAt *time.Time
@@ -182,12 +190,22 @@ func (i *Inspector) renderWorkspaceJSON(sessionDir string, projects []domain.Pro
 			AddedAt:         addedAt,
 		})
 	}
+	var mTask *manifestTask
+	if task != nil && strings.TrimSpace(task.Key) != "" {
+		mTask = &manifestTask{
+			Key:    task.Key,
+			Title:  task.Title,
+			URL:    task.URL,
+			Source: task.Source,
+		}
+	}
 	doc := workspaceManifest{
 		Version:       1,
 		ReadOnly:      true,
 		SourceOfTruth: "sqlite:session_projects",
 		GeneratedAt:   i.clock(),
 		SessionDir:    sessionDir,
+		Task:          mTask,
 		Projects:      items,
 	}
 	encoded, err := json.MarshalIndent(doc, "", "  ")
@@ -197,13 +215,24 @@ func (i *Inspector) renderWorkspaceJSON(sessionDir string, projects []domain.Pro
 	return append(encoded, '\n'), nil
 }
 
-func renderAgentsMarkdown(sessionDir string, projects []domain.ProjectRef) []byte {
+func renderAgentsMarkdown(sessionDir string, projects []domain.ProjectRef, task *domain.SessionTask) []byte {
 	var b strings.Builder
 	b.WriteString("# ZAVOD Session Workspace\n\n")
-	b.WriteString("> Generated one-way by ZAVOD from SQLite `session_projects`.\n")
+	b.WriteString("> Generated one-way by ZAVOD from SQLite session metadata.\n")
 	b.WriteString("> Editing this file or `workspace.json` does not expand sandbox or file-access permissions.\n\n")
 	b.WriteString("## Session Directory\n\n")
 	fmt.Fprintf(&b, "- `%s`\n\n", sessionDir)
+	if task != nil && strings.TrimSpace(task.Key) != "" {
+		b.WriteString("## Session Task\n\n")
+		fmt.Fprintf(&b, "- **Key**: `%s`\n", task.Key)
+		if strings.TrimSpace(task.Title) != "" {
+			fmt.Fprintf(&b, "- **Title**: %s\n", task.Title)
+		}
+		if strings.TrimSpace(task.URL) != "" {
+			fmt.Fprintf(&b, "- **URL**: %s\n", task.URL)
+		}
+		b.WriteByte('\n')
+	}
 	b.WriteString("## Attached Projects\n\n")
 	if len(projects) == 0 {
 		b.WriteString("_No projects attached._\n")

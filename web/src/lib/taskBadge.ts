@@ -8,3 +8,13 @@ export function extractPrimaryTaskRef(
   }
   return null;
 }
+
+export function resolvePrimaryTaskRef(
+  sessionTask: { readonly key?: string | null } | null | undefined,
+  projects: readonly { readonly agentKitTaskRef?: string | null }[] | null | undefined,
+  fallbackRef?: string | null,
+): string | null {
+  const explicit = sessionTask?.key?.trim();
+  if (explicit) return explicit;
+  return extractPrimaryTaskRef(projects) ?? (fallbackRef?.trim() || null);
+}

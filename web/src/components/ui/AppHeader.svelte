@@ -2,18 +2,21 @@
   import { tick } from "svelte";
   import type {
     NodeInfo,
+    Schemas,
     Session,
     SessionSummary,
   } from "../../gen/client.js";
+  import type { AtlassianApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
-  import { extractPrimaryTaskRef } from "../../lib/taskBadge.js";
+  import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
   import SessionHeader from "../feed/SessionHeader.svelte";
+  import SessionTaskPopover from "../feed/SessionTaskPopover.svelte";
   import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
   import Tooltip from "./Tooltip.svelte";
@@ -36,9 +39,11 @@
     writeEnabled: boolean;
     hasActiveSession: boolean;
     isSessionRoute?: boolean;
+    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     onToggleLeft: () => void;
     onToggleRight: () => void;
     onOpenLocalSearch?: () => void;
+    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     leftToggleEl?: HTMLButtonElement | null;
     rightToggleEl?: HTMLButtonElement | null;
   }
@@ -61,12 +66,16 @@
     writeEnabled,
     hasActiveSession,
     isSessionRoute = false,
+    atlassian,
     onToggleLeft,
     onToggleRight,
     onOpenLocalSearch,
+    onOpenJiraSettings,
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
+
+  let headerTaskMenuOpen = $state(false);
 
   let editingDraftTitle = $state(false);
   let draftTitleInput = $state("");
@@ -174,11 +183,23 @@
       ? (nodeDisplayName?.trim() || node?.name || sessionStore.activeNodeId || null)
       : null,
   );
+  const explicitSessionTask = $derived<Schemas["SessionTask"] | null>(
+    hasActiveSession ? (session?.task ?? summary?.task ?? null) : null,
+  );
   const primaryTaskRef = $derived(
     hasActiveSession
-      ? (extractPrimaryTaskRef(sessionStore.projects) ?? fallbackTaskRef)
+      ? resolvePrimaryTaskRef(explicitSessionTask, sessionStore.projects, fallbackTaskRef)
       : null,
   );
+
+  async function saveHeaderSessionTask(next: Schemas["SessionTask"] | null): Promise<void> {
+    const res = await sessionStore.patchSession({
+      taskPatch: next ? { task: next } : {},
+    });
+    if (!res) {
+      throw new Error("Не удалось обновить задачу сессии.");
+    }
+  }
   const showHeaderTaskBadge = $derived(
     hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
   );
@@ -408,12 +429,35 @@
   {#if showRightToggle || showHeaderTaskBadge}
     <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
       {#if showHeaderTaskBadge && primaryTaskRef}
-        <span
-          data-testid="header-task-badge"
-          class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be]"
+        <SessionTaskPopover
+          bind:open={headerTaskMenuOpen}
+          task={explicitSessionTask}
+          fallbackTaskRef={explicitSessionTask ? null : primaryTaskRef}
+          nodeId={sessionStore.activeNodeId}
+          {atlassian}
+          disabled={!writeEnabled}
+          disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
+          align="end"
+          isPhone={layout.isPhone}
+          onSaveTask={saveHeaderSessionTask}
+          {onOpenJiraSettings}
         >
-          {primaryTaskRef}
-        </span>
+          {#snippet triggerSnippet(triggerProps, setRef)}
+            <button
+              {...triggerProps}
+              bind:this={
+                () => null,
+                (el) => setRef(el as HTMLButtonElement | null)
+              }
+              type="button"
+              disabled={!writeEnabled}
+              data-testid="header-task-badge"
+              class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:text-[#ecebe6] disabled:cursor-default cursor-pointer"
+            >
+              {primaryTaskRef}
+            </button>
+          {/snippet}
+        </SessionTaskPopover>
       {/if}
       {#if showRightToggle}
         <Tooltip

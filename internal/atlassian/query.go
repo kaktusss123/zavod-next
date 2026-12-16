@@ -21,40 +21,82 @@ import (
 
 const (
 	JiraSearch       = "jira_search"
+	JiraMyIssues     = "jira_my_issues"
 	JiraIssue        = "jira_get_issue"
 	JiraComments     = "jira_list_comments"
+	JiraAttachment   = "jira_download_attachment"
 	ConfluenceSearch = "confluence_search"
 	ConfluencePage   = "confluence_get_page"
 
-	pageSize = 10
-	maxChunk = 12000
+	pageSize           = 10
+	maxChunk           = 12000
+	maxLinkedItems     = 50
+	maxAttachmentBytes = 20 << 20
 )
 
 type Query struct {
-	Operation string `json:"operation"`
-	Text      string `json:"text,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	Key       string `json:"key,omitempty"`
-	PageID    string `json:"pageId,omitempty"`
-	Cursor    string `json:"cursor,omitempty"`
+	Operation    string `json:"operation"`
+	Text         string `json:"text,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Key          string `json:"key,omitempty"`
+	PageID       string `json:"pageId,omitempty"`
+	AttachmentID string `json:"attachmentId,omitempty"`
+	Cursor       string `json:"cursor,omitempty"`
 
 	// Only the composer pins the site and Cloud tenant chosen when the picker opened.
 	expectedSite    string
 	expectedCloudID string
 }
 
-type Item struct {
+type IssueRef struct {
+	Key            string `json:"key"`
+	Title          string `json:"title,omitempty"`
+	Status         string `json:"status,omitempty"`
+	StatusCategory string `json:"statusCategory,omitempty"`
+	URL            string `json:"url,omitempty"`
+}
+
+type IssueLink struct {
+	Relation string `json:"relation"`
+	IssueRef
+}
+
+type Attachment struct {
 	ID       string `json:"id"`
-	Key      string `json:"key,omitempty"`
-	Title    string `json:"title,omitempty"`
-	URL      string `json:"url,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Assignee string `json:"assignee,omitempty"`
-	Updated  string `json:"updated,omitempty"`
+	Filename string `json:"filename"`
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Created  string `json:"created,omitempty"`
 	Author   string `json:"author,omitempty"`
-	Space    string `json:"space,omitempty"`
-	Version  int    `json:"version,omitempty"`
-	Body     string `json:"body,omitempty"`
+}
+
+type AttachmentDownload struct {
+	Path         string `json:"path"`
+	IssueKey     string `json:"issueKey"`
+	AttachmentID string `json:"attachmentId"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mimeType,omitempty"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+}
+
+type Item struct {
+	ID             string       `json:"id"`
+	Key            string       `json:"key,omitempty"`
+	Title          string       `json:"title,omitempty"`
+	URL            string       `json:"url,omitempty"`
+	Status         string       `json:"status,omitempty"`
+	StatusCategory string       `json:"statusCategory,omitempty"`
+	Assignee       string       `json:"assignee,omitempty"`
+	Updated        string       `json:"updated,omitempty"`
+	Author         string       `json:"author,omitempty"`
+	Space          string       `json:"space,omitempty"`
+	Version        int          `json:"version,omitempty"`
+	Body           string       `json:"body,omitempty"`
+	Parent         *IssueRef    `json:"parent,omitempty"`
+	Subtasks       []IssueRef   `json:"subtasks,omitempty"`
+	Links          []IssueLink  `json:"links,omitempty"`
+	Attachments    []Attachment `json:"attachments,omitempty"`
 }
 
 type Result struct {
@@ -95,7 +137,7 @@ func (q Query) position() (cursor, error) {
 func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	product := jira
 	switch q.Operation {
-	case JiraSearch, JiraIssue, JiraComments:
+	case JiraSearch, JiraMyIssues, JiraIssue, JiraComments:
 	case ConfluenceSearch, ConfluencePage:
 		product = confluence
 	default:
@@ -121,6 +163,8 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	switch q.Operation {
 	case JiraSearch, ConfluenceSearch:
 		result, err = s.search(ctx, c, q, pos)
+	case JiraMyIssues:
+		result, err = s.myOpenIssues(ctx, c, pos)
 	case JiraIssue, JiraComments:
 		result, err = s.issue(ctx, c, q, pos)
 	case ConfluencePage:
@@ -213,14 +257,78 @@ func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor
 	return s.searchPages(ctx, c, "type = page AND "+strings.Join(filters, " AND "), pos)
 }
 
+func (s *Service) myOpenIssues(ctx context.Context, c *connection, pos cursor) (Result, error) {
+	if pos.Offset != 0 {
+		return Result{}, errCursor
+	}
+	filters := []string{"assignee = currentUser()", "statusCategory != Done"}
+	if c.Scope[0] != "*" {
+		filters = append([]string{`project in ("` + strings.Join(c.Scope, `","`) + `")`}, filters...)
+	}
+	return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
+}
+
+type jiraStatus struct {
+	Name           string
+	StatusCategory struct{ Key string }
+}
+
+type jiraLinkedIssue struct {
+	Key    string
+	Fields struct {
+		Summary string
+		Status  jiraStatus
+	}
+}
+
+type jiraIssueLink struct {
+	Type struct {
+		Name    string
+		Inward  string
+		Outward string
+	}
+	InwardIssue  *jiraLinkedIssue
+	OutwardIssue *jiraLinkedIssue
+}
+
+type jiraAttachment struct {
+	ID       string
+	Filename string
+	MimeType string
+	Size     int64
+	Created  string
+	Author   struct{ DisplayName string }
+}
+
 type jiraIssue struct {
 	ID, Key string
 	Fields  struct {
 		Summary, Description, Updated string
 		Project                       struct{ Key string }
-		Status                        struct{ Name string }
+		Status                        jiraStatus
 		Assignee                      struct{ DisplayName string }
+		Parent                        *jiraLinkedIssue
+		Subtasks                      []jiraLinkedIssue
+		IssueLinks                    []jiraIssueLink
+		Attachment                    []jiraAttachment
 	}
+}
+
+func (raw *jiraLinkedIssue) issueRef(c *connection) (IssueRef, bool) {
+	if raw == nil {
+		return IssueRef{}, false
+	}
+	key := strings.ToUpper(strings.TrimSpace(raw.Key))
+	if !c.allows(domain.JiraProjectKey(key)) {
+		return IssueRef{}, false
+	}
+	return IssueRef{
+		Key:            key,
+		Title:          strings.TrimSpace(raw.Fields.Summary),
+		Status:         strings.TrimSpace(raw.Fields.Status.Name),
+		StatusCategory: strings.TrimSpace(raw.Fields.Status.StatusCategory.Key),
+		URL:            c.site() + "/browse/" + key,
+	}, true
 }
 
 func (issue jiraIssue) item(c *connection) (Item, error) {
@@ -231,8 +339,69 @@ func (issue jiraIssue) item(c *connection) (Item, error) {
 	if !c.allows(fields.Project.Key) {
 		return Item{}, errUnavailable
 	}
-	return Item{ID: issue.ID, Key: issue.Key, Title: fields.Summary, Status: fields.Status.Name, Assignee: fields.Assignee.DisplayName,
-		Updated: fields.Updated, Body: fields.Description, URL: c.site() + "/browse/" + issue.Key}, nil
+	item := Item{
+		ID:             issue.ID,
+		Key:            issue.Key,
+		Title:          fields.Summary,
+		Status:         fields.Status.Name,
+		StatusCategory: strings.TrimSpace(fields.Status.StatusCategory.Key),
+		Assignee:       fields.Assignee.DisplayName,
+		Updated:        fields.Updated,
+		Body:           fields.Description,
+		URL:            c.site() + "/browse/" + issue.Key,
+	}
+	if ref, ok := fields.Parent.issueRef(c); ok {
+		item.Parent = &ref
+	}
+	for i := range fields.Subtasks {
+		if len(item.Subtasks) >= maxLinkedItems {
+			break
+		}
+		if ref, ok := fields.Subtasks[i].issueRef(c); ok {
+			item.Subtasks = append(item.Subtasks, ref)
+		}
+	}
+	for i := range fields.IssueLinks {
+		if len(item.Links) >= maxLinkedItems {
+			break
+		}
+		link := fields.IssueLinks[i]
+		if link.OutwardIssue != nil {
+			if ref, ok := link.OutwardIssue.issueRef(c); ok {
+				rel := strings.TrimSpace(link.Type.Outward)
+				if rel == "" {
+					rel = strings.TrimSpace(link.Type.Name)
+				}
+				item.Links = append(item.Links, IssueLink{Relation: rel, IssueRef: ref})
+			}
+		} else if link.InwardIssue != nil {
+			if ref, ok := link.InwardIssue.issueRef(c); ok {
+				rel := strings.TrimSpace(link.Type.Inward)
+				if rel == "" {
+					rel = strings.TrimSpace(link.Type.Name)
+				}
+				item.Links = append(item.Links, IssueLink{Relation: rel, IssueRef: ref})
+			}
+		}
+	}
+	for _, att := range fields.Attachment {
+		if len(item.Attachments) >= maxLinkedItems {
+			break
+		}
+		name := strings.TrimSpace(att.Filename)
+		if !idPattern.MatchString(att.ID) || name == "" {
+			continue
+		}
+		item.Attachments = append(item.Attachments, Attachment{
+			ID:       att.ID,
+			Filename: name,
+			MimeType: strings.TrimSpace(att.MimeType),
+			Size:     att.Size,
+			Created:  strings.TrimSpace(att.Created),
+			Author:   strings.TrimSpace(att.Author.DisplayName),
+		})
+	}
+	return item, nil
 }
 
 func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, pos cursor) (Result, error) {
@@ -277,10 +446,10 @@ func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, p
 	return result, nil
 }
 
-func (s *Service) getIssue(ctx context.Context, c *connection, key string, description bool) (Item, error) {
+func (s *Service) getIssue(ctx context.Context, c *connection, key string, details bool) (Item, error) {
 	fields := "project,summary,status,assignee,updated"
-	if description {
-		fields += ",description"
+	if details {
+		fields += ",description,parent,subtasks,issuelinks,attachment"
 	}
 	var issue jiraIssue
 	if err := s.request(ctx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {fields}}, nil, &issue); err != nil {

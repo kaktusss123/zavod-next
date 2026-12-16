@@ -1,6 +1,7 @@
 package atlassian
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,12 +49,16 @@ func TestJiraLookupPinsCloudID(t *testing.T) {
 
 func TestJiraLookup(t *testing.T) {
 	var calls atomic.Int32
+	var lastJQL string
 	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		switch r.URL.Path {
 		case "/rest/api/2/myself":
 			_, _ = fmt.Fprint(w, `{"accountId":"1"}`)
 		case "/rest/api/2/search/jql":
+			var body struct{ JQL string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastJQL = body.JQL
 			_, _ = fmt.Fprint(w, `{"issues":[`+fixtureIssue+`],"nextPageToken":"next"}`)
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, fixtureIssue)
@@ -77,6 +82,17 @@ func TestJiraLookup(t *testing.T) {
 		}
 		return result
 	}
+	mine := lookup("")
+	if !mine.Truncated || mine.Issues[0].Description != nil || mine.Issues[0].Key != "APP-1" {
+		t.Fatalf("my open issues: %+v", mine)
+	}
+	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; lastJQL != want {
+		t.Fatalf("empty query JQL = %q, want %q", lastJQL, want)
+	}
+	_ = lookup("   ")
+	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; lastJQL != want {
+		t.Fatalf("whitespace query JQL = %q, want %q", lastJQL, want)
+	}
 	search := lookup("Summary")
 	if !search.Truncated || search.Issues[0].Description != nil || search.Issues[0].Key != "APP-1" {
 		t.Fatalf("search: %+v", search)
@@ -97,7 +113,7 @@ func TestJiraLookup(t *testing.T) {
 		}
 	}
 	before := calls.Load()
-	for _, query := range []string{"", " ", "x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1"} {
+	for _, query := range []string{"x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1"} {
 		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: query}); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("unexpected error for %q: %v", query, err)
 		}

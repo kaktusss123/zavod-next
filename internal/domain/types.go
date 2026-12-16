@@ -273,9 +273,10 @@ type Session struct {
 	HasUncertain           bool
 	SandboxRestartRequired bool
 	ArchivedAt             *time.Time
-	SnoozedUntil           *time.Time `json:"SnoozedUntil,omitempty"`
-	SnoozeIndefinite       bool       `json:"SnoozeIndefinite,omitempty"`
-	ArchiveRevision        *int64     `json:"ArchiveRevision,omitempty"`
+	SnoozedUntil           *time.Time   `json:"SnoozedUntil,omitempty"`
+	SnoozeIndefinite       bool         `json:"SnoozeIndefinite,omitempty"`
+	ArchiveRevision        *int64       `json:"ArchiveRevision,omitempty"`
+	Task                   *SessionTask `json:"Task,omitempty"`
 	DeletedAt              *time.Time
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
@@ -300,6 +301,7 @@ type SessionSummary struct {
 	Result               *SessionResultPreview `json:",omitempty"`
 	RunningSubagentCount *int                  `json:",omitempty"`
 	ChangeRequests       []ChangeRequest       `json:",omitempty"`
+	Task                 *SessionTask          `json:"Task,omitempty"`
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 }

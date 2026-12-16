@@ -72,11 +72,23 @@ func Listen(service *atlassian.Service, getSession func(context.Context, string)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(res)
+		case "/download-attachment":
+			dl, err := service.DownloadJiraAttachment(ctx, req.Query.Key, req.Query.AttachmentID, req.SessionDir)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !valid() {
+				_ = os.Remove(dl.Path)
+				http.Error(w, "session unavailable", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(dl)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	b := &Bridge{Path: path, server: &http.Server{Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 10 * time.Second}}
+	b := &Bridge{Path: path, server: &http.Server{Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 10 * time.Second}}
 	go func() { _ = b.server.Serve(ln) }()
 	return b, nil
 }
@@ -99,7 +111,7 @@ func newBridgeClient(sessionDir, socket string) bridgeClient {
 				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 			},
 		},
-		Timeout:       30 * time.Second,
+		Timeout:       65 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }

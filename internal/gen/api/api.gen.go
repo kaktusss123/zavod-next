@@ -1639,6 +1639,24 @@ func (e SessionSubscriptionErrorFrameType) Valid() bool {
 	}
 }
 
+// Defines values for SessionTaskSource.
+const (
+	SessionTaskSourceJira   SessionTaskSource = "jira"
+	SessionTaskSourceManual SessionTaskSource = "manual"
+)
+
+// Valid indicates whether the value is a known member of the SessionTaskSource enum.
+func (e SessionTaskSource) Valid() bool {
+	switch e {
+	case SessionTaskSourceJira:
+		return true
+	case SessionTaskSourceManual:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SetNodeUpdateChannelRequestChannel.
 const (
 	SetNodeUpdateChannelRequestChannelEdge   SetNodeUpdateChannelRequestChannel = "edge"
@@ -2392,9 +2410,10 @@ type CreateSessionRequest struct {
 	ProjectPaths   []string          `json:"projectPaths,omitempty"`
 
 	// SyncRepos Fetch new worktree bases or fast-forward clean primary checkouts before launch. Off by default.
-	SyncRepos     *bool   `json:"syncRepos,omitempty"`
-	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
-	Title         *string `json:"title,omitempty"`
+	SyncRepos     *bool        `json:"syncRepos,omitempty"`
+	Task          *SessionTask `json:"task,omitempty"`
+	ThinkingLevel *string      `json:"thinkingLevel,omitempty"`
+	Title         *string      `json:"title,omitempty"`
 
 	// WorktreeBranch Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
 	WorktreeBranch *string `json:"worktreeBranch,omitempty"`
@@ -2798,8 +2817,11 @@ type JiraIssue struct {
 	Description *string `json:"description,omitempty"`
 	Key         string  `json:"key"`
 	Status      string  `json:"status"`
-	Title       string  `json:"title"`
-	Url         string  `json:"url"`
+
+	// StatusCategory Jira status category key such as new, indeterminate, or done
+	StatusCategory *string `json:"statusCategory,omitempty"`
+	Title          string  `json:"title"`
+	Url            string  `json:"url"`
 }
 
 // JiraLookup defines model for JiraLookup.
@@ -2807,7 +2829,7 @@ type JiraLookup struct {
 	// CloudId Expected Cloud ID from the same status, empty for a direct connection
 	CloudId string `json:"cloudId"`
 
-	// Query Issue key, browse URL on this site, or search text
+	// Query Issue key, browse URL on this site, search text, or empty string for the current user's open issues ordered by most recently updated
 	Query string `json:"query"`
 
 	// Site Expected baseUrl from the node's Jira status. Never used as a request destination.
@@ -3066,8 +3088,11 @@ type PatchSessionRequest struct {
 	ModelId        *string             `json:"modelId,omitempty"`
 	PermissionMode *string             `json:"permissionMode,omitempty"`
 	Snooze         *SessionSnoozePatch `json:"snooze,omitempty"`
-	ThinkingLevel  *string             `json:"thinkingLevel,omitempty"`
-	Title          *string             `json:"title,omitempty"`
+
+	// TaskPatch Replaces or clears the session's primary task. Omit `task` to clear the existing task binding.
+	TaskPatch     *SessionTaskPatch `json:"taskPatch,omitempty"`
+	ThinkingLevel *string           `json:"thinkingLevel,omitempty"`
+	Title         *string           `json:"title,omitempty"`
 }
 
 // PeerInviteIssue defines model for PeerInviteIssue.
@@ -3458,6 +3483,7 @@ type Session struct {
 	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
 	SnoozedUntil  *time.Time    `json:"snoozedUntil,omitempty"`
 	Status        SessionStatus `json:"status"`
+	Task          *SessionTask  `json:"task,omitempty"`
 	ThinkingLevel *string       `json:"thinkingLevel,omitempty"`
 	Title         string        `json:"title"`
 	UpdatedAt     time.Time     `json:"updatedAt"`
@@ -3671,9 +3697,33 @@ type SessionSummary struct {
 	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
 	SnoozedUntil *time.Time    `json:"snoozedUntil,omitempty"`
 	Status       SessionStatus `json:"status"`
+	Task         *SessionTask  `json:"task,omitempty"`
 	Title        string        `json:"title"`
 	UpdatedAt    time.Time     `json:"updatedAt"`
 }
+
+// SessionTask defines model for SessionTask.
+type SessionTask struct {
+	// Key Task identifier such as TEAM-123.
+	Key string `json:"key"`
+
+	// Source Origin of the task reference bound to a session.
+	Source *SessionTaskSource `json:"source,omitempty"`
+
+	// Title Optional human-readable summary of the task.
+	Title *string `json:"title,omitempty"`
+
+	// Url Optional http(s) URL to the task in an external tracker.
+	Url *string `json:"url,omitempty"`
+}
+
+// SessionTaskPatch Replaces or clears the session's primary task. Omit `task` to clear the existing task binding.
+type SessionTaskPatch struct {
+	Task *SessionTask `json:"task,omitempty"`
+}
+
+// SessionTaskSource Origin of the task reference bound to a session.
+type SessionTaskSource string
 
 // SetNodeUpdateChannelRequest defines model for SetNodeUpdateChannelRequest.
 type SetNodeUpdateChannelRequest struct {

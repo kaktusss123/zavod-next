@@ -221,7 +221,7 @@ type HarnessDriver interface {
 // WorkspaceInspector is the trusted filesystem and local git diff port implemented by internal/workspace.
 type WorkspaceInspector interface {
 	EnsureSessionDir(sessionID string) (string, error)
-	SyncAgentManifest(sessionDir string, projects []ProjectRef) error // strictly ONE-WAY
+	SyncAgentManifest(sessionDir string, projects []ProjectRef, task *SessionTask) error // strictly ONE-WAY
 	CanonicalizeProject(rawPath string) (ProjectRef, error)
 	InspectWorkspace(ctx context.Context, projects []ProjectRef) (WorkspaceView, error)
 	LocalDiff(ctx context.Context, projects []ProjectRef, opts DiffOpts) (WorkspaceDiff, error)

@@ -5,6 +5,7 @@
     ComposerPopupItem,
     ProjectFileMatch,
   } from "../../lib/composerTriggers.js";
+  import type { Schemas } from "../../gen/client.js";
   import type { AtlassianApi } from "../../lib/api.js";
   import Icon from "../ui/Icon.svelte";
   import JiraIssuePicker from "./JiraIssuePicker.svelte";
@@ -29,8 +30,10 @@
     onSelect: (item: ComposerPopupItem) => void;
     atlassian?: AtlassianApi;
     jiraNodeId?: string | null;
+    currentTaskKey?: string | null;
     onOpenJiraSettings?: () => void;
     onInsertReference?: (value: string) => void;
+    onSelectTask?: (task: Schemas["SessionTask"]) => void;
     onProjectFileQueryChange?: (query: string | null) => void;
     onHoverIndex: (index: number) => void;
     onClose: () => void;
@@ -56,8 +59,10 @@
     onSelect,
     atlassian,
     jiraNodeId = null,
+    currentTaskKey = null,
     onOpenJiraSettings,
     onInsertReference,
+    onSelectTask,
     onProjectFileQueryChange,
     onHoverIndex,
     onClose,
@@ -372,8 +377,10 @@
           <JiraIssuePicker
             api={atlassian}
             nodeId={jiraNodeId}
+            {currentTaskKey}
             onSettings={onOpenJiraSettings}
             onInsert={onInsertReference}
+            {onSelectTask}
             onBack={() => {
               subview = null;
               void tick().then(() => anchorEl?.focus());

@@ -74,14 +74,26 @@ func (s *Store) withIntakeTx(
 	mutate func(*db.Queries) error,
 	result func() domain.IntakeResult,
 ) error {
+	return s.withIntakeTxSQL(ctx, identity, operation, func(_ *sql.Tx, q *db.Queries) error {
+		return mutate(q)
+	}, result)
+}
+
+func (s *Store) withIntakeTxSQL(
+	ctx context.Context,
+	identity *domain.IntakeIdentity,
+	operation domain.IntakeOperation,
+	mutate func(*sql.Tx, *db.Queries) error,
+	result func() domain.IntakeResult,
+) error {
 	if identity == nil {
-		return s.withWriterTx(ctx, mutate)
+		return s.withWriterTxSQL(ctx, mutate)
 	}
 	if identity.Operation != operation {
 		return fmt.Errorf("command operation %q cannot commit through %q", identity.Operation, operation)
 	}
 
-	return s.withWriterTx(ctx, func(q *db.Queries) error {
+	return s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("load command owner: %w", err)
@@ -102,7 +114,7 @@ func (s *Store) withIntakeTx(
 		if occupied.Bool {
 			return domain.IntakeConflict()
 		}
-		if err := mutate(q); err != nil {
+		if err := mutate(tx, q); err != nil {
 			return err
 		}
 		r := result()

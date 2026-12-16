@@ -167,7 +167,7 @@
     onDismissRestartRequired,
   }: Props = $props();
 
-  type ComposerMenu = "access" | "model" | "projects";
+  type ComposerMenu = "access" | "model" | "projects" | "task";
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let addButtonEl = $state<HTMLButtonElement | null>(null);
@@ -1422,9 +1422,19 @@
         onSelect={applyPopupItem}
         {atlassian}
         jiraNodeId={catalogNodeId}
+        currentTaskKey={mode === "draft" ? (firstSend.draft.task?.key ?? null) : (session?.task?.key ?? null)}
         onOpenJiraSettings={() => {
           popup.reset();
           if (catalogNodeId) onOpenJiraSettings?.(catalogNodeId, addButtonEl);
+        }}
+        onSelectTask={(nextTask) => {
+          popup.reset();
+          subviewFileQuery = null;
+          if (mode === "draft") {
+            firstSend.setTask(nextTask);
+          } else if (canWriteSession) {
+            void sessionStore.patchSession({ taskPatch: { task: nextTask } });
+          }
         }}
         onProjectFileQueryChange={(q) => {
           subviewFileQuery = q;
@@ -1677,7 +1687,10 @@
         {nodesError}
         {isPhone}
         bind:projectsMenuOpen={() => activeMenu === "projects", (v) => setMenuOpen("projects", v)}
+        bind:taskMenuOpen={() => activeMenu === "task", (v) => setMenuOpen("task", v)}
+        {atlassian}
         {onOpenPeers}
+        {onOpenJiraSettings}
       />
     {:else if transition.fadingLaunchLabels}
       <div

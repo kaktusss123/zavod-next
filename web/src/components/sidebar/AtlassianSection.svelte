@@ -21,8 +21,8 @@
   let { api, nodeId, online, remote, highlighted, loginRequested = false }: Props = $props();
 
   const products = [
-    { id: "jira", name: "Jira", summary: "Поиск и чтение задач и комментариев", scopeNoun: "проектам Jira", scopePlural: "проекты", scopeExample: "TEAM, DOCS" },
-    { id: "confluence", name: "Confluence", summary: "Поиск и чтение страниц пространств", scopeNoun: "пространствам Confluence", scopePlural: "пространства", scopeExample: "ENG, DOCS" },
+    { id: "jira", name: "Jira", summary: "Задачи, связи, комментарии и вложения", scopePlural: "проекты", scopeExample: "TEAM, DOCS" },
+    { id: "confluence", name: "Confluence", summary: "Поиск и чтение страниц пространств", scopePlural: "пространства", scopeExample: "ENG, DOCS" },
   ] as const;
 
   let panelEl = $state<HTMLDivElement | null>(null);
@@ -37,7 +37,6 @@
   let showCloudId = $state(false);
   let token = $state("");
   let keys = $state("");
-  let all = $state(false);
   let busy = $state(false);
   let loadError = $state("");
   let formError = $state("");
@@ -57,6 +56,10 @@
     }
     return out;
   });
+
+  const isAllScope = $derived(
+    parsedKeys.length === 0 || (parsedKeys.length === 1 && parsedKeys[0] === "*"),
+  );
 
   function normalizeBaseUrl(raw: string, product: Product, ed: Edition): string {
     const trimmed = raw.trim().replace(/\/+$/, "");
@@ -118,9 +121,6 @@
     if (needsToken(product, current) && !token.trim()) {
       return current ? "Введите токен для проверки подключения." : "Введите токен для проверки.";
     }
-    if (!all && parsedKeys.length === 0) {
-      return product === "jira" ? "Укажите хотя бы один ключ проекта." : "Укажите хотя бы один ключ пространства.";
-    }
     return "";
   }
 
@@ -174,8 +174,7 @@
     email = current?.email ?? "";
     cloudId = current?.cloudId ?? "";
     showCloudId = Boolean(current?.cloudId);
-    all = current?.scope[0] === "*";
-    keys = all ? "" : (current?.scope.join(", ") ?? "");
+    keys = current?.scope[0] === "*" ? "" : (current?.scope.join(", ") ?? "");
     void tick().then(() => {
       const form = panelEl?.querySelector<HTMLFormElement>(`#atl-url-${product}`)?.form;
       if (form && !form.contains(document.activeElement)) {
@@ -275,9 +274,9 @@
   function save(event: SubmitEvent, product: Product, current?: Connection) {
     event.preventDefault();
     if (!online || busy) return;
-    const scope = all ? ["*"] : parsedKeys;
-    if (!all && (!scope.length || scope.length > 50 || scope.some((k) => !/^[A-Za-z0-9_~.-]{1,128}$/.test(k)))) {
-      formError = "Укажите от 1 до 50 ключей через запятую (латиница, цифры, _ . - ~).";
+    const scope = isAllScope ? ["*"] : parsedKeys;
+    if (!isAllScope && (scope.length > 50 || scope.some((k) => !/^[A-Za-z0-9_~.-]{1,128}$/.test(k)))) {
+      formError = "Укажите до 50 ключей через запятую (латиница, цифры, _ . - ~).";
       return;
     }
     const trimmedToken = token.trim();
@@ -671,68 +670,28 @@
                   </div>
                 {/if}
 
-                <div class="atlScopeBlock">
-                  <div class="atlScopeHead">
-                    <span class="atlLabel" id={`atl-scope-${product.id}`}>Доступ к {product.scopeNoun}</span>
-                    <div class="atlSeg atlSegCompact" role="radiogroup" aria-labelledby={`atl-scope-${product.id}`}>
-                      <label class="atlSegBtn" class:atlSegActive={!all}>
-                        <input
-                          type="radio"
-                          class="sr-only"
-                          name={`atl-scope-${nodeId}-${product.id}`}
-                          value="selected"
-                          checked={!all}
-                          onchange={() => {
-                            all = false;
-                            formError = "";
-                          }}
-                        />
-                        <span>Выбранные ключи</span>
-                      </label>
-                      <label class="atlSegBtn" class:atlSegActive={all}>
-                        <input
-                          type="radio"
-                          class="sr-only"
-                          name={`atl-scope-${nodeId}-${product.id}`}
-                          value="all"
-                          checked={all}
-                          onchange={() => {
-                            all = true;
-                            formError = "";
-                          }}
-                        />
-                        <span>Все доступные</span>
-                      </label>
-                    </div>
+                <div class="atlField">
+                  <div class="atlLabelRow">
+                    <label class="atlLabel" for={`atl-scope-${product.id}`}>
+                      {product.id === "jira" ? "Ограничить проектами" : "Ограничить пространствами"}
+                    </label>
+                    <span class="atlOptionalTag">необязательно</span>
                   </div>
-
-                  <div class="atlField">
-                    <input
-                      class="atlInput atlMono"
-                      type="text"
-                      aria-label={product.id === "jira" ? "Ключи проектов Jira" : "Ключи пространств Confluence"}
-                      bind:value={keys}
-                      placeholder={all ? "Все доступные учётной записи" : product.scopeExample}
-                      disabled={all}
-                      required={!all}
-                    />
-                    <div class="atlScopeFoot">
-                      {#if all}
-                        <span class="atlFieldHint atlSingleLine">Агент увидит все {product.scopePlural}, доступные этой учётной записи.</span>
-                      {:else if parsedKeys.length > 0}
-                        <div class="atlChipPreview" aria-label="Выбранные ключи">
-                          {#each parsedKeys.slice(0, 6) as key, idx (`${key}:${idx}`)}
-                            <span class="atlKeyChip">{key}</span>
-                          {/each}
-                          {#if parsedKeys.length > 6}
-                            <span class="atlScopeMore">+{parsedKeys.length - 6}</span>
-                          {/if}
-                        </div>
-                      {:else}
-                        <span class="atlFieldHint atlSingleLine">Ключи через запятую или пробел, до 50.</span>
-                      {/if}
-                    </div>
-                  </div>
+                  <input
+                    id={`atl-scope-${product.id}`}
+                    class="atlInput atlMono"
+                    type="text"
+                    aria-label={product.id === "jira" ? "Ключи проектов Jira" : "Ключи пространств Confluence"}
+                    bind:value={keys}
+                    placeholder={`Все доступные — или ключи, например ${product.scopeExample}`}
+                  />
+                  <span class="atlFieldHint" class:atlFieldHintWarn={isAllScope}>
+                    {#if isAllScope}
+                      Пусто — агент получит доступ ко всем {product.id === "jira" ? "проектам" : "пространствам"} этой учётной записи.
+                    {:else}
+                      Доступ ограничен указанными ключами (через запятую, до 50).
+                    {/if}
+                  </span>
                 </div>
 
                 {#if formError}
@@ -1024,15 +983,6 @@
     margin-top: 0.125rem;
   }
 
-  .atlChipPreview {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 0.25rem;
-    overflow: hidden;
-    min-width: 0;
-  }
-
   .atlScopeAll {
     font-size: 0.71875rem;
     color: var(--zavod-text-muted);
@@ -1247,11 +1197,9 @@
     background: var(--zavod-bg-field);
   }
 
-  .atlSegCompact {
-    height: 1.875rem;
-    width: fit-content;
-    max-width: 100%;
-    grid-template-columns: auto auto;
+  .atlOptionalTag {
+    font-size: 0.6875rem;
+    color: var(--zavod-text-muted);
   }
 
   .atlSegBtn {
@@ -1326,39 +1274,14 @@
     border-left: 1px solid var(--zavod-border-subtle);
   }
 
-  .atlScopeBlock {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--zavod-border-subtle);
-  }
-
-  .atlScopeHead {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 0.75rem;
-  }
-
-  .atlScopeFoot {
-    height: 1.5rem;
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-  }
-
-  .atlSingleLine {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .atlFieldHint {
     font-size: 0.71875rem;
     line-height: 1.4;
     color: var(--zavod-text-muted);
+  }
+
+  .atlFieldHintWarn {
+    color: #d6b67a;
   }
 
   .atlFormFooter {
@@ -1472,7 +1395,6 @@
     .atlHeading { padding: 0 0.25rem; }
     .atlInput { height: 2.75rem; font-size: 1rem; }
     .atlSeg { height: 2.75rem; }
-    .atlSegCompact { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .atlBtn { min-height: 2.5rem; padding: 0 0.875rem; }
     .atlBtnSm { min-height: 2.5rem; }
     .atlBannerClose { width: 2.5rem; height: 2.5rem; }
