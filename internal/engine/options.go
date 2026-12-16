@@ -70,6 +70,7 @@ type Config struct {
 	Store                   domain.Store
 	Workspace               domain.WorkspaceInspector
 	Forge                   domain.ForgeClient
+	Atlassian               domain.AtlassianSettings
 	Updater                 domain.NodeUpdateService
 	Drivers                 map[string]domain.HarnessDriver
 	ProcessKiller           ProcessKiller

@@ -159,6 +159,22 @@ func (s *stubTransportServer) UpdateHarnessLaunchConfig(context.Context, api.Upd
 	return api.UpdateHarnessLaunchConfig200JSONResponse{Harnesses: []api.HarnessLaunchEntry{}}, nil
 }
 
+func (s *stubTransportServer) GetAtlassianStatus(context.Context, api.GetAtlassianStatusRequestObject) (api.GetAtlassianStatusResponseObject, error) {
+	return api.GetAtlassianStatus200JSONResponse{Connections: []api.AtlassianConnection{}}, nil
+}
+
+func (s *stubTransportServer) LookupJiraIssues(context.Context, api.LookupJiraIssuesRequestObject) (api.LookupJiraIssuesResponseObject, error) {
+	return api.LookupJiraIssues200JSONResponse{Issues: []api.JiraIssue{}}, nil
+}
+
+func (s *stubTransportServer) ConnectAtlassian(context.Context, api.ConnectAtlassianRequestObject) (api.ConnectAtlassianResponseObject, error) {
+	return api.ConnectAtlassian200JSONResponse{Connections: []api.AtlassianConnection{}}, nil
+}
+
+func (s *stubTransportServer) DisconnectAtlassian(context.Context, api.DisconnectAtlassianRequestObject) (api.DisconnectAtlassianResponseObject, error) {
+	return api.DisconnectAtlassian200JSONResponse{Connections: []api.AtlassianConnection{}}, nil
+}
+
 func (s *stubTransportServer) GetForgeStatus(context.Context, api.GetForgeStatusRequestObject) (api.GetForgeStatusResponseObject, error) {
 	return api.GetForgeStatus200JSONResponse{Providers: []api.ForgeProviderStatus{}, CheckedAt: time.Now().UTC()}, nil
 }

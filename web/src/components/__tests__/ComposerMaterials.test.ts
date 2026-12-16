@@ -1,7 +1,7 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
-import type { AttachmentRef } from "../../gen/client.js";
+import type { AttachmentRef, Schemas } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
@@ -134,6 +134,427 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     while (cleanups.length > 0) cleanups.pop()!();
     host.remove();
     vi.restoreAllMocks();
+  });
+
+  const jira = {
+    product: "jira", edition: "datacenter", baseUrl: "https://tools.example.org/jira",
+    scope: ["TEAM"], account: "Reader", email: "", cloudId: "",
+  } satisfies Schemas["AtlassianConnection"];
+  const issue = {
+    key: "TEAM-7", title: "Inspect logs", status: "Open", url: jira.baseUrl + "/browse/TEAM-7",
+  };
+
+  function jiraApi() {
+    return {
+      status: vi.fn().mockResolvedValue({ connections: [jira] }),
+      lookupJiraIssues: vi.fn(),
+      connect: vi.fn(), disconnect: vi.fn(),
+    };
+  }
+
+  async function openJira() {
+    host.querySelector<HTMLButtonElement>('[data-testid="composer-add"]')!.click();
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-item-kind="jira-link"]')!.click();
+    await flushAll();
+  }
+
+  async function lookup(text: string) {
+    const field = document.querySelector<HTMLInputElement>('[aria-label="Поиск задачи Jira"]')!;
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushAll();
+    return field;
+  }
+
+  it("routes a missing Jira login to the draft node's settings without changing the message", async () => {
+    const atlassian = jiraApi();
+    atlassian.status.mockResolvedValue({ connections: [{ ...jira, product: "confluence" }] });
+    const stores = createTestStores({ atlassian });
+    stores.shell.nodes.work = { ...stores.shell.nodes["node-local"]!, nodeId: "work", role: "node" };
+    stores.firstSend.setNodeId("work");
+    await mountApp(stores);
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+    typeAt(textarea, "Keep this draft");
+    await openJira();
+    await flushAll();
+    expect(atlassian.status.mock.calls.map(args => args[0])).toEqual(["work", "work"]);
+    expect(atlassian.lookupJiraIssues).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+    const panel = document.querySelector('[data-setting-field="nodes.atlassian"]');
+    expect(panel?.classList.contains("highlighted")).toBe(true);
+    expect(panel?.querySelector('section[aria-label="Jira"]')?.textContent).toContain("Подключить");
+    expect(textarea.value).toBe("Keep this draft");
+
+    delete stores.shell.nodes.work;
+    await flushAll();
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"]')?.textContent).toContain("Узел недоступен");
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] button')).toBeNull();
+    expect(atlassian.status.mock.calls.map(args => args[0])).toEqual(["work", "work"]);
+    document.querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-local"]')!.click();
+    await flushAll();
+    expect(atlassian.status.mock.calls.at(-1)?.[0]).toBe("node-local");
+    expect(textarea.value).toBe("Keep this draft");
+  });
+
+  it("loads current user's open Jira tasks on empty input, inserts only a link, and supports binding as session task", async () => {
+    const atlassian = jiraApi();
+    atlassian.status.mockResolvedValue({ connections: [{ ...jira, edition: "cloud", cloudId: "tenant" }] });
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [{ ...issue, statusCategory: "indeterminate" }], truncated: false })
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Info\nNext" }], truncated: false });
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
+      id: "sess-1",
+    });
+    const stores = createTestStores({ atlassian, submitInput: vi.fn(), patchSession });
+    activateSession(stores);
+    await mountApp(stores);
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+    typeAt(textarea, "Before SELECT After");
+    await flushAll();
+    textarea.setSelectionRange(7, 13);
+    await openJira();
+    // Immediately loads current user's open issues on empty query.
+    expect(atlassian.lookupJiraIssues.mock.calls[0].slice(0, 2)).toEqual([
+      "node-local", { site: jira.baseUrl, cloudId: "tenant", query: "" },
+    ]);
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"]')?.textContent).toContain("Мои открытые задачи");
+
+    const input = await lookup("logs");
+    expect(atlassian.lookupJiraIssues.mock.calls[1].slice(0, 2)).toEqual([
+      "node-local", { site: jira.baseUrl, cloudId: "tenant", query: "logs" },
+    ]);
+    expect(textarea.value).toBe("Before SELECT After");
+    pressKey(input, "ArrowDown");
+    const match = document.activeElement as HTMLButtonElement;
+    expect(match.textContent).toContain(issue.title);
+    match.click();
+    await flushAll();
+    expect(atlassian.lookupJiraIssues.mock.calls[2][1].query).toBe("TEAM-7");
+    expect(document.activeElement?.textContent).toBe("Вставить ссылку");
+    // No markdown blockquote dump action; secondary action binds the issue as session task.
+    const popup = document.querySelector('[data-testid="composer-suggestion-popup"]')!;
+    expect(popup.textContent).not.toContain("С описанием");
+    pressKey(document.activeElement!, "ArrowDown");
+    const bindBtn = document.activeElement as HTMLButtonElement;
+    expect(bindBtn.textContent?.trim()).toBe("Сделать задачей сессии");
+    bindBtn.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", {
+      taskPatch: {
+        task: { key: issue.key, title: issue.title, url: issue.url, source: "jira" },
+      },
+    });
+    expect(stores.api.submitInput).not.toHaveBeenCalled();
+  });
+
+  it("inserts only the canonical URL for a Jira link and ignores a stale search", async () => {
+    const atlassian = jiraApi();
+    let respond!: (result: Schemas["JiraLookupResult"]) => void;
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [], truncated: false })
+      .mockReturnValueOnce(new Promise(resolve => { respond = resolve; }))
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "" }], truncated: false });
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+    await openJira();
+    await lookup("first");
+    await lookup(issue.url + "?source=board");
+    expect(atlassian.lookupJiraIssues.mock.calls[1][2].aborted).toBe(true);
+    respond({ issues: [{ ...issue, title: "Late reply" }], truncated: false });
+    await flushAll();
+    const picker = document.querySelector('[data-testid="composer-suggestion-popup"]')!;
+    expect(picker.textContent).not.toContain("Late reply");
+    expect(picker.textContent).toContain("нет описания");
+    Array.from(picker.querySelectorAll("button")).find(b => b.textContent === "Вставить ссылку")!.click();
+    await flushAll();
+    expect(stores.firstSend.draft.text).toBe(issue.url);
+  });
+
+  it("does not open settings for a previous session when its Jira status arrives late", async () => {
+    const atlassian = jiraApi();
+    let reply!: (result: Schemas["AtlassianStatus"]) => void;
+    atlassian.status.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+    const stores = createTestStores({ atlassian });
+    activateSession(stores);
+    await mountApp(stores);
+    await openJira();
+    activateSession(stores, [], { id: "sess-2" });
+    await flushAll();
+    expect(atlassian.status.mock.calls[0][1].aborted).toBe(true);
+    reply({ connections: [] });
+    await flushAll();
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"]')).toBeNull();
+  });
+
+  it("retries a failed issue lookup and inserts its canonical URL", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [], truncated: false })
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockRejectedValueOnce(new ApiError(503, "node_offline", "offline"))
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Start" }], truncated: true });
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+    await openJira();
+    const field = await lookup("logs");
+    const pick = async (label: string) => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button');
+      Array.from(buttons).find(button => button.textContent?.includes(label))!.click();
+      await flushAll();
+    };
+    await pick(issue.title);
+    expect(field.value).toBe("logs");
+    await pick("Повторить");
+    expect(atlassian.lookupJiraIssues.mock.calls.map(args => args[1].query)).toEqual(["", "logs", issue.key, issue.key]);
+    await pick("Вставить ссылку");
+    expect(stores.firstSend.draft.text).toBe(issue.url);
+  });
+
+  it("attaches and removes a first-class session task in DraftLaunchBar via Jira picker or manual fallback", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+
+    const taskBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!;
+    const projectsBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-projects"]')!;
+    expect(
+      taskBtn.compareDocumentPosition(projectsBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(taskBtn.textContent).toContain("Задача");
+    taskBtn.click();
+    await flushAll();
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="session-task-popover"]')!;
+    expect(popover).not.toBeNull();
+    expect(popover.textContent).toContain("Мои открытые задачи");
+    const row = Array.from(popover.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes(issue.title))!;
+    row.click();
+    await flushAll();
+
+    expect(stores.firstSend.draft.task).toEqual({
+      key: issue.key,
+      title: issue.title,
+      url: issue.url,
+      source: "jira",
+    });
+    expect(host.querySelector('[data-testid="draft-task"]')?.textContent).toContain("TEAM-7");
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-task-remove"]')!.click();
+    await flushAll();
+    expect(stores.firstSend.draft.task).toBeNull();
+  });
+
+  it("falls back to manual session task entry when Jira is not connected and prefers explicit session.task in header", async () => {
+    const atlassian = jiraApi();
+    atlassian.status.mockResolvedValue({ connections: [] });
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!.click();
+    await flushAll();
+    const keyInput = document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')!;
+    expect(keyInput).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="session-task-connect-jira"]')).not.toBeNull();
+    keyInput.value = "OPS-15";
+    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    document.body.querySelector<HTMLButtonElement>('[data-testid="session-task-manual-save"]')!.click();
+    await flushAll();
+    expect(stores.firstSend.draft.task).toEqual({ key: "OPS-15", source: "manual" });
+
+    // Active session header prefers explicit session.task over project agentKitTaskRef.
+    activateSession(stores, [], {
+      task: { key: "EXPLICIT-9", title: "Explicit task", source: "jira" },
+    });
+    stores.session.projects = [
+      { name: "repo", canonicalPath: "/work/repo", kind: "worktree", agentKitTaskRef: "BRANCH-1", addedAt: "2026-12-06T00:00:00Z" },
+    ];
+    await flushAll();
+    expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("EXPLICIT-9");
+    expect(host.querySelector('[data-testid="work-task-card"]')?.textContent).toContain("EXPLICIT-9");
+  });
+
+  it("preserves in-progress manual edits in SessionTaskPopover across WebSocket session updates", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
+    const stores = createTestStores({ atlassian });
+    activateSession(stores, [], {
+      task: { key: "TEAM-7", title: "Inspect logs", source: "jira" },
+    });
+    await mountApp(stores);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    await flushAll();
+    document.body.querySelector<HTMLButtonElement>('[data-testid="session-task-switch-manual"]')!.click();
+    await flushAll();
+
+    const keyInput = document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')!;
+    keyInput.value = "WIP-99";
+    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    // Simulate a WebSocket session snapshot/delta replacing stores.session.session while the popover is open.
+    stores.session.session = {
+      ...stores.session.session!,
+      title: "Updated over WebSocket",
+    };
+    await flushAll();
+
+    expect(document.body.querySelector('[data-testid="session-task-popover"]')).not.toBeNull();
+    expect(document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')?.value).toBe("WIP-99");
+  });
+
+  it("keeps SessionTaskPopover open on expired Jira 409 so users can still unbind or switch to manual entry", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(409, "conflict", "expired"));
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
+      id: "sess-1",
+      seq: 2,
+      nodeEpoch: "epoch-local",
+    });
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], {
+      id: "sess-1",
+      task: { key: "TEAM-7", title: "Inspect logs", url: issue.url, source: "jira" },
+    });
+    await mountApp(stores);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    await flushAll();
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="session-task-popover"]');
+    expect(popover).not.toBeNull();
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    expect(popover!.querySelector('[role="alert"]')?.textContent).toContain("токен");
+    expect(popover!.querySelector('[data-testid="session-task-switch-manual"]')).not.toBeNull();
+
+    popover!.querySelector<HTMLButtonElement>('[data-testid="session-task-clear"]')!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", { taskPatch: {} });
+  });
+
+  it("surfaces Composer session task patch failures and hides task binding when read-only", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false })
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false });
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockRejectedValue(
+      new ApiError(500, "internal_error", "patch failed"),
+    );
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { id: "sess-1" });
+    await mountApp(stores);
+
+    // Writable session: clicking "Сделать задачей сессии" calls patchSession and surfaces failure cleanly.
+    await openJira();
+    const pick = async (label: string) => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button');
+      Array.from(buttons).find((b) => b.textContent?.includes(label))!.click();
+      await flushAll();
+    };
+    await pick(issue.title);
+    await pick("Сделать задачей сессии");
+    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", {
+      taskPatch: {
+        task: { key: issue.key, title: issue.title, url: issue.url, source: "jira" },
+      },
+    });
+    expect(host.querySelector('[data-testid="composer-footer"]')?.textContent).toContain("patch failed");
+
+    // Read-only session (offline node): "Сделать задачей сессии" is hidden.
+    stores.session.subscriptionError = "node_offline";
+    await flushAll();
+    await openJira();
+    await pick(issue.title);
+    const popupButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button'),
+    ).map((b) => b.textContent?.trim());
+    expect(popupButtons).toContain("Вставить ссылку");
+    expect(popupButtons).not.toContain("Сделать задачей сессии");
+  });
+
+  it("ignores stale Composer task patch completion after switching to another session", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false });
+    let resolvePatch!: (res: { id: string; seq: number; nodeEpoch: string }) => void;
+    const patchSession = vi.fn<ZavodApi["patchSession"]>(
+      () => new Promise((resolve) => { resolvePatch = resolve; }),
+    );
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { id: "sess-1" });
+    await mountApp(stores);
+
+    await openJira();
+    const pick = async (label: string) => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button');
+      Array.from(buttons).find((b) => b.textContent?.includes(label))!.click();
+      await flushAll();
+    };
+    await pick(issue.title);
+    await pick("Сделать задачей сессии");
+    expect(patchSession).toHaveBeenCalledTimes(1);
+
+    // Switch to sess-2 while sess-1's patchSession is still in flight.
+    activateSession(stores, [], { id: "sess-2" });
+    await flushAll();
+    resolvePatch({ id: "sess-1", seq: 2, nodeEpoch: "epoch-local" });
+    await flushAll();
+
+    // runActiveRequest returns null for the stale request, and sess-2 must NOT receive a false error notice.
+    expect(host.querySelector('[data-testid="composer-footer"]')?.textContent).not.toContain("Не удалось прикрепить задачу к сессии");
+  });
+
+  it("does not suggest changing credentials when the node only supports Jira settings", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(400, "bad_request", 'unknown peer method "jira_issue_lookup"'));
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+    await openJira();
+    const field = await lookup("TEAM-7");
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"] [role="alert"]')?.textContent).toContain("Обновите Завод");
+    expect(field.value).toBe("TEAM-7");
+  });
+
+  it("keeps a failed Jira query editable and opens settings only if the connection is lost", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [], truncated: false })
+      .mockRejectedValueOnce(new ApiError(404, "not_found", "not found"))
+      .mockRejectedValue(new ApiError(409, "conflict", "conflict"));
+    const stores = createTestStores({ atlassian });
+    stores.firstSend.setNodeId("node-local");
+    await mountApp(stores);
+    await openJira();
+    const field = await lookup("TEAM-1");
+    expect(field.value).toBe("TEAM-1");
+    expect(document.querySelector('[data-testid="composer-suggestion-popup"] [role="alert"]')?.textContent).toContain("недоступна");
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    const warning = () => document.querySelector('[data-setting-field="nodes.atlassian"] [role="alert"]');
+    await lookup("TEAM-7");
+    await flushAll();
+    expect(warning()?.textContent).toContain("обновите токен");
+
+    // Reopening the same node must show the login hint again (now triggered on initial open lookup).
+    document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
+    await flushAll();
+    await openJira();
+    await flushAll();
+    expect(warning()?.textContent).toContain("обновите токен");
+    expect(stores.firstSend.draft.text).toBe("");
   });
 
   it("supports + and @ material picker with keyboard navigation in draft and session without silently attaching projects", async () => {

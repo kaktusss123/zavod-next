@@ -148,7 +148,15 @@ export interface AgySharedApi {
   ): Promise<Schemas["AgySharedPermissions"]>;
 }
 
+export interface AtlassianApi {
+  status(nodeId: string, signal?: AbortSignal): Promise<Schemas["AtlassianStatus"]>;
+  lookupJiraIssues(nodeId: string, body: Schemas["JiraLookup"], signal?: AbortSignal): Promise<Schemas["JiraLookupResult"]>;
+  connect(nodeId: string, product: Schemas["AtlassianProduct"], body: Schemas["AtlassianLogin"]): Promise<Schemas["AtlassianStatus"]>;
+  disconnect(nodeId: string, product: Schemas["AtlassianProduct"]): Promise<Schemas["AtlassianStatus"]>;
+}
+
 export interface ZavodApi extends AgySharedApi {
+  atlassian?: AtlassianApi;
   listNodes(): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
   getProjectCatalog?(nodeId: string): Promise<Schemas["ProjectCatalogResponse"]>;
@@ -785,6 +793,30 @@ export function createZavodApi(
           }),
         ),
       );
+    },
+
+    atlassian: {
+      status(nodeId, signal) {
+        return run(async () => unwrap(await client.GET("/api/nodes/{nodeId}/atlassian", {
+          params: { path: { nodeId } }, signal,
+        })));
+      },
+      lookupJiraIssues(nodeId, body, signal) {
+        return run(async () => unwrap(await client.POST("/api/nodes/{nodeId}/atlassian/jira/issues", {
+          params: { path: { nodeId } }, body, signal,
+        })));
+      },
+      connect(nodeId, product, body) {
+        return run(async () => unwrap(await client.PUT("/api/nodes/{nodeId}/atlassian/{product}", {
+          params: { path: { nodeId, product } },
+          body,
+        })));
+      },
+      disconnect(nodeId, product) {
+        return run(async () => unwrap(await client.DELETE("/api/nodes/{nodeId}/atlassian/{product}", {
+          params: { path: { nodeId, product } },
+        })));
+      },
     },
 
     getForgeStatus(nodeId, force) {

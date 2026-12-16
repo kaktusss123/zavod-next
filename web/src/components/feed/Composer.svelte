@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
+  import type { AtlassianApi } from "../../lib/api.js";
   import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
   import {
     buildDraftFilePreviewTarget,
@@ -126,6 +127,8 @@
     ) => void;
     onOpenSession?: (nodeId: string, sessionId: string) => void;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
+    atlassian?: AtlassianApi;
+    onOpenJiraSettings?: (nodeId: string, trigger: HTMLElement | null) => void;
     onOpenWorkspace?: () => void;
     onRetryNodes?: () => void;
     onDismissRestartRequired?: () => void;
@@ -157,12 +160,14 @@
     onFirstSendCompleted,
     onOpenSession,
     onOpenPeers,
+    atlassian,
+    onOpenJiraSettings,
     onOpenWorkspace,
     onRetryNodes,
     onDismissRestartRequired,
   }: Props = $props();
 
-  type ComposerMenu = "access" | "model" | "projects";
+  type ComposerMenu = "access" | "model" | "projects" | "task";
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let addButtonEl = $state<HTMLButtonElement | null>(null);
@@ -1033,7 +1038,7 @@
       popupRef?.openSubview("projects");
       return;
     }
-    if (item.kind === "jira-link" && !item.value) {
+    if (item.kind === "jira-link") {
       popupRef?.openSubview("jira");
       return;
     }
@@ -1097,10 +1102,9 @@
       return;
     }
 
-    if (item.kind === "jira-link" || item.kind === "mr-link") {
+    if (item.kind === "mr-link" && item.value) {
       if (textareaReadonly) return;
-      const snippet =
-        item.value ?? (item.kind === "jira-link" ? "JIRA-" : "https://");
+      const snippet = item.value;
       const current = textareaValue;
       const start = wasTrigger && match ? match.start : (textareaEl?.selectionStart ?? current.length);
       const end = wasTrigger && match ? match.end : (textareaEl?.selectionEnd ?? current.length);
@@ -1416,18 +1420,59 @@
         ignoreOutsideEl={addButtonEl}
         {textareaEl}
         onSelect={applyPopupItem}
+        {atlassian}
+        jiraNodeId={catalogNodeId}
+        currentTaskKey={mode === "draft" ? (firstSend.draft.task?.key ?? null) : (session?.task?.key ?? null)}
+        onOpenJiraSettings={() => {
+          popup.reset();
+          if (catalogNodeId) onOpenJiraSettings?.(catalogNodeId, addButtonEl);
+        }}
+        onSelectTask={(mode === "draft" ? !firstSend.isLaunchLocked : canWriteSession)
+          ? async (nextTask) => {
+              subviewFileQuery = null;
+              popup.close({ buttonEl: addButtonEl, textareaEl });
+              if (mode === "draft") {
+                firstSend.setTask(nextTask);
+                return;
+              }
+              commandNotice = null;
+              const reqTargetKey = targetKey;
+              const reqGen = sessionStore.openGeneration;
+              try {
+                const res = await sessionStore.patchSession({ taskPatch: { task: nextTask } });
+                if (targetKey !== reqTargetKey || sessionStore.openGeneration !== reqGen) {
+                  return;
+                }
+                if (!res) {
+                  commandNotice = "Не удалось прикрепить задачу к сессии.";
+                }
+              } catch (err) {
+                if (targetKey !== reqTargetKey || sessionStore.openGeneration !== reqGen) {
+                  return;
+                }
+                commandNotice =
+                  err instanceof Error && err.message.trim()
+                    ? err.message
+                    : "Не удалось прикрепить задачу к сессии.";
+              }
+            }
+          : undefined}
         onProjectFileQueryChange={(q) => {
           subviewFileQuery = q;
         }}
         onInsertReference={(refText) => {
+          if (!refText.trim()) return;
           popup.reset();
           subviewFileQuery = null;
           if (textareaReadonly) return;
           const current = textareaValue;
           const start = textareaEl?.selectionStart ?? current.length;
           const end = textareaEl?.selectionEnd ?? current.length;
-          const prefix = start > 0 && !/\s/.test(current[start - 1] ?? "") ? " " : "";
-          const replaced = replaceTextRange(current, start, end, `${prefix}${refText}`);
+          const separator = refText.includes("\n") ? "\n" : " ";
+          const needsSeparator = (ch: string) => ch && (separator === "\n" ? ch !== "\n" : !/\s/.test(ch));
+          const prefix = needsSeparator(current[start - 1] ?? "") ? separator : "";
+          const suffix = needsSeparator(current[end] ?? "") ? separator : "";
+          const replaced = replaceTextRange(current, start, end, `${prefix}${refText}${suffix}`);
           setActiveDraftText(replaced.text);
           restoreTextareaCursor(replaced.cursor, true);
         }}
@@ -1663,7 +1708,10 @@
         {nodesError}
         {isPhone}
         bind:projectsMenuOpen={() => activeMenu === "projects", (v) => setMenuOpen("projects", v)}
+        bind:taskMenuOpen={() => activeMenu === "task", (v) => setMenuOpen("task", v)}
+        {atlassian}
         {onOpenPeers}
+        {onOpenJiraSettings}
       />
     {:else if transition.fadingLaunchLabels}
       <div

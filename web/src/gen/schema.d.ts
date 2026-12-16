@@ -347,6 +347,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/atlassian": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jira and Confluence connections on this node */
+        get: operations["getAtlassianStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/atlassian/jira/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Find Jira issues or read one issue for a message draft */
+        post: operations["lookupJiraIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/atlassian/{product}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                product: components["schemas"]["AtlassianProduct"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Verify credentials and replace one node-local connection */
+        put: operations["connectAtlassian"];
+        post?: never;
+        /** Remove one connection and its stored token */
+        delete: operations["disconnectAtlassian"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/forge/status": {
         parameters: {
             query?: never;
@@ -1164,10 +1220,29 @@ export interface components {
              * @description Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
              */
             archiveRevision?: number;
+            task?: components["schemas"]["SessionTask"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        /**
+         * @description Origin of the task reference bound to a session.
+         * @enum {string}
+         */
+        SessionTaskSource: "manual" | "jira";
+        SessionTask: {
+            /** @description Task identifier such as TEAM-123. */
+            key: string;
+            /** @description Optional human-readable summary of the task. */
+            title?: string;
+            /** @description Optional http(s) URL to the task in an external tracker. */
+            url?: string;
+            source?: components["schemas"]["SessionTaskSource"];
+        };
+        /** @description Replaces or clears the session's primary task. Omit `task` to clear the existing task binding. */
+        SessionTaskPatch: {
+            task?: components["schemas"]["SessionTask"];
         };
         /**
          * @description Confirmed reason why archiving the session is currently blocked in the snapshot.
@@ -1241,6 +1316,7 @@ export interface components {
             runningSubagentCount?: number;
             /** @description Known GitHub pull requests and GitLab merge requests linked to this session. */
             changeRequests?: components["schemas"]["ChangeRequest"][];
+            task?: components["schemas"]["SessionTask"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1683,6 +1759,7 @@ export interface components {
             baseByProject?: {
                 [key: string]: string;
             };
+            task?: components["schemas"]["SessionTask"];
         };
         CreateSessionResponse: {
             commandId: string;
@@ -1738,6 +1815,7 @@ export interface components {
             thinkingLevel?: string;
             permissionMode?: string;
             snooze?: components["schemas"]["SessionSnoozePatch"];
+            taskPatch?: components["schemas"]["SessionTaskPatch"];
             /** @description Legacy archive toggle kept for older clients. `archived: true` enforces server-side block and warning checks and returns `409 Conflict` whenever `requiresConfirmation` is true (because it cannot confirm warnings); `archived: false` restores. Mutually exclusive with `guardedArchive`. */
             archived?: boolean;
             guardedArchive?: components["schemas"]["GuardedArchive"];
@@ -2521,6 +2599,65 @@ export interface components {
             providers: {
                 [key: string]: components["schemas"]["ForgeProviderConfig"];
             };
+        };
+        /** @enum {string} */
+        AtlassianProduct: "jira" | "confluence";
+        /** @enum {string} */
+        AtlassianEdition: "cloud" | "datacenter";
+        JiraLookup: {
+            /** @description Expected baseUrl from the node's Jira status. Never used as a request destination. */
+            site: string;
+            /** @description Expected Cloud ID from the same status, empty for a direct connection */
+            cloudId: string;
+            /** @description Issue key, browse URL on this site, search text, or empty string for the current user's open issues ordered by most recently updated */
+            query: string;
+        };
+        JiraLookupResult: {
+            issues: components["schemas"]["JiraIssue"][];
+            /** @description More search hits exist, or an exact issue description exceeds the draft preview limit */
+            truncated: boolean;
+        };
+        JiraIssue: {
+            key: string;
+            url: string;
+            title: string;
+            status: string;
+            /** @description Jira status category key such as new, indeterminate, or done */
+            statusCategory?: string;
+            /** @description Present for a direct lookup even when the issue has no description */
+            description?: string;
+        };
+        AtlassianLogin: {
+            edition: components["schemas"]["AtlassianEdition"];
+            baseUrl: string;
+            /** @description Cloud account email */
+            email?: string;
+            /** @description Cloud site ID for scoped API tokens */
+            cloudId?: string;
+            /** @description Project or space keys, or a single "*" to permit all visible to this account */
+            scope: string[];
+            /**
+             * Format: password
+             * @description Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+             */
+            token?: string;
+        };
+        AtlassianConnection: {
+            edition: components["schemas"]["AtlassianEdition"];
+            baseUrl: string;
+            /** @description Cloud account email */
+            email: string;
+            /** @description Cloud site ID for scoped API tokens */
+            cloudId: string;
+            /** @description Project or space keys, or a single "*" to permit all visible to this account */
+            scope: string[];
+            product: components["schemas"]["AtlassianProduct"];
+            account: string;
+        };
+        AtlassianStatus: {
+            /** @description Products whose saved credentials could not be read on this node */
+            unavailable?: components["schemas"]["AtlassianProduct"][];
+            connections: components["schemas"]["AtlassianConnection"][];
         };
         ForgeAuthLoginRequest: {
             provider: components["schemas"]["ForgeProvider"];
@@ -3414,6 +3551,128 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getAtlassianStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured products without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AtlassianStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    lookupJiraIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JiraLookup"];
+            };
+        };
+        responses: {
+            /** @description Matching issues, with a description only for an exact lookup */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JiraLookupResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    connectAtlassian: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                product: components["schemas"]["AtlassianProduct"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AtlassianLogin"];
+            };
+        };
+        responses: {
+            /** @description Configured products without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AtlassianStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    disconnectAtlassian: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                product: components["schemas"]["AtlassianProduct"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured products without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AtlassianStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

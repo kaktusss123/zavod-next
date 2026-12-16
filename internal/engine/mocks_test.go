@@ -169,6 +169,7 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 		ThinkingLevel:  cmd.ThinkingLevel,
 		PermissionMode: cmd.PermissionMode,
 		Status:         domain.SessionStatusIdle,
+		Task:           cmd.Task,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -371,6 +372,9 @@ func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) 
 	}
 	if cmd.PermissionMode != nil {
 		sess.PermissionMode = *cmd.PermissionMode
+	}
+	if cmd.TaskPatch != nil {
+		sess.Task = cmd.TaskPatch.Task
 	}
 	if cmd.GuardedArchive != nil {
 		policy := s.archivePolicyLocked(sess)
@@ -1492,7 +1496,7 @@ type mockWorkspace struct {
 func (w *mockWorkspace) EnsureSessionDir(sessionID string) (string, error) {
 	return "/tmp/zavod-test/" + sessionID, nil
 }
-func (w *mockWorkspace) SyncAgentManifest(_ string, projects []domain.ProjectRef) error {
+func (w *mockWorkspace) SyncAgentManifest(_ string, projects []domain.ProjectRef, _ *domain.SessionTask) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.manifestSync++

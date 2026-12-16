@@ -138,6 +138,7 @@
   let feedPreviewTriggerEl: HTMLElement | null = null;
   let settingsInitialSection = $state<SettingsSectionId>("delivery");
   let settingsInitialField = $state<string | null>(null);
+  let jiraLoginNodeId = $state<string | null>(null);
   let inspectorTab = $state<InspectorTab>("workspace");
 
   let paletteOpen = $state(false);
@@ -2186,9 +2187,15 @@
       writeEnabled={sessionWritable}
       {hasActiveSession}
       {isSessionRoute}
+      atlassian={app.api.atlassian}
       onToggleLeft={() => togglePanel("left")}
       onToggleRight={() => togglePanel("right")}
       onOpenLocalSearch={hasActiveSession ? () => openLocalSearch() : undefined}
+      onOpenJiraSettings={(target, trigger) => {
+        jiraLoginNodeId = target;
+        shellFocus.rememberModalOpen("canvas", trigger);
+        openSettingsModal(undefined, "nodes", "nodes.atlassian");
+      }}
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
@@ -2556,6 +2563,12 @@
           onFirstSendCompleted={handleFirstSendCompleted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
+          atlassian={app.api.atlassian}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
           onOpenWorkspace={() => openInspectorTab("workspace")}
           onRetryNodes={() => void app.shell.loadNodes()}
           onDismissRestartRequired={() => {
@@ -2596,6 +2609,7 @@
           nodeDisplayName={activeNode ? activeNode.name : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
+          atlassian={app.api.atlassian}
           suppressEscape={hasOpenModal() || localSearchOpen || changesOverlayOpen || effectiveSubagentDrawerOpen}
           onInspectSubagent={handleInspectSubagent}
           onOpenChanges={() => openInspectorTab("changes")}
@@ -2603,6 +2617,11 @@
             streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
           }}
           onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
         />
       {/key}
     {/if}
@@ -2630,6 +2649,7 @@
           rightOpen={layout.rightOpen}
           {hasActiveSession}
           sessionChangeRequests={activeChangeRequests}
+          atlassian={app.api.atlassian}
           onTabChange={(tab) => (inspectorTab = tab)}
           onClose={() => togglePanel("right")}
           onJumpToPlanEntry={(entryId, stepTitle) => {
@@ -2639,6 +2659,11 @@
             streamFeedRef?.jumpToPlanEntry(entryId, stepTitle);
           }}
           onOpenForgeSettings={() => openSettingsModal(null, "nodes", "nodes.forgeIntegrations")}
+          onOpenJiraSettings={(target, trigger) => {
+            jiraLoginNodeId = target;
+            shellFocus.rememberModalOpen("canvas", trigger);
+            openSettingsModal(undefined, "nodes", "nodes.atlassian");
+          }}
           bind:closeButtonEl={rightCloseBtn}
         />
       {/key}
@@ -2859,6 +2884,7 @@
   isPhone={layout.isPhone}
   initialSectionId={settingsInitialSection}
   initialFieldId={settingsInitialField}
+  {jiraLoginNodeId}
   session={app.session.session}
   agySharedApi={app.api}
   onRestartAgy={canRestartAgy ? restartAgy : undefined}
@@ -2880,6 +2906,7 @@
   onSaveHarnessLaunchConfig={app.api.updateHarnessLaunchConfig
     ? (nodeId, body) => app.api.updateHarnessLaunchConfig!(nodeId, body)
     : undefined}
+  atlassian={app.api.atlassian}
   onLoadForgeStatus={app.api.getForgeStatus
     ? (nodeId, force) => app.api.getForgeStatus!(nodeId, force)
     : undefined}
@@ -2899,7 +2926,10 @@
     ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
-  onAfterClose={() => shellFocus.handleModalAfterClose()}
+  onAfterClose={() => {
+    jiraLoginNodeId = null;
+    shellFocus.handleModalAfterClose();
+  }}
 />
 
 <UpdatesModal

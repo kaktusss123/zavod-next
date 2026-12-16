@@ -274,8 +274,10 @@ func (*stubDriverSession) RespondDialog(context.Context, string, []byte, domain.
 func (*stubDriverSession) StopTurn(context.Context) error { return nil }
 func (*stubDriverSession) Close(context.Context) error    { return nil }
 
-func (*stubWorkspace) EnsureSessionDir(string) (string, error)             { return "", nil }
-func (*stubWorkspace) SyncAgentManifest(string, []domain.ProjectRef) error { return nil }
+func (*stubWorkspace) EnsureSessionDir(string) (string, error) { return "", nil }
+func (*stubWorkspace) SyncAgentManifest(string, []domain.ProjectRef, *domain.SessionTask) error {
+	return nil
+}
 func (*stubWorkspace) CanonicalizeProject(string) (domain.ProjectRef, error) {
 	return domain.ProjectRef{}, nil
 }

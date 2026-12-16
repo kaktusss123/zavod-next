@@ -163,7 +163,7 @@ func clearSessionSnoozeTx(ctx context.Context, q *db.Queries, sessionID, updated
 // receive live deltas.
 func (s *Store) WakeExpiredSnoozes(ctx context.Context) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
 		ids, err := q.ListExpiredSnoozeSessionIDs(ctx, sql.NullString{
 			String: formatSnoozeTime(now),
@@ -185,7 +185,7 @@ func (s *Store) WakeExpiredSnoozes(ctx context.Context) ([]domain.StreamEvent, e
 			if !woken {
 				continue
 			}
-			sess, err := getSessionAtTx(ctx, q, id, now)
+			sess, err := getSessionAtTx(ctx, tx, q, id, now)
 			if err != nil {
 				return err
 			}

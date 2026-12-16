@@ -32,10 +32,13 @@
     isPathCoveredBy,
     reduceCoveredProjectPaths,
   } from "../../lib/projectPaths.js";
+  import type { AtlassianApi } from "../../lib/api.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
+  import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ProjectPickerPopover from "./ProjectPickerPopover.svelte";
+  import SessionTaskPopover from "./SessionTaskPopover.svelte";
   import DraftGitOptions from "./DraftGitOptions.svelte";
 
   interface Props {
@@ -46,7 +49,10 @@
     nodesError?: string | null;
     isPhone?: boolean;
     projectsMenuOpen?: boolean;
+    taskMenuOpen?: boolean;
+    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
+    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     onRetry: () => void;
   }
 
@@ -58,7 +64,10 @@
     nodesError = null,
     isPhone = false,
     projectsMenuOpen = $bindable(false),
+    taskMenuOpen = $bindable(false),
+    atlassian,
     onOpenPeers,
+    onOpenJiraSettings,
     onRetry,
   }: Props = $props();
 
@@ -296,9 +305,60 @@
   function handleSelectNode(nextNodeId: string): void {
     nodeMenuOpen = false;
     projectsMenuOpen = false;
+    taskMenuOpen = false;
     firstSend.setNodeId(nextNodeId);
   }
+
+  const taskDisabled = $derived(firstSend.isLaunchLocked);
+  const taskDisabledReason = $derived(
+    firstSend.isLaunchLocked
+      ? "Параметры запуска зафиксированы для текущей попытки"
+      : undefined,
+  );
+  const draftTask = $derived(firstSend.draft.task);
 </script>
+
+{#snippet taskTrigger(
+  triggerProps: Record<string, unknown>,
+  setRef: (el: HTMLButtonElement | null) => void,
+)}
+  {#if draftTask}
+    <button
+      {...triggerProps}
+      use:bindTriggerRef={setRef}
+      type="button"
+      disabled={taskDisabled}
+      data-testid="draft-task"
+      aria-label={`Задача сессии: ${draftTask.key}`}
+      class="inline-flex max-w-[12.5rem] shrink-0 items-center gap-1.5 rounded-l-[0.4375rem] bg-transparent pl-2 pr-1.5 text-[0.75rem] leading-[1.125rem] text-text-primary transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+        ? 'min-h-[2rem] pl-2.5'
+        : 'min-h-[1.75rem]'}"
+    >
+      {#if draftTask.source === "jira"}
+        <AtlassianMark product="jira" size={12} class="shrink-0 text-accent" />
+      {:else}
+        <Icon name="circle-dot" size={12} class="shrink-0 text-accent" />
+      {/if}
+      <span class="truncate font-mono text-[0.72rem]">{draftTask.key}</span>
+    </button>
+  {:else}
+    <button
+      {...triggerProps}
+      use:bindTriggerRef={setRef}
+      type="button"
+      disabled={taskDisabled}
+      data-testid="draft-task"
+      aria-label="Прикрепить задачу сессии"
+      class="inline-flex max-w-full shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+        ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
+        : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
+    >
+      <Icon name="circle-dot" size={13} class="shrink-0" />
+      <span class="truncate">Задача</span>
+      <Icon name="chevron-down" size={11} class="shrink-0 text-text-muted" />
+    </button>
+  {/if}
+{/snippet}
 
 {#snippet projectsTrigger(
   triggerProps: Record<string, unknown>,
@@ -524,6 +584,42 @@
       <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
     {/if}
 
+    <div
+      class="inline-flex items-center {draftTask
+        ? 'zavod-task-chip rounded-[0.4375rem] border border-border-default bg-bg-surface pr-1'
+        : ''}"
+      data-testid="draft-task-control"
+    >
+      <SessionTaskPopover
+        bind:open={taskMenuOpen}
+        task={draftTask}
+        nodeId={selectedNode?.state === "online" ? effectiveNodeId : null}
+        {atlassian}
+        disabled={taskDisabled}
+        disabledReason={taskDisabledReason}
+        {isPhone}
+        triggerSnippet={taskTrigger}
+        onSaveTask={(next) => {
+          firstSend.setTask(next);
+        }}
+        {onOpenJiraSettings}
+      />
+      {#if draftTask && !taskDisabled}
+        <button
+          type="button"
+          data-testid="draft-task-remove"
+          aria-label={`Отвязать задачу ${draftTask.key}`}
+          onclick={() => firstSend.setTask(null)}
+          class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+            ? 'h-6 w-6 before:absolute before:-inset-2'
+            : 'h-5 w-5'}"
+        >
+          <Icon name="x" size={11} />
+        </button>
+      {/if}
+    </div>
+    <span aria-hidden="true" class="mx-0.5 h-3.5 w-px shrink-0 bg-border-default"></span>
+
     {#if selectedEffectivePaths.length > 0}
       <div
         data-testid="draft-selected-project-chips"
@@ -617,3 +713,14 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .zavod-task-chip:has(:global(button[data-testid="draft-task"]:focus-visible)) {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 2px;
+  }
+
+  .zavod-task-chip :global(button[data-testid="draft-task"]:focus-visible) {
+    outline: none;
+  }
+</style>

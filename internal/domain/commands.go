@@ -23,6 +23,7 @@ type CreateSessionCmd struct {
 	ProjectPaths   []string
 	WorktreeBranch string
 	SessionGitOptions
+	Task     *SessionTask `json:"Task,omitempty"`
 	Projects []ProjectRef
 }
 
@@ -69,6 +70,7 @@ type PatchSessionCmd struct {
 	ThinkingLevel  *string
 	PermissionMode *string
 	Snooze         *SessionSnoozePatch `json:"Snooze,omitempty"`
+	TaskPatch      *SessionTaskPatch   `json:"TaskPatch,omitempty"`
 	Archived       *bool
 	GuardedArchive *GuardedArchiveCmd `json:"GuardedArchive,omitempty"`
 }
@@ -95,16 +97,22 @@ func (cmd PatchSessionCmd) Validate() error {
 			return fmt.Errorf("%w: unsupported snooze.mode %q", ErrBadRequest, cmd.Snooze.Mode)
 		}
 	}
+	if cmd.TaskPatch != nil && cmd.TaskPatch.Task != nil {
+		if _, err := NormalizeSessionTask(cmd.TaskPatch.Task); err != nil {
+			return err
+		}
+	}
 	if cmd.GuardedArchive == nil {
 		return nil
 	}
 	if cmd.Archived != nil ||
 		cmd.Snooze != nil ||
+		cmd.TaskPatch != nil ||
 		cmd.Title != nil ||
 		cmd.ModelID != nil ||
 		cmd.ThinkingLevel != nil ||
 		cmd.PermissionMode != nil {
-		return fmt.Errorf("%w: guardedArchive cannot be combined with archived, snooze, or metadata fields", ErrBadRequest)
+		return fmt.Errorf("%w: guardedArchive cannot be combined with archived, snooze, task, or metadata fields", ErrBadRequest)
 	}
 	switch cmd.GuardedArchive.Action {
 	case GuardedArchiveActionHide, GuardedArchiveActionRestore:

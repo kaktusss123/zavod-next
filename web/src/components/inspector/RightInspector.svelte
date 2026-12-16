@@ -1,7 +1,8 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
-  import { extractPrimaryTaskRef } from "../../lib/taskBadge.js";
+  import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
+  import type { AtlassianApi } from "../../lib/api.js";
   import {
     formatCostUsd,
     projectSessionUsage,
@@ -38,10 +39,12 @@
     rightOpen?: boolean;
     hasActiveSession: boolean;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
+    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
+    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
 
@@ -58,10 +61,12 @@
     rightOpen = true,
     hasActiveSession,
     sessionChangeRequests,
+    atlassian,
     onTabChange,
     onClose,
     onJumpToPlanEntry,
     onOpenForgeSettings,
+    onOpenJiraSettings,
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
@@ -75,7 +80,7 @@
       .primaryTaskRef ?? null,
   );
   const primaryTaskRef = $derived(
-    extractPrimaryTaskRef(session.projects) ?? workspaceTaskRef,
+    resolvePrimaryTaskRef(session.session?.task, session.projects, workspaceTaskRef),
   );
 
   export function openSubagentSearch(): boolean {
@@ -219,6 +224,7 @@
           {writeDisabledReason}
           active={visibleTab === "workspace"}
           {sessionChangeRequests}
+          {atlassian}
           onInspectSubagent={(id) => {
             session.selectSubagent(id);
             onTabChange("subagent");
@@ -227,6 +233,7 @@
           onPrefetchChanges={handlePrefetchChanges}
           {onJumpToPlanEntry}
           {onOpenForgeSettings}
+          {onOpenJiraSettings}
         />
       </Tabs.Content>
 

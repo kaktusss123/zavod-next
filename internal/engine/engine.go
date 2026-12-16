@@ -477,6 +477,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsAgySharedPermissions: e.agyPermissions() != nil,
 		SupportsUpdates:              e.updater != nil,
 		SupportsQuotas:               true,
+		SupportsSessionTask:          true,
 	}, nil
 }
 

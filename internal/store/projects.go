@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 
@@ -24,7 +25,7 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 		ev       domain.StreamEvent
 	)
 
-	err := s.withIntakeTx(ctx, intake, domain.IntakeAttachProject, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeAttachProject, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "attach project session lookup")
 		}
@@ -89,7 +90,7 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 			}
 		}
 
-		sess, err := getSessionAtTx(ctx, q, sessionID, now)
+		sess, err := getSessionAtTx(ctx, tx, q, sessionID, now)
 		if err != nil {
 			return err
 		}
@@ -117,7 +118,7 @@ func (s *Store) DetachProject(ctx context.Context, sessionID, projectName string
 func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier string, preparingLaunch bool, intake *domain.IntakeIdentity) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
-	err := s.withIntakeTx(ctx, intake, domain.IntakeDetachProject, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeDetachProject, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "detach project session lookup")
 		}
@@ -163,7 +164,7 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 			}
 		}
 
-		sess, err := getSessionAtTx(ctx, q, sessionID, now)
+		sess, err := getSessionAtTx(ctx, tx, q, sessionID, now)
 		if err != nil {
 			return err
 		}

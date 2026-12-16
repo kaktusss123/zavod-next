@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
+  import type { AtlassianApi } from "../../lib/api.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
@@ -38,11 +39,13 @@
     nodeDisplayName?: string;
     writeDisabledReason: string | null;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
+    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     suppressEscape?: boolean;
     onInspectSubagent: (streamId: string, returnEl?: HTMLElement | null) => void;
     onOpenChanges: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
+    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -52,11 +55,13 @@
     nodeDisplayName = "",
     writeDisabledReason,
     sessionChangeRequests,
+    atlassian,
     suppressEscape = false,
     onInspectSubagent,
     onOpenChanges,
     onJumpToPlanEntry,
     onOpenForgeSettings,
+    onOpenJiraSettings,
   }: Props = $props();
 
   const uid = $props.id();
@@ -337,6 +342,7 @@
       totalSubagentCount={subagentCount}
       active={true}
       {sessionChangeRequests}
+      {atlassian}
       onInspectSubagent={(id) => {
         closePopover(false);
         onInspectSubagent(id);
@@ -346,6 +352,7 @@
       onPrefetchChanges={handlePrefetchChanges}
       {onJumpToPlanEntry}
       {onOpenForgeSettings}
+      {onOpenJiraSettings}
     />
   </div>
 

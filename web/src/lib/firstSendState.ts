@@ -65,6 +65,7 @@ export interface FirstSendDraft {
   // Undefined for a manual choice. Null denotes the node's default.
   readonly inheritedPermissionPreference?: string | null;
   readonly title: string;
+  readonly task: Schemas["SessionTask"] | null;
 }
 
 export interface FrozenPendingInput {
@@ -172,6 +173,7 @@ export function createEmptyFirstSendDraft(): FirstSendDraft {
     permissionMode: null,
     permissionModeKind: null,
     title: "",
+    task: null,
   };
 }
 
@@ -714,7 +716,10 @@ export function validateLaunchDraft(
     deriveInitialSessionTitle(
       draft.text,
       activeFiles.map((f) => f.ref?.name ?? f.file?.name ?? ""),
-    );
+    ) ||
+    draft.task?.title?.trim() ||
+    draft.task?.key?.trim() ||
+    "";
   const projectPaths = reduceCoveredProjectPaths(draft.projectPaths).effective;
   const trimmedWorktreeBranch =
     projectPaths.length > 0 ? draft.worktreeBranch.trim() : "";
@@ -734,6 +739,7 @@ export function validateLaunchDraft(
     ...(trimmedWorktreeBranch ? { worktreeBranch: trimmedWorktreeBranch } : {}),
     ...(syncRepos && projectPaths.length ? { syncRepos: true } : {}),
     ...(bases.length ? { baseByProject: Object.freeze(Object.fromEntries(bases)) } : {}),
+    ...(draft.task ? { task: Object.freeze({ ...draft.task }) } : {}),
   };
   return { ok: true, request: Object.freeze(req) };
 }

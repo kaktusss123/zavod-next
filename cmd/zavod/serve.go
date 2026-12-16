@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kaktusss123/zavod-next/internal/atlassian"
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
@@ -33,6 +34,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/peertls"
 	"github.com/kaktusss123/zavod-next/internal/updater"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
+	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 	"github.com/kaktusss123/zavod-next/web"
 )
 
@@ -65,6 +67,7 @@ type serveOptions struct {
 }
 
 type runtimeInfo struct {
+	MCPSocket  string                        `json:"mcpSocket,omitempty"`
 	Direct     *transport.DirectPeerEndpoint `json:"direct,omitempty"`
 	BaseURL    string                        `json:"baseURL"`
 	ListenAddr string                        `json:"listenAddr"`
@@ -362,7 +365,19 @@ func serve(
 		_ = upd.Close()
 	}()
 
+	var socket string
+	atlassianService := atlassian.New(opts.dataDir, nil)
+	var atlassianSettings domain.AtlassianSettings = atlassianService
+	bridge, err := zavodmcp.Listen(atlassianService, st.GetSession)
+	if err != nil {
+		logger.Warn("Atlassian MCP tools unavailable", "err", err)
+	} else {
+		defer bridge.Close()
+		socket = bridge.Path
+	}
+
 	eng, err := engine.New(engine.Config{
+		Atlassian:     atlassianSettings,
 		DataDir:       opts.dataDir,
 		NodeName:      opts.name,
 		NodeRole:      opts.role,
@@ -379,6 +394,21 @@ func serve(
 	if err != nil {
 		return fmt.Errorf("create engine: %w", err)
 	}
+	// Engine startup may resume a session and launch its MCP process.
+	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
+		MCPSocket:  socket,
+		Direct:     direct,
+		BaseURL:    runtimeBaseURL(ln.Addr().String()),
+		ListenAddr: ln.Addr().String(),
+		PID:        os.Getpid(),
+	})
+	if err != nil {
+		return fmt.Errorf("write runtime info: %w", err)
+	}
+	defer func() {
+		_ = os.Remove(rtPath)
+	}()
+
 	if err := eng.Start(ctx); err != nil {
 		return fmt.Errorf("start engine: %w", err)
 	}
@@ -418,22 +448,6 @@ func serve(
 		return fmt.Errorf("create outbound peer manager: %w", err)
 	}
 	srv.SetOutboundManager(outboundMgr)
-
-	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
-		Direct:     direct,
-		BaseURL:    runtimeBaseURL(ln.Addr().String()),
-		ListenAddr: ln.Addr().String(),
-		PID:        os.Getpid(),
-	})
-	if err != nil {
-		_ = outboundMgr.Close()
-		_ = srv.Close()
-		_ = eng.Shutdown(context.Background())
-		return fmt.Errorf("write runtime info: %w", err)
-	}
-	defer func() {
-		_ = os.Remove(rtPath)
-	}()
 
 	httpServer := &http.Server{
 		Handler:           srv,

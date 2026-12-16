@@ -324,6 +324,16 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     ],
   },
   {
+    id: "nodes.atlassian",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "server",
+    label: "Jira и Confluence",
+    description: "Поиск и чтение задач и страниц через Zavod MCP.",
+    keywords: ["jira", "confluence", "atlassian", "cloud", "data center", "mcp", "джира", "конфлюенс", "токен", "интеграции"],
+  },
+  {
     id: "nodes.forgeIntegrations",
     sectionId: "nodes",
     scope: "node",

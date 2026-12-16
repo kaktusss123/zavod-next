@@ -128,7 +128,7 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 	if !pauseQueue {
 		operation, state = domain.IntakeRestart, domain.IntakeAccepted
 	}
-	err := s.withIntakeTx(ctx, intake, operation, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, intake, operation, func(tx *sql.Tx, q *db.Queries) error {
 		now := s.now()
 		affected, err := q.RevokeSessionLaunch(ctx, db.RevokeSessionLaunchParams{
 			PauseQueue: boolToInt64(pauseQueue),
@@ -147,7 +147,7 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 		}
 		// Guarded queue resume relies on every Stop (including repeated Stops while
 		// already paused without a live process) appending a session event in this transaction.
-		ev, err := s.appendSessionUpdateTx(ctx, q, sessionID, now)
+		ev, err := s.appendSessionUpdateTx(ctx, tx, q, sessionID, now)
 		events = append(events, ev)
 		return err
 	}, func() domain.IntakeResult {
@@ -158,7 +158,7 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 
 func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		events = events[:0]
 		now := s.now()
 		if req.ConfirmedLaunch > 0 {
@@ -200,7 +200,7 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			events = append(events, ev)
 		}
 		if req.Status != "" {
-			current, err := getSessionAtTx(ctx, q, req.SessionID, now)
+			current, err := getSessionAtTx(ctx, tx, q, req.SessionID, now)
 			if err != nil {
 				return err
 			}
@@ -218,7 +218,7 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			}
 		}
 		if req.Status != "" || req.NotifySandboxReset {
-			ev, err := s.appendSessionUpdateTx(ctx, q, req.SessionID, now)
+			ev, err := s.appendSessionUpdateTx(ctx, tx, q, req.SessionID, now)
 			if err != nil {
 				return err
 			}
@@ -229,8 +229,8 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 	return events, err
 }
 
-func (s *Store) appendSessionUpdateTx(ctx context.Context, q *db.Queries, sessionID string, now time.Time) (domain.StreamEvent, error) {
-	sess, err := getSessionAtTx(ctx, q, sessionID, now)
+func (s *Store) appendSessionUpdateTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID string, now time.Time) (domain.StreamEvent, error) {
+	sess, err := getSessionAtTx(ctx, dbtx, q, sessionID, now)
 	if err != nil {
 		return domain.StreamEvent{}, err
 	}

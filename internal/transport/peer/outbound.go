@@ -509,6 +509,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsAgySharedPermissions = ri.SupportsAgySharedPermissions
 				info.SupportsUpdates = ri.SupportsUpdates
 				info.SupportsQuotas = ri.SupportsQuotas
+				info.SupportsSessionTask = ri.SupportsSessionTask
 				if len(ri.Capabilities) > 0 {
 					info.Capabilities = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}

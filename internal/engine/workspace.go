@@ -154,7 +154,7 @@ func (e *Engine) writeAgentManifest(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	return e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects)
+	return e.workspace.SyncAgentManifest(sess.WorkspaceDir, projects, sess.Task)
 }
 
 func (e *Engine) hasReservedLaunch(sessionID string) bool {

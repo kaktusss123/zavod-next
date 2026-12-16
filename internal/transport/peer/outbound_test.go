@@ -155,7 +155,8 @@ func TestOutboundManagerConnectReloadOfflineAndDisconnect(t *testing.T) {
 		!directOffline[0].SupportsProjectDiscovery ||
 		!directOffline[0].SupportsServerSnooze ||
 		!directOffline[0].SupportsServerSearch ||
-		!directOffline[0].SupportsNodeSettings {
+		!directOffline[0].SupportsNodeSettings ||
+		!directOffline[0].SupportsSessionTask {
 		t.Fatalf("ListOfflineNodeInfos dropped remote capability flags: %+v", directOffline)
 	}
 
@@ -584,6 +585,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 			SupportsAgySharedPermissions: true,
 			SupportsUpdates:              true,
 			SupportsQuotas:               true,
+			SupportsSessionTask:          true,
 			Capabilities:                 []domain.Capabilities{{Harness: "agy"}},
 		},
 	}
@@ -617,6 +619,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 		!info.SupportsAgySharedPermissions ||
 		!info.SupportsUpdates ||
 		!info.SupportsQuotas ||
+		!info.SupportsSessionTask ||
 		len(info.Capabilities) != 1 {
 		t.Fatalf("ListOfflineNodeInfos dropped metadata/flags: %+v", info)
 	}

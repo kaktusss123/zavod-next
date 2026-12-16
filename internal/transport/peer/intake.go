@@ -17,13 +17,19 @@ const (
 )
 
 func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
-	if intakePatchContainsSnooze(submission.Request) {
+	needsSnooze := intakePatchContainsSnooze(submission.Request)
+	needsTask := intakeContainsSessionTask(submission.Request)
+	if needsSnooze || needsTask {
 		conn, ok := h.getPeer(submission.Address.NodeID)
 		if !ok {
 			return domain.IntakeReceipt{}, domain.ErrNodeOffline
 		}
-		if !conn.nodeInfoSnapshot().SupportsServerSnooze {
+		info := conn.nodeInfoSnapshot()
+		if needsSnooze && !info.SupportsServerSnooze {
 			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+		if needsTask && !info.SupportsSessionTask {
+			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
 		}
 	}
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
@@ -35,6 +41,31 @@ func intakePreparesProjects(raw json.RawMessage) bool {
 		Body      domain.SessionGitOptions `json:"body"`
 	}
 	return json.Unmarshal(raw, &env) == nil && env.Operation == domain.IntakeCreate && env.Body.RequiresGitPreparation()
+}
+
+func intakeContainsSessionTask(raw json.RawMessage) bool {
+	var env struct {
+		Operation string `json:"operation"`
+		Body      struct {
+			Task      json.RawMessage `json:"task"`
+			TaskPatch json.RawMessage `json:"taskPatch"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false
+	}
+	nonNull := func(field json.RawMessage) bool {
+		trimmed := bytes.TrimSpace(field)
+		return len(trimmed) > 0 && string(trimmed) != "null"
+	}
+	switch domain.IntakeOperation(env.Operation) {
+	case domain.IntakeCreate:
+		return nonNull(env.Body.Task)
+	case domain.IntakePatch:
+		return nonNull(env.Body.TaskPatch)
+	default:
+		return false
+	}
 }
 
 func intakePatchContainsSnooze(raw json.RawMessage) bool {

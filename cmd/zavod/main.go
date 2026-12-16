@@ -78,7 +78,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if len(args) != 3 || args[1] != "--session-dir" || !filepath.IsAbs(args[2]) {
 			return errors.New("usage: zavod mcp --session-dir <absolute directory>")
 		}
-		return zavodmcp.Serve(ctx, args[2])
+		var socket string
+		if info, _ := loadRuntimeInfo(filepath.Dir(filepath.Dir(args[2]))); info != nil {
+			socket = info.MCPSocket
+		}
+		return zavodmcp.Serve(ctx, args[2], socket)
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "peer":
@@ -99,7 +103,7 @@ Usage:
 
 Commands:
   version       Print executable build metadata
-  mcp           Serve session visualization tools over stdio (started by Zavod)
+  mcp           Serve session tools over stdio (started by Zavod)
   serve         Start the HTTP/WS server, embedded UI, and optional peer tunnel
   peer invite   Create a one-time pairing invite for a remote node
   peer join     Pair this node with a Hub and save credentials to peer.json

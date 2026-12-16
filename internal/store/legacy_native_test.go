@@ -135,7 +135,7 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) domain.StreamEvent {
 	t.Helper()
 	var created domain.StreamEvent
-	err := st.withWriterTx(ctx, func(q *db.Queries) error {
+	err := st.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		now := st.now()
 		stamp := formatTime(now)
 		// The v2 database only had the session, root stream, event and receipt.
@@ -151,11 +151,11 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		}); err != nil {
 			return err
 		}
-		sess, err := getSessionAtTx(ctx, q, id, now)
+		sess, err := getSessionAtTx(ctx, tx, q, id, now)
 		if err != nil {
 			return err
 		}
-		created, err = st.appendSessionUpdateTx(ctx, q, id, now)
+		created, err = st.appendSessionUpdateTx(ctx, tx, q, id, now)
 		if err != nil {
 			return err
 		}

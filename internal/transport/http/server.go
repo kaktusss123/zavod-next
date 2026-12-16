@@ -148,6 +148,7 @@ func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequest
 			SyncRepos:     req.Body.SyncRepos != nil && *req.Body.SyncRepos,
 			BaseByProject: req.Body.BaseByProject,
 		},
+		Task: convert.SessionTaskFromAPI(req.Body.Task),
 	}
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -203,6 +204,12 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 			Until: req.Body.Snooze.Until,
 		}
 	}
+	var taskPatch *domain.SessionTaskPatch
+	if req.Body.TaskPatch != nil {
+		taskPatch = &domain.SessionTaskPatch{
+			Task: convert.SessionTaskFromAPI(req.Body.TaskPatch.Task),
+		}
+	}
 	cmd := domain.PatchSessionCmd{
 		SessionID:      req.Id,
 		Title:          req.Body.Title,
@@ -210,6 +217,7 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 		ThinkingLevel:  req.Body.ThinkingLevel,
 		PermissionMode: req.Body.PermissionMode,
 		Snooze:         snooze,
+		TaskPatch:      taskPatch,
 		Archived:       req.Body.Archived,
 		GuardedArchive: guarded,
 	}
