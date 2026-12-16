@@ -2,8 +2,8 @@
 <html lang="ru" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <!-- Inline srcdoc replies may run scripts, but frames must never navigate to a URL. -->
-    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
+    <!-- Sandboxed file previews load from same-origin /file/content; external frames stay blocked, and SPA/API routes deny framing via frame-ancestors 'none'. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ZAVOD</title>
   </head>

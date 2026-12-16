@@ -7,7 +7,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -26,6 +28,9 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(projDir, "hello.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatalf("write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "report.html"), []byte("<!doctype html><h1>ok</h1>"), 0o644); err != nil {
+		t.Fatalf("write html file: %v", err)
 	}
 
 	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
@@ -80,7 +85,12 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	srv, err := transport.NewServer(transport.Config{Engine: eng})
+	srv, err := transport.NewServer(transport.Config{
+		Engine: eng,
+		StaticFS: fstest.MapFS{
+			"index.html": &fstest.MapFile{Data: []byte("<!doctype html><html></html>")},
+		},
+	})
 	if err != nil {
 		t.Fatalf("transport.NewServer: %v", err)
 	}
@@ -114,6 +124,47 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 				t.Fatalf("GET %s Cache-Control = %q, want no-store", tc.target, got)
 			}
+			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Fatalf("GET %s X-Frame-Options = %q, want DENY", tc.target, got)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+				t.Fatalf("GET %s Content-Security-Policy = %q, want frame-ancestors 'none'", tc.target, got)
+			}
 		})
 	}
+
+	t.Run("SPA denies framing while inline file preview allows same-origin framing and download keeps DENY", func(t *testing.T) {
+		spaRec := httptest.NewRecorder()
+		spaReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		spaReq.RemoteAddr = "127.0.0.1:12345"
+		srv.ServeHTTP(spaRec, spaReq)
+		if spaRec.Code != http.StatusOK || spaRec.Header().Get("X-Frame-Options") != "DENY" || spaRec.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" {
+			t.Fatalf("SPA headers = status:%d xfo:%q csp:%q", spaRec.Code, spaRec.Header().Get("X-Frame-Options"), spaRec.Header().Get("Content-Security-Policy"))
+		}
+
+		prevRec := httptest.NewRecorder()
+		prevReq := httptest.NewRequest(http.MethodGet, base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=preview", nil)
+		prevReq.RemoteAddr = "127.0.0.1:12345"
+		srv.ServeHTTP(prevRec, prevReq)
+		if prevRec.Code != http.StatusOK {
+			t.Fatalf("preview status = %d (%s), want 200", prevRec.Code, prevRec.Body.String())
+		}
+		if got := prevRec.Header().Get("X-Frame-Options"); got != "" {
+			t.Fatalf("inline preview X-Frame-Options = %q, want empty so same-origin iframe loads", got)
+		}
+		if got := prevRec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'self'") || !strings.Contains(got, "sandbox allow-scripts") {
+			t.Fatalf("inline preview CSP = %q", got)
+		}
+
+		dlRec := httptest.NewRecorder()
+		dlReq := httptest.NewRequest(http.MethodGet, base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=download", nil)
+		dlReq.RemoteAddr = "127.0.0.1:12345"
+		srv.ServeHTTP(dlRec, dlReq)
+		if dlRec.Code != http.StatusOK {
+			t.Fatalf("download status = %d (%s), want 200", dlRec.Code, dlRec.Body.String())
+		}
+		if got := dlRec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Fatalf("download X-Frame-Options = %q, want DENY", got)
+		}
+	})
 }
