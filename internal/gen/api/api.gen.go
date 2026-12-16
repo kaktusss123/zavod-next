@@ -3780,9 +3780,12 @@ type SessionSummary struct {
 	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
 	SnoozedUntil *time.Time    `json:"snoozedUntil,omitempty"`
 	Status       SessionStatus `json:"status"`
-	Task         *SessionTask  `json:"task,omitempty"`
-	Title        string        `json:"title"`
-	UpdatedAt    time.Time     `json:"updatedAt"`
+
+	// StatusChangedAt UTC timestamp of the latest session status transition. Omitted by older nodes; clients fall back to `updatedAt`.
+	StatusChangedAt *time.Time   `json:"statusChangedAt,omitempty"`
+	Task            *SessionTask `json:"task,omitempty"`
+	Title           string       `json:"title"`
+	UpdatedAt       time.Time    `json:"updatedAt"`
 }
 
 // SessionTask defines model for SessionTask.

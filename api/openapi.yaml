@@ -2891,6 +2891,10 @@ components:
         updatedAt:
           type: string
           format: date-time
+        statusChangedAt:
+          type: string
+          format: date-time
+          description: UTC timestamp of the latest session status transition. Omitted by older nodes; clients fall back to `updatedAt`.
 
     Stream:
       type: object

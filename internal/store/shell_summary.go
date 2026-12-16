@@ -48,6 +48,14 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary updated_at: %w", err)
 	}
+	var statusChangedAt *time.Time
+	if r.StatusChangedAt != "" {
+		parsed, err := parseTime(r.StatusChangedAt)
+		if err != nil {
+			return domain.SessionSummary{}, fmt.Errorf("parse summary status_changed_at: %w", err)
+		}
+		statusChangedAt = &parsed
+	}
 	archivedAt, err := nullTimeToPtr(r.ArchivedAt)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary archived_at: %w", err)
@@ -110,5 +118,6 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 		RunningSubagentCount: &runningSubagentCount,
 		CreatedAt:            createdAt,
 		UpdatedAt:            updatedAt,
+		StatusChangedAt:      statusChangedAt,
 	}, nil
 }

@@ -492,20 +492,31 @@
     openSessionLoaded ? session.projects : null,
   );
 
-  let staleNowMs = $state(Date.now());
+  let nowMs = $state(Date.now());
+  const needsAgeClock = $derived(
+    !wsConnected ||
+      signals.offlineNodeCount > 0 ||
+      signals.awaitingSyncNodeCount > 0 ||
+      signals.result > 0,
+  );
   $effect(() => {
-    if (
-      wsConnected &&
-      signals.offlineNodeCount === 0 &&
-      signals.awaitingSyncNodeCount === 0
-    ) {
+    if (!needsAgeClock) {
       return;
     }
-    staleNowMs = Date.now();
+    nowMs = Date.now();
     const timer = setInterval(() => {
-      staleNowMs = Date.now();
+      nowMs = Date.now();
     }, 30_000);
-    return () => clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        nowMs = Date.now();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   });
 
   let prevNodeFilter: string | null = null;
@@ -706,7 +717,7 @@
     {openSessionProjects}
     nodeLastSyncedAt={shell.nodeLastSyncedAt}
     nodeSummarySynced={shell.nodeSummarySynced}
-    nowMs={staleNowMs}
+    {nowMs}
     {wsConnected}
     {isPhone}
     {archive}
@@ -821,7 +832,7 @@
       shellCursor={shell.shellCursor}
       nodeLastSyncedAt={shell.nodeLastSyncedAt}
       nodeSummarySynced={shell.nodeSummarySynced}
-      nowMs={staleNowMs}
+      {nowMs}
       onSelectNode={(nodeId) => (archive.selectedNodeFilter = nodeId)}
       onToggleOpen={(next) =>
         (archive.nodeMenuOpen = next ?? !archive.nodeMenuOpen)}
@@ -1089,7 +1100,7 @@
           {openSessionProjects}
           nodeLastSyncedAt={shell.nodeLastSyncedAt}
           nodeSummarySynced={shell.nodeSummarySynced}
-          nowMs={staleNowMs}
+          {nowMs}
           {wsConnected}
           {isPhone}
           {archive}

@@ -177,6 +177,7 @@ type Session struct {
 	CreatedAt              string
 	UpdatedAt              string
 	IntakeFence            int64
+	StatusChangedAt        string
 }
 
 type SessionCrq struct {
@@ -248,6 +249,7 @@ type ShellSessionSummary struct {
 	SnoozeIndefinite    int64
 	CreatedAt           string
 	UpdatedAt           string
+	StatusChangedAt     string
 	HasUncertain        int64
 	PendingDialogsCount int64
 	QueuedCount         int64

@@ -1357,6 +1357,11 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the latest session status transition. Omitted by older nodes; clients fall back to `updatedAt`.
+             */
+            statusChangedAt?: string;
         };
         Stream: {
             id: string;
