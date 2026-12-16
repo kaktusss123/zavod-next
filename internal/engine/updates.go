@@ -112,39 +112,39 @@ func (e *Engine) PrepareUpdateRestart(ctx context.Context, targetCommit string) 
 	)
 	for _, rt := range runtimes {
 		rt.mu.Lock()
-		eligibleRuntime := rt.turnActive &&
-			rt.turnID != "" &&
-			rt.turnID == rt.recordedTurnID &&
-			rt.status == domain.SessionStatusRunning &&
-			!rt.stopping &&
-			!rt.deleted &&
-			!rt.queuePaused &&
-			len(rt.openDialogs) == 0
-		if eligibleRuntime {
-			candidateIDs = append(candidateIDs, rt.sessionID)
+		sessionID := rt.sessionID
+		isRunning := rt.turnActive || rt.status == domain.SessionStatusRunning
+		skipReason := updateResumeRuntimeSkipReasonLocked(rt)
+		if skipReason == "" {
+			candidateIDs = append(candidateIDs, sessionID)
 		}
 		if rt.driverSession != nil && (rt.turnActive || rt.status == domain.SessionStatusRunning || rt.status == domain.SessionStatusWaitingInput) {
 			stopTargets = append(stopTargets, rt.driverSession)
 		}
 		rt.mu.Unlock()
+		if skipReason != "" && isRunning {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "prepare_runtime", "sessionId", sessionID, "reason", skipReason)
+		}
 	}
 
 	eligible := make([]string, 0, len(candidateIDs))
 	for _, sessionID := range candidateIDs {
 		sess, err := e.store.GetSession(ctx, sessionID)
 		if err != nil {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "prepare_store", "sessionId", sessionID, "reason", "load_session_failed", "err", err)
 			continue
 		}
-		if sess.DeletedAt != nil ||
-			sess.ArchivedAt != nil ||
-			sess.Status != domain.SessionStatusRunning ||
-			sess.QueuePaused ||
-			sess.HasUncertain ||
-			strings.TrimSpace(sess.NativeSessionID) == "" {
+		if reason := updateResumeSessionSkipReason(sess, domain.SessionStatusRunning); reason != "" {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "prepare_store", "sessionId", sessionID, "reason", reason)
 			continue
 		}
 		hasPending, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
-		if err != nil || hasPending {
+		if err != nil {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "prepare_store", "sessionId", sessionID, "reason", "check_pending_delivery_failed", "err", err)
+			continue
+		}
+		if hasPending {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "prepare_store", "sessionId", sessionID, "reason", "pending_or_uncertain_delivery")
 			continue
 		}
 		eligible = append(eligible, sessionID)
@@ -221,10 +221,12 @@ func (e *Engine) loadAndFilterUpdateResumePlan(ctx context.Context) ([]string, e
 	}
 	now := time.Now().UTC()
 	if plan.ExpiresAt.IsZero() || now.After(plan.ExpiresAt) {
+		e.cfg.Logger.Info("ignoring update resume plan", "reason", "expired", "expiresAt", plan.ExpiresAt, "sessions", len(plan.SessionIDs))
 		return nil, nil
 	}
 	buildCommit := strings.TrimSpace(e.cfg.BuildCommit)
 	if isHexSHA40(buildCommit) && !strings.EqualFold(strings.TrimSpace(plan.TargetCommit), buildCommit) {
+		e.cfg.Logger.Info("ignoring update resume plan", "reason", "commit_mismatch", "targetCommit", plan.TargetCommit, "buildCommit", buildCommit, "sessions", len(plan.SessionIDs))
 		return nil, nil
 	}
 
@@ -242,14 +244,11 @@ func (e *Engine) loadAndFilterUpdateResumePlan(ctx context.Context) ([]string, e
 
 		sess, err := e.store.GetSession(ctx, sessionID)
 		if err != nil {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "load_plan", "sessionId", sessionID, "reason", "load_session_failed", "err", err)
 			continue
 		}
-		if (sess.Status != domain.SessionStatusInterrupted && sess.Status != domain.SessionStatusRunning) ||
-			sess.DeletedAt != nil ||
-			sess.ArchivedAt != nil ||
-			sess.QueuePaused ||
-			sess.HasUncertain ||
-			strings.TrimSpace(sess.NativeSessionID) == "" {
+		if reason := updateResumeSessionSkipReason(sess, domain.SessionStatusInterrupted, domain.SessionStatusRunning); reason != "" {
+			e.cfg.Logger.Info("skipping session from update resume plan", "phase", "load_plan", "sessionId", sessionID, "reason", reason)
 			continue
 		}
 		candidates = append(candidates, sessionID)
@@ -266,21 +265,24 @@ func (e *Engine) resumeUpdatedSessionsOnStart(ctx context.Context, sessionIDs []
 func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID string) {
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "load_session_failed", "err", err)
 		return
 	}
-	if sess.Status != domain.SessionStatusInterrupted ||
-		sess.DeletedAt != nil ||
-		sess.ArchivedAt != nil ||
-		sess.QueuePaused ||
-		sess.HasUncertain ||
-		strings.TrimSpace(sess.NativeSessionID) == "" {
+	if reason := updateResumeSessionSkipReason(sess, domain.SessionStatusInterrupted); reason != "" {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", reason)
 		return
 	}
 	if _, hasDriver := e.drivers[sess.Harness]; !hasDriver {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "driver_unavailable", "harness", sess.Harness)
 		return
 	}
 	hasPending, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
-	if err != nil || hasPending {
+	if err != nil {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "check_pending_delivery_failed", "err", err)
+		return
+	}
+	if hasPending {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "pending_or_uncertain_delivery")
 		return
 	}
 
@@ -289,6 +291,7 @@ func (e *Engine) resumeSingleUpdatedSession(ctx context.Context, sessionID strin
 	wasPaused := false
 	_, reserved, err := e.tryReserveDirectSendTurn(sess, &rt, target.stopGen, turnID, &wasPaused)
 	if err != nil || !reserved {
+		e.cfg.Logger.Info("skipping session from update resume", "phase", "resume_start", "sessionId", sessionID, "reason", "reserve_turn_failed", "reserved", reserved, "err", err)
 		return
 	}
 
@@ -372,6 +375,45 @@ func (e *Engine) sessionHasPendingOrUncertainDelivery(ctx context.Context, sessi
 		return false, nil
 	}
 	return e.updateActivityStore.SessionHasPendingOrUncertainDelivery(ctx, sessionID)
+}
+
+func updateResumeRuntimeSkipReasonLocked(rt *sessionRuntime) string {
+	switch {
+	case rt.deleted:
+		return "deleted"
+	case rt.stopping:
+		return "stopping"
+	case len(rt.openDialogs) > 0:
+		return "open_dialog"
+	case rt.status != domain.SessionStatusRunning:
+		return "status_" + string(rt.status)
+	case !rt.turnActive || rt.turnID == "":
+		return "no_active_turn"
+	case rt.turnID != rt.recordedTurnID:
+		return "unrecorded_turn"
+	default:
+		return ""
+	}
+}
+
+// updateResumeSessionSkipReason checks persisted session eligibility for update auto-resume.
+// QueuePaused is intentionally NOT a disqualifier: it pauses automatic queue dispatch,
+// whereas an already-running turn should resume while keeping any paused queue intact.
+func updateResumeSessionSkipReason(sess domain.Session, allowedStatuses ...domain.SessionStatus) string {
+	switch {
+	case sess.DeletedAt != nil:
+		return "deleted"
+	case sess.ArchivedAt != nil:
+		return "archived"
+	case !slices.Contains(allowedStatuses, sess.Status):
+		return "status_" + string(sess.Status)
+	case sess.HasUncertain:
+		return "has_uncertain"
+	case strings.TrimSpace(sess.NativeSessionID) == "":
+		return "empty_native_session_id"
+	default:
+		return ""
+	}
 }
 
 func writeUpdateResumePlanAtomic(dataDir, targetPath string, plan updateResumePlan) error {

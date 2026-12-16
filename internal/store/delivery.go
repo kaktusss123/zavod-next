@@ -174,7 +174,7 @@ func (s *Store) BeginDirectInput(
 		operation = domain.IntakeSteer
 	}
 	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
-		savedSettings, _, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
+		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
 		}
@@ -264,6 +264,36 @@ func (s *Store) BeginDirectInput(
 		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
 			return err
 		}
+		clearedEmptyPause := false
+		// StopSession always sets queue_paused=true even when the queue is empty
+		// to block concurrent enqueues and preserve stop history. Once the user
+		// explicitly starts a new direct turn with an empty queue, clear that
+		// stale pause so future queued messages and delivery guards behave normally.
+		if queuePaused && req.Mode == domain.InputModeSend && req.Origin != domain.MessageOriginUpdateResume {
+			queued, err := q.ListQueuedMessagesBySession(ctx, req.SessionID)
+			if err != nil {
+				return fmt.Errorf("check queued messages before clearing empty pause: %w", err)
+			}
+			if len(queued) == 0 {
+				if _, err := q.SetSessionQueuePaused(ctx, db.SetSessionQueuePausedParams{
+					QueuePaused: 0,
+					UpdatedAt:   nowStr,
+					ID:          req.SessionID,
+				}); err != nil {
+					return mapSQLiteErr(err, "clear empty queue_paused on direct send")
+				}
+				resumedEv, err := s.appendEventTx(ctx, q, req.SessionID, rootStreamID(req.SessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+					Kind:        domain.StreamEventKindQueue,
+					Action:      domain.QueueActionResumed,
+					QueuePaused: false,
+				}, now)
+				if err != nil {
+					return err
+				}
+				queueEv = &resumedEv
+				clearedEmptyPause = true
+			}
+		}
 
 		ev, err := s.appendEventTx(ctx, q, req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 			Kind:                domain.StreamEventKindMessage,
@@ -312,7 +342,7 @@ func (s *Store) BeginDirectInput(
 			}
 		}
 
-		if !restored {
+		if !restored && !clearedEmptyPause {
 			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
 				UpdatedAt: nowStr,
 				ID:        req.SessionID,

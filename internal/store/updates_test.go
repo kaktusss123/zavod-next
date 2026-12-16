@@ -204,3 +204,158 @@ func TestCurrentSchemaVersionMatchesEmbeddedMigrations(t *testing.T) {
 		t.Fatalf("CurrentSchemaVersion() = %d, want %d (>= 21)", got, want)
 	}
 }
+
+func TestBeginDirectInputClearsStaleEmptyQueuePause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "empty-pause.sqlite"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	created, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Stop on empty queue",
+		Harness: "agy",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.Session.ID
+
+	// Stop sets queue_paused=true even though no messages are queued.
+	if _, err := st.RevokeLaunch(ctx, sid, nil, true); err != nil {
+		t.Fatalf("RevokeLaunch: %v", err)
+	}
+	sess, err := st.GetSession(ctx, sid)
+	if err != nil || !sess.QueuePaused {
+		t.Fatalf("after Stop GetSession = (%+v, %v), want QueuePaused=true", sess, err)
+	}
+
+	// Synthetic update_resume send must NOT clear queue_paused.
+	resumeLease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-update-resume",
+		BodyHash:  "hash-update-resume",
+		SessionID: sid,
+		StreamID:  rootStreamID(sid),
+		TurnID:    "turn-update-resume",
+		AttemptID: "att-update-resume",
+		Mode:      domain.InputModeSend,
+		Text:      "ZAVOD server restarted",
+		Origin:    domain.MessageOriginUpdateResume,
+	})
+	if err != nil {
+		t.Fatalf("BeginDirectInput(update_resume): %v", err)
+	}
+	if resumeLease.QueueEvent != nil {
+		t.Fatalf("update_resume must not emit QueueEvent, got %+v", resumeLease.QueueEvent)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil || !sess.QueuePaused {
+		t.Fatalf("after update_resume GetSession = (%+v, %v), want QueuePaused=true", sess, err)
+	}
+
+	// Steer mode on an empty paused queue must also preserve queue_paused=true.
+	steerLease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-steer-empty",
+		BodyHash:  "hash-steer-empty",
+		SessionID: sid,
+		StreamID:  rootStreamID(sid),
+		TurnID:    "turn-steer-empty",
+		AttemptID: "att-steer-empty",
+		Mode:      domain.InputModeSteer,
+		Text:      "steer while paused",
+	})
+	if err != nil {
+		t.Fatalf("BeginDirectInput(steer): %v", err)
+	}
+	if steerLease.QueueEvent != nil {
+		t.Fatalf("steer without promotion must not emit QueueEvent, got %+v", steerLease.QueueEvent)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil || !sess.QueuePaused {
+		t.Fatalf("after steer GetSession = (%+v, %v), want QueuePaused=true", sess, err)
+	}
+
+	// User direct send on an empty queue clears the stale queue_paused flag and emits QueueActionResumed.
+	userReq := domain.BeginDirectInputReq{
+		CommandID: "cmd-user-send",
+		BodyHash:  "hash-user-send",
+		SessionID: sid,
+		StreamID:  rootStreamID(sid),
+		TurnID:    "turn-user-send",
+		AttemptID: "att-user-send",
+		Mode:      domain.InputModeSend,
+		Text:      "continue working",
+	}
+	userLease, err := st.BeginDirectInput(ctx, userReq)
+	if err != nil {
+		t.Fatalf("BeginDirectInput(user send): %v", err)
+	}
+	if userLease.QueueEvent == nil || userLease.Event == nil {
+		t.Fatalf("expected both QueueEvent and Event on clearing empty pause, got queue=%+v ev=%+v", userLease.QueueEvent, userLease.Event)
+	}
+	if userLease.QueueEvent.Seq >= userLease.Event.Seq {
+		t.Fatalf("QueueEvent.Seq=%d must precede Event.Seq=%d", userLease.QueueEvent.Seq, userLease.Event.Seq)
+	}
+	var qPayload domain.QueueEventPayload
+	if err := json.Unmarshal(userLease.QueueEvent.PayloadJSON, &qPayload); err != nil {
+		t.Fatalf("unmarshal QueueEvent: %v", err)
+	}
+	if qPayload.Action != domain.QueueActionResumed || qPayload.QueuePaused {
+		t.Fatalf("QueueEvent payload = %+v, want action=resumed queuePaused=false", qPayload)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil || sess.QueuePaused {
+		t.Fatalf("after user send GetSession = (%+v, %v), want QueuePaused=false", sess, err)
+	}
+
+	// Idempotent replay must not emit a duplicate queue event.
+	replayLease, err := st.BeginDirectInput(ctx, userReq)
+	if err != nil {
+		t.Fatalf("BeginDirectInput(replay): %v", err)
+	}
+	if !replayLease.Replayed || replayLease.QueueEvent != nil {
+		t.Fatalf("replay lease = %+v, want Replayed=true QueueEvent=nil", replayLease)
+	}
+
+	// A follow-up enqueued message now enters as runnable queued (not paused).
+	enqueued, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: "cmd-enq-1",
+		BodyHash:  "hash-enq-1",
+		SessionID: sid,
+		Text:      "follow-up",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+	if enqueued.State != domain.QueuedMessageStateQueued {
+		t.Fatalf("enqueued.State = %q, want %q", enqueued.State, domain.QueuedMessageStateQueued)
+	}
+
+	// When the queue is non-empty and paused, a user direct send MUST preserve queue_paused=true.
+	if _, err := st.SetQueuePaused(ctx, sid, true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	nonEmptyLease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-user-send-with-queue",
+		BodyHash:  "hash-user-send-with-queue",
+		SessionID: sid,
+		StreamID:  rootStreamID(sid),
+		TurnID:    "turn-user-send-with-queue",
+		AttemptID: "att-user-send-with-queue",
+		Mode:      domain.InputModeSend,
+		Text:      "one-off direct message",
+	})
+	if err != nil {
+		t.Fatalf("BeginDirectInput(with non-empty queue): %v", err)
+	}
+	if nonEmptyLease.QueueEvent != nil {
+		t.Fatalf("non-empty paused queue must not emit QueueEvent on direct send, got %+v", nonEmptyLease.QueueEvent)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil || !sess.QueuePaused {
+		t.Fatalf("with non-empty queue GetSession = (%+v, %v), want QueuePaused=true", sess, err)
+	}
+}

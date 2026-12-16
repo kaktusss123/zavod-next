@@ -364,10 +364,12 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	rt.mu.Lock()
 	rt.recordedTurnID = turnID
-	rt.mu.Unlock()
-	if lease.Event != nil {
-		e.publishSessionAndShell(*lease.Event)
+	if lease.QueueEvent != nil {
+		rt.queuePaused = false
+		wasPausedAtStart = false
 	}
+	rt.mu.Unlock()
+	e.publishDirectInputLeaseEvents(lease)
 	work := directSendWork{
 		cmd: cmd, session: sess, rt: rt, stopGen: stopGen, turnID: turnID,
 		paused: wasPausedAtStart, attemptID: lease.Attempt.AttemptID,
