@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,22 +486,82 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 	if _, exists := obj["permissionModeKinds"]; exists {
 		t.Fatalf("expected permissionModeKinds omitted for legacy capabilities, got %s", rawLegacy)
 	}
-	for _, field := range []string{"defaultModelId", "defaultThinkingLevel", "defaultPermissionMode"} {
+	for _, field := range []string{"defaultModelId", "defaultThinkingLevel", "defaultServiceTier", "defaultPermissionMode"} {
 		if _, exists := obj[field]; exists {
 			t.Fatalf("expected %s omitted when empty, got %s", field, rawLegacy)
 		}
 	}
 
 	withDefaults := convert.CapabilitiesToAPI(domain.Capabilities{
-		Harness:               "agy",
-		DefaultModelID:        "gemini-4-neon",
+		Harness:               "codex",
+		DefaultModelID:        "gpt-6.2-sol",
 		DefaultThinkingLevel:  "high",
+		DefaultServiceTier:    "priority",
 		DefaultPermissionMode: "auto",
+		Models: []domain.ModelInfo{
+			{
+				ID:                 "gpt-6.2-sol",
+				DisplayName:        "GPT-6.2-Sol",
+				ThinkingLevels:     []string{"medium", "high"},
+				DefaultServiceTier: "default",
+				ServiceTiers: []domain.ServiceTierOption{
+					{ID: "priority", Name: "Fast", Description: "2x speed"},
+					{ID: "ultrafast", Name: "Ultrafast"},
+				},
+			},
+		},
 	})
-	if withDefaults.DefaultModelId == nil || *withDefaults.DefaultModelId != "gemini-4-neon" ||
+	if withDefaults.DefaultModelId == nil || *withDefaults.DefaultModelId != "gpt-6.2-sol" ||
 		withDefaults.DefaultThinkingLevel == nil || *withDefaults.DefaultThinkingLevel != "high" ||
+		withDefaults.DefaultServiceTier == nil || *withDefaults.DefaultServiceTier != "priority" ||
 		withDefaults.DefaultPermissionMode == nil || *withDefaults.DefaultPermissionMode != "auto" {
 		t.Fatalf("unexpected converted capability defaults: %+v", withDefaults)
+	}
+	if len(withDefaults.Models) != 1 || len(withDefaults.Models[0].ServiceTiers) != 2 ||
+		withDefaults.Models[0].DefaultServiceTier == nil || *withDefaults.Models[0].DefaultServiceTier != "default" ||
+		withDefaults.Models[0].ServiceTiers[0].Id != "priority" ||
+		withDefaults.Models[0].ServiceTiers[0].Name != "Fast" ||
+		withDefaults.Models[0].ServiceTiers[0].Description == nil || *withDefaults.Models[0].ServiceTiers[0].Description != "2x speed" ||
+		withDefaults.Models[0].ServiceTiers[1].Description != nil {
+		t.Fatalf("unexpected converted model serviceTiers: %+v", withDefaults.Models)
+	}
+
+	sessAPI := convert.SessionToAPI(domain.Session{
+		ID:          "s-tier",
+		Harness:     "codex",
+		ServiceTier: "ultrafast",
+	})
+	if sessAPI.ServiceTier == nil || *sessAPI.ServiceTier != "ultrafast" {
+		t.Fatalf("SessionToAPI ServiceTier = %v, want ultrafast", sessAPI.ServiceTier)
+	}
+
+	rawTurnPayload, err := json.Marshal(domain.TurnEventPayload{
+		Kind:   domain.StreamEventKindTurn,
+		Status: domain.TurnStatusStarted,
+		RuntimeSettings: &domain.RuntimeSettings{
+			Launch: &domain.ExecutionSettings{Harness: "codex", ServiceTier: "default"},
+			Sent:   &domain.ExecutionSettings{ModelID: "gpt-6.2-sol", ServiceTier: "priority"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal turn event: %v", err)
+	}
+	evAPI, err := convert.StreamEventToAPI(domain.StreamEvent{
+		Seq:         1,
+		SessionID:   "s-tier",
+		StreamID:    "s-tier:root",
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: rawTurnPayload,
+	})
+	if err != nil {
+		t.Fatalf("StreamEventToAPI: %v", err)
+	}
+	rawEvAPI, err := json.Marshal(evAPI)
+	if err != nil {
+		t.Fatalf("marshal api.StreamEvent: %v", err)
+	}
+	if !strings.Contains(string(rawEvAPI), `"serviceTier":"default"`) || !strings.Contains(string(rawEvAPI), `"serviceTier":"priority"`) {
+		t.Fatalf("expected serviceTier in converted runtimeSettings, got %s", rawEvAPI)
 	}
 }
 

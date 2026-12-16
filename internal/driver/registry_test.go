@@ -13,7 +13,8 @@ import (
 )
 
 func TestDefaultRegistry(t *testing.T) {
-	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()}, agy.Config{Models: []domain.ModelInfo{}}, pi.Config{Models: []domain.ModelInfo{}})
+	codexModels := []domain.ModelInfo{{ID: "gpt-5.4", DisplayName: "GPT-5.4", ThinkingLevels: []string{"low", "high"}}}
+	reg := driver.NewDefaultRegistry(codex.Config{Models: codexModels}, agy.Config{Models: []domain.ModelInfo{}}, pi.Config{Models: []domain.ModelInfo{}})
 
 	names := reg.Names()
 	if len(names) != 3 || names[0] != "agy" || names[1] != "codex" || names[2] != "pi" {

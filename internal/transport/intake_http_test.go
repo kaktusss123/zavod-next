@@ -466,3 +466,74 @@ func TestStopAndReceiptLookupDoNotProbeDriverCapabilities(t *testing.T) {
 		t.Fatalf("legacy stop_session with blocked Capabilities = %d %s, want 200", status, raw)
 	}
 }
+
+func TestServiceTierIntakeAndHTTPRoundtrip(t *testing.T) {
+	server, nodes := connectedWorkspaceNodes(t)
+	ctx := t.Context()
+
+	for _, node := range nodes {
+		t.Run(node.nodeID, func(t *testing.T) {
+			meta, err := node.store.NodeMeta(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmdRoot := server.URL + "/api/nodes/" + meta.NodeID + "/commands/" + meta.NodeEpoch + "/"
+
+			// 1. Create via intake with serviceTier.
+			createReceipt := readIntakeResponse(t, cmdRoot+uuid.NewString(), map[string]any{
+				"operation": "create_session",
+				"body": map[string]any{
+					"harness":     "codex",
+					"title":       "Speed Tier Session",
+					"modelId":     "gpt-6.2-sol",
+					"serviceTier": "ultrafast",
+				},
+			})
+			if createReceipt.SessionId == nil || createReceipt.State != "applied" {
+				t.Fatalf("unexpected create receipt: %+v", createReceipt)
+			}
+			sessID := *createReceipt.SessionId
+
+			sess, err := node.store.GetSession(ctx, sessID)
+			if err != nil {
+				t.Fatalf("GetSession: %v", err)
+			}
+			if sess.ServiceTier != "ultrafast" {
+				t.Fatalf("stored ServiceTier = %q, want %q", sess.ServiceTier, "ultrafast")
+			}
+
+			// 2. Patch via intake to explicit "default".
+			patchReceipt := readIntakeResponse(t, cmdRoot+uuid.NewString(), map[string]any{
+				"operation": "patch_session",
+				"sessionId": sessID,
+				"body":      map[string]any{"serviceTier": "default"},
+			})
+			if patchReceipt.State != "applied" {
+				t.Fatalf("unexpected patch receipt: %+v", patchReceipt)
+			}
+			sess, err = node.store.GetSession(ctx, sessID)
+			if err != nil {
+				t.Fatalf("GetSession after intake patch: %v", err)
+			}
+			if sess.ServiceTier != "default" {
+				t.Fatalf("patched ServiceTier = %q, want %q", sess.ServiceTier, "default")
+			}
+
+			// 3. Direct HTTP PATCH to "priority" returns serviceTier in api.Session.
+			patchURL := server.URL + "/api/nodes/" + meta.NodeID + "/sessions/" + sessID
+			status, raw := httpJSON(t, http.MethodPatch, patchURL, nil, map[string]any{
+				"serviceTier": "priority",
+			})
+			if status != http.StatusOK {
+				t.Fatalf("PATCH session = %d %s, want 200", status, raw)
+			}
+			var apiSess api.Session
+			if err := json.Unmarshal(raw, &apiSess); err != nil {
+				t.Fatalf("unmarshal patched api.Session: %v", err)
+			}
+			if apiSess.ServiceTier == nil || *apiSess.ServiceTier != "priority" {
+				t.Fatalf("PATCH response serviceTier = %v, want priority", apiSess.ServiceTier)
+			}
+		})
+	}
+}

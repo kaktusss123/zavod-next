@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { SessionParamController } from "../../lib/composerSessionParams.svelte.js";
 import { requiresExplicitRemoval } from "../../lib/firstSendState.js";
 import { readConflictReason } from "../../lib/firstSendTransitions.js";
 import { createAppStores, type AppStores } from "../app.svelte.js";
 import { FirstSendStore } from "../firstSend.svelte.js";
+import type { SessionStore } from "../session.svelte.js";
 
 type SubmitInputResult = Awaited<ReturnType<ZavodApi["submitInput"]>>;
 
@@ -1187,5 +1189,143 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
     // User can immediately change the branch name because launch is unlocked.
     store.setWorktreeBranch("feat/free");
     expect(store.draft.worktreeBranch).toBe("feat/free");
+  });
+
+  it("reconciles serviceTier across Codex model switches in both draft and active session patching", async () => {
+    const codexCap: Capabilities = {
+      harness: "codex",
+      availability: "ready",
+      defaultModelId: "gpt-6.2-sol",
+      defaultThinkingLevel: "medium",
+      defaultServiceTier: "priority",
+      models: [
+        {
+          id: "gpt-6.2-sol",
+          displayName: "GPT-6.2-Sol",
+          thinkingLevels: ["medium", "high"],
+          defaultServiceTier: "default",
+          serviceTiers: [
+            { id: "priority", name: "Fast", description: "2x speed" },
+            { id: "ultrafast", name: "Ultrafast", description: "Fastest" },
+          ],
+        },
+        {
+          id: "gpt-6.3-astra",
+          displayName: "GPT-6.3-Astra",
+          thinkingLevels: ["high"],
+          defaultServiceTier: "default",
+          serviceTiers: [
+            { id: "priority", name: "Fast", description: "2x speed" },
+          ],
+        },
+        {
+          id: "gpt-5.3-mini",
+          displayName: "GPT-5.3-Mini",
+          thinkingLevels: ["low"],
+        },
+      ],
+      permissionModes: ["on-request"],
+      permissionModeKinds: { "on-request": "workspace_on_request" },
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "written_to_stdin",
+    };
+
+    const node: NodeInfo = {
+      nodeId: "work-mac",
+      name: "Work Mac",
+      role: "local",
+      state: "online",
+      capabilities: [codexCap],
+    };
+    const createSession = mockCreateSession("sess-tier-1");
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockImplementation(async (_n, _s, key) => inputAck(key));
+
+    const { store } = createStore({
+      nodes: { "work-mac": node },
+      api: { createSession, submitInput },
+    });
+    store.setNodeId("work-mac");
+    expect(store.draft.modelId).toBe("gpt-6.2-sol");
+    expect(store.draft.serviceTier).toBe("priority");
+
+    // Pick ultrafast on gpt-6.2-sol, then switch to gpt-6.3-astra (only priority + default).
+    store.setServiceTier("ultrafast");
+    expect(store.draft.serviceTier).toBe("ultrafast");
+
+    store.setModelId("gpt-6.3-astra");
+    expect(store.draft.modelId).toBe("gpt-6.3-astra");
+    expect(store.draft.serviceTier).toBe("priority");
+
+    // Switch to a model without serviceTiers -> clears serviceTier to null.
+    store.setModelId("gpt-5.3-mini");
+    expect(store.draft.serviceTier).toBeNull();
+
+    // Switch back to gpt-6.2-sol, select explicit Standard ("default"), and verify CreateSessionRequest sends it.
+    store.setModelId("gpt-6.2-sol");
+    store.setServiceTier("default");
+    store.setText("Run with explicit standard speed");
+    const res = await store.submit();
+    expect(res.kind).toBe("completed");
+    expect(createSession.mock.calls[0][2]).toMatchObject({
+      harness: "codex",
+      modelId: "gpt-6.2-sol",
+      serviceTier: "default",
+    });
+
+    // Active session model switch reconciles incompatible serviceTier in the same PATCH.
+    const controller = new SessionParamController();
+    const patchSessionFor = vi.fn().mockResolvedValue({ ok: true });
+    const fakeSessionStore = {
+      activeNodeId: "work-mac",
+      activeSessionId: "sess-1",
+      session: {
+        id: "sess-1",
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "high",
+        serviceTier: "ultrafast",
+        permissionMode: "on-request",
+      },
+      getCursor: () => ({ nodeEpoch: "e1", seq: 1 }),
+      patchSessionFor,
+    } as unknown as SessionStore;
+
+    await controller.patch(
+      fakeSessionStore,
+      { nodeId: "work-mac", sessionId: "sess-1" },
+      "modelId",
+      "gpt-6.3-astra",
+      {
+        canWrite: true,
+        capabilities: codexCap,
+        currentModelId: "gpt-6.2-sol",
+        currentServiceTier: "ultrafast",
+      },
+    );
+    expect(patchSessionFor).toHaveBeenNthCalledWith(1, "work-mac", "sess-1", {
+      modelId: "gpt-6.3-astra",
+      serviceTier: "priority",
+    });
+
+    await controller.patch(
+      fakeSessionStore,
+      { nodeId: "work-mac", sessionId: "sess-1" },
+      "modelId",
+      "gpt-5.3-mini",
+      {
+        canWrite: true,
+        capabilities: codexCap,
+        currentModelId: "gpt-6.3-astra",
+        currentServiceTier: "priority",
+      },
+    );
+    expect(patchSessionFor).toHaveBeenNthCalledWith(2, "work-mac", "sess-1", {
+      modelId: "gpt-5.3-mini",
+      serviceTier: "",
+    });
   });
 });

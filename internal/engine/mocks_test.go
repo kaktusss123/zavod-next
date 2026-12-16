@@ -167,6 +167,7 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 		WorkspaceDir:   cmd.WorkspaceDir,
 		ModelID:        cmd.ModelID,
 		ThinkingLevel:  cmd.ThinkingLevel,
+		ServiceTier:    cmd.ServiceTier,
 		PermissionMode: cmd.PermissionMode,
 		Status:         domain.SessionStatusIdle,
 		Task:           cmd.Task,
@@ -369,6 +370,9 @@ func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) 
 	}
 	if cmd.ThinkingLevel != nil {
 		sess.ThinkingLevel = *cmd.ThinkingLevel
+	}
+	if cmd.ServiceTier != nil {
+		sess.ServiceTier = *cmd.ServiceTier
 	}
 	if cmd.PermissionMode != nil {
 		sess.PermissionMode = *cmd.PermissionMode

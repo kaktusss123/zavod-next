@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -164,6 +163,15 @@ type Engine struct {
 
 	quotaCache quotaCache
 
+	capsMu               sync.Mutex
+	capsSubs             map[uint64]*capabilitiesSub
+	nextCapsSubID        uint64
+	capsClosed           bool
+	capsObserversWired   bool
+	capsBroadcastRunning bool
+	capsBroadcastPending bool
+	lastBroadcastCaps    []domain.Capabilities
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -236,6 +244,7 @@ func New(cfg Config) (*Engine, error) {
 		manifests:           make(map[string]*manifestSync),
 		inputIntakes:        make(map[inputIntakeKey]chan struct{}),
 		worktreeCache:       make(map[string]*sessionWorktreeScanCache),
+		capsSubs:            make(map[uint64]*capabilitiesSub),
 		baseCtx:             baseCtx,
 		baseCancel:          baseCancel,
 	}, nil
@@ -299,6 +308,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.startIdleCleanup()
 	e.startSnoozeWakeLoop()
 	e.startChangeRequestPoller()
+	e.wireCapabilitiesObservers()
 	return nil
 }
 
@@ -312,6 +322,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	e.commitPublishMu.Unlock()
 
 	e.baseCancel()
+	e.closeCapabilities()
 
 	e.sessionsMu.Lock()
 	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
@@ -494,45 +505,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 }
 
 func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
-	info, err := e.NodeIdentity(ctx)
-	if err != nil {
-		return domain.NodeInfo{}, err
-	}
-
-	names := make([]string, 0, len(e.drivers))
-	for name := range e.drivers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	caps := make([]domain.Capabilities, len(names))
-	errs := make([]error, len(names))
-	var wg sync.WaitGroup
-	for i, name := range names {
-		drv := e.drivers[name]
-		wg.Add(1)
-		go func(idx int, harness string, d domain.HarnessDriver) {
-			defer wg.Done()
-			c, cErr := d.Capabilities(ctx)
-			if cErr != nil {
-				errs[idx] = fmt.Errorf("driver %s capabilities: %w", harness, cErr)
-				return
-			}
-			if c.Harness == "" {
-				c.Harness = harness
-			}
-			caps[idx] = c
-		}(i, name, drv)
-	}
-	wg.Wait()
-	for _, cErr := range errs {
-		if cErr != nil {
-			return domain.NodeInfo{}, cErr
-		}
-	}
-
-	info.Capabilities = caps
-	return info, nil
+	return e.nodeInfo(ctx, false)
 }
 
 func (e *Engine) isShuttingDown() bool {

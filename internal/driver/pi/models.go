@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -71,21 +69,38 @@ func (c catalogResult) clone() catalogResult {
 	}
 }
 
-type catalogCache struct {
-	mu         sync.Mutex
-	generation uint64
-	result     catalogResult
-	expires    time.Time
-	inflight   chan struct{}
+func equalCatalogResult(a, b catalogResult) bool {
+	if a.availability != b.availability ||
+		a.defaultModelID != b.defaultModelID ||
+		a.defaultThinkingLevel != b.defaultThinkingLevel ||
+		len(a.models) != len(b.models) {
+		return false
+	}
+	for i := range a.models {
+		if a.models[i].ID != b.models[i].ID ||
+			a.models[i].DisplayName != b.models[i].DisplayName ||
+			a.models[i].IsDefault != b.models[i].IsDefault ||
+			!slices.Equal(a.models[i].ThinkingLevels, b.models[i].ThinkingLevels) {
+			return false
+		}
+	}
+	return true
 }
 
-func (d *Driver) invalidateCatalogCache() {
-	d.catalog.mu.Lock()
-	d.catalog.generation++
-	d.catalog.result = catalogResult{}
-	d.catalog.expires = time.Time{}
-	d.catalog.inflight = nil
-	d.catalog.mu.Unlock()
+func emptyCatalogResult(availability string) catalogResult {
+	return catalogResult{availability: availability}
+}
+
+func (d *Driver) newCatalogCache() *transport.CatalogCache[catalogResult] {
+	return transport.NewCatalogCache(transport.CatalogCacheConfig[catalogResult]{
+		TTL:             d.cfg.ModelListCacheTTL,
+		FailureCooldown: d.cfg.ModelListFailureCooldown,
+		ProbeTimeout:    d.cfg.ModelListTimeout,
+		Probe:           d.probeCatalog,
+		Clone:           catalogResult.clone,
+		Equal:           equalCatalogResult,
+		Empty:           emptyCatalogResult,
+	})
 }
 
 func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
@@ -96,71 +111,28 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 	return models
 }
 
-func (d *Driver) resolveCatalog(ctx context.Context) catalogResult {
+func (d *Driver) resolveCatalog(ctx context.Context, refresh bool) catalogResult {
 	if d.cfg.Models != nil {
 		return catalogResult{models: cloneModels(d.cfg.Models), availability: domain.HarnessUnverified}
 	}
-	for {
-		d.catalog.mu.Lock()
-		if time.Now().Before(d.catalog.expires) {
-			res := d.catalog.result.clone()
-			d.catalog.mu.Unlock()
-			return res
-		}
-		if ctx.Err() != nil {
-			res := d.catalog.result.clone()
-			d.catalog.mu.Unlock()
-			return res
-		}
-		inflight := d.catalog.inflight
-		if inflight == nil {
-			inflight = make(chan struct{})
-			fetchGen := d.catalog.generation
-			d.catalog.inflight = inflight
-			go d.refreshModels(inflight, fetchGen)
-		}
-		d.catalog.mu.Unlock()
-
-		select {
-		case <-inflight:
-		case <-ctx.Done():
-			d.catalog.mu.Lock()
-			res := d.catalog.result.clone()
-			d.catalog.mu.Unlock()
-			return res
-		}
+	if refresh {
+		return d.catalog.Refresh(ctx)
 	}
+	return d.catalog.Get(ctx)
 }
 
-func (d *Driver) refreshModels(inflight chan struct{}, fetchGen uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ModelListTimeout)
-	defer cancel()
+func (d *Driver) probeCatalog(ctx context.Context) (catalogResult, error) {
 	fetched, binary, err := d.fetchModels(ctx)
-	failed := err != nil || len(fetched.models) == 0
-	ttl := d.cfg.ModelListCacheTTL
 	if err != nil {
 		slog.Warn("Pi model discovery failed", "binary", binary, "status", transport.ProbeFailure(err))
+		return catalogResult{}, err
 	}
-	if failed {
-		ttl = d.cfg.ModelListFailureCooldown
+	if len(fetched.models) == 0 {
+		return catalogResult{}, errors.New("pi model discovery returned no models")
 	}
-	d.catalog.mu.Lock()
-	defer d.catalog.mu.Unlock()
-	if d.catalog.generation == fetchGen {
-		if !failed || len(d.catalog.result.models) == 0 {
-			d.catalog.result = fetched
-		}
-		// A non-empty RPC model catalog is sufficient to mark Pi ready.
-		d.catalog.result.availability = domain.HarnessReady
-		if failed {
-			d.catalog.result.availability = transport.ProbeFailure(err)
-		}
-		d.catalog.expires = time.Now().Add(ttl)
-	}
-	if d.catalog.inflight == inflight {
-		d.catalog.inflight = nil
-	}
-	close(inflight)
+	// A non-empty RPC model catalog is sufficient to mark Pi ready.
+	fetched.availability = domain.HarnessReady
+	return fetched, nil
 }
 
 func (d *Driver) fetchModels(ctx context.Context) (res catalogResult, binary string, err error) {

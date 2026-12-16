@@ -42,21 +42,25 @@ type initializeResponse struct {
 }
 
 type threadStartParams struct {
-	Config         map[string]any `json:"config,omitempty"`
-	Model          string         `json:"model,omitempty"`
-	Cwd            string         `json:"cwd,omitempty"`
-	ApprovalPolicy string         `json:"approvalPolicy,omitempty"`
-	Sandbox        string         `json:"sandbox,omitempty"`
+	Config            map[string]any `json:"config,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	ServiceTier       string         `json:"serviceTier,omitempty"`
+	Cwd               string         `json:"cwd,omitempty"`
+	ApprovalPolicy    string         `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer string         `json:"approvalsReviewer,omitempty"`
+	Sandbox           string         `json:"sandbox,omitempty"`
 }
 
 type threadResumeParams struct {
-	Config         map[string]any `json:"config,omitempty"`
-	ThreadID       string         `json:"threadId"`
-	Model          string         `json:"model,omitempty"`
-	Cwd            string         `json:"cwd,omitempty"`
-	ApprovalPolicy string         `json:"approvalPolicy,omitempty"`
-	Sandbox        string         `json:"sandbox,omitempty"`
-	ExcludeTurns   bool           `json:"excludeTurns,omitempty"`
+	Config            map[string]any `json:"config,omitempty"`
+	ThreadID          string         `json:"threadId"`
+	Model             string         `json:"model,omitempty"`
+	ServiceTier       string         `json:"serviceTier,omitempty"`
+	Cwd               string         `json:"cwd,omitempty"`
+	ApprovalPolicy    string         `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer string         `json:"approvalsReviewer,omitempty"`
+	Sandbox           string         `json:"sandbox,omitempty"`
+	ExcludeTurns      bool           `json:"excludeTurns,omitempty"`
 }
 
 type threadWire struct {
@@ -95,23 +99,27 @@ type turnStartParams struct {
 	Input               []userInput    `json:"input"`
 	Cwd                 string         `json:"cwd,omitempty"`
 	ApprovalPolicy      string         `json:"approvalPolicy,omitempty"`
+	ApprovalsReviewer   string         `json:"approvalsReviewer,omitempty"`
 	SandboxPolicy       *sandboxPolicy `json:"sandboxPolicy,omitempty"`
 	Model               string         `json:"model,omitempty"`
 	Effort              string         `json:"effort,omitempty"`
+	ServiceTier         string         `json:"serviceTier,omitempty"`
 }
 
 func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
 	cwd := effectiveCodexCwd(spec)
-	approvalPolicy, _, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+	approvalPolicy, _, approvalsReviewer, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
 	return turnStartParams{
 		ThreadID:            threadID,
 		ClientUserMessageID: messageID,
 		Input:               items,
 		Cwd:                 cwd,
 		ApprovalPolicy:      approvalPolicy,
+		ApprovalsReviewer:   approvalsReviewer,
 		SandboxPolicy:       policy,
 		Model:               model,
 		Effort:              spec.ThinkingLevel,
+		ServiceTier:         spec.ServiceTier,
 	}
 }
 
@@ -486,7 +494,7 @@ func validateAttachmentRelativePath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-func resolveApprovalAndSandbox(mode string, cwd string, workspaceDir string, projects []domain.ProjectRef) (string, string, *sandboxPolicy) {
+func resolveApprovalAndSandbox(mode string, cwd string, workspaceDir string, projects []domain.ProjectRef) (string, string, string, *sandboxPolicy) {
 	roots := collectWritableRoots(workspaceDir, projects)
 
 	switch strings.ToLower(strings.TrimSpace(mode)) {
@@ -494,29 +502,35 @@ func resolveApprovalAndSandbox(mode string, cwd string, workspaceDir string, pro
 		// Preserve Codex's native config.toml approval_policy and sandbox_mode
 		// unless extra project paths beyond cwd need explicit writable roots.
 		if hasExtraProjectPaths(cwd, projects) {
-			return "", "", &sandboxPolicy{
+			return "", "", "", &sandboxPolicy{
 				Type:          "workspaceWrite",
 				WritableRoots: roots,
 			}
 		}
-		return "", "", nil
+		return "", "", "", nil
 	case "never", "full-access", "danger-full-access":
-		return "never", "danger-full-access", &sandboxPolicy{
+		return "never", "danger-full-access", "", &sandboxPolicy{
 			Type: "dangerFullAccess",
 		}
 	case "read-only", "readonly":
-		return "untrusted", "read-only", &sandboxPolicy{
+		return "on-request", "read-only", "user", &sandboxPolicy{
 			Type:          "readOnly",
 			NetworkAccess: false,
 		}
+	case "auto":
+		return "on-request", "workspace-write", "auto_review", &sandboxPolicy{
+			Type:          "workspaceWrite",
+			WritableRoots: roots,
+		}
 	case "untrusted":
-		return "untrusted", "workspace-write", &sandboxPolicy{
+		// Legacy persisted session compatibility only; never advertised in Capabilities.
+		return "untrusted", "workspace-write", "", &sandboxPolicy{
 			Type:          "workspaceWrite",
 			WritableRoots: roots,
 		}
 	default:
 		// "on-request", "workspace-write", or unrecognized explicit mode.
-		return "on-request", "workspace-write", &sandboxPolicy{
+		return "on-request", "workspace-write", "user", &sandboxPolicy{
 			Type:          "workspaceWrite",
 			WritableRoots: roots,
 		}

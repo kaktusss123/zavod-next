@@ -47,10 +47,14 @@ func (c *client) handleSubscribeShell() {
 	}
 	c.shellStop = cancel
 	updSvc, hasLocalUpdates := c.h.engine.(domain.NodeUpdateService)
+	capSvc, hasLocalCaps := c.h.engine.(domain.NodeCapabilitiesService)
 	if c.h.engine != nil {
 		c.wg.Add(1)
 	}
 	if hasLocalUpdates {
+		c.wg.Add(1)
+	}
+	if hasLocalCaps {
 		c.wg.Add(1)
 	}
 	if c.h.peers != nil {
@@ -90,6 +94,13 @@ func (c *client) handleSubscribeShell() {
 		go func() {
 			defer c.wg.Done()
 			c.runLocalUpdateSub(subCtx, updSvc)
+		}()
+	}
+
+	if hasLocalCaps {
+		go func() {
+			defer c.wg.Done()
+			c.runLocalCapabilitiesSub(subCtx, capSvc)
 		}()
 	}
 
@@ -133,6 +144,37 @@ func (c *client) runLocalUpdateSub(ctx context.Context, svc domain.NodeUpdateSer
 				return
 			}
 			if !send(status) {
+				return
+			}
+		}
+	}
+}
+
+func (c *client) runLocalCapabilitiesSub(ctx context.Context, svc domain.NodeCapabilitiesService) {
+	sub, err := svc.SubscribeCapabilities(ctx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	nodeID := c.h.localNodeID(ctx)
+	if nodeID == "" {
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case caps, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			raw, encErr := encodeNodeCapabilities(nodeID, caps)
+			if encErr != nil {
+				continue
+			}
+			if !c.enqueueSubscription(ctx, raw, nil) {
 				return
 			}
 		}
@@ -826,6 +868,22 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		raw, err := encodeNodeUpdate(ev.NodeID, *ev.UpdateStatus)
+		if err != nil {
+			return
+		}
+		c.enqueue(raw, nil)
+
+	case peer.HubEventNodeCapabilities:
+		if ev.Capabilities == nil {
+			return
+		}
+		c.peerShellMu.Lock()
+		subscribed := c.peerShellCtx != nil
+		c.peerShellMu.Unlock()
+		if !subscribed {
+			return
+		}
+		raw, err := encodeNodeCapabilities(ev.NodeID, ev.Capabilities)
 		if err != nil {
 			return
 		}

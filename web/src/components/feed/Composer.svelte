@@ -130,7 +130,7 @@
     atlassian?: AtlassianApi;
     onOpenJiraSettings?: (nodeId: string, trigger: HTMLElement | null) => void;
     onOpenWorkspace?: () => void;
-    onRetryNodes?: () => void;
+    onRetryNodes?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     onDismissRestartRequired?: () => void;
   }
 
@@ -547,6 +547,7 @@
     mode === "session" &&
       (activeParamEntry.modelId.pending !== null ||
         activeParamEntry.thinkingLevel.pending !== null ||
+        activeParamEntry.serviceTier.pending !== null ||
         activeParamEntry.permissionMode.pending !== null),
   );
   const applyRestartAvailability = $derived(
@@ -594,6 +595,7 @@
     const values = {
       modelId: session.modelId,
       thinkingLevel: session.thinkingLevel,
+      serviceTier: session.serviceTier,
       permissionMode: session.permissionMode,
     };
     const nodeEpoch = sessionStore.getCursor(nodeId, session.id)?.nodeEpoch ?? null;
@@ -968,17 +970,27 @@
         if (willHideTrigger) restoreFocusAfterHiddenAccessTrigger(key);
       } else if (field === "modelId") {
         firstSend.setModelId(value);
+      } else if (field === "serviceTier") {
+        firstSend.setServiceTier(value);
       } else {
         firstSend.setThinkingLevel(value);
       }
       return;
     }
-    if (value === null || !activeParamTarget) return Promise.resolve(false);
-    return composer.sessionParams.patch(sessionStore, activeParamTarget, field, value, {
-      canWrite: canWriteSession,
-      capabilities: modeView.params.activeCapability,
-      currentModelId: modeView.params.modelId,
-    });
+    if (!activeParamTarget) return Promise.resolve(false);
+    if (value === null && field !== "serviceTier") return Promise.resolve(false);
+    return composer.sessionParams.patch(
+      sessionStore,
+      activeParamTarget,
+      field,
+      value ?? "",
+      {
+        canWrite: canWriteSession,
+        capabilities: modeView.params.activeCapability,
+        currentModelId: modeView.params.modelId,
+        currentServiceTier: modeView.params.serviceTier,
+      },
+    );
   }
 
   function openLocalFilePicker(): void {
@@ -1249,7 +1261,7 @@
         onClearValidationError={() => (validationError = null)}
         onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
-        {onRetryNodes}
+        onRetryNodes={onRetryNodes ? () => void onRetryNodes({ refresh: true }) : undefined}
       />
       {#if firstSend.pendingAttachmentNames.length > 0 && !firstSend.showRecoveryPanel}
         <div
@@ -1321,6 +1333,7 @@
                 canWrite: canWriteSession,
                 capabilities: modeView.params.activeCapability,
                 currentModelId: modeView.params.modelId,
+                currentServiceTier: modeView.params.serviceTier,
               },
             )}
           onDismissParamEdit={(field) =>
@@ -1606,6 +1619,8 @@
             disabledReason={modeView.paramsDisabledReason}
             fieldState={activeParamEntry.permissionMode}
             canClear={mode === "draft"}
+            refreshingCapabilities={nodesLoading}
+            onRefreshCapabilities={onRetryNodes}
             {isPhone}
             onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
           />
@@ -1673,10 +1688,11 @@
             disabledReason={modeView.paramsDisabledReason}
             modelState={activeParamEntry.modelId}
             thinkingState={activeParamEntry.thinkingLevel}
+            serviceTierState={activeParamEntry.serviceTier}
             runtimeComparison={runtimeComparison}
             restartAvailability={applyRestartAvailability}
-            refreshingModels={nodesLoading}
-            onRefreshModels={onRetryNodes}
+            refreshingCapabilities={nodesLoading}
+            onRefreshCapabilities={onRetryNodes}
             {isPhone}
             onRequestApplyRestart={openApplyRestartModal}
             onSelectHarness={(nextHarness) => {

@@ -26,7 +26,7 @@ type serverKey struct {
 // and account/config file identities too. Never read or log credential data.
 func (d *Driver) compatibleServer(spec domain.LaunchSpec, cfg *transport.Config) (serverKey, bool) {
 	switch spec.PermissionMode {
-	case "on-request", "untrusted", "read-only":
+	case "on-request", "untrusted", "read-only", "auto":
 	default:
 		return serverKey{}, false
 	}

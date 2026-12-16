@@ -150,6 +150,7 @@ SELECT
     s.workspace_dir,
     s.model_id,
     s.thinking_level,
+    s.service_tier,
     s.permission_mode,
     s.status,
     s.queue_paused,
@@ -180,6 +181,7 @@ type GetSessionByIDRow struct {
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
+	ServiceTier            string
 	PermissionMode         string
 	Status                 string
 	QueuePaused            int64
@@ -203,6 +205,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (GetSessionByID
 		&i.WorkspaceDir,
 		&i.ModelID,
 		&i.ThinkingLevel,
+		&i.ServiceTier,
 		&i.PermissionMode,
 		&i.Status,
 		&i.QueuePaused,
@@ -222,6 +225,7 @@ SELECT
     harness,
     model_id,
     thinking_level,
+    service_tier,
     permission_mode,
     queue_paused
 FROM sessions
@@ -232,6 +236,7 @@ type GetSessionInputSettingsRow struct {
 	Harness        string
 	ModelID        string
 	ThinkingLevel  string
+	ServiceTier    string
 	PermissionMode string
 	QueuePaused    int64
 }
@@ -243,6 +248,7 @@ func (q *Queries) GetSessionInputSettings(ctx context.Context, id string) (GetSe
 		&i.Harness,
 		&i.ModelID,
 		&i.ThinkingLevel,
+		&i.ServiceTier,
 		&i.PermissionMode,
 		&i.QueuePaused,
 	)
@@ -404,12 +410,12 @@ func (q *Queries) InitSessionResultProjection(ctx context.Context, sessionID str
 const insertSession = `-- name: InsertSession :exec
 INSERT INTO sessions (
     id, title, harness, native_session_id, workspace_dir,
-    model_id, thinking_level, permission_mode, status,
+    model_id, thinking_level, service_tier, permission_mode, status,
     queue_paused, active_launch_id, sandbox_restart_required,
     archived_at, deleted_at, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?
 )
@@ -423,6 +429,7 @@ type InsertSessionParams struct {
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
+	ServiceTier            string
 	PermissionMode         string
 	Status                 string
 	QueuePaused            int64
@@ -443,6 +450,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.WorkspaceDir,
 		arg.ModelID,
 		arg.ThinkingLevel,
+		arg.ServiceTier,
 		arg.PermissionMode,
 		arg.Status,
 		arg.QueuePaused,
@@ -851,6 +859,7 @@ SET
     title = ?,
     model_id = ?,
     thinking_level = ?,
+    service_tier = ?,
     permission_mode = ?,
     archived_at = ?,
     updated_at = ?
@@ -861,6 +870,7 @@ type UpdateSessionMetaParams struct {
 	Title          string
 	ModelID        string
 	ThinkingLevel  string
+	ServiceTier    string
 	PermissionMode string
 	ArchivedAt     sql.NullString
 	UpdatedAt      string
@@ -872,6 +882,7 @@ func (q *Queries) UpdateSessionMeta(ctx context.Context, arg UpdateSessionMetaPa
 		arg.Title,
 		arg.ModelID,
 		arg.ThinkingLevel,
+		arg.ServiceTier,
 		arg.PermissionMode,
 		arg.ArchivedAt,
 		arg.UpdatedAt,

@@ -129,29 +129,3 @@ func (c Config) commandArgs() []string {
 	args = append(args, c.ExtraArgs...)
 	return args
 }
-
-// DefaultModels returns the default Codex model list advertised in Capabilities.
-func DefaultModels() []domain.ModelInfo {
-	levels := []string{"low", "medium", "high", "xhigh"}
-	return []domain.ModelInfo{
-		{ID: "gpt-5.4", DisplayName: "GPT-5.4", ThinkingLevels: append([]string(nil), levels...)},
-		{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", ThinkingLevels: append([]string(nil), levels...)},
-		{ID: "gpt-5.2-codex", DisplayName: "GPT-5.2 Codex", ThinkingLevels: append([]string(nil), levels...)},
-		{ID: "o3", DisplayName: "o3", ThinkingLevels: []string{"low", "medium", "high"}},
-	}
-}
-
-// DefaultPermissionModes returns the Codex AskForApproval modes advertised in Capabilities.
-func DefaultPermissionModes() []string {
-	return []string{"on-request", "untrusted", "never"}
-}
-
-// DefaultPermissionModeKinds returns semantic kinds for the Codex modes
-// advertised in Capabilities, matching resolveApprovalAndSandbox.
-func DefaultPermissionModeKinds() map[string]domain.PermissionModeKind {
-	return map[string]domain.PermissionModeKind{
-		"on-request": domain.PermissionModeKindWorkspaceOnRequest,
-		"untrusted":  domain.PermissionModeKindWorkspaceUntrusted,
-		"never":      domain.PermissionModeKindUnrestricted,
-	}
-}

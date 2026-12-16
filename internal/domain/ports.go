@@ -119,6 +119,20 @@ type SessionDeliveryGuard interface {
 	Invalidated() <-chan struct{}
 }
 
+// CapabilitiesSubscription streams live []Capabilities snapshots when local
+// harness capabilities change.
+type CapabilitiesSubscription interface {
+	Events() <-chan []Capabilities
+	Close()
+}
+
+// NodeCapabilitiesService is an optional EngineService port for explicit
+// capability refresh and live capability change subscriptions.
+type NodeCapabilitiesService interface {
+	RefreshNodeInfo(ctx context.Context) (NodeInfo, error)
+	SubscribeCapabilities(ctx context.Context) (CapabilitiesSubscription, error)
+}
+
 // EngineService is the primary application port implemented by internal/engine and called by internal/transport.
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)
@@ -227,6 +241,15 @@ type DriverSession interface {
 // can switch permission mode on a running process without restarting it.
 type LivePermissionModeSession interface {
 	SetPermissionMode(ctx context.Context, mode string) error
+}
+
+// LiveCapabilitiesDriver is optionally implemented by HarnessDrivers that
+// support explicit cache-bypassing refresh, live capability change observers,
+// and clean background timer/goroutine shutdown.
+type LiveCapabilitiesDriver interface {
+	RefreshCapabilities(ctx context.Context) (Capabilities, error)
+	SetCapabilitiesObserver(fn func())
+	Close()
 }
 
 // HarnessDriver is the deep harness adapter port implemented by internal/driver.

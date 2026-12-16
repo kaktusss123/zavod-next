@@ -31,6 +31,7 @@ type Session struct {
 	modeUseConfigOption bool
 	modeConfigID        string
 	autoApproveBase     string
+	autoApproveMode     string // native mode under which autoApprove is currently active
 	autoApprove         bool
 	modeRevision        uint64                    // invalidates a pending activation on native drift or another selection
 	observed            *domain.ExecutionSettings // immutable once stored; replaced wholesale

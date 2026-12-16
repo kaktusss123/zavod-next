@@ -19,6 +19,7 @@ import (
 var (
 	_ domain.HarnessDriver             = (*Driver)(nil)
 	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+	_ domain.LiveCapabilitiesDriver    = (*Driver)(nil)
 )
 
 const maxSessionIDBytes = 256
@@ -28,18 +29,26 @@ type Driver struct {
 	cfg          Config
 	launchMu     sync.RWMutex
 	launchSpec   domain.HarnessLaunchSpec
-	catalogCache catalogCache
+	catalogCache *transport.CatalogCache[catalog]
 }
 
 func New(cfg Config) *Driver {
 	cfg = cfg.withDefaults()
 	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
-	cfg.Models = catalog{models: cfg.Models}.clone().models
+	if cfg.Models != nil {
+		models := cloneModels(cfg.Models)
+		if models == nil {
+			models = []domain.ModelInfo{}
+		}
+		cfg.Models = models
+	}
 	if cfg.EnableJournalObserver != nil {
 		enabled := *cfg.EnableJournalObserver
 		cfg.EnableJournalObserver = &enabled
 	}
-	return &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg}
+	d.catalogCache = d.newCatalogCache()
+	return d
 }
 
 func (*Driver) Name() string { return HarnessName }
@@ -50,7 +59,15 @@ func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.launchMu.Lock()
 	d.launchSpec = spec.Clone()
 	d.launchMu.Unlock()
-	d.invalidateCatalogCache()
+	d.catalogCache.Invalidate()
+}
+
+func (d *Driver) SetCapabilitiesObserver(fn func()) {
+	d.catalogCache.SetOnChange(fn)
+}
+
+func (d *Driver) Close() {
+	d.catalogCache.Close()
 }
 
 func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
@@ -61,16 +78,22 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 }
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
-	cat := d.resolveCatalog(ctx)
+	return d.buildCapabilities(d.resolveCatalog(ctx, false)), nil
+}
+
+func (d *Driver) RefreshCapabilities(ctx context.Context) (domain.Capabilities, error) {
+	return d.buildCapabilities(d.resolveCatalog(ctx, true)), nil
+}
+
+func (d *Driver) buildCapabilities(cat catalog) domain.Capabilities {
 	defaultMode := cat.defaultPermissionMode
-	if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
+	if len(cat.modes) == 0 {
+		defaultMode = ""
+	} else if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
 		defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig())
 	}
-	if autoApproveBase(cat.modes) != "" {
+	if len(cat.modes) > 0 && autoApproveBase(cat.modes) != "" {
 		cat.modes = append(cat.modes, domain.PermissionModeZavodAutoApprove)
-	}
-	if ctx.Err() != nil {
-		cat.availability = domain.HarnessUnavailable
 	}
 	return domain.Capabilities{
 		Availability:          cat.availability,
@@ -86,7 +109,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		DefaultModelID:        cat.defaultModelID,
 		DefaultThinkingLevel:  cat.defaultThinkingLevel,
 		DefaultPermissionMode: defaultMode,
-	}, nil
+	}
 }
 
 type sessionRef struct {
@@ -392,6 +415,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	modeConfigID := s.modeConfigID
 	// Revocation takes effect even when the next native setter fails.
 	s.autoApprove = false
+	s.autoApproveMode = ""
 	s.modeRevision++
 	revision := s.modeRevision
 	enable := mode == domain.PermissionModeZavodAutoApprove
@@ -404,6 +428,9 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	}
 	if s.observed != nil && s.observed.PermissionMode == mode {
 		s.autoApprove = enable
+		if enable {
+			s.autoApproveMode = mode
+		}
 		s.mu.Unlock()
 		return nil
 	}
@@ -419,6 +446,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 		return fmt.Errorf("%w: agy changed mode during auto-approval activation", domain.ErrConflict)
 	}
 	s.autoApprove = true
+	s.autoApproveMode = mode
 	return nil
 }
 

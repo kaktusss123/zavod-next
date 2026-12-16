@@ -20,20 +20,23 @@ import (
 var (
 	_ domain.HarnessDriver             = (*Driver)(nil)
 	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+	_ domain.LiveCapabilitiesDriver    = (*Driver)(nil)
 )
 
 type Driver struct {
 	cfg        Config
 	launchMu   sync.RWMutex
 	launchSpec domain.HarnessLaunchSpec
-	catalog    catalogCache
+	catalog    *transport.CatalogCache[catalogResult]
 }
 
 func New(cfg Config) *Driver {
 	cfg = cfg.withDefaults()
 	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
 	cfg.Models = cloneModels(cfg.Models)
-	return &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg}
+	d.catalog = d.newCatalogCache()
+	return d
 }
 
 func (*Driver) Name() string { return HarnessName }
@@ -44,7 +47,15 @@ func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.launchMu.Lock()
 	d.launchSpec = spec.Clone()
 	d.launchMu.Unlock()
-	d.invalidateCatalogCache()
+	d.catalog.Invalidate()
+}
+
+func (d *Driver) SetCapabilitiesObserver(fn func()) {
+	d.catalog.SetOnChange(fn)
+}
+
+func (d *Driver) Close() {
+	d.catalog.Close()
 }
 
 func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
@@ -55,11 +66,15 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 }
 
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
-	cat := d.resolveCatalog(ctx)
+	return d.buildCapabilities(d.resolveCatalog(ctx, false)), nil
+}
+
+func (d *Driver) RefreshCapabilities(ctx context.Context) (domain.Capabilities, error) {
+	return d.buildCapabilities(d.resolveCatalog(ctx, true)), nil
+}
+
+func (d *Driver) buildCapabilities(cat catalogResult) domain.Capabilities {
 	defaultModelID, defaultThinkingLevel := resolveCapabilityDefaults(cat, d.readUserSettings())
-	if ctx.Err() != nil {
-		cat.availability = domain.HarnessUnavailable
-	}
 	return domain.Capabilities{
 		Availability:         cat.availability,
 		Harness:              HarnessName,
@@ -70,7 +85,7 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		Models:               cat.models,
 		DefaultModelID:       defaultModelID,
 		DefaultThinkingLevel: defaultThinkingLevel,
-	}, nil
+	}
 }
 
 func (d *Driver) transportConfig(cwd string, args ...string) transport.Config {

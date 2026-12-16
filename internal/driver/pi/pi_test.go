@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,9 +211,17 @@ func TestCapabilitiesCatalogTTLAndConcurrentProbe(t *testing.T) {
 	if _, err := os.Stat(rows[0].Cwd); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temporary probe cwd remains: %v", err)
 	}
+	defer d.Close()
 	time.Sleep(cfg.ModelListCacheTTL + 20*time.Millisecond)
 	got, _ := d.Capabilities(t.Context())
-	if len(got.Models) != 4 || countCommands(readTrace(t, trace), "get_available_models") != 2 {
+	if len(got.Models) != 4 {
+		t.Fatalf("SWR expired read dropped models: %+v", got.Models)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for countCommands(readTrace(t, trace), "get_available_models") < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if countCommands(readTrace(t, trace), "get_available_models") != 2 {
 		t.Fatal("catalog was not refreshed after TTL")
 	}
 }
@@ -221,6 +230,7 @@ func TestCapabilitiesFallbackAndFailureCooldown(t *testing.T) {
 	cfg, trace := fakeConfig(t, "reject-catalog")
 	cfg.ModelListFailureCooldown = 250 * time.Millisecond
 	d := New(cfg)
+	defer d.Close()
 	for range 4 {
 		got, err := d.Capabilities(t.Context())
 		if err != nil || len(got.Models) != 0 || got.Harness != HarnessName || !got.SupportsNativeResume {
@@ -232,6 +242,10 @@ func TestCapabilitiesFallbackAndFailureCooldown(t *testing.T) {
 	}
 	time.Sleep(cfg.ModelListFailureCooldown + 20*time.Millisecond)
 	_, _ = d.Capabilities(t.Context())
+	deadline := time.Now().Add(2 * time.Second)
+	for countCommands(readTrace(t, trace), "get_available_models") < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
 		t.Fatalf("expected another probe after cooldown, got %d", got)
 	}
@@ -499,7 +513,7 @@ func TestEffectivePiCwd(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	controlFile := filepath.Join(t.TempDir(), "state")
 	if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
@@ -508,9 +522,13 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	t.Setenv(fakeControlEnv, controlFile)
 
 	cfg, trace := fakeConfig(t, "control-catalog")
-	cfg.ModelListCacheTTL = 120 * time.Millisecond
-	cfg.ModelListFailureCooldown = 200 * time.Millisecond
+	cfg.ModelListCacheTTL = 5 * time.Second
+	cfg.ModelListFailureCooldown = 5 * time.Second
 	d := New(cfg)
+	defer d.Close()
+
+	var changes atomic.Int32
+	d.SetCapabilitiesObserver(func() { changes.Add(1) })
 
 	// 1. Populate cache.
 	caps1, err := d.Capabilities(t.Context())
@@ -524,21 +542,22 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 		t.Fatalf("initial probe count = %d, want 1", got)
 	}
 
-	// 2. Expire TTL and fail refresh -> previously cached models and defaults remain available during cooldown.
+	// 2. 1st transient failure preserves previously verified lastGood briefly without emitting onChange.
 	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(cfg.ModelListCacheTTL + 30*time.Millisecond)
-
-	caps2, err := d.Capabilities(t.Context())
+	caps2, err := d.RefreshCapabilities(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if caps2.Availability != domain.HarnessUnavailable || len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
-		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
+	if caps2.Availability != domain.HarnessReady || len(caps2.Models) != 4 || caps2.DefaultModelID != "example/mapped" || caps2.DefaultThinkingLevel != "high" {
+		t.Fatalf("1st transient failure must preserve lastGood, got %+v", caps2)
+	}
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("1st transient failure must not fire onChange, got %d", got)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
-		t.Fatalf("probe count after failed refresh = %d, want 2", got)
+		t.Fatalf("probe count after 1st failure = %d, want 2", got)
 	}
 
 	// Second call during cooldown must not re-spawn.
@@ -546,38 +565,42 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if caps3.Availability != domain.HarnessUnavailable || len(caps3.Models) != 4 || caps3.DefaultModelID != "example/mapped" {
+	if len(caps3.Models) != 4 || caps3.DefaultModelID != "example/mapped" {
 		t.Fatalf("expected preserved models during cooldown, got %+v", caps3)
 	}
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
 		t.Fatalf("cooldown call unexpectedly re-spawned (count=%d)", got)
 	}
 
-	// 3. Empty model list also preserves stale cache.
+	// 3. 2nd consecutive transient failure (empty model list) clears models honestly and emits onChange.
 	if err := os.WriteFile(controlFile, []byte("empty"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(cfg.ModelListFailureCooldown + 30*time.Millisecond)
-	capsEmpty, err := d.Capabilities(t.Context())
+	capsEmpty, err := d.RefreshCapabilities(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capsEmpty.Availability != domain.HarnessUnavailable || len(capsEmpty.Models) != 4 || capsEmpty.DefaultModelID != "example/mapped" {
-		t.Fatalf("expected preserved models on empty refresh, got %+v", capsEmpty)
+	if capsEmpty.Availability != domain.HarnessUnavailable || len(capsEmpty.Models) != 0 || capsEmpty.DefaultModelID != "" {
+		t.Fatalf("2nd consecutive transient failure must clear models honestly, got %+v", capsEmpty)
+	}
+	if got := changes.Load(); got != 2 {
+		t.Fatalf("2nd transient failure must emit onChange, got %d", got)
 	}
 
-	// 4. Subsequent refresh succeeds and updates cache.
+	// 4. Subsequent refresh succeeds, restores models, and emits onChange.
 	if err := os.WriteFile(controlFile, []byte("updated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(cfg.ModelListFailureCooldown + 30*time.Millisecond)
-	capsUpdated, err := d.Capabilities(t.Context())
+	capsUpdated, err := d.RefreshCapabilities(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if capsUpdated.Availability != domain.HarnessReady || len(capsUpdated.Models) != 1 || capsUpdated.Models[0].ID != "other/base" ||
 		capsUpdated.DefaultModelID != "other/base" || capsUpdated.DefaultThinkingLevel != "medium" {
 		t.Fatalf("expected updated catalog after recovery, got %+v", capsUpdated)
+	}
+	if got := changes.Load(); got != 3 {
+		t.Fatalf("recovery must emit onChange, got %d", got)
 	}
 
 	// 5. ApplyLaunchSpec invalidates cache so a failure does not preserve old models.

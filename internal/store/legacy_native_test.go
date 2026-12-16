@@ -67,10 +67,7 @@ func TestUpgradeRecoversOnlyProvenLegacyNativeOrigins(t *testing.T) {
 		}
 		nativeID := "native-" + tc.id
 		// In the legacy launch flow this was committed before BeginDirectInput.
-		_, opened, err := legacy.UpdateSessionRuntime(ctx, tc.id, domain.SessionStatusIdle, &nativeID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		opened := seedLegacyRuntimeOpen(t, ctx, legacy, tc.id, nativeID)
 		if tc.attempt != "" {
 			seedLegacyDirectInput(t, ctx, legacy, tc.id, tc.attempt)
 		}
@@ -139,10 +136,16 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		now := st.now()
 		stamp := formatTime(now)
 		// The v2 database only had the session, root stream, event and receipt.
-		// Build those records without the current command lookup tables.
-		if err := q.InsertSession(ctx, db.InsertSessionParams{
-			ID: id, Harness: "codex", Status: string(domain.SessionStatusIdle), CreatedAt: stamp, UpdatedAt: stamp,
-		}); err != nil {
+		// Build those records using the v2 sessions schema without later columns or tables.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sessions (
+				id, title, harness, native_session_id, workspace_dir,
+				model_id, thinking_level, permission_mode, status,
+				queue_paused, active_launch_id, sandbox_restart_required,
+				archived_at, deleted_at, created_at, updated_at
+			) VALUES (?, '', 'codex', '', '', '', '', '', ?, 0, 0, 0, NULL, NULL, ?, ?)`,
+			id, string(domain.SessionStatusIdle), stamp, stamp,
+		); err != nil {
 			return err
 		}
 		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
@@ -151,14 +154,19 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		}); err != nil {
 			return err
 		}
-		sess, err := getSessionAtTx(ctx, tx, q, id, now)
+		sess, err := getLegacySessionV2Tx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		created, err = st.appendSessionUpdateTx(ctx, tx, q, id, now)
+		ev, err := insertLegacyEventWithReturnTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind:    domain.StreamEventKindSession,
+			Action:  domain.SessionMutationUpdated,
+			Session: &sess,
+		}, now)
 		if err != nil {
 			return err
 		}
+		created = ev
 		raw, err := json.Marshal(sess)
 		if err != nil {
 			return err
@@ -171,6 +179,104 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		t.Fatal(err)
 	}
 	return created
+}
+
+func seedLegacyRuntimeOpen(t *testing.T, ctx context.Context, st *Store, id, nativeID string) domain.StreamEvent {
+	t.Helper()
+	var opened domain.StreamEvent
+	err := st.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		now := st.now()
+		stamp := formatTime(now)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions
+			SET status = ?, native_session_id = ?, updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			string(domain.SessionStatusIdle), nativeID, stamp, id,
+		); err != nil {
+			return err
+		}
+		sess, err := getLegacySessionV2Tx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		opened, err = insertLegacyEventWithReturnTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind:    domain.StreamEventKindSession,
+			Action:  domain.SessionMutationUpdated,
+			Session: &sess,
+		}, now)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return opened
+}
+
+func getLegacySessionV2Tx(ctx context.Context, tx *sql.Tx, id string) (domain.Session, error) {
+	var (
+		sess                    domain.Session
+		status                  string
+		queuePaused             int64
+		sandboxRestartRequired  int64
+		createdAtStr, updatedAt string
+	)
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, title, harness, native_session_id, workspace_dir,
+			model_id, thinking_level, permission_mode, status,
+			queue_paused, active_launch_id, sandbox_restart_required,
+			created_at, updated_at
+		FROM sessions
+		WHERE id = ? AND deleted_at IS NULL`, id,
+	).Scan(
+		&sess.ID, &sess.Title, &sess.Harness, &sess.NativeSessionID, &sess.WorkspaceDir,
+		&sess.ModelID, &sess.ThinkingLevel, &sess.PermissionMode, &status,
+		&queuePaused, &sess.ActiveLaunchID, &sandboxRestartRequired,
+		&createdAtStr, &updatedAt,
+	); err != nil {
+		return domain.Session{}, err
+	}
+	var err error
+	if sess.CreatedAt, err = parseTime(createdAtStr); err != nil {
+		return domain.Session{}, err
+	}
+	if sess.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return domain.Session{}, err
+	}
+	sess.Status = domain.SessionStatus(status)
+	sess.QueuePaused = queuePaused != 0
+	sess.SandboxRestartRequired = sandboxRestartRequired != 0
+	return sess, nil
+}
+
+func insertLegacyEventWithReturnTx(ctx context.Context, q *db.Queries, sessionID, streamID, turnID string, kind domain.StreamEventKind, payload any, now time.Time) (domain.StreamEvent, error) {
+	seq, err := q.IncrementLastSeq(ctx)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	raw, err := marshalPayload(payload)
+	if err != nil {
+		return domain.StreamEvent{}, err
+	}
+	if err := q.InsertStreamEvent(ctx, db.InsertStreamEventParams{
+		Seq:         seq,
+		SessionID:   sessionID,
+		StreamID:    streamID,
+		TurnID:      turnID,
+		Kind:        string(kind),
+		PayloadJson: string(raw),
+		CreatedAt:   formatTime(now),
+	}); err != nil {
+		return domain.StreamEvent{}, err
+	}
+	return domain.StreamEvent{
+		Seq:         seq,
+		SessionID:   sessionID,
+		StreamID:    streamID,
+		TurnID:      turnID,
+		Kind:        kind,
+		PayloadJSON: raw,
+		CreatedAt:   now,
+	}, nil
 }
 
 func seedLegacyDirectInput(t *testing.T, ctx context.Context, st *Store, sessionID string, state domain.DeliveryState) {

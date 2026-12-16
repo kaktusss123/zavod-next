@@ -7,7 +7,13 @@
     EMPTY_PARAM_FIELD_STATE,
     type ParamFieldState,
   } from "../../lib/composerSessionParams.svelte.js";
-  import { getAllowedThinkingLevels } from "../../lib/firstSendState.js";
+  import {
+    formatServiceTierLabel,
+    getAllowedServiceTierOptions,
+    getAllowedThinkingLevels,
+    STANDARD_SERVICE_TIER_ID,
+    type ServiceTierChoice,
+  } from "../../lib/firstSendState.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { ProcessRestartAvailability } from "../../lib/queuePresentation.js";
   import type { SessionLaunchComparison } from "../../lib/sessionRuntimeSettings.js";
@@ -25,10 +31,12 @@
     disabledReason?: string;
     modelState?: ParamFieldState;
     thinkingState?: ParamFieldState;
+    serviceTierState?: ParamFieldState;
     runtimeComparison?: SessionLaunchComparison | null;
     restartAvailability?: ProcessRestartAvailability;
-    refreshingModels?: boolean;
-    onRefreshModels?: () => void | Promise<void>;
+    refreshingCapabilities?: boolean;
+    onRefreshCapabilities?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
+    showServiceTier?: boolean;
     isPhone?: boolean;
     popoverSide?: "top" | "bottom";
     popoverZIndexVar?: string;
@@ -37,7 +45,7 @@
     onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
     onChange: (
-      field: "modelId" | "thinkingLevel",
+      field: "modelId" | "thinkingLevel" | "serviceTier",
       value: string | null,
     ) => void | Promise<boolean>;
   }
@@ -50,10 +58,12 @@
     disabledReason,
     modelState = EMPTY_PARAM_FIELD_STATE,
     thinkingState = EMPTY_PARAM_FIELD_STATE,
+    serviceTierState = EMPTY_PARAM_FIELD_STATE,
     runtimeComparison = null,
     restartAvailability,
-    refreshingModels = false,
-    onRefreshModels,
+    refreshingCapabilities = false,
+    onRefreshCapabilities,
+    showServiceTier = true,
     isPhone = false,
     popoverSide = "top",
     popoverZIndexVar = "--zavod-z-menu",
@@ -77,14 +87,17 @@
   const harness = $derived(params.harness);
   const modelId = $derived(params.modelId);
   const thinkingLevel = $derived(params.thinkingLevel);
+  const serviceTier = $derived(params.serviceTier);
 
   const modelIssue = $derived(modelState.issue);
   const thinkingIssue = $derived(thinkingState.issue);
+  const serviceTierIssue = $derived(serviceTierState.issue);
   const modelSaving = $derived(modelState.pending !== null);
   const thinkingSaving = $derived(thinkingState.pending !== null);
-  const anySaving = $derived(modelSaving || thinkingSaving);
+  const serviceTierSaving = $derived(serviceTierState.pending !== null);
+  const anySaving = $derived(modelSaving || thinkingSaving || serviceTierSaving);
   const errorSummary = $derived(
-    [modelIssue?.message, thinkingIssue?.message]
+    [modelIssue?.message, thinkingIssue?.message, serviceTierIssue?.message]
       .filter((msg): msg is string => Boolean(msg))
       .join(" ") || null,
   );
@@ -109,8 +122,26 @@
       ? `Глубина «${thinkingState.saved.value}» сохранена в настройках сессии.`
       : null,
   );
+  const serviceTierSavedText = $derived.by(() => {
+    const saved = serviceTierState.saved;
+    if (!saved || saved.value !== serviceTier) return null;
+    const label = formatServiceTierLabel(
+      saved.value,
+      selectedModel ?? fallbackModel,
+      activeCapability,
+    );
+    return `Скорость «${label}» сохранена в настройках сессии.`;
+  });
   const thinkingLevels = $derived<readonly string[]>(
     getAllowedThinkingLevels(activeCapability, selectedModel ?? fallbackModel),
+  );
+  const serviceTierOptions = $derived<readonly ServiceTierChoice[]>(
+    showServiceTier
+      ? getAllowedServiceTierOptions(activeCapability, selectedModel ?? fallbackModel)
+      : [],
+  );
+  const allowedServiceTierIds = $derived<readonly string[]>(
+    serviceTierOptions.map((tier) => tier.id),
   );
   const harnessUnavailable = $derived(
     mode === "draft" &&
@@ -130,9 +161,16 @@
       thinkingLevel !== null &&
       !thinkingLevels.includes(thinkingLevel),
   );
+  const serviceTierUnavailable = $derived(
+    showServiceTier &&
+      Boolean(activeCapability) &&
+      models.length > 0 &&
+      serviceTier !== null &&
+      !allowedServiceTierIds.includes(serviceTier),
+  );
   const notice = $derived(harnessNotice(activeCapability));
   const hasConflict = $derived(
-    harnessUnavailable || modelUnavailable || thinkingUnavailable,
+    harnessUnavailable || modelUnavailable || thinkingUnavailable || serviceTierUnavailable,
   );
   const canClearModel = $derived(
     mode === "draft" &&
@@ -147,6 +185,12 @@
       thinkingUnavailable &&
       thinkingLevels.length === 0,
   );
+  const canClearServiceTier = $derived(
+    !harnessUnavailable &&
+      !modelUnavailable &&
+      serviceTierUnavailable &&
+      serviceTierOptions.length === 0,
+  );
   const canSwitchHarness = $derived(
     mode === "draft" &&
       Boolean(onSelectHarness) &&
@@ -156,8 +200,10 @@
     canSwitchHarness ||
       models.length > 0 ||
       thinkingLevels.length > 0 ||
+      serviceTierOptions.length > 0 ||
       canClearModel ||
       canClearThinking ||
+      canClearServiceTier ||
       harnessUnavailable,
   );
   const isDisabled = $derived(
@@ -186,6 +232,16 @@
     mode === "draft" && capabilitiesList.length > 0,
   );
   const showDepthColumn = $derived(thinkingLevels.length > 0);
+  const showSpeedSection = $derived(serviceTierOptions.length > 0);
+  const activeSpeedBadge = $derived(
+    showServiceTier && serviceTier !== null && serviceTier !== STANDARD_SERVICE_TIER_ID
+      ? formatServiceTierLabel(
+          serviceTier,
+          selectedModel ?? fallbackModel,
+          activeCapability,
+        )
+      : null,
+  );
   const filteredModels = $derived.by(() => {
     const needle = modelSearch.trim().toLowerCase();
     if (!needle) return models;
@@ -206,7 +262,7 @@
       ),
   );
 
-  const AUTO_REFRESH_COOLDOWN_MS = 10_000;
+  const AUTO_REFRESH_COOLDOWN_MS = 20_000;
   let lastAutoRefreshMs = 0;
 
   $effect(() => {
@@ -219,17 +275,13 @@
   });
 
   $effect(() => {
-    if (!open || !onRefreshModels) return;
-    const needsRefresh =
-      activeCapability?.availability === "auth_required" ||
-      activeCapability?.availability === "unavailable";
-    if (!needsRefresh) return;
+    if (!open || !onRefreshCapabilities) return;
     untrack(() => {
-      if (refreshingModels) return;
+      if (refreshingCapabilities) return;
       const now = Date.now();
       if (now - lastAutoRefreshMs < AUTO_REFRESH_COOLDOWN_MS) return;
       lastAutoRefreshMs = now;
-      void onRefreshModels();
+      void onRefreshCapabilities();
     });
   });
 
@@ -239,6 +291,7 @@
       harness ?? "",
       modelLabel,
       thinkingLevel ?? "",
+      activeSpeedBadge ?? "",
       hasConflict ? "требуется выбор доступного варианта" : "",
     ]
       .filter(Boolean)
@@ -248,15 +301,19 @@
   async function handleModelClick(
     targetModel: Capabilities["models"][number],
   ): Promise<void> {
+    const hasSecondaryOptions =
+      getAllowedThinkingLevels(activeCapability, targetModel).length > 0 ||
+      (showServiceTier &&
+        getAllowedServiceTierOptions(activeCapability, targetModel).length > 0);
     if (targetModel.id === modelId && !modelIssue) {
-      if (getAllowedThinkingLevels(activeCapability, targetModel).length === 0) {
+      if (!hasSecondaryOptions) {
         open = false;
       }
       return;
     }
     const res = await onChange("modelId", targetModel.id);
     if (res === false) return;
-    if (getAllowedThinkingLevels(activeCapability, targetModel).length === 0) {
+    if (!hasSecondaryOptions) {
       open = false;
     }
   }
@@ -272,8 +329,25 @@
     }
   }
 
-  function handleClear(field: "modelId" | "thinkingLevel"): void {
-    if (disabled || (field === "modelId" ? modelSaving : thinkingSaving)) return;
+  async function handleServiceTierClick(tierId: string): Promise<void> {
+    if (tierId === serviceTier && !serviceTierIssue) {
+      open = false;
+      return;
+    }
+    const res = await onChange("serviceTier", tierId);
+    if (res !== false) {
+      open = false;
+    }
+  }
+
+  function handleClear(field: "modelId" | "thinkingLevel" | "serviceTier"): void {
+    const saving =
+      field === "modelId"
+        ? modelSaving
+        : field === "thinkingLevel"
+          ? thinkingSaving
+          : serviceTierSaving;
+    if (disabled || saving) return;
     void onChange(field, null);
     open = false;
   }
@@ -329,9 +403,23 @@
                 <span class="max-w-full truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                   {modelLabel}
                 </span>
-                {#if thinkingLevel}
-                  <span class="max-w-full truncate text-[0.6875rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
-                    {thinkingLevel}
+                {#if thinkingLevel || activeSpeedBadge}
+                  <span class="flex max-w-full items-center gap-1 truncate text-[0.6875rem] font-normal">
+                    {#if thinkingLevel}
+                      <span class="truncate {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                        {thinkingLevel}
+                      </span>
+                    {/if}
+                    {#if activeSpeedBadge}
+                      <span
+                        data-testid="composer-speed-badge"
+                        class="shrink-0 rounded px-1 py-px text-[0.625rem] leading-tight font-medium {serviceTierUnavailable
+                          ? 'bg-[#efb17e]/15 text-[#efb17e]'
+                          : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                      >
+                        {activeSpeedBadge}
+                      </span>
+                    {/if}
                   </span>
                 {/if}
               </span>
@@ -342,6 +430,16 @@
               {#if thinkingLevel}
                 <span class="shrink-0 text-[0.8125rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                   {thinkingLevel}
+                </span>
+              {/if}
+              {#if activeSpeedBadge}
+                <span
+                  data-testid="composer-speed-badge"
+                  class="shrink-0 rounded px-1.5 py-0.5 text-[0.6875rem] leading-none font-medium {serviceTierUnavailable
+                    ? 'bg-[#efb17e]/15 text-[#efb17e]'
+                    : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                >
+                  {activeSpeedBadge}
                 </span>
               {/if}
             {/if}
@@ -399,7 +497,9 @@
                 )}
                 class="flex {showExecutorRail
                   ? 'w-[min(27.625rem,calc(100vw-16px))]'
-                  : 'w-[min(23.25rem,calc(100vw-16px))]'} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+                  : 'w-[min(23.25rem,calc(100vw-16px))]'} {showSpeedSection
+                  ? 'max-h-[min(32rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),78vh)]'
+                  : 'max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)]'} flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
               >
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
@@ -422,6 +522,17 @@
                     {:else}
                       Глубина «{thinkingLevel}» не поддерживается выбранной моделью. Выберите доступную ниже.
                     {/if}
+                  {:else if serviceTierUnavailable}
+                    {@const unavailableTierLabel = formatServiceTierLabel(
+                      serviceTier!,
+                      selectedModel ?? fallbackModel,
+                      activeCapability,
+                    )}
+                    {#if serviceTierOptions.length === 0}
+                      Скорость «{unavailableTierLabel}» не поддерживается выбранной моделью.
+                    {:else}
+                      Скорость «{unavailableTierLabel}» не поддерживается выбранной моделью. Выберите доступную ниже.
+                    {/if}
                   {/if}
                 </div>
                 {#if canClearThinking}
@@ -435,6 +546,19 @@
                       : ''}"
                   >
                     Сбросить глубину рассуждения
+                  </button>
+                {/if}
+                {#if canClearServiceTier}
+                  <button
+                    type="button"
+                    data-testid="composer-speed-clear"
+                    disabled={disabled || serviceTierSaving}
+                    onclick={() => handleClear("serviceTier")}
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                      ? 'min-h-[44px] px-3 text-xs'
+                      : ''}"
+                  >
+                    Сбросить скорость
                   </button>
                 {/if}
               </div>
@@ -519,16 +643,16 @@
                       {/if}
                       <span>Список моделей временно не загружен</span>
                     </div>
-                    {#if onRefreshModels || canClearModel}
+                    {#if onRefreshCapabilities || canClearModel}
                       <div class="flex flex-wrap items-center gap-1.5">
-                        {#if onRefreshModels}
+                        {#if onRefreshCapabilities}
                           <button
                             type="button"
                             data-testid="composer-model-refresh"
-                            disabled={refreshingModels}
+                            disabled={refreshingCapabilities}
                             onclick={() => {
                               lastAutoRefreshMs = Date.now();
-                              void onRefreshModels();
+                              void onRefreshCapabilities({ refresh: true });
                             }}
                             class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
@@ -537,9 +661,9 @@
                             <Icon
                               name="refresh-cw"
                               size={12}
-                              class={refreshingModels ? "animate-spin" : ""}
+                              class={refreshingCapabilities ? "animate-spin" : ""}
                             />
-                            <span>{refreshingModels ? "Обновление…" : "Обновить список"}</span>
+                            <span>{refreshingCapabilities ? "Обновление…" : "Обновить список"}</span>
                           </button>
                         {/if}
                         {#if canClearModel}
@@ -588,6 +712,32 @@
                       bind:value={modelSearch}
                       class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
                     />
+                    {#if onRefreshCapabilities}
+                      <Tooltip
+                        text={refreshingCapabilities ? "Обновление…" : "Обновить модели и режимы"}
+                        placement="top"
+                      >
+                        <button
+                          type="button"
+                          data-testid="composer-model-refresh"
+                          disabled={refreshingCapabilities}
+                          aria-label={refreshingCapabilities ? "Обновление списка моделей…" : "Обновить список моделей"}
+                          onclick={() => {
+                            lastAutoRefreshMs = Date.now();
+                            void onRefreshCapabilities({ refresh: true });
+                          }}
+                          class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] bg-[#1d1d1d] text-[#aaaaaa] transition-colors hover:bg-[#2a2a2a] hover:text-white disabled:opacity-45 cursor-pointer {isPhone
+                            ? 'h-[44px] w-[44px]'
+                            : 'h-[1.9375rem] w-[1.9375rem]'}"
+                        >
+                          <Icon
+                            name="refresh-cw"
+                            size={13}
+                            class={refreshingCapabilities ? "animate-spin" : ""}
+                          />
+                        </button>
+                      </Tooltip>
+                    {/if}
                   </div>
                   {#if filteredModels.length === 0}
                     <div
@@ -636,11 +786,34 @@
                   {/if}
                 {/if}
               {:else if mode === "session" && !activeCapability}
-                <div class="rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
-                  Каталог моделей недоступен на этом узле.
+                <div class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
+                  <div>Каталог моделей недоступен на этом узле.</div>
                   {#if modelId}
-                    <div class="mt-0.5 text-[#eeeeee]">
-                      Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
+                    <div class="text-[#eeeeee]">
+                      Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}{serviceTier ? ` · ${formatServiceTierLabel(serviceTier)}` : ""}
+                    </div>
+                  {/if}
+                  {#if onRefreshCapabilities}
+                    <div>
+                      <button
+                        type="button"
+                        data-testid="composer-model-refresh"
+                        disabled={refreshingCapabilities}
+                        onclick={() => {
+                          lastAutoRefreshMs = Date.now();
+                          void onRefreshCapabilities({ refresh: true });
+                        }}
+                        class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                          ? 'min-h-[44px] px-3 text-xs'
+                          : ''}"
+                      >
+                        <Icon
+                          name="refresh-cw"
+                          size={12}
+                          class={refreshingCapabilities ? "animate-spin" : ""}
+                        />
+                        <span>{refreshingCapabilities ? "Обновление…" : "Обновить список"}</span>
+                      </button>
                     </div>
                   {/if}
                 </div>
@@ -694,6 +867,73 @@
               </section>
             {/if}
           </div>
+
+          {#if showSpeedSection}
+            <section
+              aria-label="Скорость"
+              data-testid="composer-speed-section"
+              class="shrink-0 border-t border-[#303030] p-[0.4375rem]"
+            >
+              <div class="mb-1 px-2 text-[0.75rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                Скорость
+              </div>
+              {#if serviceTierSavedText}
+                <div
+                  data-testid="composer-speed-saved-note"
+                  class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
+                >
+                  {serviceTierSavedText}
+                </div>
+              {/if}
+              <div class="flex flex-col gap-0.5">
+                {#each serviceTierOptions as tier (tier.id)}
+                  {@const active = tier.id === serviceTier}
+                  {@const attempted =
+                    serviceTierIssue?.attemptedValue === tier.id && !active}
+                  {@const attemptedUncertain = serviceTierIssue?.uncertain ?? false}
+                  <button
+                    type="button"
+                    data-testid="composer-speed-option"
+                    data-service-tier={tier.id}
+                    aria-pressed={active}
+                    disabled={disabled || serviceTierSaving}
+                    onclick={() => void handleServiceTierClick(tier.id)}
+                    class="flex w-full items-center justify-between gap-2 rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
+                      ? 'min-h-[44px]'
+                      : 'min-h-[2rem]'} {active
+                      ? 'bg-[#252525] text-white'
+                      : attempted
+                        ? attemptedUncertain
+                          ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+                          : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
+                        : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
+                  >
+                    <span class="min-w-0 flex-1">
+                      <span class="block text-[0.8125rem] leading-[1.125rem] font-medium">
+                        {tier.name}
+                      </span>
+                      {#if tier.description}
+                        <span class="block text-[0.71875rem] leading-[1rem] font-normal text-[#9e9e9e]">
+                          {tier.description}
+                        </span>
+                      {/if}
+                    </span>
+                    {#if active}
+                      <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
+                    {:else if attempted}
+                      <span
+                        class="shrink-0 text-[0.625rem] {attemptedUncertain
+                          ? 'text-status-uncertain'
+                          : 'text-status-danger'}"
+                      >
+                        {attemptedUncertain ? "исход неизвестен" : "отклонено"}
+                      </span>
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+            </section>
+          {/if}
 
           {#if hasRuntimeSection && runtimeComparison && restartAvailability && onRequestApplyRestart}
             <div class="shrink-0 border-t border-[#303030] bg-[#151515] p-[0.4375rem] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">

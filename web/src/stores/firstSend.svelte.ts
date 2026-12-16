@@ -7,11 +7,13 @@ import {
   deduplicatePaths,
   findDraftCapabilityConflicts,
   freezePendingInput,
+  getAllowedServiceTierIds,
   getAllowedThinkingLevels,
   hasUnverifiedActiveFiles,
   populateMissingDraftCapabilities,
   reconcileDraftWithCapabilities,
   requiresExplicitRemoval,
+  resolveServiceTierForModel,
   resolveThinkingLevelForModel,
   validateLaunchDraft,
   type FirstSendActionResult,
@@ -159,6 +161,7 @@ function loadPersistedDraft(
       harness: readOptionalString(rawDraft.harness),
       modelId: readOptionalString(rawDraft.modelId),
       thinkingLevel: readOptionalString(rawDraft.thinkingLevel),
+      serviceTier: readOptionalString(rawDraft.serviceTier),
       permissionMode: readOptionalString(rawDraft.permissionMode),
       permissionModeKind,
       inheritedPermissionPreference: rawDraft.inheritedPermissionPreference === null ||
@@ -356,6 +359,7 @@ export class FirstSendStore {
           harness: null,
           modelId: null,
           thinkingLevel: null,
+          serviceTier: null,
           permissionMode: null,
           permissionModeKind: null,
         };
@@ -449,6 +453,7 @@ export class FirstSendStore {
             harness,
             modelId: null,
             thinkingLevel: null,
+            serviceTier: null,
             permissionMode: null,
             permissionModeKind: null,
           };
@@ -458,7 +463,12 @@ export class FirstSendStore {
   setModelId(modelId: string | null): void {
     if (this.isLaunchLocked) return;
     if (modelId === null) {
-      this.draft = { ...this.draft, modelId: null, thinkingLevel: null };
+      this.draft = {
+        ...this.draft,
+        modelId: null,
+        thinkingLevel: null,
+        serviceTier: null,
+      };
       this.persistDraft();
       return;
     }
@@ -469,6 +479,7 @@ export class FirstSendStore {
       ...this.draft,
       modelId: model.id,
       thinkingLevel: resolveThinkingLevelForModel(cap, model, this.draft.thinkingLevel),
+      serviceTier: resolveServiceTierForModel(cap, model, this.draft.serviceTier),
     };
     this.persistDraft();
   }
@@ -484,6 +495,20 @@ export class FirstSendStore {
       return;
     }
     this.draft = { ...this.draft, thinkingLevel };
+    this.persistDraft();
+  }
+
+  setServiceTier(serviceTier: string | null): void {
+    if (this.isLaunchLocked) return;
+    if (
+      serviceTier !== null &&
+      !getAllowedServiceTierIds(this.selectedCapability(), this.draft.modelId).includes(
+        serviceTier,
+      )
+    ) {
+      return;
+    }
+    this.draft = { ...this.draft, serviceTier };
     this.persistDraft();
   }
 

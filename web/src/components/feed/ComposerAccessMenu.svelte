@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { Popover } from "bits-ui";
   import {
     EMPTY_PARAM_FIELD_STATE,
@@ -24,6 +25,8 @@
     disabledReason?: string;
     fieldState?: ParamFieldState;
     canClear?: boolean;
+    refreshingCapabilities?: boolean;
+    onRefreshCapabilities?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     isPhone?: boolean;
     onChange: (mode: string | null) => void | Promise<boolean>;
   }
@@ -40,11 +43,26 @@
     disabledReason,
     fieldState = EMPTY_PARAM_FIELD_STATE,
     canClear = false,
+    refreshingCapabilities = false,
+    onRefreshCapabilities,
     isPhone = false,
     onChange,
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
+  const AUTO_REFRESH_COOLDOWN_MS = 20_000;
+  let lastAutoRefreshMs = 0;
+
+  $effect(() => {
+    if (!open || !onRefreshCapabilities) return;
+    untrack(() => {
+      if (refreshingCapabilities) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshMs < AUTO_REFRESH_COOLDOWN_MS) return;
+      lastAutoRefreshMs = now;
+      void onRefreshCapabilities();
+    });
+  });
 
   const saving = $derived(fieldState.pending !== null);
   const issue = $derived(fieldState.issue);
@@ -302,6 +320,31 @@
               {/each}
             </div>
           </div>
+          {#if onRefreshCapabilities}
+            <div class="mt-1 flex shrink-0 items-center justify-between gap-2 border-t border-[#2a2a2a] px-1 pt-1">
+              <span class="text-[0.6875rem] text-[#8e8e88]">Режимы доступа узла</span>
+              <button
+                type="button"
+                data-testid="composer-access-refresh"
+                disabled={refreshingCapabilities}
+                aria-label={refreshingCapabilities ? "Обновление режимов доступа…" : "Обновить режимы доступа"}
+                onclick={() => {
+                  lastAutoRefreshMs = Date.now();
+                  void onRefreshCapabilities({ refresh: true });
+                }}
+                class="inline-flex items-center gap-1 rounded-[0.4375rem] px-2 py-1 text-[0.71875rem] font-medium text-[#cccccc] transition-colors hover:bg-[#2a2a2a] hover:text-white disabled:opacity-45 cursor-pointer {isPhone
+                  ? 'min-h-[44px] px-3 text-xs'
+                  : ''}"
+              >
+                <Icon
+                  name="refresh-cw"
+                  size={12}
+                  class={refreshingCapabilities ? "animate-spin" : ""}
+                />
+                <span>{refreshingCapabilities ? "Обновление…" : "Обновить"}</span>
+              </button>
+            </div>
+          {/if}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

@@ -23,6 +23,7 @@ const (
 	FrameShellSnapshot     FrameType = "shell.snapshot"
 	FrameShellDelta        FrameType = "shell.delta"
 	FrameNodeUpdate        FrameType = "node.update"
+	FrameNodeCapabilities  FrameType = "node.capabilities"
 	FrameSubSessionStart   FrameType = "sub.session.start"
 	FrameSubSessionStop    FrameType = "sub.session.stop"
 	FrameSessionHistory    FrameType = "session.history"
@@ -139,6 +140,10 @@ type helloAckPayload struct {
 
 type sessionIDReq struct {
 	SessionID string `json:"sessionId"`
+}
+
+type nodeInfoReq struct {
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 type guardedArchiveReq struct {

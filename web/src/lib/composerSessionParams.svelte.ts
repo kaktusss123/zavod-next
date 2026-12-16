@@ -1,28 +1,35 @@
 import type { Capabilities, Session } from "../gen/client.js";
 import type { SessionStore } from "../stores/session.svelte.js";
 import { ApiError } from "./api.js";
-import { getAllowedThinkingLevels } from "./firstSendState.js";
+import {
+  formatServiceTierLabel,
+  getAllowedServiceTierIds,
+  getAllowedThinkingLevels,
+  resolveServiceTierForModel,
+} from "./firstSendState.js";
 import { sessionAddressKey } from "./sessionList.js";
 import type { SessionRoute } from "./sessionRoute.js";
 
-export type ParamEditField = "modelId" | "thinkingLevel" | "permissionMode";
+export type ParamEditField = "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode";
 
 export const PARAM_EDIT_FIELDS: readonly ParamEditField[] = [
   "permissionMode",
   "modelId",
   "thinkingLevel",
+  "serviceTier",
 ];
 
 export type SessionParamTarget = Readonly<SessionRoute>;
 export type SessionParamValues = Pick<
   Session,
-  "modelId" | "thinkingLevel" | "permissionMode"
+  "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode"
 >;
 
 export interface ParamPatchContext {
   readonly canWrite: boolean;
   readonly capabilities: Capabilities | undefined;
   readonly currentModelId: string | null;
+  readonly currentServiceTier?: string | null;
 }
 
 export interface ParamEditIssue {
@@ -61,6 +68,7 @@ export const EMPTY_SESSION_PARAM_ENTRY: SessionParamEntry = Object.freeze({
   permissionMode: EMPTY_PARAM_FIELD_STATE,
   modelId: EMPTY_PARAM_FIELD_STATE,
   thinkingLevel: EMPTY_PARAM_FIELD_STATE,
+  serviceTier: EMPTY_PARAM_FIELD_STATE,
 });
 
 function isFieldEmpty(state: ParamFieldState): boolean {
@@ -97,6 +105,23 @@ export function getSessionParamUnavailableReason(
       return capabilities.models.length === 0
         ? "Каталог моделей пуст."
         : `Модель «${value}» больше не предлагается узлом.`;
+    }
+    return null;
+  }
+  if (field === "serviceTier") {
+    if (value === "") return null;
+    const model = currentModelId
+      ? capabilities.models.find((m) => m.id === currentModelId)
+      : undefined;
+    if (!model) {
+      return "Текущая модель недоступна в каталоге — выбрать скорость нельзя.";
+    }
+    const allowed = getAllowedServiceTierIds(capabilities, model);
+    if (allowed.length === 0) {
+      return `Выбор скорости не поддерживается моделью «${model.displayName}».`;
+    }
+    if (!allowed.includes(value)) {
+      return `Скорость «${formatServiceTierLabel(value, model, capabilities)}» не поддерживается моделью «${model.displayName}».`;
     }
     return null;
   }
@@ -210,15 +235,17 @@ export class SessionParamController {
       const state = entry[field];
       if (state.pending !== null) continue;
       const authoritativeValue = session[field] ?? null;
+      const matchesAttempt = (expected: string) =>
+        authoritativeValue === expected || (expected === "" && authoritativeValue === null);
       let nextState = state;
 
-      if (state.issue !== null && authoritativeValue === state.issue.attemptedValue) {
+      if (state.issue !== null && matchesAttempt(state.issue.attemptedValue)) {
         nextState = { ...nextState, issue: null };
       }
 
       const saved = nextState.saved;
       if (saved !== null) {
-        if (authoritativeValue === saved.value) {
+        if (matchesAttempt(saved.value)) {
           if (!saved.observed || saved.nodeEpoch !== nodeEpoch) {
             nextState = {
               ...nextState,
@@ -269,9 +296,26 @@ export class SessionParamController {
     const isCurrent = () => this.entries[key]?.[field].pending?.id === pending.id;
 
     try {
-      const updated = await sessionStore.patchSessionFor(target.nodeId, target.sessionId, {
+      const patchBody: Partial<Record<ParamEditField, string>> = {
         [field]: value,
-      });
+      };
+      if (field === "modelId" && ctx.currentServiceTier && ctx.capabilities) {
+        const targetModel = ctx.capabilities.models.find((m) => m.id === value);
+        if (
+          targetModel &&
+          !getAllowedServiceTierIds(ctx.capabilities, targetModel).includes(
+            ctx.currentServiceTier,
+          )
+        ) {
+          patchBody.serviceTier =
+            resolveServiceTierForModel(ctx.capabilities, targetModel, null) ?? "";
+        }
+      }
+      const updated = await sessionStore.patchSessionFor(
+        target.nodeId,
+        target.sessionId,
+        patchBody,
+      );
       if (!isCurrent()) return false;
       if (!updated) {
         this.setField(key, field, { pending: null });
@@ -284,12 +328,14 @@ export class SessionParamController {
           : null;
       const nodeEpoch =
         sessionStore.getCursor(target.nodeId, target.sessionId)?.nodeEpoch ?? null;
+      const authoritativeValue = activeSession ? (activeSession[field] ?? null) : null;
       const observed =
-        activeSession !== null && (activeSession[field] ?? null) === value;
+        activeSession !== null &&
+        (authoritativeValue === value || (value === "" && authoritativeValue === null));
       this.setField(key, field, {
         pending: null,
         issue: null,
-        saved: { value, nodeEpoch, observed },
+        saved: value === "" ? null : { value, nodeEpoch, observed },
       });
       return true;
     } catch (err) {
@@ -313,8 +359,10 @@ export class SessionParamController {
         sessionStore.activeSessionId === target.sessionId
           ? sessionStore.session
           : null;
+      const authoritativeValue = activeSession ? (activeSession[field] ?? null) : null;
       const alreadyConfirmed =
-        activeSession !== null && (activeSession[field] ?? null) === value;
+        activeSession !== null &&
+        (authoritativeValue === value || (value === "" && authoritativeValue === null));
       this.setField(key, field, {
         pending: null,
         issue: alreadyConfirmed

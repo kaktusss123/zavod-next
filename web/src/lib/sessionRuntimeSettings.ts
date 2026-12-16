@@ -4,11 +4,12 @@ import {
   presentString,
   type ExecutionSettings,
 } from "./executionSettings.js";
+import { formatServiceTierLabel } from "./firstSendState.js";
 import { getPermissionModeMeta } from "./permissionModes.js";
 import type { XRayTurn } from "./xray.js";
 
 export interface SessionLaunchFieldDiff {
-  readonly field: "modelId" | "thinkingLevel" | "permissionMode";
+  readonly field: "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode";
   readonly label: string;
   readonly savedValue: string;
   readonly launchValue: string;
@@ -26,11 +27,12 @@ export interface SavedSessionSettingsSnapshot {
   readonly harness: string;
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
+  readonly serviceTier: string | null;
   readonly permissionMode: string | null;
 }
 
 export interface SavedSettingsRow {
-  readonly field: "harness" | "modelId" | "thinkingLevel" | "permissionMode";
+  readonly field: "harness" | "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode";
   readonly label: string;
   readonly value: string;
 }
@@ -67,13 +69,25 @@ function formatSavedModelDisplay(
     : modelId;
 }
 
+function formatSavedServiceTierDisplay(
+  tierId: string,
+  modelId?: string | null,
+  capabilities?: Capabilities,
+): string {
+  const model = modelId
+    ? capabilities?.models.find((m) => m.id === modelId)
+    : undefined;
+  const label = formatServiceTierLabel(tierId, model, capabilities);
+  return label !== tierId ? `${label} (${tierId})` : tierId;
+}
+
 /**
  * Compares the session's saved settings directly against the last known root
  * turn's launch settings. Both sides use the same server contract strings;
  * missing fields on either side are omitted rather than guessed.
  */
 export function compareSavedWithLaunch(
-  session: Pick<Session, "modelId" | "thinkingLevel" | "permissionMode">,
+  session: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode">,
   launch: ExecutionSettings | null,
   capabilities?: Capabilities,
 ): SessionLaunchComparison {
@@ -112,6 +126,20 @@ export function compareSavedWithLaunch(
     }
   }
 
+  const savedServiceTier = presentString(session.serviceTier);
+  const launchServiceTier = presentString(launch.serviceTier);
+  if (savedServiceTier && launchServiceTier) {
+    comparedCount += 1;
+    if (savedServiceTier !== launchServiceTier) {
+      differences.push({
+        field: "serviceTier",
+        label: "Скорость",
+        savedValue: formatSavedServiceTierDisplay(savedServiceTier, savedModel, capabilities),
+        launchValue: formatSavedServiceTierDisplay(launchServiceTier, launchModel, capabilities),
+      });
+    }
+  }
+
   const savedPermission = presentString(session.permissionMode);
   const launchPermission = presentString(launch.permissionMode);
   if (savedPermission && launchPermission) {
@@ -133,7 +161,7 @@ export function captureSavedSessionSettings(
   nodeId: string,
   session: Pick<
     Session,
-    "id" | "harness" | "modelId" | "thinkingLevel" | "permissionMode"
+    "id" | "harness" | "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode"
   >,
 ): SavedSessionSettingsSnapshot {
   return {
@@ -142,6 +170,7 @@ export function captureSavedSessionSettings(
     harness: session.harness,
     modelId: presentString(session.modelId) ?? null,
     thinkingLevel: presentString(session.thinkingLevel) ?? null,
+    serviceTier: presentString(session.serviceTier) ?? null,
     permissionMode: presentString(session.permissionMode) ?? null,
   };
 }
@@ -156,6 +185,7 @@ export function sameSavedSessionSettings(
     a.harness === b.harness &&
     a.modelId === b.modelId &&
     a.thinkingLevel === b.thinkingLevel &&
+    a.serviceTier === b.serviceTier &&
     a.permissionMode === b.permissionMode
   );
 }
@@ -164,7 +194,7 @@ export function formatSavedSettingsRows(
   snapshot: SavedSessionSettingsSnapshot,
   capabilities?: Capabilities,
 ): SavedSettingsRow[] {
-  return [
+  const rows: SavedSettingsRow[] = [
     { field: "harness", label: "Исполнитель", value: snapshot.harness },
     {
       field: "modelId",
@@ -178,12 +208,24 @@ export function formatSavedSettingsRows(
       label: "Глубина",
       value: snapshot.thinkingLevel ?? "не задано",
     },
-    {
-      field: "permissionMode",
-      label: "Доступ",
-      value: snapshot.permissionMode
-        ? formatPermissionDisplay(snapshot.permissionMode, capabilities)
-        : "по умолчанию среды",
-    },
   ];
+  if (snapshot.serviceTier) {
+    rows.push({
+      field: "serviceTier",
+      label: "Скорость",
+      value: formatSavedServiceTierDisplay(
+        snapshot.serviceTier,
+        snapshot.modelId,
+        capabilities,
+      ),
+    });
+  }
+  rows.push({
+    field: "permissionMode",
+    label: "Доступ",
+    value: snapshot.permissionMode
+      ? formatPermissionDisplay(snapshot.permissionMode, capabilities)
+      : "по умолчанию среды",
+  });
+  return rows;
 }

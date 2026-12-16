@@ -33,7 +33,7 @@
       nodeId: string,
       body: Schemas["UpdateNodeSettingsRequest"],
     ) => Promise<Schemas["NodeSettingsResponse"]>;
-    onRefreshNodes?: () => Promise<void> | void;
+    onRefreshNodes?: (options?: { readonly refresh?: boolean }) => Promise<void> | void;
   }
 
   let {
@@ -138,6 +138,7 @@
     harness: currentHarness,
     modelId: currentModelId,
     thinkingLevel: currentThinkingLevel,
+    serviceTier: null,
     permissionMode: null,
     permissionModeMetadataChanged: false,
   });
@@ -439,10 +440,10 @@
   }
 
   async function handleModelOrThinkingChange(
-    field: "modelId" | "thinkingLevel",
+    field: "modelId" | "thinkingLevel" | "serviceTier",
     value: string | null,
   ): Promise<boolean> {
-    if (!canEdit || saving) return false;
+    if (!canEdit || saving || field === "serviceTier") return false;
     if (field === "modelId") {
       const model =
         value && activeCapability
@@ -470,11 +471,13 @@
     });
   }
 
-  async function handleRefreshModels(): Promise<void> {
+  async function handleRefreshModels(
+    options?: { readonly refresh?: boolean },
+  ): Promise<void> {
     if (!onRefreshNodes || refreshingModels) return;
     refreshingModels = true;
     try {
-      await onRefreshNodes();
+      await onRefreshNodes(options);
     } finally {
       refreshingModels = false;
     }
@@ -583,8 +586,9 @@
               params={pickerParams}
               disabled={!canEdit || saving}
               disabledReason={pickerDisabledReason}
-              {refreshingModels}
-              onRefreshModels={onRefreshNodes ? handleRefreshModels : undefined}
+              refreshingCapabilities={refreshingModels}
+              onRefreshCapabilities={onRefreshNodes ? handleRefreshModels : undefined}
+              showServiceTier={false}
               {isPhone}
               popoverSide="bottom"
               popoverZIndexVar="--zavod-z-popover-top"
@@ -603,7 +607,7 @@
                 data-testid="auto-rename-refresh-models-btn"
                 class="arBtn"
                 disabled={refreshingModels}
-                onclick={() => void handleRefreshModels()}
+                onclick={() => void handleRefreshModels({ refresh: true })}
               >
                 {refreshingModels ? "Обновление…" : "Обновить"}
               </button>

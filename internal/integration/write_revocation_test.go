@@ -59,7 +59,7 @@ func TestStopRevokesSteerAfterSuccessfulBeforeWrite(t *testing.T) {
 				"ZAVOD_INTEGRATION_CODEX_SCENARIO": "record_stop_write",
 				"ZAVOD_INTEGRATION_STDIN_LOG":      stdinLog,
 			},
-			Models: codex.DefaultModels(),
+			Models: testCodexModels(),
 		}),
 		approved: make(chan error, 1),
 		resume:   resume,

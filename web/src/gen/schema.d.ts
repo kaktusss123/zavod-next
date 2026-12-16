@@ -576,8 +576,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Update session metadata (title, model, thinking level, permission mode, archive)
-         * @description Updates session metadata (`title`, `modelId`, `thinkingLevel`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
+         * Update session metadata (title, model, thinking level, service tier, permission mode, archive)
+         * @description Updates session metadata (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
          *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
          *     `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
@@ -1017,16 +1017,23 @@ export interface components {
         StreamStatus: "running" | "completed" | "interrupted" | "failed";
         /** @enum {string} */
         ResyncReason: "epoch_changed" | "seq_gap" | "backpressure" | "node_reconnected";
+        ServiceTierOption: {
+            id: string;
+            name: string;
+            description?: string;
+        };
         ModelInfo: {
             id: string;
             displayName: string;
             thinkingLevels?: string[];
+            serviceTiers?: components["schemas"]["ServiceTierOption"][];
+            defaultServiceTier?: string;
         };
         /**
          * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
          * @enum {string}
          */
-        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "zavod_auto_approve" | "plan";
+        PermissionModeKind: "read_only" | "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "zavod_auto_approve" | "plan";
         Capabilities: {
             harness: string;
             /**
@@ -1049,6 +1056,8 @@ export interface components {
             defaultModelId?: string;
             /** @description Optional native default thinking/reasoning effort configured in the harness on this node. */
             defaultThinkingLevel?: string;
+            /** @description Optional native default service tier (speed tier) configured in the harness on this node. */
+            defaultServiceTier?: string;
             /** @description Optional native default permission mode configured in the harness on this node. */
             defaultPermissionMode?: string;
         };
@@ -1227,6 +1236,7 @@ export interface components {
             workspaceDir: string;
             modelId?: string;
             thinkingLevel?: string;
+            serviceTier?: string;
             permissionMode?: string;
             status: components["schemas"]["SessionStatus"];
             queuePaused: boolean;
@@ -1773,6 +1783,7 @@ export interface components {
             harness: string;
             modelId?: string;
             thinkingLevel?: string;
+            serviceTier?: string;
             permissionMode?: string;
             projectPaths?: string[];
             /** @description Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository. */
@@ -1831,7 +1842,7 @@ export interface components {
         };
         /**
          * @description Metadata, snooze, and archive patch payload.
-         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+         *     `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`).
          *     Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
          *     Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
          *     Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -1841,6 +1852,7 @@ export interface components {
             title?: string;
             modelId?: string;
             thinkingLevel?: string;
+            serviceTier?: string;
             permissionMode?: string;
             snooze?: components["schemas"]["SessionSnoozePatch"];
             taskPatch?: components["schemas"]["SessionTaskPatch"];
@@ -2062,6 +2074,7 @@ export interface components {
             harness?: string;
             modelId?: string;
             thinkingLevel?: string;
+            serviceTier?: string;
             permissionMode?: string;
             provider?: string;
         };
@@ -2396,7 +2409,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -2445,6 +2458,15 @@ export interface components {
             type: "node.update";
             nodeId: string;
             status: components["schemas"]["NodeUpdateStatus"];
+        };
+        NodeCapabilitiesFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "node.capabilities";
+            nodeId: string;
+            capabilities: components["schemas"]["Capabilities"][];
         };
         SessionSnapshotFrame: {
             /**
@@ -2923,7 +2945,10 @@ export type $defs = Record<string, never>;
 export interface operations {
     listNodes: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Force live capability re-probe on local and online peer nodes, bypassing cache TTL. */
+                refresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

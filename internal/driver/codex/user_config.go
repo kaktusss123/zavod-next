@@ -12,6 +12,9 @@ type codexUserConfig struct {
 	model                string
 	modelReasoningEffort string
 	approvalPolicy       string
+	sandboxMode          string
+	approvalsReviewer    string
+	serviceTier          string
 }
 
 func (d *Driver) codexConfigPath() string {
@@ -65,7 +68,7 @@ func parseCodexUserConfig(data []byte) codexUserConfig {
 		}
 		key = strings.TrimSpace(key)
 		switch key {
-		case "model", "model_reasoning_effort", "approval_policy":
+		case "model", "model_reasoning_effort", "approval_policy", "sandbox_mode", "approvals_reviewer", "service_tier":
 		default:
 			continue
 		}
@@ -81,6 +84,12 @@ func parseCodexUserConfig(data []byte) codexUserConfig {
 			cfg.modelReasoningEffort = val
 		case "approval_policy":
 			cfg.approvalPolicy = val
+		case "sandbox_mode":
+			cfg.sandboxMode = val
+		case "approvals_reviewer":
+			cfg.approvalsReviewer = val
+		case "service_tier":
+			cfg.serviceTier = val
 		}
 	}
 	return cfg

@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -26,14 +24,22 @@ type reasoningEffortWire struct {
 	Description     string `json:"description,omitempty"`
 }
 
+type serviceTierOptionWire struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 type modelListItemWire struct {
-	ID                        string                `json:"id"`
-	Model                     string                `json:"model"`
-	DisplayName               string                `json:"displayName"`
-	Hidden                    bool                  `json:"hidden"`
-	IsDefault                 bool                  `json:"isDefault"`
-	SupportedReasoningEfforts []reasoningEffortWire `json:"supportedReasoningEfforts"`
-	DefaultReasoningEffort    string                `json:"defaultReasoningEffort"`
+	ID                        string                  `json:"id"`
+	Model                     string                  `json:"model"`
+	DisplayName               string                  `json:"displayName"`
+	Hidden                    bool                    `json:"hidden"`
+	IsDefault                 bool                    `json:"isDefault"`
+	SupportedReasoningEfforts []reasoningEffortWire   `json:"supportedReasoningEfforts"`
+	DefaultReasoningEffort    string                  `json:"defaultReasoningEffort"`
+	ServiceTiers              []serviceTierOptionWire `json:"serviceTiers"`
+	DefaultServiceTier        string                  `json:"defaultServiceTier"`
 }
 
 type modelListResponse struct {
@@ -41,42 +47,90 @@ type modelListResponse struct {
 	NextCursor *string             `json:"nextCursor"`
 }
 
+type permissionProfileListParams struct {
+	Cursor string `json:"cursor,omitempty"`
+}
+
+type permissionProfileItemWire struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Allowed *bool  `json:"allowed"`
+}
+
+type permissionProfileListResponse struct {
+	Data       []permissionProfileItemWire `json:"data"`
+	NextCursor *string                     `json:"nextCursor"`
+}
+
+type configRequirementsWire struct {
+	AllowedApprovalPolicies   *[]json.RawMessage `json:"allowedApprovalPolicies"`
+	AllowedApprovalsReviewers *[]string          `json:"allowedApprovalsReviewers"`
+	AllowedSandboxModes       *[]string          `json:"allowedSandboxModes"`
+	AllowedPermissionProfiles map[string]bool    `json:"allowedPermissionProfiles"`
+}
+
+type configRequirementsReadResponse struct {
+	Requirements *configRequirementsWire `json:"requirements"`
+}
+
+type configReadResponse struct {
+	Config struct {
+		Model                *string         `json:"model"`
+		ModelReasoningEffort *string         `json:"model_reasoning_effort"`
+		ApprovalPolicy       json.RawMessage `json:"approval_policy"`
+		SandboxMode          *string         `json:"sandbox_mode"`
+		ApprovalsReviewer    *string         `json:"approvals_reviewer"`
+		ServiceTier          *string         `json:"service_tier"`
+	} `json:"config"`
+}
+
 type modelCatalog struct {
-	availability   string
-	models         []domain.ModelInfo
-	defaultModelID string
-	defaultEfforts map[string]string
+	availability          string
+	models                []domain.ModelInfo
+	modes                 []string
+	defaultModelID        string
+	defaultThinkingLevel  string
+	defaultServiceTier    string
+	defaultPermissionMode string
 }
 
 func (c modelCatalog) clone() modelCatalog {
 	return modelCatalog{
-		availability:   c.availability,
-		models:         cloneModels(c.models),
-		defaultModelID: c.defaultModelID,
-		defaultEfforts: maps.Clone(c.defaultEfforts),
+		availability:          c.availability,
+		models:                cloneModels(c.models),
+		modes:                 slices.Clone(c.modes),
+		defaultModelID:        c.defaultModelID,
+		defaultThinkingLevel:  c.defaultThinkingLevel,
+		defaultServiceTier:    c.defaultServiceTier,
+		defaultPermissionMode: c.defaultPermissionMode,
 	}
 }
 
-type modelFetch struct {
-	done   chan struct{}
-	result modelCatalog
+func equalModelCatalog(a, b modelCatalog) bool {
+	if a.availability != b.availability ||
+		a.defaultModelID != b.defaultModelID ||
+		a.defaultThinkingLevel != b.defaultThinkingLevel ||
+		a.defaultServiceTier != b.defaultServiceTier ||
+		a.defaultPermissionMode != b.defaultPermissionMode ||
+		!slices.Equal(a.modes, b.modes) ||
+		len(a.models) != len(b.models) {
+		return false
+	}
+	for i := range a.models {
+		if a.models[i].ID != b.models[i].ID ||
+			a.models[i].DisplayName != b.models[i].DisplayName ||
+			a.models[i].IsDefault != b.models[i].IsDefault ||
+			a.models[i].DefaultServiceTier != b.models[i].DefaultServiceTier ||
+			!slices.Equal(a.models[i].ThinkingLevels, b.models[i].ThinkingLevels) ||
+			!slices.Equal(a.models[i].ServiceTiers, b.models[i].ServiceTiers) {
+			return false
+		}
+	}
+	return true
 }
 
-type modelCache struct {
-	mu         sync.Mutex
-	generation uint64
-	result     modelCatalog
-	expires    time.Time
-	inflight   *modelFetch
-}
-
-func (d *Driver) invalidateModelCache() {
-	d.modelCache.mu.Lock()
-	d.modelCache.generation++
-	d.modelCache.result = modelCatalog{}
-	d.modelCache.expires = time.Time{}
-	d.modelCache.inflight = nil
-	d.modelCache.mu.Unlock()
+func emptyModelCatalog(availability string) modelCatalog {
+	return modelCatalog{availability: availability}
 }
 
 func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
@@ -86,80 +140,67 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 	out := make([]domain.ModelInfo, len(models))
 	for i, m := range models {
 		out[i] = domain.ModelInfo{
-			ID:             m.ID,
-			DisplayName:    m.DisplayName,
-			ThinkingLevels: append([]string(nil), m.ThinkingLevels...),
+			ID:                 m.ID,
+			DisplayName:        m.DisplayName,
+			ThinkingLevels:     append([]string(nil), m.ThinkingLevels...),
+			ServiceTiers:       slices.Clone(m.ServiceTiers),
+			DefaultServiceTier: m.DefaultServiceTier,
+			IsDefault:          m.IsDefault,
 		}
 	}
 	return out
 }
 
-func (d *Driver) resolveCatalog(ctx context.Context) modelCatalog {
+var knownCodexPermissionModeKinds = map[string]domain.PermissionModeKind{
+	"read-only":  domain.PermissionModeKindReadOnly,
+	"on-request": domain.PermissionModeKindWorkspaceOnRequest,
+	"auto":       domain.PermissionModeKindAutomatic,
+	"never":      domain.PermissionModeKindUnrestricted,
+}
+
+func permissionModeKinds(modes []string) map[string]domain.PermissionModeKind {
+	var kinds map[string]domain.PermissionModeKind
+	for _, mode := range modes {
+		kind, ok := knownCodexPermissionModeKinds[mode]
+		if !ok {
+			continue
+		}
+		if kinds == nil {
+			kinds = make(map[string]domain.PermissionModeKind, len(modes))
+		}
+		kinds[mode] = kind
+	}
+	return kinds
+}
+
+func (d *Driver) newCatalogCache() *transport.CatalogCache[modelCatalog] {
+	return transport.NewCatalogCache(transport.CatalogCacheConfig[modelCatalog]{
+		TTL:             d.cfg.ModelListCacheTTL,
+		FailureCooldown: d.cfg.ModelListFailureCooldown,
+		ProbeTimeout:    d.cfg.ModelListTimeout,
+		Probe:           d.fetchCatalog,
+		Clone:           modelCatalog.clone,
+		Equal:           equalModelCatalog,
+		Empty:           emptyModelCatalog,
+	})
+}
+
+func (d *Driver) resolveCatalog(ctx context.Context, refresh bool) modelCatalog {
 	if len(d.cfg.Models) > 0 {
-		return modelCatalog{models: cloneModels(d.cfg.Models), availability: domain.HarnessUnverified}
-	}
-
-	d.modelCache.mu.Lock()
-	if len(d.modelCache.result.models) > 0 && time.Now().Before(d.modelCache.expires) {
-		cached := d.modelCache.result.clone()
-		d.modelCache.mu.Unlock()
-		return cached
-	}
-	if ctx.Err() != nil {
-		if len(d.modelCache.result.models) > 0 {
-			cached := d.modelCache.result.clone()
-			d.modelCache.mu.Unlock()
-			return cached
-		}
-		d.modelCache.mu.Unlock()
-		return modelCatalog{models: DefaultModels()}
-	}
-	if call := d.modelCache.inflight; call != nil {
-		d.modelCache.mu.Unlock()
-		select {
-		case <-call.done:
-			return call.result.clone()
-		case <-ctx.Done():
-			d.modelCache.mu.Lock()
-			if len(d.modelCache.result.models) > 0 {
-				cached := d.modelCache.result.clone()
-				d.modelCache.mu.Unlock()
-				return cached
-			}
-			d.modelCache.mu.Unlock()
-			return modelCatalog{models: DefaultModels()}
+		return modelCatalog{
+			models:       cloneModels(d.cfg.Models),
+			availability: domain.HarnessUnverified,
 		}
 	}
-
-	call := &modelFetch{done: make(chan struct{})}
-	fetchGen := d.modelCache.generation
-	d.modelCache.inflight = call
-	d.modelCache.mu.Unlock()
-
-	fetched, err := d.fetchCatalog(ctx)
-	ttl := d.cfg.ModelListCacheTTL
-	d.modelCache.mu.Lock()
-	result := fetched
-	if err != nil {
-		ttl = d.cfg.ModelListFailureCooldown
-		result = modelCatalog{models: DefaultModels()}
-		if d.modelCache.generation == fetchGen && len(d.modelCache.result.models) > 0 {
-			result = d.modelCache.result
-		}
-		result.availability = transport.ProbeFailure(err)
+	if refresh {
+		return d.catalogCache.Refresh(ctx)
 	}
-	if ctx.Err() == nil && d.modelCache.generation == fetchGen {
-		d.modelCache.result = result
-		d.modelCache.expires = time.Now().Add(ttl)
-	}
-	if d.modelCache.inflight == call {
-		d.modelCache.inflight = nil
-	}
-	call.result = result
-	close(call.done)
-	d.modelCache.mu.Unlock()
+	return d.catalogCache.Get(ctx)
+}
 
-	return result.clone()
+func isMethodNotFound(err error) bool {
+	var rpcErr *transport.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
 func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
@@ -188,7 +229,7 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
 	var allItems []modelListItemWire
 	seenCursors := make(map[string]struct{})
 	cursor := ""
-	for page := 0; page < maxModelListPages; page++ {
+	for range maxModelListPages {
 		res := tr.Call(fetchCtx, "model/list", modelListParams{Cursor: cursor}, nil)
 		if res.Err != nil {
 			return modelCatalog{}, fmt.Errorf("codex model/list: %w", res.Err)
@@ -213,20 +254,49 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
 		cursor = next
 	}
 
-	cat := mapModelListItems(allItems)
-	cat.availability = availability
-	if len(cat.models) == 0 {
+	models, defaultModelID, defaultEfforts := mapModelListItems(allItems)
+	if len(models) == 0 {
 		return modelCatalog{}, errors.New("codex model/list returned no visible models")
 	}
-	return cat, nil
+
+	profiles, err := probePermissionProfiles(fetchCtx, tr)
+	if err != nil {
+		return modelCatalog{}, err
+	}
+	reqs, err := probeConfigRequirements(fetchCtx, tr)
+	if err != nil {
+		return modelCatalog{}, err
+	}
+	effectiveCfg, err := d.probeEffectiveConfig(fetchCtx, tr)
+	if err != nil {
+		return modelCatalog{}, err
+	}
+
+	modes := buildCodexPermissionModes(availability, profiles, reqs)
+	resolvedModelID, resolvedThinkingLevel, resolvedServiceTier, resolvedPermissionMode := resolveCapabilityDefaults(
+		models,
+		defaultModelID,
+		defaultEfforts,
+		effectiveCfg,
+		modes,
+	)
+
+	return modelCatalog{
+		availability:          availability,
+		models:                models,
+		modes:                 modes,
+		defaultModelID:        resolvedModelID,
+		defaultThinkingLevel:  resolvedThinkingLevel,
+		defaultServiceTier:    resolvedServiceTier,
+		defaultPermissionMode: resolvedPermissionMode,
+	}, nil
 }
 
 // Read the configured account without refreshing tokens or submitting a turn.
 func probeAccount(ctx context.Context, tr *transport.JsonRpcStdioTransport) (string, error) {
 	res := tr.Call(ctx, "account/read", map[string]bool{"refreshToken": false}, nil)
 	if res.Err != nil {
-		var rpcErr *transport.RPCError
-		if errors.As(res.Err, &rpcErr) && rpcErr.Code == -32601 {
+		if isMethodNotFound(res.Err) {
 			return domain.HarnessUnverified, nil
 		}
 		return "", res.Err
@@ -256,7 +326,244 @@ func probeAccount(ctx context.Context, tr *transport.JsonRpcStdioTransport) (str
 	return domain.HarnessReady, nil
 }
 
-func mapModelListItems(items []modelListItemWire) modelCatalog {
+func probePermissionProfiles(ctx context.Context, tr *transport.JsonRpcStdioTransport) (map[string]bool, error) {
+	profiles := make(map[string]bool)
+	seenCursors := make(map[string]struct{})
+	cursor := ""
+	for range maxModelListPages {
+		res := tr.Call(ctx, "permissionProfile/list", permissionProfileListParams{Cursor: cursor}, nil)
+		if res.Err != nil {
+			if isMethodNotFound(res.Err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("codex permissionProfile/list: %w", res.Err)
+		}
+		var resp permissionProfileListResponse
+		if err := json.Unmarshal(res.Result, &resp); err != nil {
+			return nil, fmt.Errorf("decode codex permissionProfile/list response: %w", err)
+		}
+		for _, item := range resp.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				id = strings.TrimSpace(item.Name)
+			}
+			if id == "" {
+				continue
+			}
+			allowed := true
+			if item.Allowed != nil {
+				allowed = *item.Allowed
+			}
+			profiles[id] = allowed
+		}
+		if resp.NextCursor == nil {
+			break
+		}
+		next := strings.TrimSpace(*resp.NextCursor)
+		if next == "" {
+			break
+		}
+		if _, seen := seenCursors[next]; seen {
+			break
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+	return profiles, nil
+}
+
+func probeConfigRequirements(ctx context.Context, tr *transport.JsonRpcStdioTransport) (*configRequirementsWire, error) {
+	res := tr.Call(ctx, "configRequirements/read", map[string]any{}, nil)
+	if res.Err != nil {
+		if isMethodNotFound(res.Err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("codex configRequirements/read: %w", res.Err)
+	}
+	var resp configRequirementsReadResponse
+	if err := json.Unmarshal(res.Result, &resp); err != nil {
+		return nil, fmt.Errorf("decode codex configRequirements/read response: %w", err)
+	}
+	return resp.Requirements, nil
+}
+
+func (d *Driver) probeEffectiveConfig(ctx context.Context, tr *transport.JsonRpcStdioTransport) (codexUserConfig, error) {
+	res := tr.Call(ctx, "config/read", map[string]any{}, nil)
+	if res.Err != nil {
+		if isMethodNotFound(res.Err) {
+			return d.readUserConfig(), nil
+		}
+		return codexUserConfig{}, fmt.Errorf("codex config/read: %w", res.Err)
+	}
+	var resp configReadResponse
+	if err := json.Unmarshal(res.Result, &resp); err != nil {
+		return codexUserConfig{}, fmt.Errorf("decode codex config/read response: %w", err)
+	}
+	var cfg codexUserConfig
+	if resp.Config.Model != nil {
+		cfg.model = strings.TrimSpace(*resp.Config.Model)
+	}
+	if resp.Config.ModelReasoningEffort != nil {
+		cfg.modelReasoningEffort = strings.TrimSpace(*resp.Config.ModelReasoningEffort)
+	}
+	if len(resp.Config.ApprovalPolicy) > 0 {
+		var policy string
+		if json.Unmarshal(resp.Config.ApprovalPolicy, &policy) == nil {
+			cfg.approvalPolicy = strings.TrimSpace(policy)
+		}
+	}
+	if resp.Config.SandboxMode != nil {
+		cfg.sandboxMode = strings.TrimSpace(*resp.Config.SandboxMode)
+	}
+	if resp.Config.ApprovalsReviewer != nil {
+		cfg.approvalsReviewer = strings.TrimSpace(*resp.Config.ApprovalsReviewer)
+	}
+	if resp.Config.ServiceTier != nil {
+		cfg.serviceTier = strings.TrimSpace(*resp.Config.ServiceTier)
+	}
+	return cfg, nil
+}
+
+func buildCodexPermissionModes(
+	availability string,
+	profiles map[string]bool,
+	reqs *configRequirementsWire,
+) []string {
+	profileAllowed := func(profileID string) bool {
+		if reqs != nil && reqs.AllowedPermissionProfiles != nil {
+			if allowed, exists := reqs.AllowedPermissionProfiles[profileID]; exists && !allowed {
+				return false
+			}
+		}
+		if profiles != nil {
+			return profiles[profileID]
+		}
+		return true
+	}
+	sandboxAllowed := func(sandbox string) bool {
+		if reqs == nil || reqs.AllowedSandboxModes == nil {
+			return true
+		}
+		return slices.Contains(*reqs.AllowedSandboxModes, sandbox)
+	}
+	approvalAllowed := func(policy string) bool {
+		if reqs == nil || reqs.AllowedApprovalPolicies == nil {
+			return true
+		}
+		for _, raw := range *reqs.AllowedApprovalPolicies {
+			var s string
+			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) == policy {
+				return true
+			}
+		}
+		return false
+	}
+	reviewerAllowed := func(reviewers ...string) bool {
+		if reqs == nil || reqs.AllowedApprovalsReviewers == nil {
+			return true
+		}
+		for _, want := range reviewers {
+			if slices.Contains(*reqs.AllowedApprovalsReviewers, want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var modes []string
+	if profileAllowed(":read-only") && sandboxAllowed("read-only") && approvalAllowed("on-request") && reviewerAllowed("user") {
+		modes = append(modes, "read-only")
+	}
+	if profileAllowed(":workspace") && sandboxAllowed("workspace-write") && approvalAllowed("on-request") && reviewerAllowed("user") {
+		modes = append(modes, "on-request")
+	}
+	if availability == domain.HarnessReady &&
+		profileAllowed(":workspace") &&
+		sandboxAllowed("workspace-write") &&
+		approvalAllowed("on-request") &&
+		reviewerAllowed("auto_review", "guardian_subagent") {
+		modes = append(modes, "auto")
+	}
+	if profileAllowed(":danger-full-access") && sandboxAllowed("danger-full-access") && approvalAllowed("never") {
+		modes = append(modes, "never")
+	}
+	return modes
+}
+
+func resolveCapabilityDefaults(
+	models []domain.ModelInfo,
+	listDefaultModelID string,
+	listDefaultEfforts map[string]string,
+	userCfg codexUserConfig,
+	modes []string,
+) (modelID, thinkingLevel, serviceTier, permissionMode string) {
+	findModel := func(id string) *domain.ModelInfo {
+		if id == "" {
+			return nil
+		}
+		for i := range models {
+			if models[i].ID == id {
+				return &models[i]
+			}
+		}
+		return nil
+	}
+
+	selected := findModel(userCfg.model)
+	if selected == nil {
+		selected = findModel(listDefaultModelID)
+	}
+	if selected != nil {
+		modelID = selected.ID
+	}
+
+	targetModel := selected
+	if targetModel == nil && len(models) > 0 {
+		targetModel = &models[0]
+	}
+
+	if effort := strings.TrimSpace(userCfg.modelReasoningEffort); effort != "" {
+		if targetModel != nil && slices.Contains(targetModel.ThinkingLevels, effort) {
+			thinkingLevel = effort
+		}
+	}
+	if thinkingLevel == "" && selected != nil {
+		if effort := listDefaultEfforts[selected.ID]; effort != "" && slices.Contains(selected.ThinkingLevels, effort) {
+			thinkingLevel = effort
+		}
+	}
+
+	if tier := strings.TrimSpace(userCfg.serviceTier); tier != "" {
+		if targetModel != nil && isAllowedServiceTier(targetModel.ServiceTiers, tier) {
+			serviceTier = tier
+		}
+	}
+	if serviceTier == "" && selected != nil && selected.DefaultServiceTier != "" &&
+		isAllowedServiceTier(selected.ServiceTiers, selected.DefaultServiceTier) {
+		serviceTier = selected.DefaultServiceTier
+	}
+
+	sandbox := strings.ToLower(strings.TrimSpace(userCfg.sandboxMode))
+	approval := strings.ToLower(strings.TrimSpace(userCfg.approvalPolicy))
+	reviewer := strings.ToLower(strings.TrimSpace(userCfg.approvalsReviewer))
+	var candidate string
+	switch {
+	case sandbox == "danger-full-access" || approval == "never":
+		candidate = "never"
+	case sandbox == "read-only":
+		candidate = "read-only"
+	case reviewer == "auto_review" || reviewer == "guardian_subagent":
+		candidate = "auto"
+	case approval == "on-request":
+		candidate = "on-request"
+	}
+	if candidate != "" && slices.Contains(modes, candidate) {
+		permissionMode = candidate
+	}
+	return modelID, thinkingLevel, serviceTier, permissionMode
+}
+
+func mapModelListItems(items []modelListItemWire) ([]domain.ModelInfo, string, map[string]string) {
 	defaults := make([]domain.ModelInfo, 0, len(items))
 	others := make([]domain.ModelInfo, 0, len(items))
 	seenIDs := make(map[string]struct{}, len(items))
@@ -287,10 +594,17 @@ func mapModelListItems(items []modelListItemWire) modelCatalog {
 		}
 
 		levels := mapThinkingLevels(item.SupportedReasoningEfforts)
+		tiers := mapServiceTiers(item.ServiceTiers)
+		defaultTier := strings.TrimSpace(item.DefaultServiceTier)
+		if !isAllowedServiceTier(tiers, defaultTier) {
+			defaultTier = ""
+		}
 		info := domain.ModelInfo{
-			ID:             id,
-			DisplayName:    displayName,
-			ThinkingLevels: levels,
+			ID:                 id,
+			DisplayName:        displayName,
+			ThinkingLevels:     levels,
+			ServiceTiers:       tiers,
+			DefaultServiceTier: defaultTier,
 		}
 		if effort := strings.TrimSpace(item.DefaultReasoningEffort); effort != "" && slices.Contains(levels, effort) {
 			if defaultEfforts == nil {
@@ -308,11 +622,7 @@ func mapModelListItems(items []modelListItemWire) modelCatalog {
 		}
 	}
 
-	return modelCatalog{
-		models:         append(defaults, others...),
-		defaultModelID: defaultModelID,
-		defaultEfforts: defaultEfforts,
-	}
+	return append(defaults, others...), defaultModelID, defaultEfforts
 }
 
 func mapThinkingLevels(efforts []reasoningEffortWire) []string {
@@ -336,4 +646,47 @@ func mapThinkingLevels(efforts []reasoningEffortWire) []string {
 		return nil
 	}
 	return levels
+}
+
+func mapServiceTiers(raw []serviceTierOptionWire) []domain.ServiceTierOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	tiers := make([]domain.ServiceTierOption, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = id
+		}
+		tiers = append(tiers, domain.ServiceTierOption{
+			ID:          id,
+			Name:        name,
+			Description: strings.TrimSpace(item.Description),
+		})
+	}
+	if len(tiers) == 0 {
+		return nil
+	}
+	return tiers
+}
+
+func isAllowedServiceTier(tiers []domain.ServiceTierOption, tier string) bool {
+	if len(tiers) == 0 || tier == "" {
+		return false
+	}
+	if tier == "default" {
+		return true
+	}
+	return slices.ContainsFunc(tiers, func(t domain.ServiceTierOption) bool {
+		return t.ID == tier
+	})
 }

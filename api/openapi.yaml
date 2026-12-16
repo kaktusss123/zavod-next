@@ -23,6 +23,13 @@ paths:
     get:
       operationId: listNodes
       summary: List local node and known peer nodes
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          description: Force live capability re-probe on local and online peer nodes, bypassing cache TTL.
+          schema:
+            type: boolean
       responses:
         '200':
           description: Node list with online/offline status, epoch, and harness capabilities
@@ -1072,9 +1079,9 @@ paths:
   /api/nodes/{nodeId}/sessions/{id}:
     patch:
       operationId: patchSession
-      summary: Update session metadata (title, model, thinking level, permission mode, archive)
+      summary: Update session metadata (title, model, thinking level, service tier, permission mode, archive)
       description: |
-        Updates session metadata (`title`, `modelId`, `thinkingLevel`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
+        Updates session metadata (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`), toggles archive state via legacy `archived`, or performs a conditional archive transition via `guardedArchive`.
         `guardedArchive` must be sent alone: it is mutually exclusive with `archived` and all metadata fields (combining them returns `400 Bad Request`).
         `guardedArchive.confirm: true` is valid only when `guardedArchive.action` is `hide` (passing `confirm: true` with `action: restore` returns `400 Bad Request`).
         Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
@@ -2202,6 +2209,17 @@ components:
     # -------------------------------------------------------------------------
     # Nodes & capabilities
     # -------------------------------------------------------------------------
+    ServiceTierOption:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+
     ModelInfo:
       type: object
       required: [id, displayName]
@@ -2214,6 +2232,12 @@ components:
           type: array
           items:
             type: string
+        serviceTiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceTierOption'
+        defaultServiceTier:
+          type: string
 
     PermissionModeKind:
       type: string
@@ -2222,6 +2246,7 @@ components:
         are classified; unknown modes are omitted from
         `Capabilities.permissionModeKinds`.
       enum:
+        - read_only
         - workspace_on_request
         - workspace_untrusted
         - unrestricted
@@ -2281,6 +2306,9 @@ components:
         defaultThinkingLevel:
           type: string
           description: Optional native default thinking/reasoning effort configured in the harness on this node.
+        defaultServiceTier:
+          type: string
+          description: Optional native default service tier (speed tier) configured in the harness on this node.
         defaultPermissionMode:
           type: string
           description: Optional native default permission mode configured in the harness on this node.
@@ -2668,6 +2696,8 @@ components:
         modelId:
           type: string
         thinkingLevel:
+          type: string
+        serviceTier:
           type: string
         permissionMode:
           type: string
@@ -3714,6 +3744,8 @@ components:
           type: string
         thinkingLevel:
           type: string
+        serviceTier:
+          type: string
         permissionMode:
           type: string
         projectPaths:
@@ -3802,7 +3834,7 @@ components:
       type: object
       description: |
         Metadata, snooze, and archive patch payload.
-        `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+        `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`).
         Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
         Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
         Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -3813,6 +3845,8 @@ components:
         modelId:
           type: string
         thinkingLevel:
+          type: string
+        serviceTier:
           type: string
         permissionMode:
           type: string
@@ -4283,6 +4317,8 @@ components:
         modelId:
           type: string
         thinkingLevel:
+          type: string
+        serviceTier:
           type: string
         permissionMode:
           type: string
@@ -4872,6 +4908,7 @@ components:
         - $ref: '#/components/schemas/ShellDeltaFrame'
         - $ref: '#/components/schemas/NodeStatusFrame'
         - $ref: '#/components/schemas/NodeUpdateFrame'
+        - $ref: '#/components/schemas/NodeCapabilitiesFrame'
         - $ref: '#/components/schemas/SessionSnapshotFrame'
         - $ref: '#/components/schemas/SessionHistoryFrame'
         - $ref: '#/components/schemas/SessionEventsFrame'
@@ -4884,6 +4921,7 @@ components:
           shell.delta: '#/components/schemas/ShellDeltaFrame'
           node.status: '#/components/schemas/NodeStatusFrame'
           node.update: '#/components/schemas/NodeUpdateFrame'
+          node.capabilities: '#/components/schemas/NodeCapabilitiesFrame'
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
           session.history: '#/components/schemas/SessionHistoryFrame'
           session.events: '#/components/schemas/SessionEventsFrame'
@@ -4961,6 +4999,20 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/NodeUpdateStatus'
+
+    NodeCapabilitiesFrame:
+      type: object
+      required: [type, nodeId, capabilities]
+      properties:
+        type:
+          type: string
+          enum: [node.capabilities]
+        nodeId:
+          type: string
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Capabilities'
 
     SessionSnapshotFrame:
       type: object

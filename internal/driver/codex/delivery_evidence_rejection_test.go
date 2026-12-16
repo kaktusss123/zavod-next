@@ -53,7 +53,7 @@ func startDeliverySession(
 		InitTimeout:         5 * time.Second,
 		InterruptTimeout:    250 * time.Millisecond,
 		LateResponseTimeout: lateTimeout,
-		Models:              codex.DefaultModels(),
+		Models:              testCodexModels(),
 	})
 
 	sess, err := drv.Start(ctx, domain.LaunchSpec{

@@ -17,6 +17,7 @@ export interface ComposerParamsView {
   readonly harness: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
+  readonly serviceTier: string | null;
   readonly permissionMode: string | null;
   readonly permissionModeMetadataChanged: boolean;
 }
@@ -136,6 +137,7 @@ export function buildDraftComposerView(
       harness: firstSend.draft.harness,
       modelId: firstSend.draft.modelId,
       thinkingLevel: firstSend.draft.thinkingLevel,
+      serviceTier: firstSend.draft.serviceTier,
       permissionMode: firstSend.draft.permissionMode,
       permissionModeMetadataChanged: hasPermissionModeMetadataConflict(
         firstSend.draft.permissionMode,
@@ -237,6 +239,7 @@ export function buildSessionComposerView(
       harness: session?.harness ?? null,
       modelId: session?.modelId ?? null,
       thinkingLevel: session?.thinkingLevel ?? null,
+      serviceTier: session?.serviceTier ?? null,
       permissionMode: session?.permissionMode ?? null,
       permissionModeMetadataChanged: false,
     },

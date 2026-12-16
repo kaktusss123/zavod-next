@@ -157,7 +157,7 @@ export interface AtlassianApi {
 
 export interface ZavodApi extends AgySharedApi {
   atlassian?: AtlassianApi;
-  listNodes(): Promise<Schemas["ListNodesResponse"]>;
+  listNodes(options?: { readonly refresh?: boolean }): Promise<Schemas["ListNodesResponse"]>;
   listKnownProjects(nodeId: string): Promise<Schemas["KnownProjectsResponse"]>;
   getProjectCatalog?(nodeId: string): Promise<Schemas["ProjectCatalogResponse"]>;
   getProjectBranches?(
@@ -594,9 +594,13 @@ export function createZavodApi(
   }
 
   return {
-    listNodes() {
+    listNodes(options) {
       return run(async () => {
-        const catalog = unwrap(await client.GET("/api/nodes"));
+        const catalog = unwrap(
+          options?.refresh
+            ? await client.GET("/api/nodes", { params: { query: { refresh: true } } })
+            : await client.GET("/api/nodes"),
+        );
         localNodeId = catalog.localNodeId;
         return catalog;
       });

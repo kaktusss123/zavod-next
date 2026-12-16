@@ -54,6 +54,7 @@ export class ShellStore {
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
+  private readonly capabilitiesRevisions = new SvelteMap<string, number>();
   private readonly catalogNodes = new SvelteSet<string>();
 
   constructor(
@@ -79,7 +80,7 @@ export class ShellStore {
     });
   });
 
-  async loadNodes(): Promise<void> {
+  async loadNodes(options?: { readonly refresh?: boolean }): Promise<void> {
     if (!this.api) {
       return;
     }
@@ -88,7 +89,9 @@ export class ShellStore {
     this.loadingNodes = true;
     this.error = null;
     try {
-      const res = await this.api.listNodes();
+      const res = options?.refresh
+        ? await this.api.listNodes({ refresh: true })
+        : await this.api.listNodes();
       if (request !== this.catalogRequest) return;
       this.localNodeId = res.localNodeId;
       const nextNodes: Record<string, NodeInfo> = {};
@@ -100,12 +103,13 @@ export class ShellStore {
         };
         nextCatalogNodes[node.nodeId] = true;
       }
-      // REST supplies catalog metadata, while observed WS frames own liveness and epoch.
+      // REST supplies catalog metadata, while observed WS frames own liveness, epoch, and live capability pushes.
       for (const [nodeId, current] of Object.entries(this.nodes)) {
         const listed = nextNodes[nodeId];
         const nodeRev = this.nodeRevisions.get(nodeId) ?? 0;
+        const capRev = this.capabilitiesRevisions.get(nodeId) ?? 0;
         if (!listed) {
-          if (nodeRev > revision) {
+          if (nodeRev > revision || capRev > revision) {
             nextNodes[nodeId] = current;
           } else {
             delete this.sessionsByNode[nodeId];
@@ -114,12 +118,14 @@ export class ShellStore {
             delete this.nodeLastSyncedAt[nodeId];
             delete this.nodeSummarySynced[nodeId];
             this.nodeRevisions.delete(nodeId);
+            this.capabilitiesRevisions.delete(nodeId);
           }
         } else if (nodeRev > 0) {
           nextNodes[nodeId] = {
             ...listed,
             state: current.state,
             nodeEpoch: current.nodeEpoch ?? listed.nodeEpoch,
+            capabilities: capRev > revision ? current.capabilities : listed.capabilities,
           };
           const epochDiverged =
             (listed.nodeEpoch !== undefined &&
@@ -130,6 +136,12 @@ export class ShellStore {
             delete nextCatalogNodes[nodeId];
           }
         } else {
+          if (capRev > revision) {
+            nextNodes[nodeId] = {
+              ...listed,
+              capabilities: current.capabilities,
+            };
+          }
           const prevEpoch =
             current.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
           const epochChanged =
@@ -165,6 +177,7 @@ export class ShellStore {
   handleConnectionOpen(): void {
     this.nodeSummarySynced = {};
     this.nodeRevisions.clear();
+    this.capabilitiesRevisions.clear();
   }
 
   subscribe(): boolean {
@@ -285,6 +298,23 @@ export class ShellStore {
         ) {
           void this.loadNodes();
         }
+        return;
+      }
+
+      case "node.capabilities": {
+        const existing = this.nodes[frame.nodeId];
+        if (!existing) {
+          void this.loadNodes();
+          return;
+        }
+        this.capabilitiesRevisions.set(frame.nodeId, ++this.liveRevision);
+        this.nodes[frame.nodeId] = {
+          ...existing,
+          capabilities: frame.capabilities.filter(
+            (cap) => cap.availability !== "missing",
+          ),
+        };
+        this.onNodesLoaded?.();
         return;
       }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
@@ -80,6 +81,10 @@ type nodeMetaProvider interface {
 	NodeMeta(ctx context.Context) (domain.NodeMeta, error)
 }
 
+type peerCatalogRefresher interface {
+	RefreshPeerCatalogs(ctx context.Context) ([]domain.NodeInfo, error)
+}
+
 func (s *Server) isLocalNode(ctx context.Context, nodeID string) (bool, error) {
 	if nodeID == "local" {
 		return true, nil
@@ -105,24 +110,63 @@ func (s *Server) requirePeers() (PeerRouter, error) {
 	return s.peers, nil
 }
 
-func (s *Server) ListNodes(ctx context.Context, _ api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
-	local, err := s.engine.NodeInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
-	nodes := []api.NodeInfo{convert.NodeInfoToAPI(local)}
+func (s *Server) ListNodes(ctx context.Context, req api.ListNodesRequestObject) (api.ListNodesResponseObject, error) {
+	refresh := req.Params.Refresh != nil && *req.Params.Refresh
 
-	if s.peers != nil {
-		peerNodes, err := s.peers.ListPeerCatalogs(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, pn := range peerNodes {
-			if pn.NodeID == local.NodeID {
-				continue
+	fetchLocal := func() (domain.NodeInfo, error) {
+		if refresh {
+			if svc, ok := s.engine.(domain.NodeCapabilitiesService); ok {
+				return svc.RefreshNodeInfo(ctx)
 			}
-			nodes = append(nodes, convert.NodeInfoToAPI(pn))
 		}
+		return s.engine.NodeInfo(ctx)
+	}
+	fetchPeers := func() ([]domain.NodeInfo, error) {
+		if s.peers == nil {
+			return nil, nil
+		}
+		if refresh {
+			if refresher, ok := s.peers.(peerCatalogRefresher); ok {
+				return refresher.RefreshPeerCatalogs(ctx)
+			}
+		}
+		return s.peers.ListPeerCatalogs(ctx)
+	}
+
+	var (
+		local     domain.NodeInfo
+		localErr  error
+		peerNodes []domain.NodeInfo
+		peerErr   error
+	)
+	if s.peers != nil {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			local, localErr = fetchLocal()
+		}()
+		go func() {
+			defer wg.Done()
+			peerNodes, peerErr = fetchPeers()
+		}()
+		wg.Wait()
+	} else {
+		local, localErr = fetchLocal()
+	}
+	if localErr != nil {
+		return nil, localErr
+	}
+	if peerErr != nil {
+		return nil, peerErr
+	}
+
+	nodes := []api.NodeInfo{convert.NodeInfoToAPI(local)}
+	for _, pn := range peerNodes {
+		if pn.NodeID == local.NodeID {
+			continue
+		}
+		nodes = append(nodes, convert.NodeInfoToAPI(pn))
 	}
 
 	return api.ListNodes200JSONResponse{
@@ -142,6 +186,7 @@ func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequest
 		Harness:        req.Body.Harness,
 		ModelID:        derefStr(req.Body.ModelId),
 		ThinkingLevel:  derefStr(req.Body.ThinkingLevel),
+		ServiceTier:    derefStr(req.Body.ServiceTier),
 		PermissionMode: derefStr(req.Body.PermissionMode),
 		ProjectPaths:   req.Body.ProjectPaths,
 		WorktreeBranch: derefStr(req.Body.WorktreeBranch),
@@ -216,6 +261,7 @@ func (s *Server) PatchSession(ctx context.Context, req api.PatchSessionRequestOb
 		Title:          req.Body.Title,
 		ModelID:        req.Body.ModelId,
 		ThinkingLevel:  req.Body.ThinkingLevel,
+		ServiceTier:    req.Body.ServiceTier,
 		PermissionMode: req.Body.PermissionMode,
 		Snooze:         snooze,
 		TaskPatch:      taskPatch,

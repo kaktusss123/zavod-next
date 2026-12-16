@@ -66,6 +66,7 @@ const CAP_CODEX: Capabilities = {
       id: "gpt-5.4-mini",
       displayName: "GPT-5.4 Mini",
       thinkingLevels: ["low", "medium"],
+      serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed" }],
     },
   ],
   supportsThinking: true,
@@ -949,6 +950,11 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(menu.parentElement?.getAttribute("style")).toContain(
         "z-index: var(--zavod-z-popover-top)",
       );
+      // Opening ComposerModelMenu triggers a non-blocking SWR catalog check (without force refresh)
+      // and hides speed-tier controls since auto-rename only configures harness, model, and depth.
+      expect(onRefreshNodes).toHaveBeenCalledTimes(2);
+      expect(onRefreshNodes).toHaveBeenLastCalledWith(undefined);
+      expect(menu.querySelector('[data-testid="composer-speed-section"]')).toBeNull();
 
       const piHarnessBtn = menu.querySelector<HTMLButtonElement>(
         'aside[aria-label="Среда"] button[aria-label="pi"]',
@@ -962,7 +968,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         modelId: "claude-haiku-4-5",
         thinkingLevel: "off",
       });
-      expect(onRefreshNodes).toHaveBeenCalledTimes(2);
+      expect(onRefreshNodes).toHaveBeenCalledTimes(3);
 
       // Select another model and thinking level in pi.
       const sonnetBtn = Array.from(
@@ -990,7 +996,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         modelId: "claude-sonnet-4-5",
         thinkingLevel: "high",
       });
-      expect(onRefreshNodes).toHaveBeenCalledTimes(4);
+      expect(onRefreshNodes).toHaveBeenCalledTimes(5);
       expect(
         document.body.querySelector('[data-testid="auto-rename-model-menu"]'),
       ).toBeNull();

@@ -159,6 +159,36 @@ func runFakeCodexServer(scenario string) int {
 			case "model/list":
 				handleFakeModelList(scenario, req, releasePath, writeFrame)
 
+			case "permissionProfile/list":
+				raw := os.Getenv("ZAVOD_CODEX_PERMISSION_PROFILES")
+				if raw == "unsupported" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported method"}})
+					continue
+				}
+				if raw == "" {
+					raw = `{"data":[{"id":":read-only","allowed":true},{"id":":workspace","allowed":true},{"id":":danger-full-access","allowed":true}],"nextCursor":null}`
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(raw)})
+
+			case "configRequirements/read":
+				raw := os.Getenv("ZAVOD_CODEX_CONFIG_REQUIREMENTS")
+				if raw == "unsupported" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported method"}})
+					continue
+				}
+				if raw == "" {
+					raw = `{"requirements":null}`
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(raw)})
+
+			case "config/read":
+				raw := os.Getenv("ZAVOD_CODEX_CONFIG_READ")
+				if raw == "" || raw == "unsupported" {
+					writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported method"}})
+					continue
+				}
+				writeFrame(map[string]any{"id": req.ID, "result": json.RawMessage(raw)})
+
 			case "thread/start":
 				res := map[string]any{
 					"thread": map[string]any{"id": threadID},
@@ -1110,6 +1140,16 @@ func (s *recordingSink) OnProcessExit(_ context.Context, launchAttemptID int64, 
 	s.signal()
 }
 
+func testCodexModels() []domain.ModelInfo {
+	levels := []string{"low", "medium", "high", "xhigh"}
+	return []domain.ModelInfo{
+		{ID: "gpt-5.4", DisplayName: "GPT-5.4", ThinkingLevels: append([]string(nil), levels...)},
+		{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", ThinkingLevels: append([]string(nil), levels...)},
+		{ID: "gpt-5.2-codex", DisplayName: "GPT-5.2 Codex", ThinkingLevels: append([]string(nil), levels...)},
+		{ID: "o3", DisplayName: "o3", ThinkingLevels: []string{"low", "medium", "high"}},
+	}
+}
+
 func fakeDriver(scenario string, extraEnv map[string]string) *codex.Driver {
 	env := map[string]string{
 		"ZAVOD_CODEX_HELPER_SCENARIO": scenario,
@@ -1124,7 +1164,7 @@ func fakeDriver(scenario string, extraEnv map[string]string) *codex.Driver {
 		CloseGrace:       100 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 250 * time.Millisecond,
-		Models:           codex.DefaultModels(),
+		Models:           testCodexModels(),
 	})
 }
 
@@ -1328,5 +1368,69 @@ func handleFakeModelList(scenario string, req fakeReq, releasePath string, write
 				},
 			})
 		}
+
+	case "model_list_service_tiers":
+		state := ""
+		if releasePath != "" {
+			if raw, err := os.ReadFile(releasePath); err == nil {
+				state = strings.TrimSpace(string(raw))
+			}
+		}
+		solTiers := []map[string]any{
+			{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+			{"id": "ultrafast", "name": "Ultrafast", "description": "The fastest available responses"},
+			{"id": "priority", "name": "Duplicate", "description": "Should be ignored"},
+			{"id": "", "name": "Empty", "description": "Should be ignored"},
+		}
+		solDefaultTier := "default"
+		if state == "tiers_v2" {
+			solTiers = []map[string]any{
+				{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+			}
+			solDefaultTier = "priority"
+		}
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"result": map[string]any{
+				"data": []map[string]any{
+					{
+						"id":                 "gpt-6.2-sol",
+						"model":              "gpt-6.2-sol",
+						"displayName":        "GPT-6.2-Sol",
+						"hidden":             false,
+						"isDefault":          true,
+						"serviceTiers":       solTiers,
+						"defaultServiceTier": solDefaultTier,
+						"supportedReasoningEfforts": []map[string]any{
+							{"reasoningEffort": "medium"},
+							{"reasoningEffort": "high"},
+						},
+						"defaultReasoningEffort": "medium",
+					},
+					{
+						"id":          "gpt-6.3-astra",
+						"model":       "gpt-6.3-astra",
+						"displayName": "GPT-6.3-Astra",
+						"hidden":      false,
+						"isDefault":   false,
+						"serviceTiers": []map[string]any{
+							{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+						},
+						"defaultServiceTier": "priority",
+						"supportedReasoningEfforts": []map[string]any{
+							{"reasoningEffort": "high"},
+						},
+					},
+					{
+						"id":          "gpt-5.3-mini",
+						"model":       "gpt-5.3-mini",
+						"displayName": "GPT-5.3-Mini",
+						"hidden":      false,
+						"isDefault":   false,
+					},
+				},
+				"nextCursor": nil,
+			},
+		})
 	}
 }

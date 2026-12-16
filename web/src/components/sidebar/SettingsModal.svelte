@@ -10,6 +10,7 @@
     requestBrowserNotificationPermission,
   } from "../../lib/backgroundNotifications.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { formatServiceTierLabel } from "../../lib/firstSendState.js";
   import {
     formatLaunchCommand,
     formatLaunchEnv,
@@ -75,7 +76,7 @@
     onOpenPeers?: () => void;
     onOpenUpdates?: () => void;
     updates?: UpdatesStore;
-    onRefreshNodes?: () => Promise<void> | void;
+    onRefreshNodes?: (options?: { readonly refresh?: boolean }) => Promise<void> | void;
     onLoadHarnessLaunchConfig?: (
       nodeId: string,
     ) => Promise<Schemas["NodeHarnessLaunchConfigResponse"]>;
@@ -1087,7 +1088,7 @@
         launchLoaded = true;
       }
       try {
-        await onRefreshNodes?.();
+        await onRefreshNodes?.({ refresh: true });
       } catch {
         // Save succeeded; node catalog will catch up on the next refresh.
       }
@@ -1130,7 +1131,7 @@
         launchLoaded = true;
       }
       try {
-        await onRefreshNodes?.();
+        await onRefreshNodes?.({ refresh: true });
       } catch {
         // Revert succeeded; node catalog will catch up on the next refresh.
       }
@@ -2223,6 +2224,20 @@
                           </span>
                         </div>
                       </div>
+                      {#if session.serviceTier}
+                        {@const overviewCap = accessNode?.capabilities.find((cap) => cap.harness === session.harness)}
+                        {@const overviewModel = overviewCap?.models.find((m) => m.id === session.modelId)}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Скорость</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {formatServiceTierLabel(session.serviceTier, overviewModel, overviewCap)}
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
                     </div>
                   </section>
                 {/if}
@@ -2328,8 +2343,22 @@
                         </div>
                       </div>
 
+                      {#if session.serviceTier}
+                        {@const currentModel = currentCap?.models.find((m) => m.id === session.modelId)}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Скорость</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {formatServiceTierLabel(session.serviceTier, currentModel, currentCap)}
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
+
                       <div class="noticeN">
-                        Изменение модели, глубины рассуждения и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
+                        Изменение модели, глубины рассуждения, скорости и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
                       </div>
                     </div>
                   {:else}
@@ -2721,7 +2750,7 @@
                               disabled={nodeRefreshing}
                               onclick={() => {
                                 nodeRefreshing = true;
-                                void Promise.resolve(onRefreshNodes()).finally(() => {
+                                void Promise.resolve(onRefreshNodes({ refresh: true })).finally(() => {
                                   nodeRefreshing = false;
                                 });
                               }}

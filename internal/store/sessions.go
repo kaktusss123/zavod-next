@@ -103,6 +103,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			WorkspaceDir:           cmd.WorkspaceDir,
 			ModelID:                cmd.ModelID,
 			ThinkingLevel:          cmd.ThinkingLevel,
+			ServiceTier:            cmd.ServiceTier,
 			PermissionMode:         cmd.PermissionMode,
 			Status:                 string(domain.SessionStatusIdle),
 			QueuePaused:            0,
@@ -319,6 +320,9 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if cmd.ThinkingLevel != nil {
 			current.ThinkingLevel = *cmd.ThinkingLevel
 		}
+		if cmd.ServiceTier != nil {
+			current.ServiceTier = *cmd.ServiceTier
+		}
 		if cmd.PermissionMode != nil {
 			current.PermissionMode = *cmd.PermissionMode
 		}
@@ -334,6 +338,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			Title:          current.Title,
 			ModelID:        current.ModelID,
 			ThinkingLevel:  current.ThinkingLevel,
+			ServiceTier:    current.ServiceTier,
 			PermissionMode: current.PermissionMode,
 			ArchivedAt:     ptrTimeToNull(current.ArchivedAt),
 			UpdatedAt:      nowStr,
@@ -687,6 +692,7 @@ func getSessionInputSettingsTx(
 		Harness:        row.Harness,
 		ModelID:        row.ModelID,
 		ThinkingLevel:  row.ThinkingLevel,
+		ServiceTier:    row.ServiceTier,
 		PermissionMode: row.PermissionMode,
 	}, row.QueuePaused != 0, nil
 }
@@ -717,6 +723,7 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		WorkspaceDir:           r.WorkspaceDir,
 		ModelID:                r.ModelID,
 		ThinkingLevel:          r.ThinkingLevel,
+		ServiceTier:            r.ServiceTier,
 		PermissionMode:         r.PermissionMode,
 		Status:                 domain.SessionStatus(r.Status),
 		QueuePaused:            r.QueuePaused != 0,

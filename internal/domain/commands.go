@@ -20,6 +20,7 @@ type CreateSessionCmd struct {
 	WorkspaceDir   string
 	ModelID        string
 	ThinkingLevel  string
+	ServiceTier    string `json:",omitempty"`
 	PermissionMode string
 	ProjectPaths   []string
 	WorktreeBranch string
@@ -69,6 +70,7 @@ type PatchSessionCmd struct {
 	Title          *string
 	ModelID        *string
 	ThinkingLevel  *string
+	ServiceTier    *string `json:",omitempty"`
 	PermissionMode *string
 	Snooze         *SessionSnoozePatch `json:"Snooze,omitempty"`
 	TaskPatch      *SessionTaskPatch   `json:"TaskPatch,omitempty"`
@@ -112,6 +114,7 @@ func (cmd PatchSessionCmd) Validate() error {
 		cmd.Title != nil ||
 		cmd.ModelID != nil ||
 		cmd.ThinkingLevel != nil ||
+		cmd.ServiceTier != nil ||
 		cmd.PermissionMode != nil {
 		return fmt.Errorf("%w: guardedArchive cannot be combined with archived, snooze, task, or metadata fields", ErrBadRequest)
 	}
