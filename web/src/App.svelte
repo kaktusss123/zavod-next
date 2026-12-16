@@ -1907,6 +1907,7 @@
         root: request.root,
         ...(request.ref ? { ref: request.ref } : {}),
         targetLine: request.targetLine,
+        preferCode: Boolean(request.preferCode),
       },
     );
   }
@@ -2936,11 +2937,14 @@
   loading={app.inspector.viewer.loading}
   error={app.inspector.viewer.error}
   file={app.inspector.viewer.file}
+  nodeId={app.inspector.viewer.nodeId}
+  sessionId={app.inspector.viewer.sessionId}
   requestedPath={app.inspector.viewer.requestedPath}
   requestedRef={app.inspector.viewer.requestedRef}
   root={app.inspector.viewer.root}
   stale={app.inspector.viewer.stale}
   lineResolution={app.inspector.viewer.lineResolution}
+  preferCode={app.inspector.viewer.preferCode}
   ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
   inFileQuery={app.inspector.viewer.inFileQuery}
   inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}
@@ -2950,6 +2954,7 @@
   canReturnToMessage={navReturn.canReturnToMessage}
   canReturnToSearch={navReturn.canReturnToSearch}
   onRefresh={() => void app.inspector.refreshOpenFile()}
+  onOpenFileLink={handleOpenMarkdownFileLink}
   onSelectAmbiguousCandidate={(candidate) => openFileCandidate(candidate)}
   onInFileSearchChange={(q, idx) => {
     app.inspector.setViewerInFileSearch(q, idx);

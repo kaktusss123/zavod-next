@@ -123,6 +123,21 @@ type IntakeUploadWorkspace interface {
 	PruneIntakeUploadStages(context.Context, []PendingIntake) error
 }
 
+// StagedIntakeUpload represents an intake attachment streamed to a temporary file
+// inside <sessionDir>/uploads/ with its verified SHA-256 digest. Callers must
+// either Commit (inside the intake acceptance transaction) or Discard it.
+type StagedIntakeUpload interface {
+	Digest() [sha256.Size]byte
+	Commit(ctx context.Context) error
+	Discard() error
+}
+
+// StreamingIntakeUploadWorkspace optionally stages intake uploads directly from an
+// io.Reader without buffering the entire payload in memory.
+type StreamingIntakeUploadWorkspace interface {
+	StageIntakeUploadStream(ctx context.Context, sessionDir string, req IntakeUploadRequest, source io.Reader) (StagedIntakeUpload, error)
+}
+
 type LocalIntakeService interface {
 	AcceptLocalIntake(context.Context, IntakeIdentity, func() error) (IntakeReceipt, error)
 }

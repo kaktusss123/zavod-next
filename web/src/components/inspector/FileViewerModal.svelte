@@ -4,14 +4,35 @@
   import ArrowLeft from "lucide-svelte/icons/arrow-left";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronUp from "lucide-svelte/icons/chevron-up";
+  import Code from "lucide-svelte/icons/code";
+  import Download from "lucide-svelte/icons/download";
+  import ExternalLink from "lucide-svelte/icons/external-link";
+  import Eye from "lucide-svelte/icons/eye";
+  import FileIcon from "lucide-svelte/icons/file";
   import FolderOpen from "lucide-svelte/icons/folder-open";
+  import LoaderCircle from "lucide-svelte/icons/loader-circle";
+  import Maximize2 from "lucide-svelte/icons/maximize-2";
+  import Minimize2 from "lucide-svelte/icons/minimize-2";
+  import Minus from "lucide-svelte/icons/minus";
+  import Plus from "lucide-svelte/icons/plus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import Search from "lucide-svelte/icons/search";
   import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
   import { formatShortRef, type LineResolution } from "../../lib/diffFiles.js";
+  import {
+    buildFileContentUrl,
+    classifyFilePreview,
+    detectHtmlExternalAssets,
+    formatViewerFileSize,
+    resolveInitialViewMode,
+    supportsModeToggle,
+    supportsOpenInNewTab,
+    type FileViewMode,
+  } from "../../lib/filePreview.js";
   import { isFocusableElement, restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import type { FileLinkCandidate } from "../../lib/markdown.js";
   import {
     detectSyntaxLanguage,
     splitTokensWithMatches,
@@ -19,10 +40,10 @@
     tokenizeCodeLine,
     type HighlightedSegment,
   } from "../../lib/syntaxHighlight.js";
-  import type { FileLinkCandidate } from "../../lib/markdown.js";
   import type { FileRootIdentity } from "../../stores/inspector.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
+  import MarkdownBody from "../ui/MarkdownBody.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
@@ -30,11 +51,14 @@
     loading: boolean;
     error: string | null;
     file: FileContent | null;
+    nodeId?: string | null;
+    sessionId?: string | null;
     requestedPath: string;
     requestedRef?: string | null;
     root?: FileRootIdentity | null;
     stale?: boolean;
     lineResolution?: LineResolution | null;
+    preferCode?: boolean;
     ambiguousCandidates?: readonly FileLinkCandidate[] | null;
     inFileQuery?: string;
     inFileMatchIndex?: number;
@@ -47,6 +71,7 @@
     onAfterClose?: () => void;
     onRefresh?: () => void;
     onOpenChanges?: () => void;
+    onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     onSelectAmbiguousCandidate?: (candidate: FileLinkCandidate) => void;
     onInFileSearchChange?: (query: string, matchIndex: number) => void;
     onOpenGlobalSearch?: (initialQuery: string) => void;
@@ -61,11 +86,14 @@
     loading,
     error,
     file,
+    nodeId = null,
+    sessionId = null,
     requestedPath,
     requestedRef = null,
     root = null,
     stale = false,
     lineResolution = null,
+    preferCode = false,
     ambiguousCandidates = null,
     inFileQuery = "",
     inFileMatchIndex = 0,
@@ -78,6 +106,7 @@
     onAfterClose,
     onRefresh,
     onOpenChanges,
+    onOpenFileLink,
     onSelectAmbiguousCandidate,
     onInFileSearchChange,
     onOpenGlobalSearch,
@@ -95,13 +124,79 @@
 
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
+  let expandButtonEl = $state<HTMLButtonElement | null>(null);
   let desktopWidth = $state(900);
+  let expanded = $state(false);
   let resizingOverlay = $state(false);
   let resizeStartX = 0;
   let resizeStartWidth = 900;
 
+  let viewMode = $state<FileViewMode>("code");
+  let initializedTargetKey: string | null = null;
+  let lastCodeTargetSignal: string | null = null;
+  let previewReloadSeq = $state(0);
+  let downloading = $state(false);
+  let downloadError = $state<string | null>(null);
+  let downloadRequestSeq = 0;
+  let downloadAbortController: AbortController | null = null;
+  let lastDownloadScopeKey: string | null = null;
+  let externalNoticeDismissed = $state(false);
+  let imageError = $state(false);
+
+  let imageZoom = $state(1);
+  let imagePanX = $state(0);
+  let imagePanY = $state(0);
+  let imageDragging = $state(false);
+  let imageDragStartX = 0;
+  let imageDragStartY = 0;
+  let imageDragOriginX = 0;
+  let imageDragOriginY = 0;
+
+  function resetImageTransform(): void {
+    imageZoom = 1;
+    imagePanX = 0;
+    imagePanY = 0;
+    imageDragging = false;
+  }
+
+  function applyImageZoom(next: number): void {
+    imageZoom = Math.min(8, Math.max(0.25, Math.round(next * 100) / 100));
+    if (imageZoom <= 1) {
+      imagePanX = 0;
+      imagePanY = 0;
+    }
+  }
+
+  function handleImageWheel(event: WheelEvent): void {
+    event.preventDefault();
+    const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+    applyImageZoom(imageZoom * factor);
+  }
+
+  function handleImagePointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    imageDragging = true;
+    imageDragStartX = event.clientX;
+    imageDragStartY = event.clientY;
+    imageDragOriginX = imagePanX;
+    imageDragOriginY = imagePanY;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function handleImagePointerMove(event: PointerEvent): void {
+    if (!imageDragging) return;
+    imagePanX = imageDragOriginX + (event.clientX - imageDragStartX);
+    imagePanY = imageDragOriginY + (event.clientY - imageDragStartY);
+  }
+
+  function handleImagePointerUp(event: PointerEvent): void {
+    if (!imageDragging) return;
+    imageDragging = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  }
+
   function startOverlayResize(event: PointerEvent): void {
-    if (isPhone || event.button !== 0) return;
+    if (isPhone || expanded || event.button !== 0) return;
     event.preventDefault();
     resizingOverlay = true;
     resizeStartX = event.clientX;
@@ -121,6 +216,7 @@
     resizingOverlay = false;
     (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
   }
+
   let scrollEl = $state<HTMLDivElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let searchOpen = $state(false);
@@ -189,12 +285,112 @@
 
   let lineWarning = $derived<string | null>(lineResolution?.warning ?? null);
 
+  let previewKind = $derived(classifyFilePreview(rawPath, file));
+  let canToggleMode = $derived(
+    !ambiguousCandidates && Boolean(file) && supportsModeToggle(previewKind),
+  );
+  let effectiveMode = $derived<FileViewMode>(
+    canToggleMode
+      ? viewMode
+      : previewKind === "image" || previewKind === "binary"
+        ? "preview"
+        : "code",
+  );
+  let inCodeView = $derived(effectiveMode === "code");
+  let showsTruncatedNotice = $derived(
+    Boolean(file?.truncated) && (inCodeView || previewKind === "markdown"),
+  );
+  let canSearchInFile = $derived(Boolean(file && !file.binary && inCodeView));
+
+  let contentTargetPath = $derived(requestedPath || file?.path || "");
+  let previewUrl = $derived(
+    nodeId && sessionId && contentTargetPath
+      ? buildFileContentUrl({
+          nodeId,
+          sessionId,
+          path: contentTargetPath,
+          ref: activeRef,
+          mode: "preview",
+          reloadSeq: previewReloadSeq,
+        })
+      : null,
+  );
+  let downloadUrl = $derived(
+    nodeId && sessionId && contentTargetPath
+      ? buildFileContentUrl({
+          nodeId,
+          sessionId,
+          path: contentTargetPath,
+          ref: activeRef,
+          mode: "download",
+        })
+      : null,
+  );
+
+  let canOpenInNewTab = $derived(
+    !ambiguousCandidates &&
+      Boolean(file) &&
+      Boolean(previewUrl) &&
+      supportsOpenInNewTab(previewKind),
+  );
+  let downloadScopeKey = $derived<string | null>(
+    open
+      ? `${nodeId ?? ""}\0${sessionId ?? ""}\0${requestedPath}\0${activeRef ?? ""}`
+      : null,
+  );
+  let canDownload = $derived(
+    !ambiguousCandidates &&
+      file !== null &&
+      (Boolean(downloadUrl) || !file.binary),
+  );
+  let showExternalAssetsNotice = $derived(
+    Boolean(
+      file &&
+        previewKind === "html" &&
+        effectiveMode === "preview" &&
+        file.sizeBytes > 0 &&
+        !externalNoticeDismissed &&
+        detectHtmlExternalAssets(file.content),
+    ),
+  );
+  let isDesktopExpanded = $derived(!isPhone && expanded);
+
+  function cancelInFlightDownload(): void {
+    downloadRequestSeq += 1;
+    if (downloadAbortController) {
+      downloadAbortController.abort();
+      downloadAbortController = null;
+    }
+    downloading = false;
+  }
+
+  function formatLineResolutionSignal(res: LineResolution | null): string {
+    if (!res) return "";
+    if (res.status === "exact") return `exact:${res.line}`;
+    if (res.status === "shifted") return `shifted:${res.requestedLine}:${res.resolvedLine}`;
+    return `missing:${res.requestedLine}`;
+  }
+
+  $effect(() => {
+    return () => {
+      cancelInFlightDownload();
+    };
+  });
+
   $effect(() => {
     if (!open) {
+      cancelInFlightDownload();
       searchOpen = false;
       localQuery = "";
       localMatchIndex = 0;
       preSearchFocusEl = null;
+      expanded = false;
+      downloadError = null;
+      externalNoticeDismissed = false;
+      imageError = false;
+      initializedTargetKey = null;
+      lastCodeTargetSignal = null;
+      resetImageTransform();
       return;
     }
     if (inFileQuery !== localQuery) {
@@ -208,9 +404,188 @@
     }
   });
 
+  $effect(() => {
+    const scopeKey = downloadScopeKey;
+    if (lastDownloadScopeKey !== scopeKey) {
+      lastDownloadScopeKey = scopeKey;
+      cancelInFlightDownload();
+      downloadError = null;
+    }
+  });
+
+  $effect(() => {
+    if (!open || !file) return;
+    const key = `${nodeId ?? ""}\0${sessionId ?? ""}\0${requestedPath}\0${activeRef ?? ""}\0${file.binary ? "1" : "0"}\0${preferCode ? "1" : "0"}`;
+    const codeSignal = `${formatLineResolutionSignal(lineResolution)}\0${inFileQuery}`;
+    if (initializedTargetKey !== key) {
+      initializedTargetKey = key;
+      lastCodeTargetSignal = codeSignal;
+      const nextMode = resolveInitialViewMode(previewKind, {
+        hasTargetLine: lineResolution !== null,
+        hasInFileQuery: localQuery.length > 0 || inFileQuery.length > 0,
+        hasRef: Boolean(activeRef),
+        preferCode,
+      });
+      viewMode = nextMode;
+      if (nextMode === "preview") {
+        searchOpen = false;
+      }
+      downloadError = null;
+      externalNoticeDismissed = false;
+      imageError = false;
+      resetImageTransform();
+      return;
+    }
+    if (lastCodeTargetSignal !== codeSignal) {
+      lastCodeTargetSignal = codeSignal;
+      if (
+        (lineResolution !== null || inFileQuery.length > 0) &&
+        supportsModeToggle(previewKind)
+      ) {
+        viewMode = "code";
+      }
+    }
+  });
+
+  function setViewMode(next: FileViewMode): void {
+    if (!canToggleMode || viewMode === next) return;
+    viewMode = next;
+    if (next === "preview" && searchOpen) {
+      searchOpen = false;
+    }
+  }
+
+  function handleModeTabKeydown(event: KeyboardEvent): void {
+    if (!canToggleMode) return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      const next: FileViewMode = viewMode === "preview" ? "code" : "preview";
+      setViewMode(next);
+      void tick().then(() => {
+        const selector =
+          next === "preview"
+            ? '[data-testid="file-viewer-mode-preview"]'
+            : '[data-testid="file-viewer-mode-code"]';
+        dialogEl?.querySelector<HTMLButtonElement>(selector)?.focus();
+      });
+    }
+  }
+
+  function triggerBlobDownload(content: string, filename: string): void {
+    if (typeof URL.createObjectURL !== "function") return;
+    const blob = new Blob([content], { type: "application/octet-stream" });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename || "download";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
+  }
+
+  function triggerDirectDownload(url: string, filename: string): void {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "download";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function describeDownloadFailure(status: number): string {
+    if (status === 401) return "Сессия авторизации истекла. Обновите страницу и повторите.";
+    if (status === 403) return "Доступ к скачиванию файла запрещён политикой безопасности узла.";
+    if (status === 404) return "Файл не найден на узле — возможно, он был удалён или перемещён.";
+    if (status === 502 || status === 503 || status === 504) {
+      return "Узел не отвечает. Проверьте подключение и повторите скачивание.";
+    }
+    if (status === 501) {
+      return "Удалённый узел не поддерживает потоковое скачивание. Обновите узел Завода.";
+    }
+    return `Не удалось скачать файл (HTTP ${status}).`;
+  }
+
+  async function handleDownload(): Promise<void> {
+    if (downloading || !file) return;
+    downloadError = null;
+    const targetFile = file;
+    const targetUrl = downloadUrl;
+    const targetScopeKey = downloadScopeKey;
+    const filename = displayPath.name || "download";
+
+    if (!targetUrl) {
+      if (!targetFile.binary) {
+        triggerBlobDownload(targetFile.content ?? "", filename);
+      }
+      return;
+    }
+
+    const seq = ++downloadRequestSeq;
+    const controller = new AbortController();
+    downloadAbortController = controller;
+    downloading = true;
+    try {
+      const res = await fetch(targetUrl, {
+        method: "HEAD",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      if (
+        seq !== downloadRequestSeq ||
+        controller.signal.aborted ||
+        !open ||
+        downloadScopeKey !== targetScopeKey
+      ) {
+        return;
+      }
+      if (res.ok) {
+        triggerDirectDownload(targetUrl, filename);
+        return;
+      }
+      if (res.status === 501 && !targetFile.binary && !targetFile.truncated) {
+        triggerBlobDownload(targetFile.content ?? "", filename);
+        return;
+      }
+      downloadError = describeDownloadFailure(res.status);
+    } catch {
+      if (
+        seq !== downloadRequestSeq ||
+        controller.signal.aborted ||
+        !open ||
+        downloadScopeKey !== targetScopeKey
+      ) {
+        return;
+      }
+      downloadError = "Не удалось связаться с узлом для скачивания файла.";
+    } finally {
+      if (seq === downloadRequestSeq) {
+        downloadAbortController = null;
+        downloading = false;
+      }
+    }
+  }
+
+  function handleRefresh(): void {
+    previewReloadSeq += 1;
+    imageError = false;
+    downloadError = null;
+    onRefresh?.();
+  }
+
+  function toggleExpanded(): void {
+    if (isPhone) return;
+    expanded = !expanded;
+  }
+
   const inFileMatches = $derived.by<readonly InFileMatch[]>(() => {
     const needle = localQuery.toLowerCase();
-    if (!needle || !file || file.binary || lines.length === 0) return [];
+    if (!needle || !file || file.binary || !inCodeView || lines.length === 0) return [];
     const results: InFileMatch[] = [];
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const hay = lines[lineIdx]!.toLowerCase();
@@ -283,6 +658,11 @@
 
   export async function openInFileSearch(): Promise<void> {
     if (!open || !file || file.binary) return;
+    if (!inCodeView && canToggleMode) {
+      viewMode = "code";
+    } else if (!inCodeView) {
+      return;
+    }
     if (!searchOpen) {
       const active = document.activeElement;
       preSearchFocusEl =
@@ -308,12 +688,12 @@
     });
   }
 
-  // Restore saved scrollTop once file content renders when no explicit line or
-  // active in-file search match takes precedence.
+  // Restore saved scrollTop once file content renders in code view when no explicit
+  // line or active in-file search match takes precedence.
   $effect(() => {
     const currentFile = file;
     const container = scrollEl;
-    if (!open || !currentFile || loading || !container) {
+    if (!open || !currentFile || loading || !container || !inCodeView) {
       if (!open || !currentFile) {
         appliedScrollFile = null;
       }
@@ -341,7 +721,7 @@
     const currentFile = file;
     const lineNum = resolvedTargetLine;
     const container = scrollEl;
-    if (!open || !currentFile || loading || !container || lineNum === null) {
+    if (!open || !currentFile || loading || !container || !inCodeView || lineNum === null) {
       if (!open || !currentFile || lineNum === null) {
         appliedTargetScroll = null;
       }
@@ -378,7 +758,7 @@
     const idx = activeMatchIdx;
     const stepSeq = matchStepSeq;
     const container = scrollEl;
-    if (!open || !currentFile || loading || !container || idx < 0) {
+    if (!open || !currentFile || loading || !container || !inCodeView || idx < 0) {
       if (!open || !currentFile || idx < 0) {
         appliedMatchScroll = null;
       }
@@ -425,6 +805,7 @@
       !event.altKey &&
       (event.key.toLowerCase() === "f" || event.code === "KeyF")
     ) {
+      if (!canSearchInFile) return;
       if (event.repeat) return;
       event.preventDefault();
       event.stopPropagation();
@@ -460,11 +841,20 @@
       bind:ref={dialogEl}
       aria-describedby={undefined}
       data-testid="file-viewer-modal"
+      data-expanded={isDesktopExpanded ? "true" : "false"}
       onkeydown={handleDialogKeydown}
       onEscapeKeydown={(event) => {
         if (searchOpen) {
           event.preventDefault();
           closeInFileSearch();
+          return;
+        }
+        if (isDesktopExpanded) {
+          event.preventDefault();
+          expanded = false;
+          void tick().then(() =>
+            restoreFocusWithoutTooltip(expandButtonEl ?? closeButtonEl ?? dialogEl),
+          );
         }
       }}
       onOpenAutoFocus={(event) => {
@@ -477,10 +867,12 @@
             onAfterClose();
           }
         : undefined}
-      style="z-index: var(--zavod-z-modal); {isPhone ? '' : `--zavod-overlay-w: ${desktopWidth}px;`}"
-      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-overlay-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
+      style="z-index: var(--zavod-z-modal); {isPhone || isDesktopExpanded ? '' : `--zavod-overlay-w: ${desktopWidth}px;`}"
+      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] {isDesktopExpanded
+        ? ''
+        : 'shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-overlay-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]'}"
     >
-      {#if !isPhone}
+      {#if !isPhone && !isDesktopExpanded}
         <div
           role="separator"
           aria-orientation="vertical"
@@ -493,7 +885,8 @@
           class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingOverlay ? 'bg-[#4fd69c]/45' : ''}"
         ></div>
       {/if}
-      <!-- Top bar: desktop 50px and stacked phone layout -->
+
+      <!-- Top bar: desktop 50px icon-first strip and stacked phone layout -->
       {#if isPhone}
         <div class="shrink-0 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-3 py-2 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
@@ -555,7 +948,44 @@
 
           <div class="flex items-center justify-between gap-2 px-0.5">
             <div class="flex items-center gap-1">
-              {#if file && !file.binary}
+              {#if canToggleMode}
+                <div
+                  role="tablist"
+                  aria-label="Режим отображения"
+                  class="inline-flex items-center rounded-[0.4375rem] border border-[rgba(240,236,224,0.085)] bg-[#080807] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="file-viewer-mode-preview"
+                    aria-label="Предпросмотр"
+                    aria-selected={effectiveMode === "preview"}
+                    onclick={() => setViewMode("preview")}
+                    onkeydown={handleModeTabKeydown}
+                    class="inline-flex h-10 w-10 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {effectiveMode === 'preview'
+                      ? 'bg-[#222320] text-[#ecebe6]'
+                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                  >
+                    <Eye class="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="file-viewer-mode-code"
+                    aria-label="Исходный код"
+                    aria-selected={effectiveMode === "code"}
+                    onclick={() => setViewMode("code")}
+                    onkeydown={handleModeTabKeydown}
+                    class="inline-flex h-10 w-10 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {effectiveMode === 'code'
+                      ? 'bg-[#222320] text-[#ecebe6]'
+                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                  >
+                    <Code class="h-4 w-4" />
+                  </button>
+                </div>
+              {/if}
+
+              {#if canSearchInFile}
                 <button
                   type="button"
                   data-testid="file-viewer-search-btn"
@@ -569,13 +999,44 @@
                   <Search class="h-4 w-4" />
                 </button>
               {/if}
+
+              {#if canDownload}
+                <button
+                  type="button"
+                  data-testid="file-viewer-download-btn"
+                  aria-label="Скачать файл"
+                  disabled={downloading}
+                  onclick={() => void handleDownload()}
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+                >
+                  {#if downloading}
+                    <LoaderCircle class="h-4 w-4 animate-spin" />
+                  {:else}
+                    <Download class="h-4 w-4" />
+                  {/if}
+                </button>
+              {/if}
+
+              {#if canOpenInNewTab && previewUrl}
+                <a
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="file-viewer-new-tab-link"
+                  aria-label="Открыть в новой вкладке"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6]"
+                >
+                  <ExternalLink class="h-4 w-4" />
+                </a>
+              {/if}
+
               {#if onRefresh && !ambiguousCandidates}
                 <button
                   type="button"
                   data-testid="file-viewer-refresh-btn"
                   aria-label="Обновить файл"
                   disabled={loading}
-                  onclick={onRefresh}
+                  onclick={handleRefresh}
                   class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
                 >
                   <RefreshCw class="h-4 w-4 {loading ? 'animate-spin' : ''}" />
@@ -585,9 +1046,11 @@
 
             <div class="flex flex-wrap items-center gap-1">
               {#if activeShortRef}
-                <span data-testid="file-viewer-ref-badge" title={activeRef ?? undefined}>
-                  <Badge tone="accent">@ {activeShortRef}</Badge>
-                </span>
+                <Tooltip text={activeRef ?? ""} placement="bottom">
+                  <span data-testid="file-viewer-ref-badge">
+                    <Badge tone="accent">@ {activeShortRef}</Badge>
+                  </span>
+                </Tooltip>
               {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="font-mono text-[0.6875rem] text-[#aaa9a2]">
@@ -598,11 +1061,8 @@
                       : "session"}
                 </span>
               {/if}
-              {#if file?.truncated}
+              {#if showsTruncatedNotice}
                 <Badge tone="warning">truncated</Badge>
-              {/if}
-              {#if file?.binary}
-                <Badge tone="neutral">binary</Badge>
               {/if}
               {#if stale}
                 <span data-testid="file-viewer-stale-badge">
@@ -614,7 +1074,7 @@
         </div>
       {:else}
         <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-3 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
-          <div class="flex min-w-0 flex-1 items-center gap-3">
+          <div class="flex min-w-0 flex-1 items-center gap-2.5">
             {#if canReturnToMessage && onReturnToMessage}
               <button
                 type="button"
@@ -667,26 +1127,13 @@
               </button>
             {/if}
 
-            {#if file && !file.binary}
-              <button
-                type="button"
-                data-testid="file-viewer-search-btn"
-                aria-label="Поиск в файле"
-                aria-expanded={searchOpen}
-                onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
-                  ? 'border border-[rgba(240,236,224,0.12)] bg-[#222320] text-[#ecebe6]'
-                  : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
-              >
-                <Search class="h-3.5 w-3.5" />
-              </button>
-            {/if}
-
             <div class="flex shrink-0 items-center gap-1.5">
               {#if activeShortRef}
-                <span data-testid="file-viewer-ref-badge" title={activeRef ?? undefined}>
-                  <Badge tone="accent">@ {activeShortRef}</Badge>
-                </span>
+                <Tooltip text={activeRef ?? ""} placement="bottom">
+                  <span data-testid="file-viewer-ref-badge">
+                    <Badge tone="accent">@ {activeShortRef}</Badge>
+                  </span>
+                </Tooltip>
               {/if}
               {#if root}
                 <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[0.6875rem] text-[#8e8e88]">
@@ -697,11 +1144,8 @@
                       : "session"}
                 </span>
               {/if}
-              {#if file?.truncated}
+              {#if showsTruncatedNotice}
                 <Badge tone="warning">truncated</Badge>
-              {/if}
-              {#if file?.binary}
-                <Badge tone="neutral">binary</Badge>
               {/if}
               {#if stale}
                 <span data-testid="file-viewer-stale-badge">
@@ -712,31 +1156,152 @@
           </div>
 
           <div class="flex shrink-0 items-center gap-1">
-            {#if onRefresh && !ambiguousCandidates}
-              <button
-                type="button"
-                data-testid="file-viewer-refresh-btn"
-                aria-label="Обновить файл"
-                disabled={loading}
-                onclick={onRefresh}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+            {#if canToggleMode}
+              <div
+                role="tablist"
+                aria-label="Режим отображения"
+                class="mr-1 inline-flex items-center rounded-[0.4375rem] border border-[rgba(240,236,224,0.085)] bg-[#080807] p-0.5"
               >
-                <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
-              </button>
+                <Tooltip text="Предпросмотр" placement="bottom">
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="file-viewer-mode-preview"
+                    aria-label="Предпросмотр"
+                    aria-selected={effectiveMode === "preview"}
+                    onclick={() => setViewMode("preview")}
+                    onkeydown={handleModeTabKeydown}
+                    class="inline-flex h-6 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'preview'
+                      ? 'bg-[#222320] text-[#ecebe6] shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
+                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                  >
+                    <Eye class="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+                <Tooltip text="Исходный код" placement="bottom">
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="file-viewer-mode-code"
+                    aria-label="Исходный код"
+                    aria-selected={effectiveMode === "code"}
+                    onclick={() => setViewMode("code")}
+                    onkeydown={handleModeTabKeydown}
+                    class="inline-flex h-6 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'code'
+                      ? 'bg-[#222320] text-[#ecebe6] shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
+                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                  >
+                    <Code class="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+              </div>
             {/if}
-            <Dialog.Close
-              bind:ref={closeButtonEl}
-              class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-              aria-label="Close file viewer"
-            >
-              <X class="h-4 w-4" />
-            </Dialog.Close>
+
+            {#if canSearchInFile}
+              <Tooltip text="Поиск в файле" placement="bottom">
+                <button
+                  type="button"
+                  data-testid="file-viewer-search-btn"
+                  aria-label="Поиск в файле"
+                  aria-expanded={searchOpen}
+                  onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
+                    ? 'border border-[rgba(240,236,224,0.12)] bg-[#222320] text-[#ecebe6]'
+                    : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
+                >
+                  <Search class="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            {/if}
+
+            {#if canDownload}
+              <Tooltip text="Скачать файл" placement="bottom">
+                <button
+                  type="button"
+                  data-testid="file-viewer-download-btn"
+                  aria-label="Скачать файл"
+                  disabled={downloading}
+                  onclick={() => void handleDownload()}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                >
+                  {#if downloading}
+                    <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+                  {:else}
+                    <Download class="h-3.5 w-3.5" />
+                  {/if}
+                </button>
+              </Tooltip>
+            {/if}
+
+            {#if canOpenInNewTab && previewUrl}
+              <Tooltip text="Открыть в новой вкладке" placement="bottom">
+                <a
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="file-viewer-new-tab-link"
+                  aria-label="Открыть в новой вкладке"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                >
+                  <ExternalLink class="h-3.5 w-3.5" />
+                </a>
+              </Tooltip>
+            {/if}
+
+            {#if !ambiguousCandidates}
+              <Tooltip text={isDesktopExpanded ? "Свернуть в панель" : "На весь экран"} placement="bottom">
+                <button
+                  bind:this={expandButtonEl}
+                  type="button"
+                  data-testid="file-viewer-expand-btn"
+                  aria-label={isDesktopExpanded ? "Свернуть в панель" : "На весь экран"}
+                  aria-pressed={isDesktopExpanded}
+                  onclick={toggleExpanded}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {isDesktopExpanded
+                    ? 'bg-[#222320] text-[#ecebe6]'
+                    : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
+                >
+                  {#if isDesktopExpanded}
+                    <Minimize2 class="h-3.5 w-3.5" />
+                  {:else}
+                    <Maximize2 class="h-3.5 w-3.5" />
+                  {/if}
+                </button>
+              </Tooltip>
+            {/if}
+
+            <span class="mx-0.5 h-4 w-px bg-[rgba(240,236,224,0.1)]" aria-hidden="true"></span>
+
+            {#if onRefresh && !ambiguousCandidates}
+              <Tooltip text="Обновить файл" placement="bottom">
+                <button
+                  type="button"
+                  data-testid="file-viewer-refresh-btn"
+                  aria-label="Обновить файл"
+                  disabled={loading}
+                  onclick={handleRefresh}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                >
+                  <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
+                </button>
+              </Tooltip>
+            {/if}
+
+            <Tooltip text="Закрыть" placement="bottom">
+              <Dialog.Close
+                bind:ref={closeButtonEl}
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                aria-label="Close file viewer"
+              >
+                <X class="h-4 w-4" />
+              </Dialog.Close>
+            </Tooltip>
           </div>
         </div>
       {/if}
 
-      <!-- In-file search bar -->
-      {#if searchOpen && file && !file.binary}
+      <!-- In-file search bar (Code mode only) -->
+      {#if searchOpen && canSearchInFile}
         <div
           data-testid="file-viewer-search-bar"
           class="flex flex-wrap items-center gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-xs"
@@ -840,7 +1405,7 @@
         </div>
       {/if}
 
-      {#if lineWarning}
+      {#if lineWarning && inCodeView}
         <div
           role="status"
           data-testid="file-viewer-line-warning"
@@ -863,7 +1428,7 @@
               variant="ghost"
               size="xs"
               class={isPhone ? "min-h-[44px] px-3" : "[@media(pointer:coarse)]:min-h-[44px]"}
-              onclick={onRefresh}
+              onclick={handleRefresh}
             >
               Обновить
             </Button>
@@ -871,15 +1436,72 @@
         </div>
       {/if}
 
-      <!-- Code view -->
-      <div
-        bind:this={scrollEl}
-        onscroll={() => {
-          if (scrollEl && file && !loading) onScrollTopChange?.(scrollEl.scrollTop);
-        }}
-        class="flex-1 overflow-auto bg-[#10100f] py-3 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-file-scroll"
-      >
-        {#if ambiguousCandidates && ambiguousCandidates.length > 0}
+      {#if downloadError}
+        <div
+          role="alert"
+          data-testid="file-viewer-download-error"
+          class="flex items-center justify-between gap-2 border-b border-status-danger/30 bg-status-danger-soft px-4 py-2 text-xs text-status-danger"
+        >
+          <span>{downloadError}</span>
+          <div class="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="xs" onclick={() => void handleDownload()}>
+              Повторить
+            </Button>
+            <button
+              type="button"
+              aria-label="Скрыть ошибку"
+              onclick={() => (downloadError = null)}
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-danger hover:bg-white/10 cursor-pointer"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if showExternalAssetsNotice}
+        <div
+          role="status"
+          data-testid="file-viewer-external-assets-notice"
+          class="flex items-center justify-between gap-2 border-b border-status-warning/25 bg-status-warning-soft px-4 py-1.5 text-xs text-status-warning"
+        >
+          <span>Предпросмотр изолирован: внешние и относительные стили, скрипты и изображения не загружаются.</span>
+          <div class="flex shrink-0 items-center gap-1">
+            {#if canDownload}
+              <Button variant="ghost" size="xs" onclick={() => void handleDownload()}>
+                Скачать
+              </Button>
+            {/if}
+            <button
+              type="button"
+              aria-label="Скрыть предупреждение"
+              onclick={() => (externalNoticeDismissed = true)}
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-warning hover:bg-white/10 cursor-pointer"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if showsTruncatedNotice && !loading && !error && file}
+        <div
+          role="status"
+          data-testid="file-viewer-truncated-banner"
+          class="flex items-center justify-between gap-2 border-b border-status-warning/25 bg-status-warning-soft px-4 py-1.5 text-xs text-status-warning"
+        >
+          <span>Показана часть файла ({formatViewerFileSize(file.sizeBytes)}). Скачайте файл, чтобы получить его целиком.</span>
+          {#if canDownload}
+            <Button variant="ghost" size="xs" onclick={() => void handleDownload()}>
+              Скачать
+            </Button>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- Content body -->
+      {#if ambiguousCandidates && ambiguousCandidates.length > 0}
+        <div class="flex-1 overflow-auto bg-[#10100f] py-3 zavod-file-scroll">
           <div
             data-testid="file-viewer-ambiguous-picker"
             class="space-y-3 px-4 py-2 font-sans text-xs text-[#ecece7]"
@@ -917,19 +1539,212 @@
               {/each}
             </div>
           </div>
-        {:else if loading}
-          <div class="py-10 text-center font-sans text-[0.8125rem] text-[#aaa9a2]">
-            Loading file...
-          </div>
-        {:else if error}
+        </div>
+      {:else if loading}
+        <div class="flex flex-1 items-center justify-center bg-[#10100f] py-10 font-sans text-[0.8125rem] text-[#aaa9a2]">
+          Загружаем {displayPath.name || "файл"}…
+        </div>
+      {:else if error}
+        <div class="flex-1 overflow-auto bg-[#10100f] py-4">
           <div class="mx-4 rounded-[0.6875rem] border border-status-danger/30 bg-status-danger-soft p-3.5 font-sans text-xs text-status-danger">
             {error}
           </div>
-        {:else if file?.binary}
-          <div class="py-10 text-center font-sans text-[0.8125rem] text-[#aaa9a2]">
-            Binary file ({file.sizeBytes} bytes) cannot be previewed as text.
+        </div>
+      {:else if file && effectiveMode === "preview" && (previewKind === "html" || previewKind === "svg")}
+        {#if file.sizeBytes === 0}
+          <div
+            data-testid="file-viewer-empty-state"
+            class="flex flex-1 flex-col items-center justify-center gap-3 bg-[#10100f] px-6 text-center font-sans text-xs text-[#aaa9a2]"
+          >
+            <p>Файл <span class="font-mono text-[#ecebe6]">{displayPath.name}</span> пуст (0 Б).</p>
+            <div class="flex items-center gap-2">
+              <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
+                Открыть код
+              </Button>
+              {#if onRefresh}
+                <Button variant="ghost" size="xs" onclick={handleRefresh}>
+                  Обновить
+                </Button>
+              {/if}
+            </div>
           </div>
-        {:else if file}
+        {:else if previewUrl}
+          <div class="relative flex min-h-0 flex-1 flex-col bg-[#0b0b0a]">
+            {#if previewKind === "html"}
+              <iframe
+                data-testid="file-viewer-html-frame"
+                title={displayPath.name}
+                sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+                referrerpolicy="no-referrer"
+                src={previewUrl}
+                class="h-full w-full flex-1 border-0 bg-white"
+              ></iframe>
+            {:else}
+              <iframe
+                data-testid="file-viewer-svg-frame"
+                title={displayPath.name}
+                sandbox=""
+                referrerpolicy="no-referrer"
+                src={previewUrl}
+                class="h-full w-full flex-1 border-0 bg-[#141413]"
+              ></iframe>
+            {/if}
+          </div>
+        {:else}
+          <div class="flex flex-1 flex-col items-center justify-center gap-2 bg-[#10100f] px-6 text-center text-xs text-[#aaa9a2]">
+            <p>Предпросмотр недоступен без контекста сессии.</p>
+            <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
+              Открыть код
+            </Button>
+          </div>
+        {/if}
+      {:else if file && effectiveMode === "preview" && previewKind === "markdown"}
+        {#if file.sizeBytes === 0}
+          <div
+            data-testid="file-viewer-empty-state"
+            class="flex flex-1 flex-col items-center justify-center gap-3 bg-[#10100f] px-6 text-center font-sans text-xs text-[#aaa9a2]"
+          >
+            <p>Файл <span class="font-mono text-[#ecebe6]">{displayPath.name}</span> пуст (0 Б).</p>
+            <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
+              Открыть код
+            </Button>
+          </div>
+        {:else}
+          <div
+            data-testid="file-viewer-markdown-preview"
+            class="flex-1 overflow-auto bg-[#10100f] px-6 py-6 sm:px-10 zavod-file-scroll"
+          >
+            <div class="mx-auto max-w-[46rem]">
+              <MarkdownBody content={file.content ?? ""} {onOpenFileLink} />
+            </div>
+          </div>
+        {/if}
+      {:else if file && previewKind === "image"}
+        <div
+          data-testid="file-viewer-image-stage"
+          class="relative flex min-h-0 flex-1 flex-col bg-[#080807]"
+        >
+          {#if !previewUrl || imageError}
+            <div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-xs text-[#aaa9a2]">
+              <p>Не удалось загрузить изображение <span class="font-mono text-[#ecebe6]">{displayPath.name}</span>.</p>
+              <div class="flex items-center gap-2">
+                <Button variant="ghost" size="xs" onclick={handleRefresh}>Повторить</Button>
+                {#if canDownload}
+                  <Button variant="primary" size="xs" onclick={() => void handleDownload()}>
+                    Скачать
+                  </Button>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              onwheel={handleImageWheel}
+              onpointerdown={handleImagePointerDown}
+              onpointermove={handleImagePointerMove}
+              onpointerup={handleImagePointerUp}
+              onpointercancel={handleImagePointerUp}
+              ondblclick={resetImageTransform}
+              class="relative flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden p-6 {imageDragging ? 'cursor-grabbing' : 'cursor-grab'}"
+            >
+              <img
+                data-testid="file-viewer-image-preview"
+                src={previewUrl}
+                alt={displayPath.name}
+                draggable="false"
+                onerror={() => (imageError = true)}
+                style="transform: translate({imagePanX}px, {imagePanY}px) scale({imageZoom}); transform-origin: center center;"
+                class="max-h-full max-w-full rounded object-contain transition-transform duration-75 will-change-transform"
+              />
+            </div>
+
+            <div class="flex shrink-0 items-center justify-center border-t border-[rgba(240,236,224,0.07)] bg-[#10100f] px-4 py-2">
+              <div
+                role="group"
+                aria-label="Масштаб изображения"
+                class="inline-flex items-center gap-1 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#181816] p-1"
+              >
+                <button
+                  type="button"
+                  data-testid="file-viewer-zoom-out"
+                  aria-label="Уменьшить"
+                  onclick={() => applyImageZoom(imageZoom / 1.25)}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded text-[#bdbeb8] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+                >
+                  <Minus class="h-3.5 w-3.5" />
+                </button>
+                <span
+                  data-testid="file-viewer-zoom-value"
+                  class="min-w-[3.25rem] text-center font-mono text-xs text-[#bdbeb8] tabular-nums"
+                >
+                  {Math.round(imageZoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  data-testid="file-viewer-zoom-in"
+                  aria-label="Увеличить"
+                  onclick={() => applyImageZoom(imageZoom * 1.25)}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded text-[#bdbeb8] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+                >
+                  <Plus class="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="file-viewer-zoom-reset"
+                  onclick={resetImageTransform}
+                  class="rounded px-2 py-1 text-xs text-[#9c9b95] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+                >
+                  Сбросить
+                </button>
+              </div>
+            </div>
+          {/if}
+        </div>
+      {:else if file?.binary}
+        <div
+          data-testid="file-viewer-binary-card"
+          class="flex flex-1 items-center justify-center bg-[#10100f] px-6 py-10"
+        >
+          <div class="flex w-full max-w-[23rem] flex-col items-center gap-3 rounded-[0.6875rem] border border-[rgba(240,236,224,0.13)] bg-[#181816] px-6 py-7 text-center font-sans">
+            <div class="flex h-11 w-11 items-center justify-center rounded-[0.5625rem] border border-[rgba(240,236,224,0.08)] bg-[#222320] text-[#bdbeb8]">
+              <FileIcon class="h-5 w-5" />
+            </div>
+            <div class="w-full font-mono text-[0.875rem] font-semibold text-[#ecebe6] [overflow-wrap:anywhere]">
+              {displayPath.name}
+            </div>
+            <div class="font-mono text-xs text-[#999992] tabular-nums">
+              {formatViewerFileSize(file.sizeBytes)}{#if root} · {root.rootKind === "project" ? (root.projectName ?? "project") : root.rootKind}{/if}
+            </div>
+            <p class="text-xs leading-relaxed text-[#999992]">
+              Двоичный файл не отображается как текст. Можно скачать его напрямую с узла.
+            </p>
+            {#if canDownload}
+              <button
+                type="button"
+                data-testid="file-viewer-binary-download-btn"
+                disabled={downloading}
+                onclick={() => void handleDownload()}
+                class="mt-1 inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[0.4375rem] bg-[#f3f3f2] px-4 text-[0.8125rem] font-semibold text-[#121212] transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+              >
+                {#if downloading}
+                  <LoaderCircle class="h-4 w-4 animate-spin" />
+                {:else}
+                  <Download class="h-4 w-4" />
+                {/if}
+                <span>Скачать</span>
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else if file}
+        <!-- Code view -->
+        <div
+          bind:this={scrollEl}
+          onscroll={() => {
+            if (scrollEl && file && !loading) onScrollTopChange?.(scrollEl.scrollTop);
+          }}
+          class="flex-1 overflow-auto bg-[#10100f] py-3 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-file-scroll"
+        >
           <table class="w-full border-collapse">
             <tbody>
               {#each lines as line, idx (idx)}
@@ -959,14 +1774,15 @@
               {/each}
             </tbody>
           </table>
-        {/if}
-      </div>
+        </div>
+      {/if}
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
 
 <style>
-  :global(.zavod-file-viewer button:focus-visible) {
+  :global(.zavod-file-viewer button:focus-visible),
+  :global(.zavod-file-viewer a:focus-visible) {
     outline: 2px solid #4fd69c;
     outline-offset: -2px;
   }

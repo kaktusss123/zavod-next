@@ -82,8 +82,8 @@ func NewHub(cfg HubConfig) *Hub {
 		pingInterval = defaultPeerPingInterval
 	}
 	maxUpload := cfg.MaxUploadBytes
-	if maxUpload <= 0 {
-		maxUpload = domain.DefaultMaxUploadBytes
+	if maxUpload < 0 {
+		maxUpload = 0
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -542,6 +542,7 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		_, hubHasHistory := h.engine.(domain.SessionHistorySource)
 		historyPages = historyPages && hubHasHistory
 	}
+	fileStreams := hp.FileStreams && hp.BinaryFrames
 
 	ackPayload, _ := marshalPayload(helloAckPayload{
 		PeerID:        peerRecord.PeerID,
@@ -549,12 +550,14 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		NodeInfo:      ackNodeInfo,
 		BinaryFrames:  hp.BinaryFrames,
 		HistoryPages:  historyPages,
+		FileStreams:   fileStreams,
 		Bidirectional: bidirectional,
 	})
 
 	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
 	pc.binaryFrames = hp.BinaryFrames
 	pc.historyPages = historyPages
+	pc.fileStreams = fileStreams
 	if bidirectional {
 		pc.attachResponder(h.engine, pc.binaryFrames, pc.historyPages)
 	}
@@ -651,6 +654,7 @@ func (h *Hub) serveOutboundConn(
 	remoteInfo domain.NodeInfo,
 	binaryFrames bool,
 	historyPages bool,
+	fileStreams bool,
 	responderEngine domain.EngineService,
 	onReady func(),
 ) error {
@@ -675,6 +679,7 @@ func (h *Hub) serveOutboundConn(
 	pc.outbound = true
 	pc.binaryFrames = binaryFrames
 	pc.historyPages = historyPages && binaryFrames
+	pc.fileStreams = fileStreams && binaryFrames
 	pc.attachResponder(responderEngine, pc.binaryFrames, pc.historyPages)
 
 	h.eventMu.Lock()

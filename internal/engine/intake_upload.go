@@ -27,12 +27,13 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 		return domain.IntakeReceipt{}, domain.ErrBadRequest
 	}
 
-	data, err := io.ReadAll(io.LimitReader(source, domain.DefaultMaxUploadBytes+1))
+	if streamWork, ok := e.workspace.(domain.StreamingIntakeUploadWorkspace); ok {
+		return e.acceptCommandUploadStream(ctx, work, streamWork, req, source)
+	}
+
+	data, err := io.ReadAll(source)
 	if err != nil {
 		return domain.IntakeReceipt{}, err
-	}
-	if int64(len(data)) > domain.DefaultMaxUploadBytes {
-		return domain.IntakeReceipt{}, domain.ErrPayloadTooLarge
 	}
 	identity := domain.IntakeIdentity{
 		Address: req.Address, Operation: domain.IntakeUpload,
@@ -61,6 +62,72 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 			return err
 		}
 		e.scheduleIntakeUploadLocked(work, session.WorkspaceDir, req.Address, req.AttachmentID)
+		return nil
+	})
+}
+
+func (e *Engine) acceptCommandUploadStream(
+	ctx context.Context,
+	work domain.IntakeUploadWorkspace,
+	streamWork domain.StreamingIntakeUploadWorkspace,
+	req domain.IntakeUploadRequest,
+	source io.Reader,
+) (domain.IntakeReceipt, error) {
+	session, sessErr := e.store.GetSession(ctx, req.SessionID)
+	if sessErr != nil && !errors.Is(sessErr, domain.ErrNotFound) {
+		return domain.IntakeReceipt{}, sessErr
+	}
+
+	var (
+		staged domain.StagedIntakeUpload
+		digest [sha256.Size]byte
+	)
+	if sessErr == nil {
+		var err error
+		staged, err = streamWork.StageIntakeUploadStream(ctx, session.WorkspaceDir, req, source)
+		if err != nil {
+			return domain.IntakeReceipt{}, err
+		}
+		defer func() { _ = staged.Discard() }()
+		digest = staged.Digest()
+	} else {
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, source); err != nil {
+			return domain.IntakeReceipt{}, err
+		}
+		copy(digest[:], hasher.Sum(nil))
+	}
+
+	identity := domain.IntakeIdentity{
+		Address: req.Address, Operation: domain.IntakeUpload,
+		Fingerprint: computeBodyHash(struct {
+			Upload domain.IntakeUploadRequest
+			Digest [sha256.Size]byte
+		}{req, digest}),
+	}
+	return e.acceptIntake(ctx, identity, func() error {
+		currentSession, err := e.store.GetSession(ctx, req.SessionID)
+		if err != nil {
+			return err
+		}
+		if staged == nil || currentSession.WorkspaceDir != session.WorkspaceDir {
+			return domain.ErrNotFound
+		}
+		if err := staged.Commit(ctx); err != nil {
+			_ = work.DiscardIntakeUpload(currentSession.WorkspaceDir, req.Address.CommandID)
+			return err
+		}
+		e.commitPublishMu.Lock()
+		defer e.commitPublishMu.Unlock()
+		if e.isShuttingDown() {
+			_ = work.DiscardIntakeUpload(currentSession.WorkspaceDir, req.Address.CommandID)
+			return domain.ErrLaunchSuperseded
+		}
+		if err := e.intakeUploads.BeginIntakeUpload(ctx, identity, currentSession.ID, req.AttachmentID); err != nil {
+			_ = work.DiscardIntakeUpload(currentSession.WorkspaceDir, req.Address.CommandID)
+			return err
+		}
+		e.scheduleIntakeUploadLocked(work, currentSession.WorkspaceDir, req.Address, req.AttachmentID)
 		return nil
 	})
 }

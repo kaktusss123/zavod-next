@@ -1,9 +1,11 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -493,4 +495,50 @@ func TestLocalDiffMultiRepoCursorFingerprintDetectsBoundaryShift(t *testing.T) {
 	}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("working page2 after unstaged shift err = %v, want ErrConflict", err)
 	}
+}
+
+func TestGitBlobStreamReaderSurfacesEOFWaitErrorAndEarlyClose(t *testing.T) {
+	t.Run("surfaces non-zero exit error directly on EOF Read", func(t *testing.T) {
+		wantErr := errors.New("corrupt git object")
+		cleaned := false
+		r := &gitBlobStreamReader{
+			r:       bytes.NewReader([]byte("partial")),
+			stdout:  io.NopCloser(bytes.NewReader(nil)),
+			waitFn:  func() error { return wantErr },
+			abortFn: func() {},
+			cleanup: func() { cleaned = true },
+		}
+		_, err := io.ReadAll(r)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("ReadAll err = %v, want %v", err, wantErr)
+		}
+		if !cleaned {
+			t.Fatal("expected cleanup on EOF wait")
+		}
+		if closeErr := r.Close(); !errors.Is(closeErr, wantErr) {
+			t.Fatalf("Close after EOF err = %v, want %v", closeErr, wantErr)
+		}
+	})
+
+	t.Run("early Close aborts cleanly without surfacing kill error", func(t *testing.T) {
+		aborted := false
+		cleaned := false
+		r := &gitBlobStreamReader{
+			r:       bytes.NewReader([]byte("0123456789")),
+			stdout:  io.NopCloser(bytes.NewReader(nil)),
+			waitFn:  func() error { return errors.New("signal: killed") },
+			abortFn: func() { aborted = true },
+			cleanup: func() { cleaned = true },
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			t.Fatalf("ReadFull: %v", err)
+		}
+		if err := r.Close(); err != nil {
+			t.Fatalf("early Close err = %v, want nil", err)
+		}
+		if !aborted || !cleaned {
+			t.Fatalf("expected abort (%v) and cleanup (%v) on early Close", aborted, cleaned)
+		}
+	})
 }

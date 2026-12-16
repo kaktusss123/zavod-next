@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -199,15 +199,57 @@ func (s *Server) ReadSessionFile(ctx context.Context, req api.ReadSessionFileReq
 	return api.ReadSessionFile200JSONResponse(convert.FileContentToAPI(fc)), nil
 }
 
-type uploadedFile struct {
+type uploadedFileStream struct {
 	filename string
 	mimeType string
-	data     []byte
+	part     *multipart.Part
+	reader   *boundedUploadStreamReader
 }
 
-func (s *Server) readMultipartUpload(body *multipart.Reader) (uploadedFile, error) {
+func (u *uploadedFileStream) Close() error {
+	if u == nil || u.part == nil {
+		return nil
+	}
+	return u.part.Close()
+}
+
+type boundedUploadStreamReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (b *boundedUploadStreamReader) Read(p []byte) (int, error) {
+	if b.limit > 0 && b.read >= b.limit {
+		var probe [1]byte
+		n, err := b.r.Read(probe[:])
+		if n > 0 {
+			return 0, domain.ErrPayloadTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if b.limit > 0 {
+		remaining := b.limit - b.read
+		if int64(len(p)) > remaining+1 {
+			p = p[:remaining+1]
+		}
+	}
+	n, err := b.r.Read(p)
+	if n > 0 {
+		if b.limit > 0 && b.read+int64(n) > b.limit {
+			return 0, domain.ErrPayloadTooLarge
+		}
+		b.read += int64(n)
+	}
+	return n, err
+}
+
+func (s *Server) openMultipartUpload(body *multipart.Reader) (*uploadedFileStream, error) {
 	if body == nil {
-		return uploadedFile{}, fmt.Errorf("%w: multipart body is required", domain.ErrBadRequest)
+		return nil, fmt.Errorf("%w: multipart body is required", domain.ErrBadRequest)
 	}
 	for {
 		part, err := body.NextPart()
@@ -215,7 +257,7 @@ func (s *Server) readMultipartUpload(body *multipart.Reader) (uploadedFile, erro
 			break
 		}
 		if err != nil {
-			return uploadedFile{}, fmt.Errorf("%w: read multipart part: %w", domain.ErrBadRequest, err)
+			return nil, fmt.Errorf("%w: read multipart part: %w", domain.ErrBadRequest, err)
 		}
 		if part.FormName() != "file" && part.FileName() == "" {
 			_ = part.Close()
@@ -229,29 +271,22 @@ func (s *Server) readMultipartUpload(body *multipart.Reader) (uploadedFile, erro
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
-		limited := io.LimitReader(part, s.maxUploadBytes+1)
-		buf, readErr := io.ReadAll(limited)
-		_ = part.Close()
-		if readErr != nil {
-			return uploadedFile{}, fmt.Errorf("%w: read upload file: %w", domain.ErrBadRequest, readErr)
-		}
-		if int64(len(buf)) > s.maxUploadBytes {
-			return uploadedFile{}, domain.ErrPayloadTooLarge
-		}
-		return uploadedFile{
+		return &uploadedFileStream{
 			filename: filename,
 			mimeType: mimeType,
-			data:     buf,
+			part:     part,
+			reader:   &boundedUploadStreamReader{r: part, limit: s.maxUploadBytes},
 		}, nil
 	}
-	return uploadedFile{}, fmt.Errorf("%w: multipart field 'file' is required", domain.ErrBadRequest)
+	return nil, fmt.Errorf("%w: multipart field 'file' is required", domain.ErrBadRequest)
 }
 
 func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
-	file, err := s.readMultipartUpload(req.Body)
+	file, err := s.openMultipartUpload(req.Body)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = file.Close() }()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
 	if err != nil {
@@ -260,13 +295,13 @@ func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFil
 
 	var att domain.AttachmentRef
 	if isLocal {
-		att, err = s.engine.SaveUpload(ctx, req.Id, file.filename, file.mimeType, bytes.NewReader(file.data))
+		att, err = s.engine.SaveUpload(ctx, req.Id, file.filename, file.mimeType, file.reader)
 	} else {
 		peers, pErr := s.requirePeers()
 		if pErr != nil {
 			return nil, pErr
 		}
-		att, err = peers.SaveUpload(ctx, req.NodeId, req.Id, file.filename, file.mimeType, bytes.NewReader(file.data))
+		att, err = peers.SaveUpload(ctx, req.NodeId, req.Id, file.filename, file.mimeType, file.reader)
 	}
 	if err != nil {
 		return nil, err
@@ -306,10 +341,11 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 	if strings.TrimSpace(req.Id) == "" || strings.TrimSpace(req.AttachmentId) == "" {
 		return nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
 	}
-	file, err := s.readMultipartUpload(req.Body)
+	file, err := s.openMultipartUpload(req.Body)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = file.Close() }()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
 	if err != nil {
@@ -318,18 +354,18 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 
 	var att domain.AttachmentRef
 	if isLocal {
-		att, err = s.engine.PutUpload(ctx, req.Id, req.AttachmentId, file.filename, file.mimeType, bytes.NewReader(file.data))
+		att, err = s.engine.PutUpload(ctx, req.Id, req.AttachmentId, file.filename, file.mimeType, file.reader)
 	} else {
 		peers, pErr := s.requirePeers()
 		if pErr != nil {
 			return nil, pErr
 		}
-		att, err = peers.PutUpload(ctx, req.NodeId, req.Id, req.AttachmentId, file.filename, file.mimeType, bytes.NewReader(file.data))
+		att, err = peers.PutUpload(ctx, req.NodeId, req.Id, req.AttachmentId, file.filename, file.mimeType, file.reader)
 	}
 	if err != nil {
 		return nil, err
 	}
-	size := int64(len(file.data))
+	size := file.reader.read
 	if err := att.ValidateUploadRef(req.AttachmentId, &size); err != nil {
 		return nil, invalidReceiptError(isLocal, err.Error())
 	}
@@ -339,6 +375,20 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 type peerUploadContentRouter interface {
 	ReadUploadContent(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, []byte, error)
 }
+
+type peerUploadStreamRouter interface {
+	OpenUploadContent(ctx context.Context, nodeID, sessionID, attachmentID string) (domain.AttachmentRef, io.ReadCloser, error)
+}
+
+type peerFileStreamRouter interface {
+	OpenFileContent(ctx context.Context, nodeID, sessionID, reqPath, ref string) (domain.FileStream, error)
+}
+
+const (
+	htmlPreviewCSP   = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	svgPreviewCSP    = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	rasterPreviewCSP = "sandbox; frame-ancestors 'self'"
+)
 
 var safeInlineRasterMimes = map[string]struct{}{
 	"image/png":  {},
@@ -350,7 +400,7 @@ var safeInlineRasterMimes = map[string]struct{}{
 }
 
 // HandleGetSessionUploadContent streams verified raw bytes for a previously uploaded
-// attachment so the UI can preview sent images and files safely.
+// attachment so the UI can preview or download sent images and files safely.
 func (s *Server) HandleGetSessionUploadContent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	nodeID := chi.URLParam(r, "nodeId")
@@ -368,32 +418,40 @@ func (s *Server) HandleGetSessionUploadContent(w http.ResponseWriter, r *http.Re
 	}
 
 	var (
-		att  domain.AttachmentRef
-		data []byte
+		att    domain.AttachmentRef
+		reader io.ReadCloser
+		data   []byte
 	)
 	if isLocal {
-		svc, ok := s.engine.(domain.UploadContentService)
-		if !ok {
+		if svc, ok := s.engine.(domain.UploadStreamService); ok {
+			att, reader, err = svc.OpenUploadContent(ctx, sessionID, attachmentID)
+		} else if svc, ok := s.engine.(domain.UploadContentService); ok {
+			att, data, err = svc.ReadUploadContent(ctx, sessionID, attachmentID)
+		} else {
 			convert.WriteError(w, domain.ErrUnsupportedCapability)
 			return
 		}
-		att, data, err = svc.ReadUploadContent(ctx, sessionID, attachmentID)
 	} else {
 		peers, pErr := s.requirePeers()
 		if pErr != nil {
 			convert.WriteError(w, pErr)
 			return
 		}
-		contentPeers, ok := peers.(peerUploadContentRouter)
-		if !ok {
+		if streamPeers, ok := peers.(peerUploadStreamRouter); ok {
+			att, reader, err = streamPeers.OpenUploadContent(ctx, nodeID, sessionID, attachmentID)
+		} else if contentPeers, ok := peers.(peerUploadContentRouter); ok {
+			att, data, err = contentPeers.ReadUploadContent(ctx, nodeID, sessionID, attachmentID)
+		} else {
 			convert.WriteError(w, domain.ErrUnsupportedCapability)
 			return
 		}
-		att, data, err = contentPeers.ReadUploadContent(ctx, nodeID, sessionID, attachmentID)
 	}
 	if err != nil {
 		convert.WriteError(w, err)
 		return
+	}
+	if reader != nil {
+		defer func() { _ = reader.Close() }()
 	}
 
 	mediaType, _, _ := mime.ParseMediaType(att.MimeType)
@@ -407,9 +465,149 @@ func (s *Server) HandleGetSessionUploadContent(w http.ResponseWriter, r *http.Re
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": att.Name}))
+	if reader != nil {
+		if att.SizeBytes >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(att.SizeBytes, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		streamToResponseWriter(w, reader)
+		return
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// HandleGetSessionFileContent streams an authorized session, project, or host file
+// (working tree or Git revision) of unlimited size for download or isolated preview.
+func (s *Server) HandleGetSessionFileContent(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	nodeID := chi.URLParam(r, "nodeId")
+	sessionID := chi.URLParam(r, "id")
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+
+	if strings.TrimSpace(nodeID) == "" || strings.TrimSpace(sessionID) == "" || reqPath == "" {
+		convert.WriteError(w, fmt.Errorf("%w: nodeId, sessionId, and path are required", domain.ErrBadRequest))
+		return
+	}
+	if mode != "" && mode != "download" && mode != "preview" {
+		convert.WriteError(w, fmt.Errorf("%w: mode must be download or preview", domain.ErrBadRequest))
+		return
+	}
+
+	isLocal, err := s.isLocalNode(ctx, nodeID)
+	if err != nil {
+		convert.WriteError(w, err)
+		return
+	}
+
+	var stream domain.FileStream
+	if isLocal {
+		svc, ok := s.engine.(domain.FileContentService)
+		if !ok {
+			writeFileContentError(w, domain.ErrUnsupportedCapability)
+			return
+		}
+		stream, err = svc.OpenFileContent(ctx, sessionID, reqPath, ref)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			convert.WriteError(w, pErr)
+			return
+		}
+		streamPeers, ok := peers.(peerFileStreamRouter)
+		if !ok {
+			writeFileContentError(w, domain.ErrUnsupportedCapability)
+			return
+		}
+		stream, err = streamPeers.OpenFileContent(ctx, nodeID, sessionID, reqPath, ref)
+	}
+	if err != nil {
+		writeFileContentError(w, err)
+		return
+	}
+	defer func() { _ = stream.Reader.Close() }()
+
+	filename := strings.TrimSpace(stream.Name)
+	if filename == "" {
+		filename = path.Base(strings.ReplaceAll(reqPath, "\\", "/"))
+	}
+	if filename == "" || filename == "." || filename == "/" {
+		filename = "download.bin"
+	}
+
+	contentType, disposition, csp := resolveFileContentHeaders(filename, stream.MimeType, mode == "preview")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Security-Policy", csp)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
+	if stream.SizeBytes >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(stream.SizeBytes, 10))
+	}
+
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	streamToResponseWriter(w, stream.Reader)
+}
+
+func resolveFileContentHeaders(filename, detectedMime string, preview bool) (contentType, disposition, csp string) {
+	if !preview {
+		return "application/octet-stream", "attachment", "sandbox"
+	}
+	ext := strings.ToLower(path.Ext(filename))
+	switch ext {
+	case ".html", ".htm":
+		return "text/html; charset=utf-8", "inline", htmlPreviewCSP
+	case ".svg":
+		return "image/svg+xml", "inline", svgPreviewCSP
+	}
+	mediaType, _, _ := mime.ParseMediaType(detectedMime)
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if _, ok := safeInlineRasterMimes[mediaType]; ok {
+		return mediaType, "inline", rasterPreviewCSP
+	}
+	return "application/octet-stream", "attachment", "sandbox"
+}
+
+func writeFileContentError(w http.ResponseWriter, err error) {
+	if errors.Is(err, domain.ErrUnsupportedCapability) {
+		convert.WriteErrorResponse(w, http.StatusNotImplemented, api.ErrorResponse{
+			Code:    api.ErrorCodeBadRequest,
+			Message: err.Error(),
+		})
+		return
+	}
+	convert.WriteError(w, err)
+}
+
+func streamToResponseWriter(w http.ResponseWriter, src io.Reader) {
+	rc := http.NewResponseController(w)
+	buf := make([]byte, 64<<10)
+	for {
+		n, readErr := src.Read(buf)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			// Abort the response so HTTP/1.1 chunked or HTTP/2 clients observe an
+			// incomplete stream instead of a clean HTTP 200 completion.
+			panic(http.ErrAbortHandler)
+		}
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+		if errors.Is(readErr, io.EOF) {
+			return
+		}
+	}
 }
