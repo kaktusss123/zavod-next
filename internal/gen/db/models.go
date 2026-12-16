@@ -166,6 +166,7 @@ type Session struct {
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
+	ServiceTier            string
 	PermissionMode         string
 	Status                 string
 	QueuePaused            int64

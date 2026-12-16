@@ -10,6 +10,7 @@
     requestBrowserNotificationPermission,
   } from "../../lib/backgroundNotifications.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { formatServiceTierLabel } from "../../lib/firstSendState.js";
   import {
     formatLaunchCommand,
     formatLaunchEnv,
@@ -2171,6 +2172,20 @@
                           </span>
                         </div>
                       </div>
+                      {#if session.serviceTier}
+                        {@const overviewCap = accessNode?.capabilities.find((cap) => cap.harness === session.harness)}
+                        {@const overviewModel = overviewCap?.models.find((m) => m.id === session.modelId)}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Скорость</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {formatServiceTierLabel(session.serviceTier, overviewModel, overviewCap)}
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
                     </div>
                   </section>
                 {/if}
@@ -2276,8 +2291,22 @@
                         </div>
                       </div>
 
+                      {#if session.serviceTier}
+                        {@const currentModel = currentCap?.models.find((m) => m.id === session.modelId)}
+                        <div class="rowM">
+                          <div class="txtM">
+                            <div class="ttlM">Скорость</div>
+                          </div>
+                          <div class="ctlM">
+                            <span class="valM monoM">
+                              {formatServiceTierLabel(session.serviceTier, currentModel, currentCap)}
+                            </span>
+                          </div>
+                        </div>
+                      {/if}
+
                       <div class="noticeN">
-                        Изменение модели, глубины рассуждения и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
+                        Изменение модели, глубины рассуждения, скорости и режима доступа выполняется в панели ввода задачи и проверяется узлом-владельцем.
                       </div>
                     </div>
                   {:else}

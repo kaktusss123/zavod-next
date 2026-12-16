@@ -24,14 +24,22 @@ type reasoningEffortWire struct {
 	Description     string `json:"description,omitempty"`
 }
 
+type serviceTierOptionWire struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 type modelListItemWire struct {
-	ID                        string                `json:"id"`
-	Model                     string                `json:"model"`
-	DisplayName               string                `json:"displayName"`
-	Hidden                    bool                  `json:"hidden"`
-	IsDefault                 bool                  `json:"isDefault"`
-	SupportedReasoningEfforts []reasoningEffortWire `json:"supportedReasoningEfforts"`
-	DefaultReasoningEffort    string                `json:"defaultReasoningEffort"`
+	ID                        string                  `json:"id"`
+	Model                     string                  `json:"model"`
+	DisplayName               string                  `json:"displayName"`
+	Hidden                    bool                    `json:"hidden"`
+	IsDefault                 bool                    `json:"isDefault"`
+	SupportedReasoningEfforts []reasoningEffortWire   `json:"supportedReasoningEfforts"`
+	DefaultReasoningEffort    string                  `json:"defaultReasoningEffort"`
+	ServiceTiers              []serviceTierOptionWire `json:"serviceTiers"`
+	DefaultServiceTier        string                  `json:"defaultServiceTier"`
 }
 
 type modelListResponse struct {
@@ -72,6 +80,7 @@ type configReadResponse struct {
 		ApprovalPolicy       json.RawMessage `json:"approval_policy"`
 		SandboxMode          *string         `json:"sandbox_mode"`
 		ApprovalsReviewer    *string         `json:"approvals_reviewer"`
+		ServiceTier          *string         `json:"service_tier"`
 	} `json:"config"`
 }
 
@@ -81,6 +90,7 @@ type modelCatalog struct {
 	modes                 []string
 	defaultModelID        string
 	defaultThinkingLevel  string
+	defaultServiceTier    string
 	defaultPermissionMode string
 }
 
@@ -91,6 +101,7 @@ func (c modelCatalog) clone() modelCatalog {
 		modes:                 slices.Clone(c.modes),
 		defaultModelID:        c.defaultModelID,
 		defaultThinkingLevel:  c.defaultThinkingLevel,
+		defaultServiceTier:    c.defaultServiceTier,
 		defaultPermissionMode: c.defaultPermissionMode,
 	}
 }
@@ -99,6 +110,7 @@ func equalModelCatalog(a, b modelCatalog) bool {
 	if a.availability != b.availability ||
 		a.defaultModelID != b.defaultModelID ||
 		a.defaultThinkingLevel != b.defaultThinkingLevel ||
+		a.defaultServiceTier != b.defaultServiceTier ||
 		a.defaultPermissionMode != b.defaultPermissionMode ||
 		!slices.Equal(a.modes, b.modes) ||
 		len(a.models) != len(b.models) {
@@ -108,7 +120,9 @@ func equalModelCatalog(a, b modelCatalog) bool {
 		if a.models[i].ID != b.models[i].ID ||
 			a.models[i].DisplayName != b.models[i].DisplayName ||
 			a.models[i].IsDefault != b.models[i].IsDefault ||
-			!slices.Equal(a.models[i].ThinkingLevels, b.models[i].ThinkingLevels) {
+			a.models[i].DefaultServiceTier != b.models[i].DefaultServiceTier ||
+			!slices.Equal(a.models[i].ThinkingLevels, b.models[i].ThinkingLevels) ||
+			!slices.Equal(a.models[i].ServiceTiers, b.models[i].ServiceTiers) {
 			return false
 		}
 	}
@@ -126,10 +140,12 @@ func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
 	out := make([]domain.ModelInfo, len(models))
 	for i, m := range models {
 		out[i] = domain.ModelInfo{
-			ID:             m.ID,
-			DisplayName:    m.DisplayName,
-			ThinkingLevels: append([]string(nil), m.ThinkingLevels...),
-			IsDefault:      m.IsDefault,
+			ID:                 m.ID,
+			DisplayName:        m.DisplayName,
+			ThinkingLevels:     append([]string(nil), m.ThinkingLevels...),
+			ServiceTiers:       slices.Clone(m.ServiceTiers),
+			DefaultServiceTier: m.DefaultServiceTier,
+			IsDefault:          m.IsDefault,
 		}
 	}
 	return out
@@ -257,7 +273,7 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
 	}
 
 	modes := buildCodexPermissionModes(availability, profiles, reqs)
-	resolvedModelID, resolvedThinkingLevel, resolvedPermissionMode := resolveCapabilityDefaults(
+	resolvedModelID, resolvedThinkingLevel, resolvedServiceTier, resolvedPermissionMode := resolveCapabilityDefaults(
 		models,
 		defaultModelID,
 		defaultEfforts,
@@ -271,6 +287,7 @@ func (d *Driver) fetchCatalog(ctx context.Context) (_ modelCatalog, err error) {
 		modes:                 modes,
 		defaultModelID:        resolvedModelID,
 		defaultThinkingLevel:  resolvedThinkingLevel,
+		defaultServiceTier:    resolvedServiceTier,
 		defaultPermissionMode: resolvedPermissionMode,
 	}, nil
 }
@@ -401,6 +418,9 @@ func (d *Driver) probeEffectiveConfig(ctx context.Context, tr *transport.JsonRpc
 	if resp.Config.ApprovalsReviewer != nil {
 		cfg.approvalsReviewer = strings.TrimSpace(*resp.Config.ApprovalsReviewer)
 	}
+	if resp.Config.ServiceTier != nil {
+		cfg.serviceTier = strings.TrimSpace(*resp.Config.ServiceTier)
+	}
 	return cfg, nil
 }
 
@@ -476,7 +496,7 @@ func resolveCapabilityDefaults(
 	listDefaultEfforts map[string]string,
 	userCfg codexUserConfig,
 	modes []string,
-) (modelID, thinkingLevel, permissionMode string) {
+) (modelID, thinkingLevel, serviceTier, permissionMode string) {
 	findModel := func(id string) *domain.ModelInfo {
 		if id == "" {
 			return nil
@@ -497,12 +517,13 @@ func resolveCapabilityDefaults(
 		modelID = selected.ID
 	}
 
+	targetModel := selected
+	if targetModel == nil && len(models) > 0 {
+		targetModel = &models[0]
+	}
+
 	if effort := strings.TrimSpace(userCfg.modelReasoningEffort); effort != "" {
-		if selected != nil {
-			if slices.Contains(selected.ThinkingLevels, effort) {
-				thinkingLevel = effort
-			}
-		} else if len(models) > 0 && slices.Contains(models[0].ThinkingLevels, effort) {
+		if targetModel != nil && slices.Contains(targetModel.ThinkingLevels, effort) {
 			thinkingLevel = effort
 		}
 	}
@@ -510,6 +531,16 @@ func resolveCapabilityDefaults(
 		if effort := listDefaultEfforts[selected.ID]; effort != "" && slices.Contains(selected.ThinkingLevels, effort) {
 			thinkingLevel = effort
 		}
+	}
+
+	if tier := strings.TrimSpace(userCfg.serviceTier); tier != "" {
+		if targetModel != nil && isAllowedServiceTier(targetModel.ServiceTiers, tier) {
+			serviceTier = tier
+		}
+	}
+	if serviceTier == "" && selected != nil && selected.DefaultServiceTier != "" &&
+		isAllowedServiceTier(selected.ServiceTiers, selected.DefaultServiceTier) {
+		serviceTier = selected.DefaultServiceTier
 	}
 
 	sandbox := strings.ToLower(strings.TrimSpace(userCfg.sandboxMode))
@@ -529,7 +560,7 @@ func resolveCapabilityDefaults(
 	if candidate != "" && slices.Contains(modes, candidate) {
 		permissionMode = candidate
 	}
-	return modelID, thinkingLevel, permissionMode
+	return modelID, thinkingLevel, serviceTier, permissionMode
 }
 
 func mapModelListItems(items []modelListItemWire) ([]domain.ModelInfo, string, map[string]string) {
@@ -563,10 +594,17 @@ func mapModelListItems(items []modelListItemWire) ([]domain.ModelInfo, string, m
 		}
 
 		levels := mapThinkingLevels(item.SupportedReasoningEfforts)
+		tiers := mapServiceTiers(item.ServiceTiers)
+		defaultTier := strings.TrimSpace(item.DefaultServiceTier)
+		if !isAllowedServiceTier(tiers, defaultTier) {
+			defaultTier = ""
+		}
 		info := domain.ModelInfo{
-			ID:             id,
-			DisplayName:    displayName,
-			ThinkingLevels: levels,
+			ID:                 id,
+			DisplayName:        displayName,
+			ThinkingLevels:     levels,
+			ServiceTiers:       tiers,
+			DefaultServiceTier: defaultTier,
 		}
 		if effort := strings.TrimSpace(item.DefaultReasoningEffort); effort != "" && slices.Contains(levels, effort) {
 			if defaultEfforts == nil {
@@ -608,4 +646,47 @@ func mapThinkingLevels(efforts []reasoningEffortWire) []string {
 		return nil
 	}
 	return levels
+}
+
+func mapServiceTiers(raw []serviceTierOptionWire) []domain.ServiceTierOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	tiers := make([]domain.ServiceTierOption, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = id
+		}
+		tiers = append(tiers, domain.ServiceTierOption{
+			ID:          id,
+			Name:        name,
+			Description: strings.TrimSpace(item.Description),
+		})
+	}
+	if len(tiers) == 0 {
+		return nil
+	}
+	return tiers
+}
+
+func isAllowedServiceTier(tiers []domain.ServiceTierOption, tier string) bool {
+	if len(tiers) == 0 || tier == "" {
+		return false
+	}
+	if tier == "default" {
+		return true
+	}
+	return slices.ContainsFunc(tiers, func(t domain.ServiceTierOption) bool {
+		return t.ID == tier
+	})
 }

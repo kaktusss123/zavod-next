@@ -45,6 +45,7 @@ func executionSettingsToAPI(s *domain.ExecutionSettings) *api.ExecutionSettings 
 		Harness:        strPtr(s.Harness),
 		ModelId:        strPtr(s.ModelID),
 		ThinkingLevel:  strPtr(s.ThinkingLevel),
+		ServiceTier:    strPtr(s.ServiceTier),
 		PermissionMode: strPtr(s.PermissionMode),
 		Provider:       strPtr(s.Provider),
 	}

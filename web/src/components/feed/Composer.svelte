@@ -547,6 +547,7 @@
     mode === "session" &&
       (activeParamEntry.modelId.pending !== null ||
         activeParamEntry.thinkingLevel.pending !== null ||
+        activeParamEntry.serviceTier.pending !== null ||
         activeParamEntry.permissionMode.pending !== null),
   );
   const applyRestartAvailability = $derived(
@@ -594,6 +595,7 @@
     const values = {
       modelId: session.modelId,
       thinkingLevel: session.thinkingLevel,
+      serviceTier: session.serviceTier,
       permissionMode: session.permissionMode,
     };
     const nodeEpoch = sessionStore.getCursor(nodeId, session.id)?.nodeEpoch ?? null;
@@ -968,17 +970,27 @@
         if (willHideTrigger) restoreFocusAfterHiddenAccessTrigger(key);
       } else if (field === "modelId") {
         firstSend.setModelId(value);
+      } else if (field === "serviceTier") {
+        firstSend.setServiceTier(value);
       } else {
         firstSend.setThinkingLevel(value);
       }
       return;
     }
-    if (value === null || !activeParamTarget) return Promise.resolve(false);
-    return composer.sessionParams.patch(sessionStore, activeParamTarget, field, value, {
-      canWrite: canWriteSession,
-      capabilities: modeView.params.activeCapability,
-      currentModelId: modeView.params.modelId,
-    });
+    if (!activeParamTarget) return Promise.resolve(false);
+    if (value === null && field !== "serviceTier") return Promise.resolve(false);
+    return composer.sessionParams.patch(
+      sessionStore,
+      activeParamTarget,
+      field,
+      value ?? "",
+      {
+        canWrite: canWriteSession,
+        capabilities: modeView.params.activeCapability,
+        currentModelId: modeView.params.modelId,
+        currentServiceTier: modeView.params.serviceTier,
+      },
+    );
   }
 
   function openLocalFilePicker(): void {
@@ -1675,6 +1687,7 @@
             disabledReason={modeView.paramsDisabledReason}
             modelState={activeParamEntry.modelId}
             thinkingState={activeParamEntry.thinkingLevel}
+            serviceTierState={activeParamEntry.serviceTier}
             runtimeComparison={runtimeComparison}
             restartAvailability={applyRestartAvailability}
             refreshingCapabilities={nodesLoading}

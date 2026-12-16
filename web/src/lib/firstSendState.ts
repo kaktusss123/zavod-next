@@ -60,6 +60,7 @@ export interface FirstSendDraft {
   readonly harness: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: string | null;
+  readonly serviceTier: string | null;
   readonly permissionMode: string | null;
   readonly permissionModeKind: PermissionModeKind | null;
   // Undefined for a manual choice. Null denotes the node's default.
@@ -170,6 +171,7 @@ export function createEmptyFirstSendDraft(): FirstSendDraft {
     harness: null,
     modelId: null,
     thinkingLevel: null,
+    serviceTier: null,
     permissionMode: null,
     permissionModeKind: null,
     title: "",
@@ -433,6 +435,14 @@ export function freezePendingInput(
   return Object.freeze({ commandId, request });
 }
 
+export const STANDARD_SERVICE_TIER_ID = "default";
+
+export interface ServiceTierChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
 export function getAllowedThinkingLevels(
   cap: Capabilities | null | undefined,
   modelOrId: Capabilities["models"][number] | string | null | undefined,
@@ -443,6 +453,84 @@ export function getAllowedThinkingLevels(
       ? cap.models.find((entry) => entry.id === modelOrId)
       : modelOrId;
   return model?.thinkingLevels ?? [];
+}
+
+function resolveModelEntry(
+  cap: Capabilities | null | undefined,
+  modelOrId: Capabilities["models"][number] | string | null | undefined,
+): Capabilities["models"][number] | undefined {
+  if (!modelOrId) return undefined;
+  return typeof modelOrId === "string"
+    ? cap?.models.find((entry) => entry.id === modelOrId)
+    : modelOrId;
+}
+
+export function getAllowedServiceTierOptions(
+  cap: Capabilities | null | undefined,
+  modelOrId: Capabilities["models"][number] | string | null | undefined,
+): readonly ServiceTierChoice[] {
+  const model = resolveModelEntry(cap, modelOrId);
+  const raw = model?.serviceTiers ?? [];
+  if (raw.length === 0) return [];
+  const seen = new Set<string>([STANDARD_SERVICE_TIER_ID]);
+  const options: ServiceTierChoice[] = [
+    {
+      id: STANDARD_SERVICE_TIER_ID,
+      name: "Стандарт",
+      description: "Обычная скорость",
+    },
+  ];
+  for (const tier of raw) {
+    if (!tier.id || seen.has(tier.id)) continue;
+    seen.add(tier.id);
+    options.push({
+      id: tier.id,
+      name: tier.name || tier.id,
+      ...(tier.description ? { description: tier.description } : {}),
+    });
+  }
+  return options;
+}
+
+export function getAllowedServiceTierIds(
+  cap: Capabilities | null | undefined,
+  modelOrId: Capabilities["models"][number] | string | null | undefined,
+): readonly string[] {
+  return getAllowedServiceTierOptions(cap, modelOrId).map((tier) => tier.id);
+}
+
+export function formatServiceTierLabel(
+  tierId: string,
+  model?: Capabilities["models"][number] | null,
+  cap?: Capabilities | null,
+): string {
+  if (tierId === STANDARD_SERVICE_TIER_ID) return "Стандарт";
+  const fromModel = model?.serviceTiers?.find((t) => t.id === tierId);
+  if (fromModel?.name) return fromModel.name;
+  if (cap) {
+    for (const m of cap.models) {
+      const found = m.serviceTiers?.find((t) => t.id === tierId);
+      if (found?.name) return found.name;
+    }
+  }
+  return tierId;
+}
+
+export function resolveServiceTierForModel(
+  cap: Capabilities | null | undefined,
+  model: Capabilities["models"][number] | null | undefined,
+  currentTier: string | null,
+): string | null {
+  const allowed = getAllowedServiceTierIds(cap, model);
+  if (allowed.length === 0) return null;
+  if (currentTier && allowed.includes(currentTier)) return currentTier;
+  if (cap?.defaultServiceTier && allowed.includes(cap.defaultServiceTier)) {
+    return cap.defaultServiceTier;
+  }
+  if (model?.defaultServiceTier && allowed.includes(model.defaultServiceTier)) {
+    return model.defaultServiceTier;
+  }
+  return allowed[0] ?? null;
 }
 
 function pickDefaultModel(
@@ -491,6 +579,7 @@ export function reconcileDraftWithCapabilities(
       harness: null,
       modelId: null,
       thinkingLevel: null,
+      serviceTier: null,
       permissionMode: null,
       permissionModeKind: null,
     };
@@ -502,6 +591,7 @@ export function reconcileDraftWithCapabilities(
     cap.models.find((entry) => entry.id === draft.modelId) ??
     pickDefaultModel(cap);
   const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
+  const serviceTier = resolveServiceTierForModel(cap, model, draft.serviceTier);
   let permissionMode: string | null;
   let permissionModeKind: PermissionModeKind | null;
   const preference = preferredPermissionModes?.[cap.harness] ?? null;
@@ -523,6 +613,7 @@ export function reconcileDraftWithCapabilities(
     harness: cap.harness,
     modelId: model?.id ?? null,
     thinkingLevel,
+    serviceTier,
     permissionMode,
     permissionModeKind,
     inheritedPermissionPreference: carryChoice ? draft.inheritedPermissionPreference : preference,
@@ -553,6 +644,10 @@ export function populateMissingDraftCapabilities(
     draft.thinkingLevel === null
       ? resolveThinkingLevelForModel(cap, selectedModel, null)
       : draft.thinkingLevel;
+  const serviceTier =
+    draft.serviceTier === null
+      ? resolveServiceTierForModel(cap, selectedModel, null)
+      : draft.serviceTier;
   const preference = preferredPermissionModes?.[harness] ?? null;
   const followDefault = draft.permissionMode === null ||
     (draft.inheritedPermissionPreference !== undefined && draft.inheritedPermissionPreference !== preference);
@@ -565,6 +660,7 @@ export function populateMissingDraftCapabilities(
     harness === draft.harness &&
     modelId === draft.modelId &&
     thinkingLevel === draft.thinkingLevel &&
+    serviceTier === draft.serviceTier &&
     permissionMode === draft.permissionMode &&
     permissionModeKind === draft.permissionModeKind &&
     inheritedPermissionPreference === draft.inheritedPermissionPreference
@@ -576,6 +672,7 @@ export function populateMissingDraftCapabilities(
     harness,
     modelId,
     thinkingLevel,
+    serviceTier,
     permissionMode,
     permissionModeKind,
     inheritedPermissionPreference,
@@ -633,18 +730,35 @@ export function findDraftCapabilityConflicts(
           ? `Модель «${draft.modelId}» больше не предлагается узлом. Сбросьте выбор в меню модели.`
           : `Модель «${draft.modelId}» больше недоступна на этой машине. Выберите доступную модель.`,
       );
-    } else if (
-      draft.thinkingLevel !== null &&
-      !getAllowedThinkingLevels(cap, model).includes(draft.thinkingLevel)
-    ) {
+    } else {
+      if (
+        draft.thinkingLevel !== null &&
+        !getAllowedThinkingLevels(cap, model).includes(draft.thinkingLevel)
+      ) {
+        conflicts.push(
+          `Глубина «${draft.thinkingLevel}» больше не поддерживается моделью «${model.displayName}».`,
+        );
+      }
+      if (
+        draft.serviceTier !== null &&
+        !getAllowedServiceTierIds(cap, model).includes(draft.serviceTier)
+      ) {
+        conflicts.push(
+          `Скорость «${formatServiceTierLabel(draft.serviceTier, model, cap)}» больше не поддерживается моделью «${model.displayName}».`,
+        );
+      }
+    }
+  } else {
+    if (draft.thinkingLevel !== null) {
       conflicts.push(
-        `Глубина «${draft.thinkingLevel}» больше не поддерживается моделью «${model.displayName}».`,
+        `Глубина «${draft.thinkingLevel}» недоступна без выбранной модели.`,
       );
     }
-  } else if (draft.thinkingLevel !== null) {
-    conflicts.push(
-      `Глубина «${draft.thinkingLevel}» недоступна без выбранной модели.`,
-    );
+    if (draft.serviceTier !== null) {
+      conflicts.push(
+        `Скорость «${formatServiceTierLabel(draft.serviceTier, null, cap)}» недоступна без выбранной модели.`,
+      );
+    }
   }
 
   const permissionConflict = findPermissionModeConflict(draft, cap);
@@ -694,6 +808,12 @@ export function validateLaunchDraft(
   ) {
     return { ok: false, reason: "Выбранный уровень рассуждения не поддерживается этой моделью." };
   }
+  if (
+    draft.serviceTier !== null &&
+    !getAllowedServiceTierIds(cap, selectedModel).includes(draft.serviceTier)
+  ) {
+    return { ok: false, reason: "Выбранный режим скорости не поддерживается этой моделью." };
+  }
   const permissionConflict = findPermissionModeConflict(draft, cap);
   if (permissionConflict) return { ok: false, reason: permissionConflict };
   if (draft.permissionMode === null && cap.permissionModes.length > 0) {
@@ -732,6 +852,7 @@ export function validateLaunchDraft(
     ...(trimmedTitle ? { title: trimmedTitle } : {}),
     ...(selectedModel ? { modelId: selectedModel.id } : {}),
     ...(draft.thinkingLevel ? { thinkingLevel: draft.thinkingLevel } : {}),
+    ...(draft.serviceTier ? { serviceTier: draft.serviceTier } : {}),
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
     ...(projectPaths.length > 0
       ? { projectPaths: Object.freeze(projectPaths) as string[] }

@@ -15,6 +15,7 @@ type threadSettingsUpdatedNotification struct {
 type threadSettingsWire struct {
 	Model             string          `json:"model"`
 	Effort            string          `json:"effort"`
+	ServiceTier       string          `json:"serviceTier"`
 	ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
 	ApprovalsReviewer string          `json:"approvalsReviewer"`
 	SandboxPolicy     *sandboxPolicy  `json:"sandboxPolicy"`
@@ -24,6 +25,7 @@ func executionSettingsFromTurnStart(params turnStartParams) *domain.ExecutionSet
 	sent := domain.ExecutionSettings{
 		ModelID:        params.Model,
 		ThinkingLevel:  params.Effort,
+		ServiceTier:    params.ServiceTier,
 		PermissionMode: mapCodexPermissionMode(params.ApprovalPolicy, params.ApprovalsReviewer, params.SandboxPolicy),
 	}
 	if sent == (domain.ExecutionSettings{}) {
@@ -44,6 +46,7 @@ func parseThreadSettings(raw json.RawMessage) *domain.ExecutionSettings {
 	obs := domain.ExecutionSettings{
 		ModelID:        strings.TrimSpace(wire.Model),
 		ThinkingLevel:  strings.TrimSpace(wire.Effort),
+		ServiceTier:    strings.TrimSpace(wire.ServiceTier),
 		PermissionMode: mapCodexPermissionMode(approvalPolicy, wire.ApprovalsReviewer, wire.SandboxPolicy),
 	}
 	if obs == (domain.ExecutionSettings{}) {

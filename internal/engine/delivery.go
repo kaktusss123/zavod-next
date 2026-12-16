@@ -161,6 +161,7 @@ func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode dom
 			WorkspaceDir:   sess.WorkspaceDir,
 			ModelID:        sess.ModelID,
 			ThinkingLevel:  sess.ThinkingLevel,
+			ServiceTier:    sess.ServiceTier,
 			PermissionMode: sess.PermissionMode,
 			Projects:       projects,
 		}

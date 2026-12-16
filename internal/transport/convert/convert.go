@@ -71,10 +71,23 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		if len(m.ThinkingLevels) > 0 {
 			levels = append([]string(nil), m.ThinkingLevels...)
 		}
+		var tiers []api.ServiceTierOption
+		if len(m.ServiceTiers) > 0 {
+			tiers = make([]api.ServiceTierOption, len(m.ServiceTiers))
+			for i, t := range m.ServiceTiers {
+				tiers[i] = api.ServiceTierOption{
+					Id:          t.ID,
+					Name:        t.Name,
+					Description: strPtr(t.Description),
+				}
+			}
+		}
 		models = append(models, api.ModelInfo{
-			Id:             m.ID,
-			DisplayName:    m.DisplayName,
-			ThinkingLevels: levels,
+			Id:                 m.ID,
+			DisplayName:        m.DisplayName,
+			ThinkingLevels:     levels,
+			ServiceTiers:       tiers,
+			DefaultServiceTier: strPtr(m.DefaultServiceTier),
 		})
 	}
 	permModes := make([]string, len(c.PermissionModes))
@@ -109,6 +122,7 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		PermissionModeKinds:   permModeKinds,
 		DefaultModelId:        strPtr(c.DefaultModelID),
 		DefaultThinkingLevel:  strPtr(c.DefaultThinkingLevel),
+		DefaultServiceTier:    strPtr(c.DefaultServiceTier),
 		DefaultPermissionMode: strPtr(c.DefaultPermissionMode),
 	}
 }
@@ -192,6 +206,7 @@ func SessionToAPI(s domain.Session) api.Session {
 		WorkspaceDir:           s.WorkspaceDir,
 		ModelId:                strPtr(s.ModelID),
 		ThinkingLevel:          strPtr(s.ThinkingLevel),
+		ServiceTier:            strPtr(s.ServiceTier),
 		PermissionMode:         strPtr(s.PermissionMode),
 		Status:                 api.SessionStatus(s.Status),
 		QueuePaused:            s.QueuePaused,

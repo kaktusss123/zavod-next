@@ -127,6 +127,7 @@ func (d *Driver) buildCapabilities(cat modelCatalog) domain.Capabilities {
 		PermissionModeKinds:   permissionModeKinds(cat.modes),
 		DefaultModelID:        cat.defaultModelID,
 		DefaultThinkingLevel:  cat.defaultThinkingLevel,
+		DefaultServiceTier:    cat.defaultServiceTier,
 		DefaultPermissionMode: cat.defaultPermissionMode,
 	}
 }
@@ -297,6 +298,7 @@ func openThread(
 			Config:            config,
 			ThreadID:          spec.NativeSessionID,
 			Model:             spec.ModelID,
+			ServiceTier:       spec.ServiceTier,
 			Cwd:               cwd,
 			ApprovalPolicy:    approvalPolicy,
 			ApprovalsReviewer: approvalsReviewer,
@@ -312,6 +314,7 @@ func openThread(
 		openRes = sess.callOpen(ctx, tr, "thread/start", threadStartParams{
 			Config:            config,
 			Model:             spec.ModelID,
+			ServiceTier:       spec.ServiceTier,
 			Cwd:               cwd,
 			ApprovalPolicy:    approvalPolicy,
 			ApprovalsReviewer: approvalsReviewer,

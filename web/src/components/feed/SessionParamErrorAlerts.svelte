@@ -14,7 +14,7 @@
     paramEntry: SessionParamEntry;
     activeParams: Pick<
       ComposerParamsView,
-      "activeCapability" | "modelId" | "thinkingLevel" | "permissionMode"
+      "activeCapability" | "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode"
     >;
     canWriteSession: boolean;
     isPhone?: boolean;
@@ -35,6 +35,7 @@
     permissionMode: "Режим доступа",
     modelId: "Модель",
     thinkingLevel: "Глубина рассуждения",
+    serviceTier: "Скорость",
   };
 
   const failedParamEdits = $derived<readonly ParamEditIssue[]>(

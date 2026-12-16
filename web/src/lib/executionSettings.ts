@@ -17,6 +17,7 @@ export interface ProvenResponseSettings {
   readonly provider?: string;
   readonly modelId: string;
   readonly thinkingLevel: string;
+  readonly serviceTier?: string;
   readonly permissionMode?: string;
 }
 
@@ -45,6 +46,7 @@ export function hasExecutionSettings(
       presentString(raw.provider) ||
       presentString(raw.modelId) ||
       presentString(raw.thinkingLevel) ||
+      presentString(raw.serviceTier) ||
       presentString(raw.permissionMode),
   );
 }
@@ -102,12 +104,14 @@ export function extractProvenResponseSettings(
   if (!harness || !modelId || !thinkingLevel) return undefined;
 
   const provider = presentString(settings.observed.provider);
+  const serviceTier = presentString(settings.observed.serviceTier);
   const permissionMode = presentString(settings.observed.permissionMode);
   return {
     harness,
     ...(provider ? { provider } : {}),
     modelId,
     thinkingLevel,
+    ...(serviceTier ? { serviceTier } : {}),
     ...(permissionMode ? { permissionMode } : {}),
   };
 }

@@ -27,6 +27,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			Harness        string
 			ModelID        string
 			ThinkingLevel  string
+			ServiceTier    string `json:",omitempty"`
 			PermissionMode string
 			ProjectPaths   []string
 			WorktreeBranch string              `json:",omitempty"`
@@ -37,6 +38,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			Harness:           cmd.Harness,
 			ModelID:           cmd.ModelID,
 			ThinkingLevel:     cmd.ThinkingLevel,
+			ServiceTier:       cmd.ServiceTier,
 			PermissionMode:    cmd.PermissionMode,
 			ProjectPaths:      cmd.ProjectPaths,
 			WorktreeBranch:    strings.TrimSpace(cmd.WorktreeBranch),

@@ -63,6 +63,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       harness: "codex",
       modelId: "gpt-5.4",
       thinkingLevel: "xhigh",
+      serviceTier: null,
       permissionMode: "workspace-write",
       permissionModeMetadataChanged: false,
     };
@@ -153,6 +154,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
           harness: "codex",
           modelId: "gpt-5.4",
           thinkingLevel: "high",
+          serviceTier: null,
           permissionMode: "workspace-write",
           permissionModeMetadataChanged: false,
         },
@@ -268,6 +270,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
           harness: "codex",
           modelId: "gpt-5.4",
           thinkingLevel: "high",
+          serviceTier: null,
           permissionMode: "workspace-write",
           permissionModeMetadataChanged: false,
         },
@@ -316,6 +319,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
           harness: "codex",
           modelId: null,
           thinkingLevel: "medium",
+          serviceTier: null,
           permissionMode: "on-request",
           permissionModeMetadataChanged: false,
         },
@@ -372,6 +376,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
             harness: "codex",
             modelId: "gpt-5.4",
             thinkingLevel: "high",
+            serviceTier: null,
             permissionMode: "on-request",
             permissionModeMetadataChanged: false,
           },
@@ -401,6 +406,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
         harness: "agy",
         modelId: "gemini-4-neon",
         thinkingLevel: "xhigh",
+        serviceTier: null,
         permissionMode: "default",
         permissionModeMetadataChanged: false,
       };
@@ -578,5 +584,159 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders per-model speed selector only when model advertises serviceTiers and shows non-standard trigger badge", () => {
+    const codexCap: Capabilities = {
+      harness: "codex",
+      availability: "ready",
+      models: [
+        {
+          id: "gpt-6.2-sol",
+          displayName: "GPT-6.2-Sol",
+          thinkingLevels: ["medium", "high"],
+          defaultServiceTier: "default",
+          serviceTiers: [
+            { id: "priority", name: "Fast", description: "2x speed, increased usage" },
+            { id: "ultrafast", name: "Ultrafast", description: "The fastest available responses" },
+          ],
+        },
+        {
+          id: "gpt-5.3-mini",
+          displayName: "GPT-5.3-Mini",
+          thinkingLevels: ["low", "high"],
+        },
+      ],
+      permissionModes: ["on-request"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+
+    // 1. Model with serviceTiers shows Стандарт + advertised tiers; "default" shows no badge on trigger.
+    const onChange = vi.fn();
+    const standardComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "draft",
+        params: {
+          capabilitiesList: [codexCap],
+          activeCapability: codexCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-6.2-sol",
+          thinkingLevel: "high",
+          serviceTier: "default",
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange,
+      },
+    });
+    flushSync();
+
+    expect(host.querySelector('[data-testid="composer-speed-badge"]')).toBeNull();
+    const speedSection = document.body.querySelector<HTMLElement>(
+      '[data-testid="composer-speed-section"]',
+    )!;
+    expect(speedSection).not.toBeNull();
+    expect(speedSection.textContent).toContain("Скорость");
+    expect(speedSection.textContent).toContain("Стандарт");
+    expect(speedSection.textContent).toContain("Обычная скорость");
+    expect(speedSection.textContent).toContain("Fast");
+    expect(speedSection.textContent).toContain("2x speed, increased usage");
+    expect(speedSection.textContent).toContain("Ultrafast");
+    expect(speedSection.textContent).toContain("The fastest available responses");
+
+    const stdBtn = speedSection.querySelector<HTMLButtonElement>('[data-service-tier="default"]')!;
+    const ultrafastBtn = speedSection.querySelector<HTMLButtonElement>('[data-service-tier="ultrafast"]')!;
+    expect(stdBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(ultrafastBtn.getAttribute("aria-pressed")).toBe("false");
+    ultrafastBtn.click();
+    flushSync();
+    expect(onChange).toHaveBeenCalledWith("serviceTier", "ultrafast");
+    unmount(standardComp);
+
+    // 2. Non-standard tier displays compact badge on composer trigger using tier's native name.
+    const fastComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: false,
+        mode: "draft",
+        params: {
+          capabilitiesList: [codexCap],
+          activeCapability: codexCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-6.2-sol",
+          thinkingLevel: "high",
+          serviceTier: "priority",
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+    expect(host.querySelector('[data-testid="composer-speed-badge"]')?.textContent?.trim()).toBe("Fast");
+    unmount(fastComp);
+
+    // 3. Model without serviceTiers hides speed section completely and shows no badge when serviceTier is null.
+    const noTierComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "draft",
+        params: {
+          capabilitiesList: [codexCap],
+          activeCapability: codexCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-5.3-mini",
+          thinkingLevel: "high",
+          serviceTier: null,
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+    expect(document.body.querySelector('[data-testid="composer-speed-section"]')).toBeNull();
+    expect(host.querySelector('[data-testid="composer-speed-badge"]')).toBeNull();
+    unmount(noTierComp);
+
+    // 4. Stale unsupported serviceTier on model without tiers flags conflict and offers clear button.
+    const onClearChange = vi.fn();
+    const conflictComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [codexCap],
+          activeCapability: codexCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-5.3-mini",
+          thinkingLevel: "high",
+          serviceTier: "ultrafast",
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: onClearChange,
+      },
+    });
+    flushSync();
+    expect(host.querySelector('[data-testid="composer-speed-badge"]')?.textContent?.trim()).toBe("Ultrafast");
+    const clearBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="composer-speed-clear"]')!;
+    expect(clearBtn).not.toBeNull();
+    clearBtn.click();
+    flushSync();
+    expect(onClearChange).toHaveBeenCalledWith("serviceTier", null);
+    unmount(conflictComp);
   });
 });

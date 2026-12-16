@@ -2247,6 +2247,9 @@ type Capabilities struct {
 	// DefaultPermissionMode Optional native default permission mode configured in the harness on this node.
 	DefaultPermissionMode *string `json:"defaultPermissionMode,omitempty"`
 
+	// DefaultServiceTier Optional native default service tier (speed tier) configured in the harness on this node.
+	DefaultServiceTier *string `json:"defaultServiceTier,omitempty"`
+
 	// DefaultThinkingLevel Optional native default thinking/reasoning effort configured in the harness on this node.
 	DefaultThinkingLevel *string       `json:"defaultThinkingLevel,omitempty"`
 	DialogAnswerMode     DialogAckMode `json:"dialogAnswerMode"`
@@ -2451,6 +2454,7 @@ type CreateSessionRequest struct {
 	ModelId        *string           `json:"modelId,omitempty"`
 	PermissionMode *string           `json:"permissionMode,omitempty"`
 	ProjectPaths   []string          `json:"projectPaths,omitempty"`
+	ServiceTier    *string           `json:"serviceTier,omitempty"`
 
 	// SyncRepos Fetch new worktree bases or fast-forward clean primary checkouts before launch. Off by default.
 	SyncRepos     *bool        `json:"syncRepos,omitempty"`
@@ -2707,6 +2711,7 @@ type ExecutionSettings struct {
 	ModelId        *string `json:"modelId,omitempty"`
 	PermissionMode *string `json:"permissionMode,omitempty"`
 	Provider       *string `json:"provider,omitempty"`
+	ServiceTier    *string `json:"serviceTier,omitempty"`
 	ThinkingLevel  *string `json:"thinkingLevel,omitempty"`
 }
 
@@ -2951,9 +2956,11 @@ type MessagePhase string
 
 // ModelInfo defines model for ModelInfo.
 type ModelInfo struct {
-	DisplayName    string   `json:"displayName"`
-	Id             string   `json:"id"`
-	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
+	DefaultServiceTier *string             `json:"defaultServiceTier,omitempty"`
+	DisplayName        string              `json:"displayName"`
+	Id                 string              `json:"id"`
+	ServiceTiers       []ServiceTierOption `json:"serviceTiers,omitempty"`
+	ThinkingLevels     []string            `json:"thinkingLevels,omitempty"`
 }
 
 // NodeCapabilitiesFrame defines model for NodeCapabilitiesFrame.
@@ -3110,7 +3117,7 @@ type NodeUpdateStatus struct {
 // PatchSessionCommand defines model for PatchSessionCommand.
 type PatchSessionCommand struct {
 	// Body Metadata, snooze, and archive patch payload.
-	// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+	// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`).
 	// Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
 	// Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
 	// Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -3124,7 +3131,7 @@ type PatchSessionCommand struct {
 type PatchSessionCommandOperation string
 
 // PatchSessionRequest Metadata, snooze, and archive patch payload.
-// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `permissionMode`).
+// `guardedArchive` must be sent alone: it is mutually exclusive with `archived`, `snooze`, and all metadata fields (`title`, `modelId`, `thinkingLevel`, `serviceTier`, `permissionMode`).
 // Legacy `archived` remains for older clients and is still validated on write: `archived: true` is rejected with `409 Conflict` whenever the session is blocked or requires warning confirmation (`requiresConfirmation: true`, because legacy `archived` cannot confirm warnings), while `archived: false` remains available for restoring.
 // Confirming an archive hide that carries a warning (`requiresConfirmation: true`) requires `guardedArchive` with `action: hide`, `expectedRevision`, and `confirm: true`.
 // Stale `guardedArchive.expectedRevision`, live/blocking state, or missing required `guardedArchive.confirm` returns `409 Conflict`.
@@ -3140,6 +3147,7 @@ type PatchSessionRequest struct {
 	GuardedArchive *GuardedArchive     `json:"guardedArchive,omitempty"`
 	ModelId        *string             `json:"modelId,omitempty"`
 	PermissionMode *string             `json:"permissionMode,omitempty"`
+	ServiceTier    *string             `json:"serviceTier,omitempty"`
 	Snooze         *SessionSnoozePatch `json:"snooze,omitempty"`
 
 	// TaskPatch Replaces or clears the session's primary task. Omit `task` to clear the existing task binding.
@@ -3515,6 +3523,13 @@ type SecretFileRef struct {
 // SecretFileSourceKind defines model for SecretFileSourceKind.
 type SecretFileSourceKind string
 
+// ServiceTierOption defines model for ServiceTierOption.
+type ServiceTierOption struct {
+	Description *string `json:"description,omitempty"`
+	Id          string  `json:"id"`
+	Name        string  `json:"name"`
+}
+
 // Session defines model for Session.
 type Session struct {
 	// ArchiveRevision Exact session revision (`seq >= 1`) returned on a successful `PATCH` mutating archive state (`guardedArchive` or `archived`), to be passed as `guardedArchive.expectedRevision` for conditional undo. Scoped to a specific node/session pair and its current `nodeEpoch`; an epoch change requires resyncing before relying on it. Clients issuing `guardedArchive` must verify this field and the expected `archivedAt` state in the `200` response before treating the command as succeeded.
@@ -3529,6 +3544,7 @@ type Session struct {
 	PermissionMode         *string    `json:"permissionMode,omitempty"`
 	QueuePaused            bool       `json:"queuePaused"`
 	SandboxRestartRequired bool       `json:"sandboxRestartRequired"`
+	ServiceTier            *string    `json:"serviceTier,omitempty"`
 
 	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
 	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
@@ -6341,7 +6357,7 @@ type ServerInterface interface {
 	// DeleteSession Delete a session and cascade-delete dependent records in one transaction
 	// (DELETE /api/nodes/{nodeId}/sessions/{id})
 	DeleteSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
-	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
+	// PatchSession Update session metadata (title, model, thinking level, service tier, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// SetSessionChangeRequestLink Link or unlink a GitHub PR or GitLab MR by URL for a session
@@ -6607,7 +6623,7 @@ func (_ Unimplemented) DeleteSession(w http.ResponseWriter, r *http.Request, nod
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
+// PatchSession Update session metadata (title, model, thinking level, service tier, permission mode, archive)
 // (PATCH /api/nodes/{nodeId}/sessions/{id})
 func (_ Unimplemented) PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -15565,7 +15581,7 @@ type StrictServerInterface interface {
 	// DeleteSession Delete a session and cascade-delete dependent records in one transaction
 	// (DELETE /api/nodes/{nodeId}/sessions/{id})
 	DeleteSession(ctx context.Context, request DeleteSessionRequestObject) (DeleteSessionResponseObject, error)
-	// PatchSession Update session metadata (title, model, thinking level, permission mode, archive)
+	// PatchSession Update session metadata (title, model, thinking level, service tier, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(ctx context.Context, request PatchSessionRequestObject) (PatchSessionResponseObject, error)
 	// SetSessionChangeRequestLink Link or unlink a GitHub PR or GitLab MR by URL for a session

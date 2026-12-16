@@ -49,6 +49,7 @@ type ExecutionSettings struct {
 	Harness        string `json:"harness,omitempty"`
 	ModelID        string `json:"modelId,omitempty"`
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	ServiceTier    string `json:"serviceTier,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
 	Provider       string `json:"provider,omitempty"`
 }
@@ -76,6 +77,7 @@ func NewLaunchRuntimeSettings(spec LaunchSpec) *RuntimeSettings {
 			Harness:        spec.Harness,
 			ModelID:        spec.ModelID,
 			ThinkingLevel:  spec.ThinkingLevel,
+			ServiceTier:    spec.ServiceTier,
 			PermissionMode: spec.PermissionMode,
 		},
 	}

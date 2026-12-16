@@ -47,6 +47,7 @@
     const provider = presentString(snapshot.provider);
     const model = formatExecutionModel(snapshot);
     const thinkingLevel = presentString(snapshot.thinkingLevel);
+    const serviceTier = presentString(snapshot.serviceTier);
     const permissionMode = presentString(snapshot.permissionMode);
 
     if (harness) {
@@ -70,6 +71,10 @@
       fields.push({ label: "Глубина", value: thinkingLevel });
     } else if (showMissingRequired) {
       fields.push({ label: "Глубина", value: "неизвестно" });
+    }
+
+    if (serviceTier) {
+      fields.push({ label: "Скорость", value: serviceTier });
     }
 
     if (permissionMode) {

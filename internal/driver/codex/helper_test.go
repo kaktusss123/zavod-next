@@ -1291,5 +1291,69 @@ func handleFakeModelList(scenario string, req fakeReq, releasePath string, write
 				},
 			})
 		}
+
+	case "model_list_service_tiers":
+		state := ""
+		if releasePath != "" {
+			if raw, err := os.ReadFile(releasePath); err == nil {
+				state = strings.TrimSpace(string(raw))
+			}
+		}
+		solTiers := []map[string]any{
+			{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+			{"id": "ultrafast", "name": "Ultrafast", "description": "The fastest available responses"},
+			{"id": "priority", "name": "Duplicate", "description": "Should be ignored"},
+			{"id": "", "name": "Empty", "description": "Should be ignored"},
+		}
+		solDefaultTier := "default"
+		if state == "tiers_v2" {
+			solTiers = []map[string]any{
+				{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+			}
+			solDefaultTier = "priority"
+		}
+		writeFrame(map[string]any{
+			"id": req.ID,
+			"result": map[string]any{
+				"data": []map[string]any{
+					{
+						"id":                 "gpt-6.2-sol",
+						"model":              "gpt-6.2-sol",
+						"displayName":        "GPT-6.2-Sol",
+						"hidden":             false,
+						"isDefault":          true,
+						"serviceTiers":       solTiers,
+						"defaultServiceTier": solDefaultTier,
+						"supportedReasoningEfforts": []map[string]any{
+							{"reasoningEffort": "medium"},
+							{"reasoningEffort": "high"},
+						},
+						"defaultReasoningEffort": "medium",
+					},
+					{
+						"id":          "gpt-6.3-astra",
+						"model":       "gpt-6.3-astra",
+						"displayName": "GPT-6.3-Astra",
+						"hidden":      false,
+						"isDefault":   false,
+						"serviceTiers": []map[string]any{
+							{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+						},
+						"defaultServiceTier": "priority",
+						"supportedReasoningEfforts": []map[string]any{
+							{"reasoningEffort": "high"},
+						},
+					},
+					{
+						"id":          "gpt-5.3-mini",
+						"model":       "gpt-5.3-mini",
+						"displayName": "GPT-5.3-Mini",
+						"hidden":      false,
+						"isDefault":   false,
+					},
+				},
+				"nextCursor": nil,
+			},
+		})
 	}
 }

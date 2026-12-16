@@ -3,8 +3,10 @@ import {
   captureSavedSessionSettings,
   compareSavedWithLaunch,
   findLastTurnLaunchSettings,
+  formatSavedSettingsRows,
   sameSavedSessionSettings,
 } from "../sessionRuntimeSettings.js";
+import type { Capabilities } from "../../gen/client.js";
 import type { XRayTurn } from "../xray.js";
 
 describe("sessionRuntimeSettings", () => {
@@ -124,5 +126,103 @@ describe("sessionRuntimeSettings", () => {
     expect(sameSavedSessionSettings(base, identical)).toBe(true);
     expect(sameSavedSessionSettings(base, changedThinking)).toBe(false);
     expect(sameSavedSessionSettings(base, changedSession)).toBe(false);
+  });
+
+  it("compares and formats serviceTier only when present", () => {
+    const caps: Capabilities = {
+      harness: "codex",
+      models: [
+        {
+          id: "gpt-6.2-sol",
+          displayName: "GPT-6.2-Sol",
+          serviceTiers: [
+            { id: "priority", name: "Fast", description: "2x speed" },
+            { id: "ultrafast", name: "Ultrafast", description: "Fastest" },
+          ],
+        },
+      ],
+      permissionModes: ["on-request"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "written_to_stdin",
+    };
+
+    const diff = compareSavedWithLaunch(
+      {
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "high",
+        serviceTier: "ultrafast",
+        permissionMode: "on-request",
+      },
+      {
+        harness: "codex",
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "high",
+        serviceTier: "default",
+        permissionMode: "on-request",
+      },
+      caps,
+    );
+    expect(diff.comparedCount).toBe(4);
+    expect(diff.differences).toEqual([
+      {
+        field: "serviceTier",
+        label: "Скорость",
+        savedValue: "Ultrafast (ultrafast)",
+        launchValue: "Стандарт (default)",
+      },
+    ]);
+
+    // Missing serviceTier on either side is omitted from comparison without guessing.
+    const omitted = compareSavedWithLaunch(
+      {
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "high",
+        serviceTier: "priority",
+        permissionMode: "on-request",
+      },
+      {
+        harness: "codex",
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "high",
+        permissionMode: "on-request",
+      },
+      caps,
+    );
+    expect(omitted.comparedCount).toBe(3);
+    expect(omitted.differences).toEqual([]);
+
+    const withTier = captureSavedSessionSettings("node-1", {
+      id: "s1",
+      harness: "codex",
+      modelId: "gpt-6.2-sol",
+      thinkingLevel: "high",
+      serviceTier: "priority",
+      permissionMode: "on-request",
+    });
+    const withDefaultTier = captureSavedSessionSettings("node-1", {
+      id: "s1",
+      harness: "codex",
+      modelId: "gpt-6.2-sol",
+      thinkingLevel: "high",
+      serviceTier: "default",
+      permissionMode: "on-request",
+    });
+    const withoutTier = captureSavedSessionSettings("node-1", {
+      id: "s1",
+      harness: "codex",
+      modelId: "gpt-6.2-sol",
+      thinkingLevel: "high",
+      permissionMode: "on-request",
+    });
+    expect(sameSavedSessionSettings(withTier, withDefaultTier)).toBe(false);
+    expect(formatSavedSettingsRows(withTier, caps).find((r) => r.field === "serviceTier")).toEqual({
+      field: "serviceTier",
+      label: "Скорость",
+      value: "Fast (priority)",
+    });
+    expect(formatSavedSettingsRows(withoutTier, caps).find((r) => r.field === "serviceTier")).toBeUndefined();
   });
 });

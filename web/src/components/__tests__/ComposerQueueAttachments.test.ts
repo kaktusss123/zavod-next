@@ -809,6 +809,7 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
           harness: "codex",
           modelId: "gpt-5.4",
           thinkingLevel: "high",
+          serviceTier: null,
           permissionMode: "workspace-write",
           permissionModeMetadataChanged: false,
         },

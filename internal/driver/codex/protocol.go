@@ -44,6 +44,7 @@ type initializeResponse struct {
 type threadStartParams struct {
 	Config            map[string]any `json:"config,omitempty"`
 	Model             string         `json:"model,omitempty"`
+	ServiceTier       string         `json:"serviceTier,omitempty"`
 	Cwd               string         `json:"cwd,omitempty"`
 	ApprovalPolicy    string         `json:"approvalPolicy,omitempty"`
 	ApprovalsReviewer string         `json:"approvalsReviewer,omitempty"`
@@ -54,6 +55,7 @@ type threadResumeParams struct {
 	Config            map[string]any `json:"config,omitempty"`
 	ThreadID          string         `json:"threadId"`
 	Model             string         `json:"model,omitempty"`
+	ServiceTier       string         `json:"serviceTier,omitempty"`
 	Cwd               string         `json:"cwd,omitempty"`
 	ApprovalPolicy    string         `json:"approvalPolicy,omitempty"`
 	ApprovalsReviewer string         `json:"approvalsReviewer,omitempty"`
@@ -101,6 +103,7 @@ type turnStartParams struct {
 	SandboxPolicy       *sandboxPolicy `json:"sandboxPolicy,omitempty"`
 	Model               string         `json:"model,omitempty"`
 	Effort              string         `json:"effort,omitempty"`
+	ServiceTier         string         `json:"serviceTier,omitempty"`
 }
 
 func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
@@ -116,6 +119,7 @@ func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, mes
 		SandboxPolicy:       policy,
 		Model:               model,
 		Effort:              spec.ThinkingLevel,
+		ServiceTier:         spec.ServiceTier,
 	}
 }
 

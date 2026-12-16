@@ -240,10 +240,12 @@ func cloneCapabilitiesSlice(caps []domain.Capabilities) []domain.Capabilities {
 		models := make([]domain.ModelInfo, len(c.Models))
 		for j, m := range c.Models {
 			models[j] = domain.ModelInfo{
-				ID:             m.ID,
-				DisplayName:    m.DisplayName,
-				ThinkingLevels: slices.Clone(m.ThinkingLevels),
-				IsDefault:      m.IsDefault,
+				ID:                 m.ID,
+				DisplayName:        m.DisplayName,
+				ThinkingLevels:     slices.Clone(m.ThinkingLevels),
+				ServiceTiers:       slices.Clone(m.ServiceTiers),
+				DefaultServiceTier: m.DefaultServiceTier,
+				IsDefault:          m.IsDefault,
 			}
 		}
 		c.Models = models
@@ -268,6 +270,7 @@ func capabilitiesSliceEqual(a, b []domain.Capabilities) bool {
 			a[i].DialogAnswerMode != b[i].DialogAnswerMode ||
 			a[i].DefaultModelID != b[i].DefaultModelID ||
 			a[i].DefaultThinkingLevel != b[i].DefaultThinkingLevel ||
+			a[i].DefaultServiceTier != b[i].DefaultServiceTier ||
 			a[i].DefaultPermissionMode != b[i].DefaultPermissionMode ||
 			!slices.Equal(a[i].PermissionModes, b[i].PermissionModes) ||
 			!maps.Equal(a[i].PermissionModeKinds, b[i].PermissionModeKinds) ||
@@ -279,7 +282,9 @@ func capabilitiesSliceEqual(a, b []domain.Capabilities) bool {
 			if am.ID != bm.ID ||
 				am.DisplayName != bm.DisplayName ||
 				am.IsDefault != bm.IsDefault ||
-				!slices.Equal(am.ThinkingLevels, bm.ThinkingLevels) {
+				am.DefaultServiceTier != bm.DefaultServiceTier ||
+				!slices.Equal(am.ThinkingLevels, bm.ThinkingLevels) ||
+				!slices.Equal(am.ServiceTiers, bm.ServiceTiers) {
 				return false
 			}
 		}

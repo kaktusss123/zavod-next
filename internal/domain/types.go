@@ -181,11 +181,19 @@ type NodeMeta struct {
 	CreatedAt time.Time
 }
 
+type ServiceTierOption struct {
+	ID          string
+	Name        string
+	Description string `json:",omitempty"`
+}
+
 type ModelInfo struct {
-	ID             string
-	DisplayName    string
-	ThinkingLevels []string
-	IsDefault      bool
+	ID                 string
+	DisplayName        string
+	ThinkingLevels     []string
+	ServiceTiers       []ServiceTierOption `json:",omitempty"`
+	DefaultServiceTier string              `json:",omitempty"`
+	IsDefault          bool
 }
 
 type PermissionModeKind string
@@ -228,6 +236,7 @@ type Capabilities struct {
 	PermissionModeKinds   map[string]PermissionModeKind `json:",omitempty"`
 	DefaultModelID        string                        `json:",omitempty"`
 	DefaultThinkingLevel  string                        `json:",omitempty"`
+	DefaultServiceTier    string                        `json:",omitempty"`
 	DefaultPermissionMode string                        `json:",omitempty"`
 }
 
@@ -268,6 +277,7 @@ type Session struct {
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
+	ServiceTier            string `json:",omitempty"`
 	PermissionMode         string
 	Status                 SessionStatus
 	QueuePaused            bool
@@ -595,6 +605,7 @@ type LaunchSpec struct {
 	WorkspaceDir              string
 	ModelID                   string
 	ThinkingLevel             string
+	ServiceTier               string `json:",omitempty"`
 	PermissionMode            string
 	Projects                  []ProjectRef
 }

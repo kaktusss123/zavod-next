@@ -187,6 +187,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		WorkspaceDir:              freshSess.WorkspaceDir,
 		ModelID:                   freshSess.ModelID,
 		ThinkingLevel:             freshSess.ThinkingLevel,
+		ServiceTier:               freshSess.ServiceTier,
 		PermissionMode:            freshSess.PermissionMode,
 		Projects:                  projects,
 	}
