@@ -351,3 +351,122 @@ func TestCatalogCacheInvalidateAndCloseAreClean(t *testing.T) {
 		t.Fatalf("probes continued after Close (%d -> %d)", afterClose, probes.Load())
 	}
 }
+
+func TestCatalogCacheCanceledRefreshRearmsRecovery(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		mode    = "ready" // "ready" | "fail" | "block" | "recovered"
+		entered chan struct{}
+		changes atomic.Int32
+	)
+	cache := transport.NewCatalogCache(transport.CatalogCacheConfig[testCatalog]{
+		TTL:                time.Minute,
+		FailureCooldown:    40 * time.Millisecond,
+		MaxRecoveryBackoff: 80 * time.Millisecond,
+		ProbeTimeout:       time.Second,
+		Probe: func(ctx context.Context) (testCatalog, error) {
+			mu.Lock()
+			curMode := mode
+			ch := entered
+			mu.Unlock()
+			switch curMode {
+			case "ready":
+				return testCatalog{availability: domain.HarnessReady, models: []string{"m1"}}, nil
+			case "recovered":
+				return testCatalog{availability: domain.HarnessReady, models: []string{"m2"}}, nil
+			case "block":
+				if ch != nil {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
+				}
+				<-ctx.Done()
+				return testCatalog{}, ctx.Err()
+			default:
+				return testCatalog{}, errors.New("transient failure")
+			}
+		},
+		Clone: cloneTestCatalog,
+		Equal: equalTestCatalog,
+		Empty: emptyTestCatalog,
+	})
+	defer cache.Close()
+	cache.SetOnChange(func() { changes.Add(1) })
+
+	// 1. Seed verified catalog.
+	if got := cache.Get(t.Context()); got.availability != domain.HarnessReady || !slices.Equal(got.models, []string{"m1"}) {
+		t.Fatalf("initial = %+v, want ready m1", got)
+	}
+
+	// 2. 1st transient failure keeps lastGood and arms confirmation timer.
+	mu.Lock()
+	mode = "fail"
+	mu.Unlock()
+	if got := cache.Refresh(t.Context()); got.availability != domain.HarnessReady || !slices.Equal(got.models, []string{"m1"}) {
+		t.Fatalf("after 1st failure = %+v, want preserved m1", got)
+	}
+
+	// 3. A caller-canceled Refresh stops the timer while inflight; canceling it MUST re-arm
+	//    the confirmation probe so the 2nd failure still clears lastGood automatically.
+	blockEntered := make(chan struct{}, 1)
+	mu.Lock()
+	mode = "block"
+	entered = blockEntered
+	mu.Unlock()
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	refreshDone := make(chan testCatalog, 1)
+	go func() {
+		refreshDone <- cache.Refresh(cancelCtx)
+	}()
+	select {
+	case <-blockEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Refresh did not enter probe")
+	}
+	mu.Lock()
+	mode = "fail"
+	entered = nil
+	mu.Unlock()
+	cancel()
+	<-refreshDone
+
+	waitFor(t, 2*time.Second, func() bool {
+		got := cache.Get(t.Context())
+		return got.availability == domain.HarnessUnavailable && len(got.models) == 0
+	})
+
+	// 4. Another caller-canceled Refresh during unavailable recovery MUST re-arm the recovery loop
+	//    so the catalog still recovers automatically once the harness returns.
+	blockEntered2 := make(chan struct{}, 1)
+	mu.Lock()
+	mode = "block"
+	entered = blockEntered2
+	mu.Unlock()
+
+	cancelCtx2, cancel2 := context.WithCancel(t.Context())
+	refreshDone2 := make(chan testCatalog, 1)
+	go func() {
+		refreshDone2 <- cache.Refresh(cancelCtx2)
+	}()
+	select {
+	case <-blockEntered2:
+	case <-time.After(time.Second):
+		t.Fatal("2nd Refresh did not enter probe")
+	}
+	mu.Lock()
+	mode = "recovered"
+	entered = nil
+	mu.Unlock()
+	cancel2()
+	<-refreshDone2
+
+	waitFor(t, 2*time.Second, func() bool {
+		got := cache.Get(t.Context())
+		return got.availability == domain.HarnessReady && slices.Equal(got.models, []string{"m2"})
+	})
+	if changes.Load() < 3 {
+		t.Fatalf("expected onChange on initial, 2nd-failure clear, and recovery; got %d", changes.Load())
+	}
+}

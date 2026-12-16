@@ -130,15 +130,8 @@ func (c *CatalogCache[T]) SetOnChange(fn func()) {
 		c.stopRecoveryTimerLocked()
 		return
 	}
-	if c.needsRecoveryLocked() && c.recoveryTimer == nil && c.inflight == nil {
-		delay := time.Until(c.expires)
-		if delay <= 0 {
-			delay = c.recoveryBackoff
-			if delay <= 0 {
-				delay = c.cfg.FailureCooldown
-			}
-		}
-		c.scheduleRecoveryLocked(delay)
+	if c.inflight == nil {
+		c.rearmRecoveryLocked()
 	}
 }
 
@@ -453,6 +446,7 @@ func (c *CatalogCache[T]) commitProbeLocked(
 	}
 
 	if probeErr != nil && callerCanceled {
+		c.rearmRecoveryLocked()
 		if c.hasValue {
 			return c.cfg.Clone(c.current), nil, false
 		}
@@ -532,6 +526,20 @@ func (c *CatalogCache[T]) commitProbeLocked(
 
 func (c *CatalogCache[T]) needsRecoveryLocked() bool {
 	return c.consecutiveFailures > 0
+}
+
+func (c *CatalogCache[T]) rearmRecoveryLocked() {
+	if c.closed || !c.recoveryEnabled || !c.needsRecoveryLocked() || c.recoveryTimer != nil {
+		return
+	}
+	delay := time.Until(c.expires)
+	if delay <= 0 {
+		delay = c.recoveryBackoff
+		if delay <= 0 {
+			delay = c.cfg.FailureCooldown
+		}
+	}
+	c.scheduleRecoveryLocked(delay)
 }
 
 func (c *CatalogCache[T]) scheduleRecoveryLocked(delay time.Duration) {
