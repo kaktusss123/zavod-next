@@ -271,7 +271,7 @@ describe("visual replies", () => {
     expect(host.querySelector("iframe")?.srcdoc).toContain(page(path).content);
   });
 
-  it("keeps the live frame loaded when a trailing compaction moves into completed work", async () => {
+  it("keeps the live frame loaded when completed work is folded and reopened", async () => {
     const events = buildSixtyParagraphEvents("sess-1");
     events[1].payload = { kind: "message", role: "assistant", text: marker, messageId: "reply" };
     const end = events.pop()!;
@@ -283,6 +283,15 @@ describe("visual replies", () => {
     await settleFrames();
     expect(host.querySelector('[data-testid="compaction-divider"]')).toBeNull();
     expect(host.querySelector("iframe")?.contentWindow === contentWindow).toBe(true);
+
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    for (const expanded of [true, false]) {
+      toggle.click();
+      await settleFrames();
+      expect(!!host.querySelector('[data-testid="compaction-divider"]')).toBe(expanded);
+      expect(host.querySelector("iframe")?.contentWindow === contentWindow).toBe(true);
+    }
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("reveals a focused control beneath the fade only for the active frame", async () => {
