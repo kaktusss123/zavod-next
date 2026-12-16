@@ -239,6 +239,35 @@
   }
 </script>
 
+{#snippet structuredArgs(
+  entries: Readonly<Record<string, unknown>>,
+  testId: string,
+  emptyLabel?: string,
+)}
+  {#key spec.fingerprint}
+    <div
+      data-testid={testId}
+      class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
+    >
+      {#each Object.entries(entries) as [key, value] (key)}
+        {@const text = formatJsonSafe(value)}
+        {#if text.length > 240 || text.split("\n", 5).length > 4}
+          <details>
+            <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
+            <pre class="m-0 whitespace-pre-wrap">{text}</pre>
+          </details>
+        {:else}
+          <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
+        {/if}
+      {:else}
+        {#if emptyLabel}
+          <span class="text-[#9e9e97]">{emptyLabel}</span>
+        {/if}
+      {/each}
+    </div>
+  {/key}
+{/snippet}
+
 {#snippet optionBtn(opt: PermissionActionOption, describedBy?: string)}
   {@const isPrimaryPill = opt.tone === "primary" && !opt.requiresConfirmation}
   {@const tipText = optionTooltip(opt)}
@@ -335,26 +364,18 @@
     {/if}
 
     {#if spec.mcpArguments}
-      {#key spec.fingerprint}
-        <div
-          data-testid="permission-mcp-arguments"
-          class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
-        >
-          {#each Object.entries(spec.mcpArguments) as [key, value] (key)}
-            {@const text = formatJsonSafe(value)}
-            {#if text.length > 240 || text.split("\n", 5).length > 4}
-              <details>
-                <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
-                <pre class="m-0 whitespace-pre-wrap">{text}</pre>
-              </details>
-            {:else}
-              <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
-            {/if}
-          {:else}
-            <span class="text-[#9e9e97]">Без аргументов</span>
-          {/each}
-        </div>
-      {/key}
+      {@render structuredArgs(spec.mcpArguments, "permission-mcp-arguments", "Без аргументов")}
+    {/if}
+
+    {#if spec.workflowScript}
+      <pre
+        data-testid="permission-workflow-script"
+        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+      >{spec.workflowScript}</pre>
+    {/if}
+
+    {#if spec.workflowArgs}
+      {@render structuredArgs(spec.workflowArgs, "permission-workflow-args")}
     {/if}
 
     {#if spec.command}

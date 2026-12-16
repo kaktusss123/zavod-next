@@ -19,6 +19,10 @@ func TestAutoApprovalRequiresIdentifiableAction(t *testing.T) {
 		{`{"toolCallId":"tc","kind":"read","title":"Read file"}`, false},
 		{`{"toolCallId":"tc","kind":"execute","rawInput":{"CommandLine":"git status"}}`, true},
 		{`{"toolCallId":"tc","kind":"read","title":"Read file","rawInput":{"Path":"docs/a.md"}}`, true},
+		{`{"toolCallId":"tc","name":"run_workflow","kind":"other","title":"Run run_workflow"}`, false},
+		{`{"toolCallId":"tc","name":"run_workflow","kind":"other","title":"Run run_workflow","rawInput":{"Description":"Publish prototype","Script":"print(1)"}}`, true},
+		{`{"toolCallId":"tc","name":"run_workflow","kind":"other","title":"Run run_workflow","rawInput":{"ScriptPath":"/workspace/wf.py"}}`, true},
+		{`{"toolCallId":"tc","name":"run_workflow","kind":"other","rawInput":{"Script":"print(1)"},"args":{"Script":"print(2)"}}`, false},
 	} {
 		params := json.RawMessage(`{"sessionId":"native-1","toolCall":` + tc.tool + `,
 			"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}`)
@@ -657,6 +661,90 @@ func TestMCPToolPermissionNeedsConsistentInput(t *testing.T) {
 			meta := extractAgyPermissionMeta(parsed.toolCall, "turn", "call")
 			if meta.Target != tc.target || meta.Summary != tc.target || meta.Command != "" {
 				t.Fatalf("unexpected metadata: %+v", meta)
+			}
+		})
+	}
+}
+
+func TestWorkflowToolPermission(t *testing.T) {
+	raw := json.RawMessage(`{
+		"sessionId":"native-1",
+		"toolCall":{
+			"toolCallId":"tc-wf","name":"run_workflow","kind":"other",
+			"title":"Run run_workflow",
+			"rawInput":{"Description":"Publish prototype","Script":"print(1)\n","Cwd":"/workspace","Args":{"mode":"wide"},"WaitMsBeforeAsync":10000},
+			"args":{"WaitMsBeforeAsync":10000,"Args":{"mode":"wide"},"Cwd":"/workspace","Script":"print(1)\n","Description":"Publish prototype"}
+		},
+		"options":[
+			{"optionId":"allow","name":"Allow","kind":"allow_once"},
+			{"optionId":"deny","name":"Deny","kind":"reject_once"}
+		]
+	}`)
+	parsed := parseServerRequest(permissionMethod, raw)
+	pending := &pendingDialog{}
+	dialog, ok := buildPermissionDialog(pending, "turn", parsed)
+	if !ok {
+		t.Fatal("expected permission dialog")
+	}
+	if !dialog.AutoApproveOnce {
+		t.Fatal("expected valid run_workflow to be eligible for auto-approval")
+	}
+	meta, _ := decodePermissionSchema(t, dialog.SchemaJSON)
+	if meta.ActionKind != domain.PermissionActionKindOther ||
+		meta.Target != "run_workflow" ||
+		meta.Summary != "Publish prototype" ||
+		meta.Cwd != "/workspace" ||
+		meta.Command != "" ||
+		pending.decisions["approved"] != "allow" ||
+		pending.decisions["denied"] != "deny" {
+		t.Fatalf("unexpected workflow permission: %+v, decisions: %v", meta, pending.decisions)
+	}
+}
+
+func TestWorkflowToolPermissionNeedsConsistentInput(t *testing.T) {
+	const scriptInput = `{"Description":"Run check","Script":"print(1)"}`
+	for _, tc := range []struct {
+		name, kind, fields, target, summary string
+	}{
+		{"inline script rawInput only", "other", `"rawInput":` + scriptInput, "run_workflow", "Run check"},
+		{"inline script args only without description", "other", `"args":{"Script":"print(1)"}`, "run_workflow", "run_workflow"},
+		{"script path without description", "other", `"rawInput":{"ScriptPath":"/workspace/wf.py"}`, "/workspace/wf.py", "/workspace/wf.py"},
+		{"script path with description and args", "other", `"rawInput":{"ScriptPath":"/workspace/wf.py","Description":"Sync data","Args":{"dryRun":true}}`, "/workspace/wf.py", "Sync data"},
+		{"inline script with empty scriptPath string", "other", `"rawInput":{"Script":"print(1)","ScriptPath":""}`, "run_workflow", "run_workflow"},
+		{"execute kind accepted", "execute", `"rawInput":` + scriptInput, "run_workflow", "Run check"},
+		{"meta toolName without name", "other", `"_meta":{"toolName":"run_workflow"},"rawInput":` + scriptInput, "run_workflow", "Run check"},
+		{"missing script and scriptPath", "other", `"rawInput":{"Description":"No code"}`, "", ""},
+		{"whitespace-only script", "other", `"rawInput":{"Script":"   \n\t"}`, "", ""},
+		{"both script and scriptPath", "other", `"rawInput":{"Script":"print(1)","ScriptPath":"/workspace/wf.py"}`, "", ""},
+		{"control char in scriptPath", "other", `"rawInput":{"ScriptPath":"/workspace/\nwf.py"}`, "", ""},
+		{"padded scriptPath", "other", `"rawInput":{"ScriptPath":" /workspace/wf.py "}`, "", ""},
+		{"non-string script", "other", `"rawInput":{"Script":123}`, "", ""},
+		{"non-string scriptPath", "other", `"rawInput":{"ScriptPath":["/workspace/wf.py"]}`, "", ""},
+		{"non-string description", "other", `"rawInput":{"Script":"print(1)","Description":42}`, "", ""},
+		{"non-object args", "other", `"rawInput":{"Script":"print(1)","Args":["a"]}`, "", ""},
+		{"conflicting script", "other", `"rawInput":{"Script":"print(1)"},"args":{"Script":"print(2)"}`, "", ""},
+		{"conflicting description", "other", `"rawInput":{"Script":"print(1)","Description":"A"},"args":{"Script":"print(1)","Description":"B"}`, "", ""},
+		{"conflicting nested args numbers", "other", `"rawInput":{"Script":"print(1)","Args":{"id":9007199254740992}},"args":{"Script":"print(1)","Args":{"id":9007199254740993}}`, "", ""},
+		{"conflicting command", "other", `"rawInput":` + scriptInput + `,"CommandLine":"pwd"`, "", ""},
+		{"conflicting cwd", "other", `"Cwd":"/a","rawInput":{"Script":"print(1)","Cwd":"/b"}`, "", ""},
+		{"conflicting kind", "read", `"rawInput":` + scriptInput, "", ""},
+		{"conflicting meta toolName", "other", `"rawInput":` + scriptInput + `,"_meta":{"toolName":"bash"}`, "", ""},
+		{"malformed meta toolName", "other", `"rawInput":` + scriptInput + `,"_meta":{"toolName":42}`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nameField := `"name":"run_workflow",`
+			if tc.name == "meta toolName without name" {
+				nameField = ""
+			}
+			raw := json.RawMessage(`{"sessionId":"s","toolCall":{` + nameField + `"kind":"` + tc.kind + `",
+				"title":"Run run_workflow",` + tc.fields + `}}`)
+			parsed := parseServerRequest(permissionMethod, raw)
+			if parsed.toolCall == nil {
+				t.Fatal("invalid test request")
+			}
+			meta := extractAgyPermissionMeta(parsed.toolCall, "turn", "call")
+			if meta.Target != tc.target || meta.Summary != tc.summary || meta.Command != "" {
+				t.Fatalf("unexpected metadata: %+v (want target=%q summary=%q)", meta, tc.target, tc.summary)
 			}
 		})
 	}

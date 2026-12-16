@@ -1122,6 +1122,67 @@ describe("PermissionDock sequencing, confirmation, gestures, and recovery", () =
     }
   });
 
+  it("renders Antigravity run_workflow script and arguments directly on the card for single-click approval", async () => {
+    const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
+    const stores = createTestStores({ respondDialog });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout: new LayoutStore({ viewportWidth: 1280, storage: null }), autoStart: false },
+    });
+
+    try {
+      const script = "html = open('/tmp/prototype.html').read()\nprint(len(html))";
+      const bigPayload = "x".repeat(320);
+      const input = {
+        Description: "Publish verified prototype",
+        Script: script,
+        Args: { mode: "wide", payload: bigPayload },
+        WaitMsBeforeAsync: 10000,
+      };
+      const dialog = makeVerifiedPermission({
+        schemaJson: {
+          type: "object",
+          required: ["decision"],
+          properties: { decision: { anyOf: [
+            { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+            { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+          ] } },
+          "x-zavod-permission": {
+            actionKind: "other",
+            target: "run_workflow",
+            summary: "Publish verified prototype",
+          },
+        },
+        payloadJson: {
+          title: "Run run_workflow",
+          toolCall: { name: "run_workflow", kind: "other", rawInput: input, args: input },
+          availableDecisions: ["approved", "denied"],
+        },
+      });
+      await openSnapshot(stores, { dialogs: [dialog] });
+      const card = host.querySelector<HTMLElement>('[data-testid="permission-dock"]')!;
+      expect(card.textContent).toContain("Publish verified prototype");
+      expect(card.querySelector('[data-testid="permission-target"]')?.textContent).toContain("run_workflow");
+      expect(card.querySelector('[data-testid="permission-workflow-script"]')?.textContent).toBe(script);
+      expect(card.querySelector('[data-testid="permission-action-note"]')).toBeNull();
+      expect(card.querySelector('[data-testid="permission-create-rule"]')).toBeNull();
+      const args = card.querySelector<HTMLElement>('[data-testid="permission-workflow-args"]')!;
+      expect(args.textContent).toContain("wide");
+      const large = args.querySelector("details")!;
+      expect(large.open).toBe(false);
+      large.querySelector("summary")!.click();
+      await flushAll();
+      expect(large.textContent).toContain(bigPayload);
+      card.querySelector<HTMLButtonElement>('[data-testid="permission-option-allow_once"]')!.click();
+      await flushAll();
+      expect(respondDialog).toHaveBeenCalledTimes(1);
+      expect(respondDialog.mock.calls[0][4]).toEqual({ decision: "approved" });
+    } finally {
+      unmount(component);
+    }
+  });
+
   it("renders ambiguous toolCall conflict, non-command toolCall, legacy argv, and patch changes on 320px with exact spaces and safe confirm cancel", async () => {
     const respondDialog = vi.fn<ZavodApi["respondDialog"]>();
     const stores = createTestStores({ respondDialog });
