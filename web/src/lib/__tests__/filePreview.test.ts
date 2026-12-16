@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import indexHtml from "../../../index.html?raw";
 import {
   buildFileContentUrl,
   classifyFilePreview,
@@ -132,5 +133,11 @@ describe("filePreview", () => {
     expect(formatViewerFileSize(2048)).toBe("2.0 КБ");
     expect(formatViewerFileSize(5 * 1024 * 1024)).toBe("5.0 МБ");
     expect(formatViewerFileSize(2.5 * 1024 * 1024 * 1024)).toBe("2.50 ГБ");
+  });
+
+  it("allows same-origin preview iframes in web/index.html while keeping external frames blocked", () => {
+    const doc = new DOMParser().parseFromString(indexHtml, "text/html");
+    const meta = doc.querySelector('meta[http-equiv="Content-Security-Policy"]');
+    expect(meta?.getAttribute("content")).toBe("frame-src 'self'");
   });
 });

@@ -40,6 +40,12 @@ func TestNewSPAHandlerIndexNoCacheAndStaticAssets(t *testing.T) {
 			if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
 				t.Fatalf("Content-Type = %q, want text/html", got)
 			}
+			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Fatalf("X-Frame-Options = %q, want DENY", got)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+				t.Fatalf("Content-Security-Policy = %q, want frame-ancestors 'none'", got)
+			}
 		})
 	}
 
@@ -53,6 +59,12 @@ func TestNewSPAHandlerIndexNoCacheAndStaticAssets(t *testing.T) {
 		}
 		if got := rec.Header().Get("Cache-Control"); got == "no-cache" {
 			t.Fatalf("static asset unexpectedly received Cache-Control: no-cache")
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Fatalf("static asset X-Frame-Options = %q, want DENY", got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+			t.Fatalf("static asset Content-Security-Policy = %q, want frame-ancestors 'none'", got)
 		}
 	})
 
