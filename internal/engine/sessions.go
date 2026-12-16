@@ -24,6 +24,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	if cmd.BodyHash == "" {
 		cmd.BodyHash = computeBodyHash(struct {
 			Title          string
+			TitleManual    bool `json:",omitempty"`
 			Harness        string
 			ModelID        string
 			ThinkingLevel  string
@@ -34,6 +35,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			domain.SessionGitOptions
 		}{
 			Title:             cmd.Title,
+			TitleManual:       cmd.TitleManual,
 			Harness:           cmd.Harness,
 			ModelID:           cmd.ModelID,
 			ThinkingLevel:     cmd.ThinkingLevel,
@@ -138,6 +140,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt.status = res.Session.Status
 		rt.queuePaused = res.Session.QueuePaused
 		rt.deleted = false
+		rt.titleManual = cmd.TitleManual
 		rt.mu.Unlock()
 
 		if res.Event != nil {
@@ -283,9 +286,20 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	}
 
 	var (
-		liveRT *sessionRuntime
-		liveDS domain.DriverSession
+		liveRT           *sessionRuntime
+		liveDS           domain.DriverSession
+		autoRenameCancel context.CancelFunc
 	)
+	if cmd.Title != nil {
+		rt := e.getOrCreateRuntime(cmd.SessionID)
+		rt.mu.Lock()
+		rt.titleManual = true
+		rt.autoRenameTriggered = true
+		autoRenameCancel = rt.autoRenameCancel
+		rt.autoRenameCancel = nil
+		rt.autoRenameGen++
+		rt.mu.Unlock()
+	}
 	if cmd.PermissionMode != nil && strings.TrimSpace(*cmd.PermissionMode) != "" {
 		e.sessionsMu.Lock()
 		if rt := e.sessions[cmd.SessionID]; rt != nil {
@@ -302,6 +316,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	}
 	e.commitPublishMu.Unlock()
 
+	if autoRenameCancel != nil {
+		autoRenameCancel()
+	}
 	if cmd.TaskPatch != nil {
 		e.syncAgentManifest(cmd.SessionID)
 	}
@@ -431,6 +448,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	var ds domain.DriverSession
 	var oldLaunchID int64
 	var stopDone chan struct{}
+	var autoRenameCancel context.CancelFunc
 	e.sessionsMu.Lock()
 	rt := e.sessions[sessionID]
 	if rt != nil {
@@ -443,6 +461,9 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 			rt.unconfirmedDS = nil
 		}
 		rt.deleted = true
+		autoRenameCancel = rt.autoRenameCancel
+		rt.autoRenameCancel = nil
+		rt.autoRenameGen++
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false
@@ -477,6 +498,9 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Unlock()
+	if autoRenameCancel != nil {
+		autoRenameCancel()
+	}
 	e.forgetWorktreeScanCache(sessionID)
 	e.unlinkSessionSecretFiles(res.SecretStorageNames)
 	return nil

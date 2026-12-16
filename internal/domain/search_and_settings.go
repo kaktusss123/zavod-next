@@ -35,6 +35,19 @@ type HarnessPermissionRules struct {
 	Deny  []string `json:"deny"`
 }
 
+// AutoRenameSettings configures per-node LLM-powered session title generation.
+type AutoRenameSettings struct {
+	Enabled       bool   `json:"enabled"`
+	Harness       string `json:"harness,omitempty"`
+	ModelID       string `json:"modelId,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+}
+
+// IsConfigured reports whether auto-rename is enabled with a non-empty harness and model ID.
+func (s AutoRenameSettings) IsConfigured() bool {
+	return s.Enabled && s.Harness != "" && s.ModelID != ""
+}
+
 // NodeSettings holds versioned preferences and per-harness permission rules
 // persisted on the owning node and synchronized across clients.
 type NodeSettings struct {
@@ -46,6 +59,7 @@ type NodeSettings struct {
 	NotificationsEnabled bool                              `json:"notificationsEnabled"`
 	NotificationsSound   bool                              `json:"notificationsSound"`
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
+	AutoRename           AutoRenameSettings                `json:"autoRename,omitzero"`
 }
 
 // NodeSettingsState pairs persisted node settings with their optimistic concurrency version.
@@ -65,6 +79,8 @@ const (
 	maxPermissionRulesPerList = 100
 	maxPermissionRuleLen      = 240
 	maxHarnessKeyLen          = 64
+	maxAutoRenameModelIDLen   = 256
+	maxAutoRenameThinkingLen  = 64
 )
 
 // DefaultNodeSettings returns the canonical default settings for a node.
@@ -165,6 +181,34 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 				Deny:  deny,
 			}
 		}
+	}
+
+	if hasControlRune(in.AutoRename.Harness) {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.harness %q", ErrBadRequest, in.AutoRename.Harness)
+	}
+	if hasControlRune(in.AutoRename.ModelID) {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.modelId", ErrBadRequest)
+	}
+	if hasControlRune(in.AutoRename.ThinkingLevel) {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.thinkingLevel %q", ErrBadRequest, in.AutoRename.ThinkingLevel)
+	}
+	autoHarness := strings.TrimSpace(strings.ToLower(in.AutoRename.Harness))
+	autoModel := strings.TrimSpace(in.AutoRename.ModelID)
+	autoThinking := strings.TrimSpace(in.AutoRename.ThinkingLevel)
+	if len(autoHarness) > maxHarnessKeyLen {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.harness %q", ErrBadRequest, in.AutoRename.Harness)
+	}
+	if len(autoModel) > maxAutoRenameModelIDLen {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.modelId", ErrBadRequest)
+	}
+	if len(autoThinking) > maxAutoRenameThinkingLen {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.thinkingLevel %q", ErrBadRequest, in.AutoRename.ThinkingLevel)
+	}
+	out.AutoRename = AutoRenameSettings{
+		Enabled:       in.AutoRename.Enabled,
+		Harness:       autoHarness,
+		ModelID:       autoModel,
+		ThinkingLevel: autoThinking,
 	}
 
 	return out, nil

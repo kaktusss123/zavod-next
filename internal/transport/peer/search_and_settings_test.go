@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,13 +10,40 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+type peerOneShotDriver struct {
+	name       string
+	completeFn func(ctx context.Context, req domain.OneShotRequest) (string, error)
+}
+
+func (d *peerOneShotDriver) Name() string { return d.name }
+func (d *peerOneShotDriver) Capabilities(context.Context) (domain.Capabilities, error) {
+	return domain.Capabilities{Harness: d.name, Availability: domain.HarnessReady}, nil
+}
+func (d *peerOneShotDriver) Start(
+	context.Context,
+	domain.LaunchSpec,
+	func(domain.RuntimeLease) error,
+	domain.DriverEventSink,
+) (domain.DriverSession, error) {
+	return nil, domain.ErrBadRequest
+}
+func (d *peerOneShotDriver) CompleteOnce(ctx context.Context, req domain.OneShotRequest) (string, error) {
+	return d.completeFn(ctx, req)
+}
+
 func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	t.Run("proxies FTS5 search and versioned node settings across capable peer tunnel", func(t *testing.T) {
+	t.Run("proxies FTS5 search, versioned node settings, AutoRenameEnabled refresh, and title regeneration", func(t *testing.T) {
+		oneShot := &peerOneShotDriver{
+			name: "codex",
+			completeFn: func(context.Context, domain.OneShotRequest) (string, error) {
+				return "Peer regenerated title", nil
+			},
+		}
 		nodeA := newBidirTestNode(t, "node-a", "Node A", domain.NodeRoleHub)
-		nodeB := newBidirTestNode(t, "node-b", "Node B", domain.NodeRoleNode)
+		nodeB := newBidirTestNode(t, "node-b", "Node B", domain.NodeRoleNode, oneShot)
 
 		_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Node B", 5*time.Minute)
 		if err != nil {
@@ -44,8 +72,8 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		waitForPeerState(t, nodeA.hub, "node-b", true)
 
 		peers, err := nodeA.hub.ListPeerNodes(ctx)
-		if err != nil || len(peers) != 1 || !peers[0].SupportsServerSearch || !peers[0].SupportsNodeSettings {
-			t.Fatalf("ListPeerNodes = %+v (%v), want search+settings flags true", peers, err)
+		if err != nil || len(peers) != 1 || !peers[0].SupportsServerSearch || !peers[0].SupportsNodeSettings || peers[0].AutoRenameEnabled {
+			t.Fatalf("ListPeerNodes = %+v (%v), want search+settings true and AutoRenameEnabled false", peers, err)
 		}
 
 		created, err := nodeA.hub.CreateSession(ctx, "node-b", domain.CreateSessionCmd{
@@ -80,13 +108,61 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 				PermissionRules: map[string]domain.HarnessPermissionRules{
 					"codex": {Allow: []string{"git status*"}, Deny: []string{"rm -rf*"}},
 				},
+				AutoRename: domain.AutoRenameSettings{
+					Enabled:       true,
+					Harness:       "codex",
+					ModelID:       "gpt-5.4",
+					ThinkingLevel: "low",
+				},
 			},
 		})
 		if err != nil {
 			t.Fatalf("UpdateNodeSettings: %v", err)
 		}
-		if updated.Version != 1 || updated.Settings.FeedColumnWidth != "wide" || !updated.Settings.NotificationsEnabled {
-			t.Fatalf("updated = %+v, want version=1 wide notifications=true", updated)
+		if updated.Version != 1 || updated.Settings.FeedColumnWidth != "wide" || !updated.Settings.NotificationsEnabled || !updated.Settings.AutoRename.IsConfigured() {
+			t.Fatalf("updated = %+v, want version=1 wide notifications=true autoRename configured", updated)
+		}
+
+		// UpdateNodeSettings must have refreshed peer NodeInfo so AutoRenameEnabled is now true.
+		peers, err = nodeA.hub.ListPeerNodes(ctx)
+		if err != nil || len(peers) != 1 || !peers[0].AutoRenameEnabled {
+			t.Fatalf("ListPeerNodes after enable = %+v (%v), want AutoRenameEnabled=true", peers, err)
+		}
+
+		// Append a user message on nodeB and regenerate the title over peer RPC.
+		rawMsg, _ := json.Marshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage,
+			Role: "user",
+			Text: "Optimize peer RPC tunnel buffering",
+		})
+		if _, err := nodeB.store.AppendEvents(ctx, created.Session.ID, []domain.NewStreamEvent{{
+			StreamID:    "root",
+			TurnID:      "turn-1",
+			Kind:        domain.StreamEventKindMessage,
+			PayloadJSON: rawMsg,
+		}}); err != nil {
+			t.Fatalf("AppendEvents on nodeB: %v", err)
+		}
+		regen, err := nodeA.hub.RegenerateSessionTitle(ctx, "node-b", created.Session.ID)
+		if err != nil {
+			t.Fatalf("RegenerateSessionTitle: %v", err)
+		}
+		if regen.Title != "Peer regenerated title" {
+			t.Fatalf("regen.Title = %q, want %q", regen.Title, "Peer regenerated title")
+		}
+
+		// Disabling autoRename must refresh AutoRenameEnabled back to false.
+		if _, err := nodeA.hub.UpdateNodeSettings(ctx, "node-b", domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 1,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: false, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings(disable): %v", err)
+		}
+		peers, err = nodeA.hub.ListPeerNodes(ctx)
+		if err != nil || len(peers) != 1 || peers[0].AutoRenameEnabled {
+			t.Fatalf("ListPeerNodes after disable = %+v (%v), want AutoRenameEnabled=false", peers, err)
 		}
 
 		if _, err := nodeA.hub.UpdateNodeSettings(ctx, "node-b", domain.UpdateNodeSettingsRequest{
@@ -97,7 +173,7 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects search and node settings on legacy peer without capability flags", func(t *testing.T) {
+	t.Run("rejects search, node settings, and regenerate title on legacy peer without capability flags", func(t *testing.T) {
 		hub, _ := dialRawPeerWithOpts(t, ctx, "legacy-peer", rawPeerOpts{
 			nodeInfo: domain.NodeInfo{
 				SupportsFirstSendRecovery: true,
@@ -113,6 +189,9 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		}
 		if _, err := hub.UpdateNodeSettings(ctx, "legacy-peer", domain.UpdateNodeSettingsRequest{}); !errors.Is(err, domain.ErrUnsupportedCapability) {
 			t.Fatalf("UpdateNodeSettings(legacy) err = %v, want ErrUnsupportedCapability", err)
+		}
+		if _, err := hub.RegenerateSessionTitle(ctx, "legacy-peer", "sess-1"); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("RegenerateSessionTitle(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
 	})
 }

@@ -79,6 +79,12 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 	}
 	notifEnabled := st.Settings.NotificationsEnabled
 	notifSound := st.Settings.NotificationsSound
+	autoRename := &api.AutoRenameSettings{
+		Enabled:       st.Settings.AutoRename.Enabled,
+		Harness:       strPtr(st.Settings.AutoRename.Harness),
+		ModelId:       strPtr(st.Settings.AutoRename.ModelID),
+		ThinkingLevel: strPtr(st.Settings.AutoRename.ThinkingLevel),
+	}
 
 	return api.NodeSettingsResponse{
 		Version:   st.Version,
@@ -92,6 +98,7 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 			NotificationsEnabled: &notifEnabled,
 			NotificationsSound:   &notifSound,
 			PermissionRules:      rules,
+			AutoRename:           autoRename,
 		},
 	}
 }
@@ -130,6 +137,20 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 				Allow: append([]string(nil), v.Allow...),
 				Deny:  append([]string(nil), v.Deny...),
 			}
+		}
+	}
+	if in.AutoRename != nil {
+		out.AutoRename = domain.AutoRenameSettings{
+			Enabled: in.AutoRename.Enabled,
+		}
+		if in.AutoRename.Harness != nil {
+			out.AutoRename.Harness = *in.AutoRename.Harness
+		}
+		if in.AutoRename.ModelId != nil {
+			out.AutoRename.ModelID = *in.AutoRename.ModelId
+		}
+		if in.AutoRename.ThinkingLevel != nil {
+			out.AutoRename.ThinkingLevel = *in.AutoRename.ThinkingLevel
 		}
 	}
 	return out

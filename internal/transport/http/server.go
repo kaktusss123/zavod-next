@@ -138,6 +138,7 @@ func (s *Server) CreateSession(ctx context.Context, req api.CreateSessionRequest
 	cmd := domain.CreateSessionCmd{
 		CommandID:      req.Params.IdempotencyKey,
 		Title:          derefStr(req.Body.Title),
+		TitleManual:    req.Body.TitleManual != nil && *req.Body.TitleManual,
 		Harness:        req.Body.Harness,
 		ModelID:        derefStr(req.Body.ModelId),
 		ThinkingLevel:  derefStr(req.Body.ThinkingLevel),

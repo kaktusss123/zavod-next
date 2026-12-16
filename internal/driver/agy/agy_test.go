@@ -408,7 +408,25 @@ func runACPHelper(t *testing.T, mode string) int {
 				return 11
 			case "error":
 				fail(inbound.ID, -32000, "prompt rejected")
+			case "oneshot-cancelled":
+				reply(inbound.ID, map[string]string{"stopReason": "cancelled"})
+			case "oneshot-perm":
+				outstanding = inbound.ID
+				write(map[string]any{"id": "oneshot-perm-1", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall":  map[string]string{"toolCallId": "tc-os", "title": "Read file"},
+					"options": []map[string]any{
+						{"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
+					},
+				}})
 			default:
+				if strings.Contains(params.Prompt[0].Text, "ONESHOT_CHUNKS") {
+					chunk("agent_thought_chunk", "thinking should be ignored")
+					chunk("agent_message_chunk", "Add ")
+					chunk("agent_message_chunk", "session title regen")
+					reply(inbound.ID, map[string]string{"stopReason": "end_turn"})
+					break
+				}
 				chunk("agent_message_chunk", "Done")
 				reply(inbound.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 15, "outputTokens": 6}})
 			}

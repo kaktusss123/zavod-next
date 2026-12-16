@@ -77,5 +77,22 @@ func (h *Hub) UpdateNodeSettings(
 	if err := h.callStrictRPCOnPeer(ctx, pc, MethodUpdateNodeSettings, req, nil, &resp); err != nil {
 		return domain.NodeSettingsState{}, err
 	}
+	h.refreshPeerNodeInfoBestEffort(ctx, pc)
+	return resp, nil
+}
+
+// RegenerateSessionTitle asks a capable online peer to regenerate a session's title.
+func (h *Hub) RegenerateSessionTitle(ctx context.Context, nodeID, sessionID string) (domain.Session, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.Session{}, domain.ErrNodeOffline
+	}
+	if !pc.nodeInfoSnapshot().SupportsNodeSettings {
+		return domain.Session{}, fmt.Errorf("%w: peer %q does not support title regeneration", domain.ErrUnsupportedCapability, nodeID)
+	}
+	var resp domain.Session
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodRegenerateSessionTitle, sessionIDReq{SessionID: sessionID}, nil, &resp); err != nil {
+		return domain.Session{}, err
+	}
 	return resp, nil
 }

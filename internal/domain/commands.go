@@ -15,6 +15,7 @@ type CreateSessionCmd struct {
 	BodyHash       string
 	SessionID      string
 	Title          string
+	TitleManual    bool `json:",omitempty"`
 	Harness        string
 	WorkspaceDir   string
 	ModelID        string

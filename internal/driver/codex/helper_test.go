@@ -295,6 +295,83 @@ func handleFakeTurnStart(
 	writeFrame func(any),
 ) {
 	switch scenario {
+	case "oneshot_completed":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-oneshot-1")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-oneshot-1", "inProgress")
+		writeFrame(map[string]any{
+			"method": "item/agentMessage/delta",
+			"params": map[string]any{"threadId": threadID, "turnId": "turn-oneshot-1", "itemId": "m-1", "delta": "partial"},
+		})
+		writeFrame(map[string]any{
+			"method": "item/completed",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   "turn-oneshot-1",
+				"item": map[string]any{
+					"type":  "agentMessage",
+					"id":    "m-1",
+					"phase": "final_answer",
+					"text":  "Migrate OIDC auth middleware",
+				},
+			},
+		})
+		writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-oneshot-1", "completed")
+
+	case "oneshot_delta_and_server_req":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-oneshot-2")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-oneshot-2", "inProgress")
+		// Send an unsolicited server approval request and verify the client immediately rejects it.
+		writeFrame(map[string]any{
+			"id":     777,
+			"method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turnId":   "turn-oneshot-2",
+				"itemId":   "cmd-1",
+				"command":  "ls",
+			},
+		})
+		// Wait for client's JSON-RPC error response to request 777.
+		line, err := reader.ReadBytes('\n')
+		if err == nil && bytes.Contains(line, []byte(`"error"`)) && bytes.Contains(line, []byte("777")) {
+			writeFrame(map[string]any{
+				"method": "item/agentMessage/delta",
+				"params": map[string]any{"threadId": threadID, "turnId": "turn-oneshot-2", "itemId": "m-2", "delta": "Fix "},
+			})
+			writeFrame(map[string]any{
+				"method": "item/agentMessage/delta",
+				"params": map[string]any{"threadId": threadID, "turnId": "turn-oneshot-2", "itemId": "m-2", "delta": "WAL lock"},
+			})
+			writeFakeTurnNotification(writeFrame, "turn/completed", threadID, "turn-oneshot-2", "completed")
+		} else {
+			writeFrame(map[string]any{
+				"method": "turn/completed",
+				"params": map[string]any{
+					"threadId": threadID,
+					"turn": map[string]any{
+						"id":     "turn-oneshot-2",
+						"status": "failed",
+						"error":  map[string]any{"message": "server request was not rejected"},
+					},
+				},
+			})
+		}
+
+	case "oneshot_failed":
+		writeFakeTurnStartResult(writeFrame, req.ID, "turn-oneshot-3")
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, "turn-oneshot-3", "inProgress")
+		writeFrame(map[string]any{
+			"method": "turn/completed",
+			"params": map[string]any{
+				"threadId": threadID,
+				"turn": map[string]any{
+					"id":     "turn-oneshot-3",
+					"status": "failed",
+					"error":  map[string]any{"message": "model quota exceeded"},
+				},
+			},
+		})
+
 	case "provider_error_then_completion":
 		if bytes.Contains(req.Params, []byte("queued-turn")) {
 			writeFakeTurnStartResult(writeFrame, req.ID, "turn-b")

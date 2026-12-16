@@ -2218,6 +2218,14 @@ type AttachmentRef struct {
 	SizeBytes    int64     `json:"sizeBytes"`
 }
 
+// AutoRenameSettings defines model for AutoRenameSettings.
+type AutoRenameSettings struct {
+	Enabled       bool    `json:"enabled"`
+	Harness       *string `json:"harness,omitempty"`
+	ModelId       *string `json:"modelId,omitempty"`
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+}
+
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
 	// Availability Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
@@ -2439,6 +2447,9 @@ type CreateSessionRequest struct {
 	Task          *SessionTask `json:"task,omitempty"`
 	ThinkingLevel *string      `json:"thinkingLevel,omitempty"`
 	Title         *string      `json:"title,omitempty"`
+
+	// TitleManual Marks the initial title as explicitly entered by the user so automatic session renaming will not overwrite it.
+	TitleManual *bool `json:"titleManual,omitempty"`
 
 	// WorktreeBranch Optional Git branch name. When set, creates a linked worktree on this branch under the session directory for each attached Git repository.
 	WorktreeBranch *string `json:"worktreeBranch,omitempty"`
@@ -2957,13 +2968,15 @@ type NodeHarnessLaunchConfigResponse struct {
 
 // NodeInfo defines model for NodeInfo.
 type NodeInfo struct {
-	Capabilities []Capabilities `json:"capabilities"`
-	LastSeenAt   *time.Time     `json:"lastSeenAt,omitempty"`
-	Name         string         `json:"name"`
-	NodeEpoch    *string        `json:"nodeEpoch,omitempty"`
-	NodeId       string         `json:"nodeId"`
-	Role         NodeRole       `json:"role"`
-	State        NodeState      `json:"state"`
+	// AutoRenameEnabled Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
+	AutoRenameEnabled *bool          `json:"autoRenameEnabled,omitempty"`
+	Capabilities      []Capabilities `json:"capabilities"`
+	LastSeenAt        *time.Time     `json:"lastSeenAt,omitempty"`
+	Name              string         `json:"name"`
+	NodeEpoch         *string        `json:"nodeEpoch,omitempty"`
+	NodeId            string         `json:"nodeId"`
+	Role              NodeRole       `json:"role"`
+	State             NodeState      `json:"state"`
 
 	// SupportsAgySharedPermissions The owning node can read and edit agy Shared permissions.
 	SupportsAgySharedPermissions *bool `json:"supportsAgySharedPermissions,omitempty"`
@@ -3011,6 +3024,7 @@ type NodeRole string
 // NodeSettings defines model for NodeSettings.
 type NodeSettings struct {
 	ActionGroupDefault   *NodeSettingsActionGroupDefault   `json:"actionGroupDefault,omitempty"`
+	AutoRename           *AutoRenameSettings               `json:"autoRename,omitempty"`
 	BusySubmitMode       *NodeSettingsBusySubmitMode       `json:"busySubmitMode,omitempty"`
 	FeedColumnWidth      *NodeSettingsFeedColumnWidth      `json:"feedColumnWidth,omitempty"`
 	HarnessDefaultModes  map[string]string                 `json:"harnessDefaultModes,omitempty"`
@@ -6322,6 +6336,9 @@ type ServerInterface interface {
 	// UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
 	UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion)
+	// RegenerateSessionTitle Regenerate a session title using the owning node's configured auto-rename model
+	// (POST /api/nodes/{nodeId}/sessions/{id}/regenerate-title)
+	RegenerateSessionTitle(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -6636,6 +6653,12 @@ func (_ Unimplemented) DeleteQueuedMessageVersion(w http.ResponseWriter, r *http
 // UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
 // (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
 func (_ Unimplemented) UpdateQueuedMessageVersion(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, msgId MessageId, version MessageVersion) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RegenerateSessionTitle Regenerate a session title using the owning node's configured auto-rename model
+// (POST /api/nodes/{nodeId}/sessions/{id}/regenerate-title)
+func (_ Unimplemented) RegenerateSessionTitle(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8665,6 +8688,41 @@ func (siw *ServerInterfaceWrapper) UpdateQueuedMessageVersion(w http.ResponseWri
 	handler.ServeHTTP(w, r)
 }
 
+// RegenerateSessionTitle operation middleware
+func (siw *ServerInterfaceWrapper) RegenerateSessionTitle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RegenerateSessionTitle(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RestartSession operation middleware
 func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http.Request) {
 
@@ -9371,6 +9429,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}", wrapper.PatchSession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/regenerate-title", wrapper.RegenerateSessionTitle)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/input", wrapper.SubmitInput)
@@ -13930,6 +13991,115 @@ func (response UpdateQueuedMessageVersion503JSONResponse) VisitUpdateQueuedMessa
 	return err
 }
 
+type RegenerateSessionTitleRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type RegenerateSessionTitleResponseObject interface {
+	VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error
+}
+
+type RegenerateSessionTitle200JSONResponse Session
+
+func (response RegenerateSessionTitle200JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RegenerateSessionTitle400JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RegenerateSessionTitle401JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RegenerateSessionTitle404JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RegenerateSessionTitle409JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response RegenerateSessionTitle502JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateSessionTitle503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response RegenerateSessionTitle503JSONResponse) VisitRegenerateSessionTitleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RestartSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -15526,6 +15696,9 @@ type StrictServerInterface interface {
 	// UpdateQueuedMessageVersion Edit a queued message text only if its current version matches the expected version
 	// (PATCH /api/nodes/{nodeId}/sessions/{id}/queue/{msgId}/versions/{version})
 	UpdateQueuedMessageVersion(ctx context.Context, request UpdateQueuedMessageVersionRequestObject) (UpdateQueuedMessageVersionResponseObject, error)
+	// RegenerateSessionTitle Regenerate a session title using the owning node's configured auto-rename model
+	// (POST /api/nodes/{nodeId}/sessions/{id}/regenerate-title)
+	RegenerateSessionTitle(ctx context.Context, request RegenerateSessionTitleRequestObject) (RegenerateSessionTitleResponseObject, error)
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
@@ -16957,6 +17130,33 @@ func (sh *strictHandler) UpdateQueuedMessageVersion(w http.ResponseWriter, r *ht
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateQueuedMessageVersionResponseObject); ok {
 		if err := validResponse.VisitUpdateQueuedMessageVersionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RegenerateSessionTitle operation middleware
+func (sh *strictHandler) RegenerateSessionTitle(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request RegenerateSessionTitleRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RegenerateSessionTitle(ctx, request.(RegenerateSessionTitleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RegenerateSessionTitle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RegenerateSessionTitleResponseObject); ok {
+		if err := validResponse.VisitRegenerateSessionTitleResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
