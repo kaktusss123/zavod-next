@@ -22,6 +22,9 @@ import (
 const (
 	defaultMetaHTTPTimeout     = 20 * time.Second
 	defaultDownloadHTTPTimeout = 10 * time.Minute
+	defaultPublishRetryDelay   = 2 * time.Second
+	maxCheckPublishAttempts    = 2
+	maxApplyPublishAttempts    = 3
 	activityReadTimeout        = 2 * time.Second
 	schemaReadTimeout          = 2 * time.Second
 	updateSubBufSize           = 16
@@ -121,6 +124,7 @@ type Service struct {
 	initialCheckDelay  time.Duration
 	restartNotifyDelay time.Duration
 	progressInterval   time.Duration
+	retryDelay         time.Duration
 	logger             *slog.Logger
 
 	// Lock hierarchy: broadcastMu -> mu, broadcastMu -> subMu.
@@ -277,6 +281,7 @@ func New(cfg Config) *Service {
 		initialCheckDelay:  initialDelay,
 		restartNotifyDelay: restartDelay,
 		progressInterval:   progressInterval,
+		retryDelay:         defaultPublishRetryDelay,
 		logger:             logger,
 		state:              domain.UpdateStateIdle,
 		nextCheckAt:        nextCheck,
@@ -547,13 +552,8 @@ func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus,
 	s.broadcastCurrent(ctx)
 
 	checkCtx, cancelCheck := context.WithTimeout(s.baseCtx, 30*time.Second)
-	fetched, newETag, err := s.gh.fetchRelease(checkCtx, reqChannel, etag, cached)
+	fetched, newETag, avail, err := s.checkReleaseWithRetry(checkCtx, reqChannel, etag, cached)
 	cancelCheck()
-
-	var avail *domain.UpdateRelease
-	if err == nil {
-		avail, err = s.evaluateAvailability(reqChannel, fetched)
-	}
 
 	now := s.clock().UTC()
 	s.mu.Lock()
@@ -571,6 +571,10 @@ func (s *Service) CheckForUpdates(ctx context.Context) (domain.NodeUpdateStatus,
 				s.lastError = ""
 				s.state = domain.UpdateStateIdle
 			case err != nil:
+				if isTransientPublishError(err) {
+					s.etag = ""
+					s.cachedRelease = nil
+				}
 				s.noStableReleases = false
 				s.lastError = err.Error()
 				s.state = domain.UpdateStateError
@@ -635,6 +639,7 @@ func (s *Service) ApplyUpdate(ctx context.Context, opts domain.ApplyUpdateOption
 
 	reqChannel := s.channel
 	target := *s.available
+	etag := s.etag
 	cached := s.cachedRelease
 	s.state = domain.UpdateStateDownloading
 	s.lastError = ""
@@ -648,16 +653,186 @@ func (s *Service) ApplyUpdate(ctx context.Context, opts domain.ApplyUpdateOption
 
 	go func() {
 		defer s.wg.Done()
-		s.runApply(reqChannel, target, cached)
+		s.runApply(reqChannel, opts, target, etag, cached)
 	}()
 
 	return status, nil
 }
 
-func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.UpdateRelease, cached *fetchedRelease) {
+func (s *Service) checkReleaseWithRetry(
+	ctx context.Context,
+	reqChannel domain.UpdateChannel,
+	etag string,
+	cached *fetchedRelease,
+) (*fetchedRelease, string, *domain.UpdateRelease, error) {
+	var (
+		fetched *fetchedRelease
+		newETag string
+		avail   *domain.UpdateRelease
+		err     error
+	)
+	for attempt := range maxCheckPublishAttempts {
+		if attempt > 0 {
+			etag = ""
+			cached = nil
+			if wErr := s.waitRetry(ctx, attempt); wErr != nil {
+				return nil, "", nil, err
+			}
+		}
+		fetched, newETag, err = s.gh.fetchRelease(ctx, reqChannel, etag, cached)
+		if err == nil {
+			avail, err = s.evaluateAvailability(reqChannel, fetched)
+		}
+		if err == nil || !isTransientPublishError(err) {
+			return fetched, newETag, avail, err
+		}
+	}
+	return fetched, newETag, avail, err
+}
+
+func (s *Service) waitRetry(ctx context.Context, attempt int) error {
+	if s.retryDelay <= 0 {
+		return ctx.Err()
+	}
+	delay := s.retryDelay * time.Duration(attempt)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func releaseAssetsChanged(prev, next *fetchedRelease, assetName string) bool {
+	for _, name := range []string{"release-meta.json", "SHA256SUMS", assetName} {
+		a, okA := prev.release.findAsset(name)
+		b, okB := next.release.findAsset(name)
+		if okA != okB {
+			return true
+		}
+		if okA && (a.URL != b.URL || a.BrowserDownloadURL != b.BrowserDownloadURL || a.Size != b.Size) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) probeReleaseDrift(
+	ctx context.Context,
+	reqChannel domain.UpdateChannel,
+	prev *fetchedRelease,
+	assetName string,
+) (prefetched *fetchedRelease, prefetchedETag string, drifted, waitBeforeRetry bool) {
+	probe, probeETag, err := s.gh.fetchRelease(ctx, reqChannel, "", nil)
+	if err != nil {
+		if isTransientPublishError(err) {
+			return nil, "", true, true
+		}
+		return nil, "", false, false
+	}
+	if probe.info.Commit != prev.info.Commit || probe.info.Tag != prev.info.Tag {
+		return probe, probeETag, true, false
+	}
+	if releaseAssetsChanged(prev, probe, assetName) {
+		return nil, "", true, true
+	}
+	return nil, "", false, false
+}
+
+func (s *Service) stageAndVerifyRelease(
+	ctx context.Context,
+	rel *fetchedRelease,
+	target domain.UpdateRelease,
+	assetName, stagedPath string,
+) (buildinfo.Info, bool, error) {
+	token := s.gh.resolveToken(ctx)
+
+	sumsAsset, ok := rel.release.findAsset("SHA256SUMS")
+	if !ok {
+		return buildinfo.Info{}, false, missingAssetError{msg: fmt.Sprintf("release %q is missing SHA256SUMS", rel.release.TagName)}
+	}
+	sumsRaw, err := s.gh.downloadAssetBytes(ctx, sumsAsset, token, maxMetadataBytes)
+	if err != nil {
+		return buildinfo.Info{}, false, fmt.Errorf("download SHA256SUMS: %w", err)
+	}
+	expectedSHA, err := ParseSHA256Sums(sumsRaw, assetName)
+	if err != nil {
+		return buildinfo.Info{}, false, err
+	}
+
+	binAsset, ok := rel.release.findAsset(assetName)
+	if !ok {
+		return buildinfo.Info{}, false, missingAssetError{msg: fmt.Sprintf("release %q is missing binary asset %s", rel.release.TagName, assetName)}
+	}
+
+	var (
+		lastProgressAt time.Time
+		lastBytes      int64
+		lastTotal      int64
+	)
+	actualSHA, err := s.gh.downloadAssetToFile(ctx, binAsset, token, stagedPath, func(downloaded, total int64) {
+		lastBytes = downloaded
+		lastTotal = total
+		now := s.clock()
+		shouldEmit := lastProgressAt.IsZero() ||
+			now.Sub(lastProgressAt) >= s.progressInterval ||
+			(total > 0 && downloaded >= total)
+		if !shouldEmit {
+			return
+		}
+		lastProgressAt = now
+		s.mu.Lock()
+		s.progress = &domain.UpdateProgress{
+			Phase:           "downloading",
+			BytesDownloaded: downloaded,
+			BytesTotal:      total,
+		}
+		s.mu.Unlock()
+		s.broadcastCurrent(ctx)
+	})
+	if err != nil {
+		return buildinfo.Info{}, false, fmt.Errorf("download %s: %w", assetName, err)
+	}
+	if lastTotal <= 0 {
+		lastTotal = lastBytes
+	}
+
+	s.mu.Lock()
+	s.state = domain.UpdateStateVerifying
+	s.progress = &domain.UpdateProgress{
+		Phase:           "verifying",
+		BytesDownloaded: lastBytes,
+		BytesTotal:      lastTotal,
+	}
+	s.mu.Unlock()
+	s.broadcastCurrent(ctx)
+
+	if !strings.EqualFold(actualSHA, expectedSHA) {
+		return buildinfo.Info{}, true, fmt.Errorf("SHA-256 mismatch for %s (got %s, want %s)", assetName, actualSHA, expectedSHA)
+	}
+	if err := os.Chmod(stagedPath, 0o755); err != nil {
+		return buildinfo.Info{}, false, fmt.Errorf("chmod staged binary: %w", err)
+	}
+	stagedInfo, err := s.verifyBinary(ctx, stagedPath, target.Commit)
+	if err != nil {
+		return buildinfo.Info{}, true, fmt.Errorf("verify staged binary: %w", err)
+	}
+	return stagedInfo, false, nil
+}
+
+func (s *Service) runApply(
+	reqChannel domain.UpdateChannel,
+	opts domain.ApplyUpdateOptions,
+	target domain.UpdateRelease,
+	initialETag string,
+	initialCached *fetchedRelease,
+) {
 	applyCtx := s.baseCtx
 	var plan *RestartPlan
 	handedOff := false
+	currentTarget := target
 	cleanupPlan := func() {
 		if plan != nil && !handedOff {
 			plan.Cleanup()
@@ -673,11 +848,17 @@ func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.Update
 		// Release the flock and remove staging artifacts BEFORE publishing Error so
 		// an immediate retry never races against the previous attempt's lock or temp dir.
 		cleanupPlan()
-		s.logger.Warn("update apply failed", "tag", target.Tag, "commit", target.Commit, "err", err)
+		s.logger.Warn("update apply failed", "tag", currentTarget.Tag, "commit", currentTarget.Commit, "err", err)
 		s.mu.Lock()
 		s.state = domain.UpdateStateError
 		s.progress = nil
 		s.lastError = err.Error()
+		// Drop cached release metadata and ETag so a subsequent retry always fetches
+		// fresh asset URLs instead of repeating against stale/deleted release asset IDs.
+		if s.channel == reqChannel {
+			s.etag = ""
+			s.cachedRelease = nil
+		}
 		s.mu.Unlock()
 		s.broadcastCurrent(context.Background())
 	}
@@ -701,127 +882,165 @@ func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.Update
 		return
 	}
 
+	stagedPath := filepath.Join(stageDir, assetName)
 	plan = &RestartPlan{
 		ExecPath:      s.execPath,
 		StageDir:      stageDir,
+		StagedPath:    stagedPath,
 		BackupPath:    s.execPath + ".prev",
-		TargetRelease: target,
+		TargetRelease: currentTarget,
 		lockFile:      lockFile,
 	}
 
-	rel := cached
-	if rel == nil || rel.info.Commit != target.Commit || rel.info.Tag != target.Tag {
-		fetched, _, fetchErr := s.gh.fetchRelease(applyCtx, reqChannel, "", nil)
+	etag := initialETag
+	cached := initialCached
+	var (
+		prefetched     *fetchedRelease
+		prefetchedETag string
+		stagedInfo     buildinfo.Info
+	)
+
+	retryAfterTransient := func(attempt int) (bool, error) {
+		if attempt+1 >= maxApplyPublishAttempts {
+			return false, nil
+		}
+		etag = ""
+		cached = nil
+		if wErr := s.waitRetry(applyCtx, attempt+1); wErr != nil {
+			return false, wErr
+		}
+		return true, nil
+	}
+
+	for attempt := range maxApplyPublishAttempts {
+		if attempt > 0 {
+			_ = os.Remove(stagedPath)
+			s.mu.Lock()
+			s.state = domain.UpdateStateDownloading
+			s.progress = &domain.UpdateProgress{Phase: "downloading"}
+			s.mu.Unlock()
+			s.broadcastCurrent(applyCtx)
+		}
+
+		var (
+			rel      *fetchedRelease
+			newETag  string
+			avail    *domain.UpdateRelease
+			fetchErr error
+		)
+		if prefetched != nil {
+			rel = prefetched
+			newETag = prefetchedETag
+			prefetched = nil
+			prefetchedETag = ""
+		} else {
+			rel, newETag, fetchErr = s.gh.fetchRelease(applyCtx, reqChannel, etag, cached)
+		}
+		if fetchErr == nil {
+			avail, fetchErr = s.evaluateAvailability(reqChannel, rel)
+		}
 		if fetchErr != nil {
+			if isTransientPublishError(fetchErr) {
+				retry, cancelErr := retryAfterTransient(attempt)
+				if cancelErr != nil {
+					fail(cancelErr)
+					return
+				}
+				if retry {
+					continue
+				}
+			}
+			if errors.Is(fetchErr, errNoStableRelease) {
+				s.mu.Lock()
+				if s.channel == reqChannel {
+					s.noStableReleases = true
+					s.available = nil
+				}
+				s.mu.Unlock()
+			}
 			fail(fmt.Errorf("fetch release for apply: %w", fetchErr))
 			return
 		}
-		rel = fetched
-	}
 
-	token := s.gh.resolveToken(applyCtx)
-
-	metaAsset, ok := rel.release.findAsset("release-meta.json")
-	if !ok {
-		fail(fmt.Errorf("release %q is missing release-meta.json", rel.release.TagName))
-		return
-	}
-	metaRaw, err := s.gh.downloadAssetBytes(applyCtx, metaAsset, token, maxMetadataBytes)
-	if err != nil {
-		fail(fmt.Errorf("download release-meta.json: %w", err))
-		return
-	}
-	meta, err := parseAndValidateReleaseMeta(metaRaw, target.Tag)
-	if err != nil {
-		fail(err)
-		return
-	}
-	if meta.Commit != target.Commit {
-		fail(fmt.Errorf("release-meta.json commit %q changed from expected %q", meta.Commit, target.Commit))
-		return
-	}
-
-	sumsAsset, ok := rel.release.findAsset("SHA256SUMS")
-	if !ok {
-		fail(fmt.Errorf("release %q is missing SHA256SUMS", rel.release.TagName))
-		return
-	}
-	sumsRaw, err := s.gh.downloadAssetBytes(applyCtx, sumsAsset, token, maxMetadataBytes)
-	if err != nil {
-		fail(fmt.Errorf("download SHA256SUMS: %w", err))
-		return
-	}
-	expectedSHA, err := ParseSHA256Sums(sumsRaw, assetName)
-	if err != nil {
-		fail(err)
-		return
-	}
-
-	binAsset, ok := rel.release.findAsset(assetName)
-	if !ok {
-		fail(fmt.Errorf("release %q is missing binary asset %s", rel.release.TagName, assetName))
-		return
-	}
-
-	stagedPath := filepath.Join(stageDir, assetName)
-	plan.StagedPath = stagedPath
-
-	var (
-		lastProgressAt time.Time
-		lastBytes      int64
-		lastTotal      int64
-	)
-	actualSHA, err := s.gh.downloadAssetToFile(applyCtx, binAsset, token, stagedPath, func(downloaded, total int64) {
-		lastBytes = downloaded
-		lastTotal = total
-		now := s.clock()
-		shouldEmit := lastProgressAt.IsZero() ||
-			now.Sub(lastProgressAt) >= s.progressInterval ||
-			(total > 0 && downloaded >= total)
-		if !shouldEmit {
+		now := s.clock().UTC()
+		if avail == nil {
+			cleanupPlan()
+			s.mu.Lock()
+			if s.channel == reqChannel {
+				s.lastCheckedAt = &now
+				s.etag = newETag
+				s.cachedRelease = rel
+				s.available = nil
+				s.noStableReleases = false
+				s.lastError = ""
+				s.progress = nil
+				s.state = domain.UpdateStateIdle
+			}
+			s.mu.Unlock()
+			s.broadcastCurrent(context.Background())
 			return
 		}
-		lastProgressAt = now
+
+		targetChanged := avail.Commit != currentTarget.Commit || avail.Tag != currentTarget.Tag
+		currentTarget = *avail
+		plan.TargetRelease = currentTarget
+
 		s.mu.Lock()
-		s.progress = &domain.UpdateProgress{
-			Phase:           "downloading",
-			BytesDownloaded: downloaded,
-			BytesTotal:      total,
+		if s.channel == reqChannel {
+			s.lastCheckedAt = &now
+			s.etag = newETag
+			s.cachedRelease = rel
+			s.available = avail
+			s.noStableReleases = false
 		}
 		s.mu.Unlock()
-		s.broadcastCurrent(applyCtx)
-	})
-	if err != nil {
-		fail(fmt.Errorf("download %s: %w", assetName, err))
+
+		if avail.IsDowngrade && !opts.AllowDowngrade {
+			fail(fmt.Errorf("release %s is older than current build; confirm downgrade explicitly", avail.Tag))
+			return
+		}
+		if targetChanged {
+			s.broadcastCurrent(applyCtx)
+		}
+
+		var (
+			driftEligible bool
+			stageErr      error
+		)
+		stagedInfo, driftEligible, stageErr = s.stageAndVerifyRelease(applyCtx, rel, currentTarget, assetName, stagedPath)
+		if stageErr == nil {
+			break
+		}
+		if isTransientPublishError(stageErr) {
+			retry, cancelErr := retryAfterTransient(attempt)
+			if cancelErr != nil {
+				fail(cancelErr)
+				return
+			}
+			if retry {
+				continue
+			}
+		}
+		if driftEligible && attempt+1 < maxApplyPublishAttempts {
+			nextRel, nextETag, drifted, shouldWait := s.probeReleaseDrift(applyCtx, reqChannel, rel, assetName)
+			if drifted {
+				etag = ""
+				cached = nil
+				prefetched = nextRel
+				prefetchedETag = nextETag
+				if shouldWait {
+					if wErr := s.waitRetry(applyCtx, attempt+1); wErr != nil {
+						fail(wErr)
+						return
+					}
+				}
+				continue
+			}
+		}
+		fail(stageErr)
 		return
-	}
-	if lastTotal <= 0 {
-		lastTotal = lastBytes
 	}
 
-	s.mu.Lock()
-	s.state = domain.UpdateStateVerifying
-	s.progress = &domain.UpdateProgress{
-		Phase:           "verifying",
-		BytesDownloaded: lastBytes,
-		BytesTotal:      lastTotal,
-	}
-	s.mu.Unlock()
-	s.broadcastCurrent(applyCtx)
-
-	if !strings.EqualFold(actualSHA, expectedSHA) {
-		fail(fmt.Errorf("SHA-256 mismatch for %s (got %s, want %s)", assetName, actualSHA, expectedSHA))
-		return
-	}
-	if err := os.Chmod(stagedPath, 0o755); err != nil {
-		fail(fmt.Errorf("chmod staged binary: %w", err))
-		return
-	}
-	stagedInfo, err := s.verifyBinary(applyCtx, stagedPath, target.Commit)
-	if err != nil {
-		fail(fmt.Errorf("verify staged binary: %w", err))
-		return
-	}
 	if s.schemaVersionFunc != nil && stagedInfo.SchemaVersion > 0 {
 		schemaCtx, cancelSchema := context.WithTimeout(applyCtx, schemaReadTimeout)
 		curSchema, sErr := s.schemaVersionFunc(schemaCtx)
@@ -833,7 +1052,7 @@ func (s *Service) runApply(reqChannel domain.UpdateChannel, target domain.Update
 		if curSchema > 0 && stagedInfo.SchemaVersion < curSchema {
 			fail(fmt.Errorf(
 				"release %s uses DB schema v%d, older than current DB schema v%d; wait for a newer release",
-				target.Tag, stagedInfo.SchemaVersion, curSchema,
+				currentTarget.Tag, stagedInfo.SchemaVersion, curSchema,
 			))
 			return
 		}
@@ -996,10 +1215,10 @@ func (s *Service) evaluateAvailability(reqChannel domain.UpdateChannel, fetched 
 	assetName, hasPlatform := PlatformAssetName(s.current.OS, s.current.Arch)
 	if hasPlatform {
 		if _, ok := fetched.release.findAsset(assetName); !ok {
-			return nil, fmt.Errorf("release %q is missing binary asset %s", fetched.release.TagName, assetName)
+			return nil, missingAssetError{msg: fmt.Sprintf("release %q is missing binary asset %s", fetched.release.TagName, assetName)}
 		}
 		if _, ok := fetched.release.findAsset("SHA256SUMS"); !ok {
-			return nil, fmt.Errorf("release %q is missing SHA256SUMS", fetched.release.TagName)
+			return nil, missingAssetError{msg: fmt.Sprintf("release %q is missing SHA256SUMS", fetched.release.TagName)}
 		}
 	}
 

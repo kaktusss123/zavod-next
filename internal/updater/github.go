@@ -32,6 +32,34 @@ var (
 	errNoStableRelease = errors.New("no stable vMAJOR.MINOR.PATCH release found")
 )
 
+type assetHTTPStatusError struct {
+	StatusCode int
+}
+
+func (e assetHTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+type missingAssetError struct {
+	msg string
+}
+
+func (e missingAssetError) Error() string {
+	return e.msg
+}
+
+func isTransientPublishError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr assetHTTPStatusError
+	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+		return true
+	}
+	var missingErr missingAssetError
+	return errors.As(err, &missingErr)
+}
+
 type githubRelease struct {
 	TagName     string        `json:"tag_name"`
 	HTMLURL     string        `json:"html_url"`
@@ -208,7 +236,7 @@ func (g *githubClient) fetchRelease(
 
 	metaAsset, ok := rel.findAsset("release-meta.json")
 	if !ok {
-		return nil, newETag, fmt.Errorf("release %q is missing release-meta.json", rel.TagName)
+		return nil, newETag, missingAssetError{msg: fmt.Sprintf("release %q is missing release-meta.json", rel.TagName)}
 	}
 	metaRaw, err := g.downloadAssetBytes(ctx, metaAsset, token, maxMetadataBytes)
 	if err != nil {
@@ -414,7 +442,7 @@ func (g *githubClient) downloadAssetBytes(ctx context.Context, asset githubAsset
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP %d", asset.Name, resp.StatusCode)
+		return nil, assetHTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -443,7 +471,7 @@ func (g *githubClient) downloadAssetToFile(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: HTTP %d", asset.Name, resp.StatusCode)
+		return "", assetHTTPStatusError{StatusCode: resp.StatusCode}
 	}
 
 	total := resp.ContentLength

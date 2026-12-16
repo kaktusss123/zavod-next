@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	commitOld = "1111111111111111111111111111111111111111"
-	commitNew = "2222222222222222222222222222222222222222"
+	commitOld  = "1111111111111111111111111111111111111111"
+	commitNew  = "2222222222222222222222222222222222222222"
+	commitNext = "3333333333333333333333333333333333333333"
 )
 
 func sha256Hex(data []byte) string {
@@ -1540,6 +1541,670 @@ func TestSubscribeUpdatesConcurrentWithClose(t *testing.T) {
 			sub.Close()
 		}
 	}
+}
+
+func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
+	t.Parallel()
+
+	binV1 := []byte("#!/bin/sh\necho edge-v1\n")
+	binV2 := []byte("#!/bin/sh\necho edge-v2\n")
+	shaV1 := sha256Hex(binV1)
+	shaV2 := sha256Hex(binV2)
+
+	t.Run("authenticated apply recovers when edge assets were clobbered between check and apply", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu         sync.Mutex
+			generation = 1
+			v1MetaHits atomic.Int32
+			srvURL     string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gen := generation
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				etag := fmt.Sprintf(`"etag-v%d"`, gen)
+				if r.Header.Get("If-None-Match") == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Content-Type", "application/json")
+				prefix := fmt.Sprintf("%s/api/assets/v%d", srvURL, gen)
+				size := int64(len(binV1))
+				if gen == 2 {
+					size = int64(len(binV2))
+				}
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", URL: prefix + "/meta", BrowserDownloadURL: srvURL + "/browser/meta"},
+						{Name: "SHA256SUMS", URL: prefix + "/sums", BrowserDownloadURL: srvURL + "/browser/sums"},
+						{Name: "zavod-linux-amd64", URL: prefix + "/bin", BrowserDownloadURL: srvURL + "/browser/bin", Size: size},
+					},
+				})
+			case "/api/assets/v1/meta":
+				v1MetaHits.Add(1)
+				if gen != 1 {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+			case "/api/assets/v2/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNext})
+			case "/api/assets/v2/sums":
+				_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", shaV2)
+			case "/api/assets/v2/bin":
+				_, _ = w.Write(binV2)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		planCh := make(chan *RestartPlan, 1)
+		var verifiedCommit string
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "tok" },
+			BinaryVerifier: func(_ context.Context, stagedPath, expectedCommit string) error {
+				verifiedCommit = expectedCommit
+				got, err := os.ReadFile(stagedPath)
+				if err != nil {
+					return err
+				}
+				if string(got) != string(binV2) {
+					return fmt.Errorf("staged binary mismatch: got %q", string(got))
+				}
+				return nil
+			},
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		// 1. Check caches v1 (commitNew) with old numeric asset IDs (/api/assets/v1/*).
+		st, err := svc.CheckNow(context.Background())
+		if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Commit != commitNew {
+			t.Fatalf("CheckNow v1 = (%+v, %v), want available %s", st, err, commitNew)
+		}
+
+		// 2. CI clobbers edge to v2 (commitNext): /api/assets/v1/* now return 404.
+		mu.Lock()
+		generation = 2
+		mu.Unlock()
+
+		// 3. Apply without re-checking manually must resolve v2 cleanly without 404.
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		var plan *RestartPlan
+		select {
+		case plan = <-planCh:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnRestartReady; status = %+v", mustStatus(t, svc))
+		}
+		defer plan.Cleanup()
+
+		if plan.TargetRelease.Commit != commitNext {
+			t.Fatalf("plan.TargetRelease.Commit = %q, want %q", plan.TargetRelease.Commit, commitNext)
+		}
+		if verifiedCommit != commitNext {
+			t.Fatalf("verifiedCommit = %q, want %q", verifiedCommit, commitNext)
+		}
+		if v1MetaHits.Load() != 1 {
+			t.Fatalf("expected stale /api/assets/v1/meta never to be requested during apply, got %d hits", v1MetaHits.Load())
+		}
+		if cur := mustStatus(t, svc); cur.Available == nil || cur.Available.Commit != commitNext {
+			t.Fatalf("status.Available after apply = %+v, want %s", cur.Available, commitNext)
+		}
+	})
+
+	t.Run("mid-apply 404 after stale 304 retries uncached and stages fresh release", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu          sync.Mutex
+			generation  = 1
+			stale304    = true
+			sums404Hits atomic.Int32
+			srvURL      string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gen := generation
+			return304 := stale304
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				if return304 && r.Header.Get("If-None-Match") == `"etag-v1"` {
+					// Simulate a proxy/race returning 304 just as --clobber deletes v1 assets.
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", fmt.Sprintf(`"etag-v%d"`, gen))
+				prefix := fmt.Sprintf("%s/api/assets/v%d", srvURL, gen)
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", URL: prefix + "/meta"},
+						{Name: "SHA256SUMS", URL: prefix + "/sums"},
+						{Name: "zavod-linux-amd64", URL: prefix + "/bin"},
+					},
+				})
+			case "/api/assets/v1/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+			case "/api/assets/v1/sums":
+				sums404Hits.Add(1)
+				mu.Lock()
+				generation = 2
+				stale304 = false
+				mu.Unlock()
+				http.NotFound(w, r)
+			case "/api/assets/v2/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNext})
+			case "/api/assets/v2/sums":
+				_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", shaV2)
+			case "/api/assets/v2/bin":
+				_, _ = w.Write(binV2)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		planCh := make(chan *RestartPlan, 1)
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "tok" },
+			BinaryVerifier: func(_ context.Context, _ string, expectedCommit string) error {
+				if expectedCommit != commitNext {
+					return fmt.Errorf("unexpected commit %q", expectedCommit)
+				}
+				return nil
+			},
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		select {
+		case plan := <-planCh:
+			defer plan.Cleanup()
+			if plan.TargetRelease.Commit != commitNext {
+				t.Fatalf("plan commit = %q, want %q", plan.TargetRelease.Commit, commitNext)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnRestartReady; status = %+v", mustStatus(t, svc))
+		}
+		if sums404Hits.Load() != 1 {
+			t.Fatalf("sums404Hits = %d, want 1", sums404Hits.Load())
+		}
+	})
+
+	t.Run("mid-download SHA-256 drift when rolling edge advances retries and succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu         sync.Mutex
+			generation = 1
+			binAttempt = 0
+			srvURL     string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gen := generation
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/browser/meta"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/browser/sums"},
+						{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/browser/bin"},
+					},
+				})
+			case "/browser/meta":
+				commit := commitNew
+				if gen == 2 {
+					commit = commitNext
+				}
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commit})
+			case "/browser/sums":
+				if gen == 1 {
+					_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", shaV1)
+					return
+				}
+				_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", shaV2)
+			case "/browser/bin":
+				mu.Lock()
+				binAttempt++
+				if binAttempt == 1 {
+					// Simulate --clobber replacing the binary and flipping edge to v2 right after SHA256SUMS was read.
+					generation = 2
+				}
+				mu.Unlock()
+				_, _ = w.Write(binV2)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		planCh := make(chan *RestartPlan, 1)
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
+			BinaryVerifier: func(_ context.Context, _ string, expectedCommit string) error {
+				if expectedCommit != commitNext {
+					return fmt.Errorf("unexpected commit %q", expectedCommit)
+				}
+				return nil
+			},
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		select {
+		case plan := <-planCh:
+			defer plan.Cleanup()
+			if plan.TargetRelease.Commit != commitNext {
+				t.Fatalf("plan commit = %q, want %q", plan.TargetRelease.Commit, commitNext)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnRestartReady; status = %+v", mustStatus(t, svc))
+		}
+	})
+
+	t.Run("transient 404 during CheckNow retries cleanly and persistent 404 avoids duplicate prefix", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			metaCalls atomic.Int32
+			failAll   atomic.Bool
+			srvURL    string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+						{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+					},
+				})
+			case "/meta":
+				n := metaCalls.Add(1)
+				if failAll.Load() || n == 1 {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:        httpClient,
+			TokenResolver:     func(context.Context) string { return "" },
+			InitialCheckDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		// 1st call hits 404 once and recovers on retry.
+		st, err := svc.CheckNow(context.Background())
+		if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Commit != commitNew {
+			t.Fatalf("CheckNow transient recovery = (%+v, %v), want available %s", st, err, commitNew)
+		}
+
+		// Persistent 404 formats cleanly without duplicated "download release-meta.json:" prefix.
+		failAll.Store(true)
+		stErr, err := svc.CheckNow(context.Background())
+		if err != nil || stErr.State != domain.UpdateStateError {
+			t.Fatalf("CheckNow persistent 404 = (%+v, %v), want error", stErr, err)
+		}
+		if stErr.LastError != "download release-meta.json: HTTP 404" {
+			t.Fatalf("LastError = %q, want exact %q", stErr.LastError, "download release-meta.json: HTTP 404")
+		}
+	})
+
+	t.Run("failed apply invalidates cached release so subsequent retry recovers", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu       sync.Mutex
+			broken   = true
+			etagSeen atomic.Value
+			srvURL   string
+		)
+		etagSeen.Store("")
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			isBroken := broken
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				etagSeen.Store(r.Header.Get("If-None-Match"))
+				if !isBroken {
+					w.Header().Set("ETag", `"etag-v2"`)
+					_ = json.NewEncoder(w).Encode(githubRelease{
+						TagName:    "edge",
+						Prerelease: true,
+						Assets: []githubAsset{
+							{Name: "release-meta.json", URL: srvURL + "/v2/meta"},
+							{Name: "SHA256SUMS", URL: srvURL + "/v2/sums"},
+							{Name: "zavod-linux-amd64", URL: srvURL + "/v2/bin"},
+						},
+					})
+					return
+				}
+				w.Header().Set("ETag", `"etag-v1"`)
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", URL: srvURL + "/v1/meta"},
+						{Name: "SHA256SUMS", URL: srvURL + "/v1/sums"},
+						{Name: "zavod-linux-amd64", URL: srvURL + "/v1/bin"},
+					},
+				})
+			case "/v1/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNew})
+			case "/v1/sums":
+				http.NotFound(w, r)
+			case "/v2/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitNext})
+			case "/v2/sums":
+				_, _ = fmt.Fprintf(w, "%s  zavod-linux-amd64\n", shaV2)
+			case "/v2/bin":
+				_, _ = w.Write(binV2)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		planCh := make(chan *RestartPlan, 1)
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "tok" },
+			BinaryVerifier: func(_ context.Context, _ string, expectedCommit string) error {
+				if expectedCommit != commitNext {
+					return fmt.Errorf("unexpected commit %q", expectedCommit)
+				}
+				return nil
+			},
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				planCh <- plan
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate 1: %v", err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateError
+		})
+		stErr := mustStatus(t, svc)
+		if stErr.LastError != "download SHA256SUMS: HTTP 404" {
+			t.Fatalf("LastError = %q, want %q", stErr.LastError, "download SHA256SUMS: HTTP 404")
+		}
+		if stErr.Available == nil {
+			t.Fatalf("Available should remain set so Retry stays actionable")
+		}
+
+		// Publish finishes -> clicking Retry (ApplyUpdate) must fetch without stale ETag and succeed.
+		mu.Lock()
+		broken = false
+		mu.Unlock()
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate retry: %v", err)
+		}
+		select {
+		case plan := <-planCh:
+			defer plan.Cleanup()
+			if plan.TargetRelease.Commit != commitNext {
+				t.Fatalf("plan commit = %q, want %q", plan.TargetRelease.Commit, commitNext)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for retry OnRestartReady; status = %+v", mustStatus(t, svc))
+		}
+		if gotETag := etagSeen.Load().(string); gotETag != "" {
+			t.Fatalf("retry sent stale If-None-Match %q, want empty", gotETag)
+		}
+	})
+
+	t.Run("edge reverting to current commit between check and apply returns cleanly to idle", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu     sync.Mutex
+			commit = commitNew
+			srvURL string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			curCommit := commit
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/tags/edge":
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName:    "edge",
+					Prerelease: true,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+						{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+					},
+				})
+			case "/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: curCommit})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		restarted := atomic.Bool{}
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			ExecPath:   makeFakeExec(t, "old-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				restarted.Store(true)
+				plan.Cleanup()
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.CheckNow(context.Background()); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		mu.Lock()
+		commit = commitOld
+		mu.Unlock()
+
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateIdle
+		})
+		st := mustStatus(t, svc)
+		if st.Available != nil || st.LastError != "" || restarted.Load() {
+			t.Fatalf("unexpected state after already-current apply: status=%+v restarted=%v", st, restarted.Load())
+		}
+	})
+
+	t.Run("stable moving to a downgrade between check and apply still requires AllowDowngrade", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu      sync.Mutex
+			builtAt = "2026-06-02T12:00:00Z" // newer than current 2026-06-01 -> forward upgrade
+			tag     = "v1.2.0"
+			srvURL  string
+		)
+		httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			curBuilt := builtAt
+			curTag := tag
+			mu.Unlock()
+
+			switch r.URL.Path {
+			case "/repos/org/repo/releases/latest":
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName: curTag,
+					Assets: []githubAsset{
+						{Name: "release-meta.json", BrowserDownloadURL: srvURL + "/meta"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: srvURL + "/sums"},
+						{Name: "zavod-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+					},
+				})
+			case "/meta":
+				_ = json.NewEncoder(w).Encode(releaseMeta{Tag: curTag, Version: curTag, Commit: commitNew, BuiltAt: curBuilt})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		srvURL = baseURL
+
+		restarted := atomic.Bool{}
+		svc := New(Config{
+			Repo:       "org/repo",
+			APIBaseURL: srvURL,
+			DataDir:    t.TempDir(),
+			ExecPath:   makeFakeExec(t, "edge-bin"),
+			Current: domain.UpdateBuildInfo{
+				Version: "edge", Commit: commitOld, BuiltAt: "2026-06-01T12:00:00Z", OS: "linux", Arch: "amd64",
+			},
+			HTTPClient:    httpClient,
+			TokenResolver: func(context.Context) string { return "" },
+			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
+				restarted.Store(true)
+				plan.Cleanup()
+				return nil
+			},
+			InitialCheckDelay:  -1,
+			RestartNotifyDelay: -1,
+		})
+		svc.retryDelay = -1
+		defer func() { _ = svc.Close() }()
+
+		if st, err := svc.SetUpdateChannel(context.Background(), domain.UpdateChannelStable); err != nil || st.State != domain.UpdateStateAvailable {
+			t.Fatalf("SetUpdateChannel(stable) = (%+v, %v), want available", st, err)
+		}
+
+		// Remote stable changes to an older build before ApplyUpdate.
+		mu.Lock()
+		tag = "v1.0.0"
+		builtAt = "2026-05-01T12:00:00Z"
+		mu.Unlock()
+
+		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+			t.Fatalf("ApplyUpdate: %v", err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			return mustStatus(t, svc).State == domain.UpdateStateError
+		})
+		st := mustStatus(t, svc)
+		if !strings.Contains(st.LastError, "confirm downgrade explicitly") || st.Available == nil || !st.Available.IsDowngrade || st.Available.Tag != "v1.0.0" || restarted.Load() {
+			t.Fatalf("unexpected downgrade-guard state: status=%+v restarted=%v", st, restarted.Load())
+		}
+	})
 }
 
 func mustStatus(t *testing.T, svc *Service) domain.NodeUpdateStatus {
