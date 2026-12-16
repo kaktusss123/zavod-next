@@ -660,6 +660,102 @@ func TestAgyCompactionFromParentCheckpointMidTurn(t *testing.T) {
 			t.Fatalf("duplicate compaction emitted at turn settlement: %+v", ev)
 		}
 	}
+
+	// Terminal fallback without a post-compaction usage_update must emit the
+	// compaction divider and clear stale pre-compaction context from turn usage.
+	const fallbackTurnID = "terminal-fallback-compact"
+	send(t, session, t.Context(), fallbackTurnID, "/compact ")
+	_ = drain()
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":308262,"size":1048576}}`))
+	_ = drain()
+	history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fallbackEnd, fallbackEvents := terminal(t, sink, fallbackTurnID)
+	if fallbackEnd.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected fallback terminal status: %+v", fallbackEnd)
+	}
+	fallbackCompactions := 0
+	for _, ev := range fallbackEvents {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			fallbackCompactions++
+		}
+	}
+	if fallbackCompactions != 1 {
+		t.Fatalf("expected 1 terminal-fallback compaction event, got %d (%+v)", fallbackCompactions, fallbackEvents)
+	}
+	if fallbackEnd.Usage != nil && (fallbackEnd.Usage.ContextUsed != nil || fallbackEnd.Usage.ContextLimit != nil) {
+		t.Fatalf("expected stale pre-compaction context cleared on terminal fallback, got %+v", fallbackEnd.Usage)
+	}
+
+	// Identical pre- and post-compaction usage_update values must still emit a
+	// fresh context event after the checkpoint divider, and a stale turn sync
+	// must not consume the active turn's checkpoint.
+	const sameCountTurnID = "same-count-after-compact"
+	send(t, session, t.Context(), sameCountTurnID, "/compact ")
+	_ = drain()
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+	_ = drain()
+	history += `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE"}` + "\n" + checkpoint + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleTurn := &activeTurn{id: "stale-prior-turn"}
+	session.eventMu.Lock()
+	staleActive := session.syncParentJournalLocked(staleTurn, "native-1")
+	session.eventMu.Unlock()
+	if staleActive {
+		t.Fatalf("expected stale turn journal sync to return false")
+	}
+	if got := drain(); len(got) != 0 {
+		t.Fatalf("stale turn sync emitted unexpected events: %+v", got)
+	}
+	session.handleNotification("session/update", json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"usage_update","used":250000,"size":1048576}}`))
+	sameEvents := drain()
+	sawSameCompaction, sawFreshContext := false, false
+	for _, ev := range sameEvents {
+		switch ev.Kind {
+		case domain.StreamEventKindCompaction:
+			sawSameCompaction = true
+		case domain.StreamEventKindContext:
+			if sawSameCompaction {
+				sawFreshContext = true
+			}
+		}
+	}
+	if !sawSameCompaction || !sawFreshContext {
+		t.Fatalf("expected compaction followed by re-emitted context on identical usage_update, got %+v", sameEvents)
+	}
+	if _, err := session.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if sameEnd, _ := terminal(t, sink, sameCountTurnID); sameEnd.Status != domain.TurnStatusCompleted {
+		t.Fatalf("unexpected same-count terminal status: %+v", sameEnd)
+	}
+
+	// An unwritten primary prompt must not emit an orphaned compaction event
+	// even if a late checkpoint lands in the journal after baseline().
+	unwrittenOutcome := session.SendInput(t.Context(), domain.TurnInput{TurnID: "unwritten-turn", Text: "/compact "}, domain.DeliveryGuard{
+		WithWriteAttempt: func(func()) error {
+			history += checkpoint + "\n"
+			if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return domain.ErrLaunchSuperseded
+		},
+	})
+	if unwrittenOutcome.State != domain.DeliveryStateNotSent {
+		t.Fatalf("expected unwritten primary prompt to be not_sent, got %+v", unwrittenOutcome)
+	}
+	for _, ev := range drain() {
+		if ev.Kind == domain.StreamEventKindCompaction {
+			t.Fatalf("unwritten primary prompt emitted orphaned compaction event: %+v", ev)
+		}
+	}
 }
 
 func TestAgyCompactionSessionUpdate(t *testing.T) {

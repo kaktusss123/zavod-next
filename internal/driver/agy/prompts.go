@@ -86,13 +86,16 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		return writeOutcome(false, err)
 	}
 
+	s.eventMu.Lock()
 	s.mu.Lock()
 	switch {
 	case s.closed:
 		s.mu.Unlock()
+		s.eventMu.Unlock()
 		return writeOutcome(false, transport.ErrTransportClosed)
 	case s.turn != nil:
 		s.mu.Unlock()
+		s.eventMu.Unlock()
 		return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "turn_in_flight", Err: domain.ErrConflict}
 	}
 	waitCtx, cancelWait := context.WithCancel(context.Background())
@@ -106,10 +109,9 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	s.mu.Unlock()
 
 	if s.parentJournalEnabled() && nativeID != "" {
-		s.eventMu.Lock()
 		s.parentJournal.baseline(s.journalDir, nativeID)
-		s.eventMu.Unlock()
 	}
+	s.eventMu.Unlock()
 
 	return s.sendPrompt(tr, turn, writer, params, guard, true)
 }
@@ -341,10 +343,18 @@ func (s *Session) syncParentJournalLocked(turn *activeTurn, nativeID string) boo
 	if !s.parentJournalEnabled() || turn == nil || !validChildID(nativeID) {
 		return false
 	}
+	s.mu.Lock()
+	if s.turn != turn {
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Unlock()
+
 	userInputs, checkpoints, active := s.parentJournal.advance(s.journalDir, nativeID)
 	if userInputs == 0 && checkpoints == 0 {
 		return active
 	}
+	emitCompaction := checkpoints > 0 && !turn.acpCompaction
 	type steerEmit struct {
 		attemptID    string
 		needsWritten bool
@@ -353,6 +363,12 @@ func (s *Session) syncParentJournalLocked(turn *activeTurn, nativeID string) boo
 	s.mu.Lock()
 	sameTurn := s.turn == turn
 	if sameTurn {
+		if emitCompaction {
+			// Drop stale pre-compaction context so terminal turn usage cannot
+			// regress to pre-compaction numbers and identical post-compaction
+			// usage_update samples are not deduplicated away.
+			turn.contextUsed = nil
+		}
 		for userInputs > 0 {
 			if !turn.primaryJournalSeen {
 				turn.primaryJournalSeen = true
@@ -393,7 +409,7 @@ func (s *Session) syncParentJournalLocked(turn *activeTurn, nativeID string) boo
 	// Some agy versions omit explicit compaction updates and only write a
 	// system CHECKPOINT. Prefer explicit ACP reports and never forward the
 	// private checkpoint text.
-	if sameTurn && checkpoints > 0 && !turn.acpCompaction {
+	if sameTurn && emitCompaction {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.endThinking(ctx, turn)
@@ -419,6 +435,19 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 	defer s.eventMu.Unlock()
 
 	s.mu.Lock()
+	if primary && !result.Written {
+		if unwritten != nil {
+			delete(turn.writes, unwritten)
+		}
+		if s.turn == turn {
+			turn.promptsInFlight--
+			// No command reached ACP and no steer can have been registered.
+			turn.cancelWait()
+			s.turn = nil
+		}
+		s.mu.Unlock()
+		return
+	}
 	nativeID := s.nativeID
 	s.mu.Unlock()
 	journalActive := s.syncParentJournalLocked(turn, nativeID)
@@ -432,13 +461,6 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 		return
 	}
 	turn.promptsInFlight--
-	if primary && !result.Written {
-		// No command reached ACP and no steer can have been registered.
-		turn.cancelWait()
-		s.turn = nil
-		s.mu.Unlock()
-		return
-	}
 	var outcome promptOutcome
 	if result.Written {
 		outcome = classifyPromptResult(primary, s.nativeID, result)
