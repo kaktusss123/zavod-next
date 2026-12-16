@@ -265,7 +265,7 @@ func TestPublishVisualizationFileSnapshotsAndContainment(t *testing.T) {
 		"spaces.html":   []byte("   \n\t "),
 		"oversize.html": []byte(strings.Repeat("a", 1<<20+1)),
 		"nul.html":      []byte("<b>\x00</b>"),
-		"badutf8.html":  []byte{0xff, 0xfe},
+		"badutf8.html":  {0xff, 0xfe},
 	}
 	badRequests := []string{"", "   ", "draft.html/", "notes.txt", "AGENTS.md", "workspace.json"}
 	for name, content := range badContentFiles {
