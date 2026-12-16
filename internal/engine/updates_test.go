@@ -251,6 +251,32 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		t.Fatalf("SubmitInput(queue): %v", err)
 	}
 
+	// Put pausedID into a real runtime+store queue_paused=true state via StopSession
+	// with a queued follow-up, then start a new running turn (queue stays paused).
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "queue-paused-follow-1",
+		SessionID: pausedID,
+		Mode:      domain.InputModeQueue,
+		Text:      "paused follow-up message",
+	}); err != nil {
+		t.Fatalf("SubmitInput(paused queue): %v", err)
+	}
+	if err := eng1.StopSession(ctx, pausedID); err != nil {
+		t.Fatalf("StopSession(pausedID): %v", err)
+	}
+	waitCondition(t, 2*time.Second, "pausedID stopped and queue_paused", func() bool {
+		sess, gErr := st.GetSession(ctx, pausedID)
+		return gErr == nil && sess.Status == domain.SessionStatusInterrupted && sess.QueuePaused
+	})
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "restart-paused-turn",
+		SessionID: pausedID,
+		Mode:      domain.InputModeSend,
+		Text:      "manual turn while queue paused",
+	}); err != nil {
+		t.Fatalf("SubmitInput(pausedID after stop): %v", err)
+	}
+
 	// Open a pending dialog on waitingID -> moves it to waiting_input.
 	mu.Lock()
 	waitDS := driversBySess[waitingID]
@@ -262,19 +288,6 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		Kind:      "confirm",
 	}); err != nil {
 		t.Fatalf("OnDialogOpen: %v", err)
-	}
-
-	// Mark pausedID queue_paused = true and enqueue a paused follow-up message.
-	if _, err := st.SetQueuePaused(ctx, pausedID, true); err != nil {
-		t.Fatalf("SetQueuePaused: %v", err)
-	}
-	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "queue-paused-follow-1",
-		SessionID: pausedID,
-		Mode:      domain.InputModeQueue,
-		Text:      "paused follow-up message",
-	}); err != nil {
-		t.Fatalf("SubmitInput(paused queue): %v", err)
 	}
 
 	// Call PrepareUpdateRestart -> writes update-resume.json and invokes StopTurn.
@@ -328,7 +341,12 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
 		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
 			ds := newMockDriverSession(200, spec.NativeSessionID, sink)
-			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+				if guard.BeforeWrite != nil {
+					if gErr := guard.BeforeWrite(); gErr != nil {
+						return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "guard_rejected", Err: gErr}
+					}
+				}
 				mu.Lock()
 				sentOrderBySid[spec.SessionID] = append(sentOrderBySid[spec.SessionID], input.Text)
 				mu.Unlock()

@@ -256,6 +256,28 @@ func TestBeginDirectInputClearsStaleEmptyQueuePause(t *testing.T) {
 		t.Fatalf("after update_resume GetSession = (%+v, %v), want QueuePaused=true", sess, err)
 	}
 
+	// Steer mode on an empty paused queue must also preserve queue_paused=true.
+	steerLease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-steer-empty",
+		BodyHash:  "hash-steer-empty",
+		SessionID: sid,
+		StreamID:  rootStreamID(sid),
+		TurnID:    "turn-steer-empty",
+		AttemptID: "att-steer-empty",
+		Mode:      domain.InputModeSteer,
+		Text:      "steer while paused",
+	})
+	if err != nil {
+		t.Fatalf("BeginDirectInput(steer): %v", err)
+	}
+	if steerLease.QueueEvent != nil {
+		t.Fatalf("steer without promotion must not emit QueueEvent, got %+v", steerLease.QueueEvent)
+	}
+	sess, err = st.GetSession(ctx, sid)
+	if err != nil || !sess.QueuePaused {
+		t.Fatalf("after steer GetSession = (%+v, %v), want QueuePaused=true", sess, err)
+	}
+
 	// User direct send on an empty queue clears the stale queue_paused flag and emits QueueActionResumed.
 	userReq := domain.BeginDirectInputReq{
 		CommandID: "cmd-user-send",
