@@ -886,7 +886,7 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 				`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer text"}`+"\n",
 		)
 
-		// First chunk of Answer 2 arrives -> syncParentJournalSteersLocked MUST emit
+		// First chunk of Answer 2 arrives -> syncParentJournalLocked MUST emit
 		// DeliveryEvidenceRegistered strictly BEFORE emitting Answer 2's chunk.
 		answer2Frame := json.RawMessage(`{"sessionId":"native-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Answer 2"}}}`)
 		session.handleNotification("session/update", answer2Frame)
@@ -1199,23 +1199,23 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		bigLine := `{"type":"GENERIC","content":"` + string(bigPad) + `"}` + "\n"
 		appendJournal(t, journalPath, bigLine+`{"type":"USER_INPUT","content":"after huge tool"}`+"\n")
 
-		count, active := tracker.advance(appDir, "native-1")
-		if !active || count != 1 {
-			t.Fatalf("advance after >1MiB line = (%d, %v), want (1, true)", count, active)
+		count, checkpoints, active := tracker.advance(appDir, "native-1")
+		if !active || count != 1 || checkpoints != 0 {
+			t.Fatalf("advance after >1MiB line = (%d, %d, %v), want (1, 0, true)", count, checkpoints, active)
 		}
 		// Subsequent call with no new bytes must not re-read or wedge.
-		count2, active2 := tracker.advance(appDir, "native-1")
-		if !active2 || count2 != 0 {
-			t.Fatalf("second advance = (%d, %v), want (0, true)", count2, active2)
+		count2, checkpoints2, active2 := tracker.advance(appDir, "native-1")
+		if !active2 || count2 != 0 || checkpoints2 != 0 {
+			t.Fatalf("second advance = (%d, %d, %v), want (0, 0, true)", count2, checkpoints2, active2)
 		}
 
 		// Exceed maxJournalBytes (16 MiB) -> active must flip to false so fallback triggers.
 		if err := os.Truncate(journalPath, maxJournalBytes+1); err != nil {
 			t.Fatal(err)
 		}
-		count3, active3 := tracker.advance(appDir, "native-1")
-		if active3 || count3 != 0 {
-			t.Fatalf("advance over 16MiB = (%d, %v), want (0, false)", count3, active3)
+		count3, checkpoints3, active3 := tracker.advance(appDir, "native-1")
+		if active3 || count3 != 0 || checkpoints3 != 0 {
+			t.Fatalf("advance over 16MiB = (%d, %d, %v), want (0, 0, false)", count3, checkpoints3, active3)
 		}
 	})
 }
