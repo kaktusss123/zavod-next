@@ -125,7 +125,17 @@ func resolveVisualizationSourcePath(sessionDir, reqPath string) ([]string, error
 }
 
 func readVisualizationSource(ctx context.Context, root *os.Root, name string) (string, error) {
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	lstatInfo, err := root.Lstat(name)
+	if err != nil {
+		return "", mapRootError(err)
+	}
+	if lstatInfo.Mode()&os.ModeSymlink != 0 || !lstatInfo.Mode().IsRegular() {
+		return "", domain.ErrForbidden
+	}
+	if lstatInfo.Size() > maxVisualizationBytes {
+		return "", domain.ErrBadRequest
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", mapRootError(err)
 	}
@@ -134,7 +144,7 @@ func readVisualizationSource(ctx context.Context, root *os.Root, name string) (s
 	if err != nil {
 		return "", mapRootError(err)
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !os.SameFile(lstatInfo, info) {
 		return "", domain.ErrForbidden
 	}
 	if info.Size() > maxVisualizationBytes {

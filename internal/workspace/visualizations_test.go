@@ -196,14 +196,28 @@ func TestPublishVisualizationFileSnapshotsAndContainment(t *testing.T) {
 	if err := os.WriteFile(uploadFile, []byte("<b>upload</b>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideFile, filepath.Join(dir, "link-out.html")); err != nil {
+	nonHTML := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(nonHTML, []byte("<b>txt</b>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(rootDraft, filepath.Join(dir, "link-in.html")); err != nil {
+	nestedSibling := filepath.Join(nestedDir, "sibling.html")
+	if err := os.WriteFile(nestedSibling, []byte("<b>nested</b>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideDir, filepath.Join(dir, "link-dir")); err != nil {
-		t.Fatal(err)
+	for link, target := range map[string]string{
+		"link-out.html":          outsideFile,
+		"link-in.html":           rootDraft,
+		"link-dir":               outsideDir,
+		"rel-link-draft.html":    "draft.html",
+		"rel-link-upload.html":   "uploads/att.html",
+		"rel-link-txt.html":      "notes.txt",
+		"rel-link-dangling.html": "does-not-exist.html",
+		"rel-link-uploads-dir":   "uploads",
+		"drafts/rel-nested.html": "v4/sibling.html",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Mkdir(filepath.Join(dir, "subdir.html"), 0700); err != nil {
 		t.Fatal(err)
@@ -226,6 +240,12 @@ func TestPublishVisualizationFileSnapshotsAndContainment(t *testing.T) {
 		"link-out.html",
 		"link-in.html",
 		"link-dir/secret.html",
+		"rel-link-draft.html",
+		"rel-link-upload.html",
+		"rel-link-txt.html",
+		"rel-link-dangling.html",
+		"rel-link-uploads-dir/att.html",
+		"drafts/rel-nested.html",
 		"subdir.html",
 		"pipe.html",
 		".",
@@ -240,10 +260,6 @@ func TestPublishVisualizationFileSnapshotsAndContainment(t *testing.T) {
 	}
 
 	// Prepare fixtures for bad-request paths and contents.
-	nonHTML := filepath.Join(dir, "notes.txt")
-	if err := os.WriteFile(nonHTML, []byte("<b>txt</b>"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	badContentFiles := map[string][]byte{
 		"empty.html":    []byte(""),
 		"spaces.html":   []byte("   \n\t "),

@@ -98,6 +98,12 @@ func TestInlineVisualTools(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link.html")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("uploads/att.html", filepath.Join(dir, "rel-upload.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("drafts/proto.html", filepath.Join(dir, "rel-draft.html")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("<b>txt</b>"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +123,8 @@ func TestInlineVisualTools(t *testing.T) {
 		{"title": "x", "file": "../escape.html"},
 		{"title": "x", "file": "uploads/att.html"},
 		{"title": "x", "file": "link.html"},
+		{"title": "x", "file": "rel-upload.html"},
+		{"title": "x", "file": "rel-draft.html"},
 		{"title": "x", "file": "missing.html"},
 		{"title": "x", "file": "notes.txt"},
 	} {
