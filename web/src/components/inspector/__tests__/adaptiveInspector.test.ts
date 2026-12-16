@@ -1266,4 +1266,134 @@ describe("Adaptive inspector regressions (1204<->1203, phone, close/reopen, nest
     expect(document.querySelector('[data-testid="subagent-drawer"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="subagent-search-toggle"]')).not.toBeNull();
   });
+
+  it("opens chat HTML links in preview mode while opening unstaged HTML files from Changes diff in code mode", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      height: 600,
+      width: 800,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const project = makeProject("repo-a", "/repo/a");
+    const htmlContent: FileContent = {
+      path: "/repo/a/report.html",
+      content: "<!doctype html><html><body><h1>Report</h1></body></html>",
+      sizeBytes: 56,
+      binary: false,
+      truncated: false,
+    };
+    const { stores: app } = await mountShell({
+      inspectWorkspace: async (): Promise<WorkspaceView> => ({
+        sessionDir: "/tmp/sess-html",
+        projects: [
+          {
+            project,
+            dirty: true,
+            stagedCount: 0,
+            unstagedCount: 1,
+            untrackedCount: 0,
+          },
+        ],
+        sandboxRestartRequired: false,
+      }),
+      readSessionFile: async () => htmlContent,
+      getLocalDiff: async (): Promise<WorkspaceDiff> => ({
+        files: [makeDiffFile("report.html", "@@ -1 +1 @@\n-old\n+<h1>Report</h1>")],
+        truncated: false,
+      }),
+    });
+
+    const subId = app.session.open("node-A", "sess-html");
+    app.session.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-A",
+      sessionId: "sess-html",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: {
+        session: makeSession({ id: "sess-html", title: "HTML Preview Wiring" }),
+        streams: [
+          {
+            id: "root-html",
+            sessionId: "sess-html",
+            role: "root",
+            title: "Main",
+            harness: "codex",
+            status: "completed",
+            startedAt: "2026-04-10T10:00:00Z",
+          },
+        ],
+        events: [
+          {
+            seq: 1,
+            sessionId: "sess-html",
+            streamId: "root-html",
+            turnId: "t1",
+            createdAt: "2026-04-10T10:00:00Z",
+            payload: {
+              kind: "message",
+              role: "assistant",
+              text: "Готово: [report.html](/repo/a/report.html)",
+            },
+          },
+        ],
+        queue: [],
+        dialogs: [],
+        projects: [project],
+        sandboxRestartRequired: false,
+      },
+    });
+    await flushAll();
+
+    // 1. Clicking an HTML link in chat opens FileViewerModal in preview mode (preferCode === false).
+    const chatLink = document.querySelector<HTMLAnchorElement>(
+      'a[data-zavod-file-href="/repo/a/report.html"]',
+    )!;
+    expect(chatLink).not.toBeNull();
+    chatLink.click();
+    await flushAll();
+    expect(app.inspector.viewer.open).toBe(true);
+    expect(app.inspector.viewer.preferCode).toBe(false);
+    expect(document.querySelector('[data-testid="file-viewer-html-frame"]')).not.toBeNull();
+    expect(
+      document
+        .querySelector('[data-testid="file-viewer-mode-preview"]')
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // Close viewer and open the same unstaged HTML file from Changes overlay -> defaults to code mode.
+    app.inspector.closeFile({ clearFocusTarget: true });
+    await flushAll();
+
+    const changesBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-open-changes-btn"]',
+    )!;
+    expect(changesBtn).not.toBeNull();
+    changesBtn.click();
+    await flushAll();
+
+    const openFileBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Открыть файл report.html"]',
+    )!;
+    expect(openFileBtn).not.toBeNull();
+    openFileBtn.click();
+    await flushAll();
+
+    expect(app.inspector.viewer.open).toBe(true);
+    expect(app.inspector.viewer.preferCode).toBe(true);
+    expect(document.querySelector('[data-testid="file-viewer-html-frame"]')).toBeNull();
+    expect(
+      document
+        .querySelector('[data-testid="file-viewer-mode-code"]')
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
+  });
 });

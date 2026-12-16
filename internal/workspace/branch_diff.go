@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -947,46 +946,65 @@ func (i *Inspector) OpenAuthorizedFileAtRef(
 
 	closeVP = false
 	name := path.Base(relSlash)
-	tracked := &eofTrackingReader{r: stdout}
 	return domain.FileStream{
 		Name:      name,
 		Path:      displayPath,
 		MimeType:  detectStreamMimeType(name, head),
 		SizeBytes: sizeBytes,
-		Reader: &multiCloserReader{
-			reader: io.MultiReader(bytes.NewReader(head), tracked),
-			closeFn: func() error {
-				eof := tracked.eof.Load()
-				if !eof {
-					cancelCmd()
-				}
-				_ = stdout.Close()
-				waitErr := cmd.Wait()
-				cancelCmd()
-				vp.close()
-				if !eof {
-					return nil
-				}
-				if waitErr != nil {
+		Reader: &gitBlobStreamReader{
+			r:      io.MultiReader(bytes.NewReader(head), stdout),
+			stdout: stdout,
+			waitFn: func() error {
+				if waitErr := cmd.Wait(); waitErr != nil {
 					return wrapGitError("git cat-file", gitRunResult{stderr: stderrBuf.buf.String()}, waitErr)
 				}
 				return nil
 			},
+			abortFn: cancelCmd,
+			cleanup: vp.close,
 		},
 	}, nil
 }
 
-type eofTrackingReader struct {
-	r   io.Reader
-	eof atomic.Bool
+type gitBlobStreamReader struct {
+	r       io.Reader
+	stdout  io.Closer
+	waitFn  func() error
+	abortFn func()
+	cleanup func()
+
+	once    sync.Once
+	waitErr error
 }
 
-func (e *eofTrackingReader) Read(p []byte) (int, error) {
-	n, err := e.r.Read(p)
+func (g *gitBlobStreamReader) finish(abort bool) error {
+	g.once.Do(func() {
+		if abort {
+			g.abortFn()
+		}
+		_ = g.stdout.Close()
+		err := g.waitFn()
+		g.abortFn()
+		g.cleanup()
+		if !abort {
+			g.waitErr = err
+		}
+	})
+	return g.waitErr
+}
+
+func (g *gitBlobStreamReader) Read(p []byte) (int, error) {
+	n, err := g.r.Read(p)
 	if errors.Is(err, io.EOF) {
-		e.eof.Store(true)
+		if waitErr := g.finish(false); waitErr != nil {
+			return 0, waitErr
+		}
 	}
 	return n, err
+}
+
+func (g *gitBlobStreamReader) Close() error {
+	return g.finish(true)
 }
 
 func resolveAuthorizedProjectPath(projects []domain.ProjectRef, reqPath string) (domain.ProjectRef, string, string, error) {

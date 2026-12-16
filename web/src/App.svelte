@@ -1907,7 +1907,7 @@
         root: request.root,
         ...(request.ref ? { ref: request.ref } : {}),
         targetLine: request.targetLine,
-        preferCode: request.preferCode ?? true,
+        preferCode: Boolean(request.preferCode),
       },
     );
   }
