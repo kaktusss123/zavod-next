@@ -255,6 +255,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			return nil
 		}
 		payload := domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction}
+		var emitCtx *domain.ContextEventPayload
 		s.mu.Lock()
 		turn := s.turn
 		turnID := ""
@@ -279,8 +280,6 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 				s.compactionTurnID = nil
 			}
 		}
-		s.mu.Unlock()
-		var emitCtx *domain.ContextEventPayload
 		if payload.Phase == domain.CompactionCompleted {
 			payload.TokensBefore = ce.Result.TokensBefore
 			payload.TokensAfter = ce.Result.TokensAfter
@@ -313,6 +312,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 				turn.hasEmittedCtx = false
 			}
 		}
+		s.mu.Unlock()
 		s.emit(turnID, domain.StreamEventKindCompaction, payload)
 		if emitCtx != nil {
 			s.emit(turnID, domain.StreamEventKindContext, *emitCtx)

@@ -535,6 +535,22 @@ describe("Usage metrics and context occupancy thresholds", () => {
     expect(freshBeforeBareComplete.context?.used).toBe(48_477);
     expect(freshBeforeBareComplete.context?.isStale).toBe(false);
     expect(freshBeforeBareComplete.context?.isCompacting).toBeUndefined();
+
+    // Late duplicate completed details for the same compactionId without tokensAfter
+    // (e.g. Codex thread/compacted carrying only summary after item/completed) must not mark fresh context stale.
+    const lateDuplicateDetails = projectSessionUsage(
+      [
+        ...baseEvents,
+        ev(3, { kind: "compaction", phase: "started", compactionId: "ci-1" }, { streamId: root.id, turnId: "t2" }),
+        ev(4, { kind: "compaction", phase: "completed", compactionId: "ci-1", tokensAfter: 48_477 }, { streamId: root.id, turnId: "t2" }),
+        ev(5, { kind: "compaction", phase: "completed", compactionId: "ci-1", summary: "Compacted summary" }, { streamId: root.id, turnId: "t2" }),
+      ],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(lateDuplicateDetails.context?.used).toBe(48_477);
+    expect(lateDuplicateDetails.context?.isStale).toBe(false);
   });
 });
 

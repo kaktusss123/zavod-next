@@ -301,6 +301,7 @@ export function projectSessionUsage(
   let latestContext: ContextOccupancy | null = null;
   let isCompacting = false;
   let compactionStartSeq: number | null = null;
+  const completedCompactionIds = new Set<string>();
 
   for (const ev of scoped) {
     if (ev.payload.kind === "context") {
@@ -347,6 +348,12 @@ export function projectSessionUsage(
       if (phase === "cancelled") {
         continue;
       }
+      const compactionId = ev.payload.compactionId?.trim() || undefined;
+      const alreadyCompleted =
+        compactionId !== undefined && completedCompactionIds.has(compactionId);
+      if (compactionId !== undefined) {
+        completedCompactionIds.add(compactionId);
+      }
       if (latestContext) {
         const after = ev.payload.tokensAfter;
         const estimatedAfter = ev.payload.estimatedTokensAfter;
@@ -386,8 +393,8 @@ export function projectSessionUsage(
             latestContext = candidate;
           }
         } else if (
-          startSeq === null ||
-          (latestContext.seq ?? -Infinity) < startSeq
+          !alreadyCompleted &&
+          (startSeq === null || (latestContext.seq ?? -Infinity) < startSeq)
         ) {
           latestContext = { ...latestContext, isStale: true };
         }
