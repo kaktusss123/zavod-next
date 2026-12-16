@@ -93,6 +93,8 @@ export interface PermissionDialogSpec {
   readonly cwd: string | null;
   readonly actionDetails: Readonly<Record<string, unknown>> | null;
   readonly mcpArguments: Readonly<Record<string, unknown>> | null;
+  readonly workflowScript: string | null;
+  readonly workflowArgs: Readonly<Record<string, unknown>> | null;
   readonly permissionsPayload: Record<string, unknown> | null;
   readonly permissionMeta: PermissionMetadata | null;
   readonly options: readonly PermissionActionOption[];
@@ -394,6 +396,8 @@ function buildSpec(
     cwd: null,
     actionDetails: null,
     mcpArguments: null,
+    workflowScript: null,
+    workflowArgs: null,
     permissionsPayload: null,
     permissionMeta: null,
     options: [],
@@ -442,6 +446,29 @@ function extractMcpArguments(payload: Record<string, unknown>): Record<string, u
   const input = getOwnRecordValue(call, "rawInput") ?? getOwnRecordValue(call, "args");
   const args = isRecord(input) ? getOwnRecordValue(input, "Arguments") : null;
   return isRecord(args) ? args : null;
+}
+
+function isWorkflowToolName(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "run_workflow";
+}
+
+// Display only. The driver reconciles the two copies before supplying a target.
+function extractWorkflowInput(
+  payload: Record<string, unknown>,
+): { readonly script: string | null; readonly args: Record<string, unknown> | null } {
+  const call = getOwnRecordValue(payload, "toolCall");
+  if (!isRecord(call)) return { script: null, args: null };
+  const meta = getOwnRecordValue(call, "_meta");
+  const metaName = isRecord(meta) ? getOwnRecordValue(meta, "toolName") : undefined;
+  if (!isWorkflowToolName(getOwnRecordValue(call, "name")) && !isWorkflowToolName(metaName)) {
+    return { script: null, args: null };
+  }
+  const input = getOwnRecordValue(call, "rawInput") ?? getOwnRecordValue(call, "args");
+  if (!isRecord(input)) return { script: null, args: null };
+  const script = nonEmptyString(getOwnRecordValue(input, "Script"));
+  const rawArgs = getOwnRecordValue(input, "Args");
+  const args = isRecord(rawArgs) && Object.keys(rawArgs).length > 0 ? rawArgs : null;
+  return { script, args };
 }
 
 function inspectVerifiedConfirm(
@@ -502,6 +529,11 @@ function inspectVerifiedConfirm(
       ? "Не удалось однозначно определить действие. Проверьте исходные данные в разделе «Детали»."
       : null;
 
+  const workflow =
+    meta.actionKind === "other" && meta.target && !forceConfirmAllow
+      ? extractWorkflowInput(payload)
+      : { script: null, args: null };
+
   return buildSpec("verified_confirm", heading.title, {
     fingerprint,
     // Exhaustive verified const schema: read-only JSON inspection only, no arbitrary JSON bypass.
@@ -511,6 +543,8 @@ function inspectVerifiedConfirm(
     mcpArguments: meta.actionKind === "mcp" && meta.target && !forceConfirmAllow
       ? extractMcpArguments(payload)
       : null,
+    workflowScript: workflow.script,
+    workflowArgs: workflow.args,
     target: nonEmptyString(meta.target),
     command: ctx.command,
     cwd: ctx.cwd,

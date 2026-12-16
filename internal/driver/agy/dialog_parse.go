@@ -3,7 +3,9 @@ package agy
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -273,6 +275,27 @@ func extractAgyPermissionMeta(toolCall map[string]any, turnID, toolCallID string
 		meta.Summary = meta.Target
 		return meta
 	}
+	if isWorkflowTool(name) || isWorkflowTool(metaName) {
+		// ACP reports kind="other" for run_workflow. Only a consistent, valid
+		// structured invocation identifies the workflow being approved.
+		meta.ActionKind = domain.PermissionActionKindOther
+		if !extraOK && toolCall["_meta"] != nil {
+			return meta
+		}
+		kind := toolCall["kind"]
+		if command != "" || (kind != nil && kind != "" && kind != "other" && kind != "execute") ||
+			(toolCall["name"] != nil && !isWorkflowTool(name)) || (extra["toolName"] != nil && !isWorkflowTool(metaName)) {
+			return meta
+		}
+		target, workflowSummary, ok := workflowToolTarget(rawMap, argsMap)
+		if !ok {
+			return meta
+		}
+		meta.Cwd = cwd
+		meta.Target = target
+		meta.Summary = workflowSummary
+		return meta
+	}
 	actionKind, ok := classifyAgyPermissionAction(toolCall, command)
 	if !ok {
 		return meta
@@ -390,6 +413,67 @@ func classifyPermissionACPKind(kind string) domain.PermissionActionKind {
 	default:
 		return ""
 	}
+}
+
+func isWorkflowTool(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "run_workflow")
+}
+
+// ACP can repeat the workflow invocation in rawInput and args. Require them to
+// match completely and carry exactly one of Script or ScriptPath.
+func workflowToolTarget(input, args map[string]any) (target, summary string, ok bool) {
+	if input == nil {
+		input = args
+	} else if args != nil && !reflect.DeepEqual(input, args) {
+		return "", "", false
+	}
+	if input == nil {
+		return "", "", false
+	}
+	script, ok := optionalStringField(input, "Script")
+	if !ok {
+		return "", "", false
+	}
+	scriptPath, ok := optionalStringField(input, "ScriptPath")
+	if !ok {
+		return "", "", false
+	}
+	hasScript := strings.TrimSpace(script) != ""
+	hasScriptPath := strings.TrimSpace(scriptPath) != ""
+	if hasScript == hasScriptPath {
+		return "", "", false
+	}
+	if hasScriptPath && (strings.TrimSpace(scriptPath) != scriptPath || strings.IndexFunc(scriptPath, unicode.IsControl) != -1) {
+		return "", "", false
+	}
+	desc, ok := optionalStringField(input, "Description")
+	if !ok {
+		return "", "", false
+	}
+	if rawArgs, exists := input["Args"]; exists && rawArgs != nil {
+		if _, ok := rawArgs.(map[string]any); !ok {
+			return "", "", false
+		}
+	}
+	if hasScriptPath {
+		target = scriptPath
+	} else {
+		target = "run_workflow"
+	}
+	summary = strings.TrimSpace(desc)
+	if summary == "" {
+		summary = target
+	}
+	return target, summary, true
+}
+
+func optionalStringField(m map[string]any, key string) (string, bool) {
+	val, exists := m[key]
+	if !exists || val == nil {
+		return "", true
+	}
+	s, ok := val.(string)
+	return s, ok
 }
 
 func consistentStringField(sources []map[string]any, keys ...string) (string, bool) {

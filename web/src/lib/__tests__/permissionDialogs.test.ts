@@ -65,6 +65,84 @@ describe("permissionDialogs invariants", () => {
     expect(spec.options.map((option) => option.requiresConfirmation)).toEqual([true, false]);
   });
 
+  it("extracts workflow script and non-empty args for verified run_workflow and fails closed on conflicts or unrelated tools", () => {
+    const verified = inspectPermissionDialog(makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+        { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+      ], { actionKind: "other", target: "run_workflow", summary: "Publish prototype", cwd: "/workspace" }),
+      payloadJson: {
+        title: "Run run_workflow",
+        toolCall: {
+          name: "run_workflow",
+          kind: "other",
+          rawInput: {
+            Description: "Publish prototype",
+            Script: "print('ok')\n",
+            Args: { mode: "wide" },
+            Cwd: "/workspace",
+          },
+        },
+        availableDecisions: ["approved", "denied"],
+      },
+    }));
+    expect(verified.title).toBe("Publish prototype");
+    expect(verified.target).toBe("run_workflow");
+    expect(verified.command).toBeNull();
+    expect(verified.workflowScript).toBe("print('ok')\n");
+    expect(verified.workflowArgs).toEqual({ mode: "wide" });
+    expect(verified.actionNote).toBeNull();
+    expect(verified.options.map((option) => option.requiresConfirmation)).toEqual([false, false]);
+
+    const byPath = inspectPermissionDialog(makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+      ], { actionKind: "other", target: "/workspace/wf.py", summary: "/workspace/wf.py" }),
+      payloadJson: {
+        toolCall: {
+          _meta: { toolName: "run_workflow" },
+          kind: "other",
+          args: { ScriptPath: "/workspace/wf.py", Args: {} },
+        },
+        availableDecisions: ["approved"],
+      },
+    }));
+    expect(byPath.target).toBe("/workspace/wf.py");
+    expect(byPath.workflowScript).toBeNull();
+    expect(byPath.workflowArgs).toBeNull();
+
+    const conflictingCall = {
+      name: "run_workflow",
+      kind: "other",
+      rawInput: { Script: "print(1)" },
+      args: { Script: "print(2)" },
+    };
+    const ambiguous = inspectPermissionDialog(makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+        { const: "denied", "x-zavod-option": { kind: "deny_once" } },
+      ], { actionKind: "other" }),
+      payloadJson: { toolCall: conflictingCall, availableDecisions: ["approved", "denied"] },
+    }));
+    expect(ambiguous.workflowScript).toBeNull();
+    expect(ambiguous.workflowArgs).toBeNull();
+    expect(ambiguous.actionDetails?.toolCall).toEqual(conflictingCall);
+    expect(ambiguous.actionNote).toContain("Детали");
+    expect(ambiguous.options.map((option) => option.requiresConfirmation)).toEqual([true, false]);
+
+    const otherTool = inspectPermissionDialog(makeDialog({
+      schemaJson: makeVerifiedSchema([
+        { const: "approved", "x-zavod-option": { kind: "allow_once" } },
+      ], { actionKind: "other", target: "custom_tool", summary: "Run custom tool" }),
+      payloadJson: {
+        toolCall: { name: "custom_tool", rawInput: { Script: "ignored", Args: { k: "v" } } },
+        availableDecisions: ["approved"],
+      },
+    }));
+    expect(otherTool.workflowScript).toBeNull();
+    expect(otherTool.workflowArgs).toBeNull();
+  });
+
   it("matches object key permutations structurally while preserving array order, whitespace, and rejecting non-JSON", () => {
     expect(canonicalJson({ b: 2, a: { d: 4, c: 3 } })).toBe(
       canonicalJson({ a: { c: 3, d: 4 }, b: 2 }),

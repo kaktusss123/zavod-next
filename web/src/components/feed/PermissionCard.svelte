@@ -162,17 +162,24 @@
   );
   const targetDisplay = $derived.by(() => {
     if (!spec.target || spec.command) return null;
-    // Keep long MCP identifiers fully visible in the wrapping heading.
-    if (spec.actionKind === "mcp" && spec.target === spec.title) return null;
+    // Keep long MCP/other targets fully visible in the wrapping heading when
+    // no separate summary is present.
+    if ((spec.actionKind === "mcp" || spec.actionKind === "other") && spec.target === spec.title) {
+      return null;
+    }
     if (
       spec.actionKind === "read" ||
       spec.actionKind === "edit" ||
       spec.actionKind === "write" ||
       spec.actionKind === "delete"
     ) {
-      return { full: spec.target, parts: parseCleanPath(spec.target).parts };
+      return { full: spec.target, wrap: false, parts: parseCleanPath(spec.target).parts };
     }
-    return { full: spec.target, parts: [{ text: spec.target, tone: "bright" as const }] };
+    return {
+      full: spec.target,
+      wrap: spec.actionKind === "other",
+      parts: [{ text: spec.target, tone: "bright" as const }],
+    };
   });
   const showDisplayTitle = $derived.by(() => {
     if (!targetDisplay) return true;
@@ -238,6 +245,35 @@
     actions.onOptionClick(resolved, event);
   }
 </script>
+
+{#snippet structuredArgs(
+  entries: Readonly<Record<string, unknown>>,
+  testId: string,
+  emptyLabel?: string,
+)}
+  {#key spec.fingerprint}
+    <div
+      data-testid={testId}
+      class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
+    >
+      {#each Object.entries(entries) as [key, value] (key)}
+        {@const text = formatJsonSafe(value)}
+        {#if text.length > 240 || text.split("\n", 5).length > 4}
+          <details>
+            <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
+            <pre class="m-0 whitespace-pre-wrap">{text}</pre>
+          </details>
+        {:else}
+          <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
+        {/if}
+      {:else}
+        {#if emptyLabel}
+          <span class="text-[#9e9e97]">{emptyLabel}</span>
+        {/if}
+      {/each}
+    </div>
+  {/key}
+{/snippet}
 
 {#snippet optionBtn(opt: PermissionActionOption, describedBy?: string)}
   {@const isPrimaryPill = opt.tone === "primary" && !opt.requiresConfirmation}
@@ -320,41 +356,42 @@
     {/if}
 
     {#if targetDisplay}
-      <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
+      {#if targetDisplay.wrap}
         <div
           data-testid="permission-target"
-          class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+          class="min-w-0 rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug font-medium text-[#f2f1ec] whitespace-pre-wrap [overflow-wrap:anywhere]"
         >
-          {#each targetDisplay.parts as part, idx (idx)}
-            <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
-              {part.text}
-            </span>
-          {/each}
+          {targetDisplay.full}
         </div>
-      </Tooltip>
+      {:else}
+        <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
+          <div
+            data-testid="permission-target"
+            class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+          >
+            {#each targetDisplay.parts as part, idx (idx)}
+              <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
+                {part.text}
+              </span>
+            {/each}
+          </div>
+        </Tooltip>
+      {/if}
     {/if}
 
     {#if spec.mcpArguments}
-      {#key spec.fingerprint}
-        <div
-          data-testid="permission-mcp-arguments"
-          class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
-        >
-          {#each Object.entries(spec.mcpArguments) as [key, value] (key)}
-            {@const text = formatJsonSafe(value)}
-            {#if text.length > 240 || text.split("\n", 5).length > 4}
-              <details>
-                <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
-                <pre class="m-0 whitespace-pre-wrap">{text}</pre>
-              </details>
-            {:else}
-              <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
-            {/if}
-          {:else}
-            <span class="text-[#9e9e97]">Без аргументов</span>
-          {/each}
-        </div>
-      {/key}
+      {@render structuredArgs(spec.mcpArguments, "permission-mcp-arguments", "Без аргументов")}
+    {/if}
+
+    {#if spec.workflowScript}
+      <pre
+        data-testid="permission-workflow-script"
+        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap [overflow-wrap:anywhere]"
+      >{spec.workflowScript}</pre>
+    {/if}
+
+    {#if spec.workflowArgs}
+      {@render structuredArgs(spec.workflowArgs, "permission-workflow-args")}
     {/if}
 
     {#if spec.command}
